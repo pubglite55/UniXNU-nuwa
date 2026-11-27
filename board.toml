@@ -212,10 +212,12 @@ kernel_args = [
   # xnu-10063 kernel and its IOKit drivers; the SWEET kernel ignores or misreads them.
   # What is left is ios-sweet's own published set, minus the duplicates.
   "-v",
-  # DB_HALT (0x1) is set on top of ios-sweet 0x14e: without it panic() reboots the
-  # device and the bring-up screen is wiped by the next UniXNU menu before anyone can
-  # read it. With it the kernel stops at the panic and keeps the text on the panel.
-  "debug=0x14f",
+  # DB_NMI | DB_KPRT (no DB_HALT=0x1, which pauses boot waiting for a serial KDP
+  # debugger connection). With /chosen/debug-enabled=1 and no DB_REBOOT_ALWAYS,
+  # genuine panics still halt in panic_spin_shmcon() without rebooting.
+  "debug=0xc",
+  "-enable_kprintf_spam",
+  "-noprogress",
   "serial=3",
   "keepsyms=1",
   # Root: bsd/dev/sweet_ufs.c publishes the GPT partition named userdata as ufsroot0
