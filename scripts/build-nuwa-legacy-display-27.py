@@ -272,8 +272,8 @@ r = json.loads((ROOT / 'build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/iokit/DEVELO
 KITS = ROOT / 'kits/sheng'
 
 
-def compile_cpp(src, dst, extra=()):
-    cmd, args, i = [], r['arguments'], 0
+def compile_cpp(src, dst, extra=(), includes=()):
+    cmd, args, i = [args0 for args0 in ([r['arguments'][0]] + list(includes))], r['arguments'], 1
     while i < len(args):
         value = args[i]
         if value == r['file']:
@@ -373,7 +373,8 @@ for sdir, rel in ((hid_src / 'IOHIDFamily', 'IOKit/hid'), (hid_src / 'IOHIDSyste
 mac_kernel_hdrs = Path(hdr_report['sdk']) / 'System/Library/Frameworks/Kernel.framework/Versions/A/Headers'
 
 compile_cpp(DEVICE / 'drivers/ShengHidInput/NativeHidInput.cpp', OUT / 'NativeHidInput.o',
-            ('-I', str(hid_inc), '-idirafter', str(mac_kernel_hdrs), '-DNATIVE_HID_SOURCE_API=1'))
+            extra=('-DNATIVE_HID_SOURCE_API=1',),
+            includes=('-I', str(hid_inc), '-idirafter', str(mac_kernel_hdrs)))
 compile_cpp(KITS / 'HidInputProbe.cpp', OUT / 'HidInputProbe.o')
 compile_cpp(KITS / 'ButtonProbe.cpp', OUT / 'ButtonProbe.o', ('-I', str(KITS)))
 compile_cpp(KITS / 'NuwaStage1Stubs.cpp', OUT / 'NuwaStage1Stubs.o')

@@ -94,6 +94,7 @@ procedure = ["Compile ShengUfs + SourceStorage with ios-27.0.1-24A446 policy bun
 findings = [
   "userdata size (240,597,577,728 bytes) bounds data_gib=180 safely below partition capacity.",
   "Committed iPhone17,2 OS/SystemOS manifest.header.bin and trusted-key.bin under scripts/policies/ios-27.0.1-24A446.",
+  "Removed leftover ipados/macos policy directories under scripts/policies/ so build-sheng-source-storage.py uniquely resolves *24A446 to ios-27.0.1-24A446.",
 ]
 evidence = []
 completion = ["SourceStorage mounts OS, SystemOS, and persistent Data volumes cleanly on nuwa."]
@@ -108,7 +109,10 @@ paths = ["dts/nuwa.dts", "scripts/build-nuwa-legacy-display-27.py", "scripts/leg
 inputs = ["UEFI GOP 1440x3200x32 continuous splash framebuffer at 0xb8000000 (size 0x2b00000)."]
 configuration = ["CONFIG_XNU_NATIVE_LEGACY_DISPLAY=y with scripts/build-nuwa-legacy-display-27.py (D94AP ABI fixture) and offline-legacy-* args."]
 procedure = ["Build libNativeLegacyDisplay.late.a against iPhone17,2 IOMobileFramebufferLegacy ABI without unported GPU/sensor firmware blobs and test GOP scanout."]
-findings = ["UEFI SimpleFb/DisplayDxe on nuwa runs at 1440x3200 BGRA with splash_region injected via bootimg.dtb_node."]
+findings = [
+  "UEFI SimpleFb/DisplayDxe on nuwa runs at 1440x3200 BGRA with splash_region injected via bootimg.dtb_node.",
+  "Aligned NativeHidInput.cpp include order in build-nuwa-legacy-display-27.py (-I hid-headers/include -idirafter SDK Kernel headers before XNU flags) with build-sheng-source-drivers.py.",
+]
 evidence = []
 completion = ["SpringBoard Lock Screen renders via CPU GOP swap path on nuwa."]
 limits = ["GPU/DPU hardware scanout deferred to Stage 2."]
@@ -199,6 +203,7 @@ configuration = [
 procedure = ["Run scripts/package.sh --os ios-27.0.1-24A446 --uefi ../uefi-nuwa --init-data on macos-26 runner."]
 findings = [
   "build-nuwa-legacy-display-27.py builds libNativeLegacyDisplay.late.a for D94AP without sheng-only firmware files (nanosic/MCU_Upgrade.bin or novatek_nt36532).",
+  "Aligned NativeHidInput.cpp include precedence in build-nuwa-legacy-display-27.py with build-sheng-source-drivers.py (-I hid-headers/include -idirafter SDK Kernel headers first).",
   "payload.runtime disables gpu_addon for Stage 1 while keeping Data seed (180 GiB) and trust cache bundling active.",
 ]
 evidence = [
