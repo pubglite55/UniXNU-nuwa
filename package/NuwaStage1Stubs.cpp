@@ -17,10 +17,6 @@ void sheng_audio_probe(void) {}
 void sheng_backlight_probe(void) {}
 void sheng_dpu_probe(void) {}
 
-int boot_kthread_report_nth(const char *, unsigned, char *, unsigned, char *, unsigned) {
-    return -1;
-}
-
 volatile uint32_t native_touch_seq = 0;
 volatile uint32_t native_touch_count = 0;
 volatile uint32_t native_touch_hid_reports = 0;

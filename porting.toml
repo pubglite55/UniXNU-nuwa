@@ -123,6 +123,7 @@ findings = [
   "Aligned NativeHidInput.cpp include order in build-nuwa-legacy-display-27.py (-I hid-headers/include -idirafter SDK Kernel headers before XNU flags) with build-sheng-source-drivers.py.",
   "Emitted build/native-legacy-display/build-report.json (archive_sha256 and Stage 1 source_sha256) in build-nuwa-legacy-display-27.py to satisfy build-xnu-4k-baseline.sh link verification.",
   "Added all 41 arm64e weak_import link fallbacks in NuwaStage1Stubs.cpp (including D94AP native_legacy_request_layout, ml_static_mfree_prepare returning false, BootLog.c multi-line counters, and deferred probe/GPU/touch hooks).",
+  "Removed duplicate boot_kthread_report_nth stub from NuwaStage1Stubs.cpp (already provided by BootUiTraceProbe.o in libShengSourceStorage.a).",
 ]
 evidence = []
 completion = ["SpringBoard Lock Screen renders via CPU GOP swap path on nuwa."]
@@ -141,6 +142,7 @@ findings = [
   "Prior B-track bring-up on nuwa verified SPMI Arbiter v7 PON+GPIO6 button mapping and ST FTM5 SPI4 initialization (ldob12/ldom6 + 0xc0 0x21 0x01 THP-off sequence).",
   "Moved board.toml path ownership solely to configuration area; ShengUfs is now bound via [kernel.embedded_components] to build-sheng-source-storage.py --policy-dir scripts/policies/ios-27.0.1-24A446.",
   "Added weak native_touch_set_sink and sheng_touch_trace_freeze fallbacks in NuwaStage1Stubs.cpp for arm64e static kernel linking.",
+  "Removed duplicate boot_kthread_report_nth stub from NuwaStage1Stubs.cpp (already provided by BootUiTraceProbe.o).",
 ]
 evidence = []
 completion = ["Physical buttons and ST FTM5 multitouch respond in iOS 27."]
@@ -189,6 +191,7 @@ procedure = ["Integrate SM8550 ADSP/audio HAL after core display, storage, and i
 findings = [
   "Stage 1 omits audio HAL and ADSP boot arguments cleanly.",
   "Expanded NuwaStage1Stubs.cpp with weak fallbacks for all 41 remaining optional/deferred arm64e symbols reported by kernel link.",
+  "Removed duplicate boot_kthread_report_nth stub from NuwaStage1Stubs.cpp (already provided by BootUiTraceProbe.o).",
 ]
 evidence = []
 completion = ["Audio output works through native AudioHAL."]
@@ -206,6 +209,7 @@ procedure = ["Enable platform battery/cpufreq/backlight support after Stage 1 bo
 findings = [
   "B-track verified nuwa AOP cmd-db + APPS RPMh v3 regulator control for display/touch rails.",
   "Added weak cpufreq, thermal, sleep, and probe fallbacks in NuwaStage1Stubs.cpp for clean Stage 1 arm64e static linking.",
+  "Removed duplicate boot_kthread_report_nth stub from NuwaStage1Stubs.cpp (already provided by BootUiTraceProbe.o).",
 ]
 evidence = []
 completion = ["Battery telemetry, display backlight, and clean fastboot reset work under A-track."]
@@ -230,6 +234,7 @@ findings = [
   "Routed ShengUfs via [kernel.embedded_components] to build-sheng-source-storage.py --policy-dir scripts/policies/ios-27.0.1-24A446 so component-ShengUfs does not invoke ambiguous *24A446 lookup.",
   "Emitted build/native-legacy-display/build-report.json in build-nuwa-legacy-display-27.py so XNU final link verification accepts libNativeLegacyDisplay.late.a.",
   "Added all 41 arm64e weak_import link fallbacks in NuwaStage1Stubs.cpp (BootLog.c multi-line counters, ml_static_mfree_prepare, D94AP native_legacy_request_layout, and deferred probes).",
+  "Removed duplicate boot_kthread_report_nth stub from NuwaStage1Stubs.cpp (already provided by BootUiTraceProbe.o in libShengSourceStorage.a).",
 ]
 evidence = [
   { kind = "source", reference = "scripts/build-nuwa-legacy-display-27.py", result = "Stage 1 legacy display + KeyStore + HID + button archive recipe for D94AP" },
@@ -251,6 +256,7 @@ findings = [
   "Leaving out serial=3 avoids probing an unwired UART console during early boot.",
   "Moved board.toml path ownership solely to configuration area; ShengUfs is now bound via [kernel.embedded_components] in board.toml.",
   "Added BootLog.c multi-line weak_import counters (vt_paravirt_*, vt_host_*, cs_native4k_*) and BootDiagExport weak fallbacks to NuwaStage1Stubs.cpp.",
+  "Removed duplicate boot_kthread_report_nth stub from NuwaStage1Stubs.cpp (already provided by BootUiTraceProbe.o).",
 ]
 evidence = []
 completion = ["Boot stages and any failure diagnostics are readable on nuwa."]
