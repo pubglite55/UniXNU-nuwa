@@ -224,23 +224,25 @@ kernel_args = [
   # (boot-arg ufsroot= defaults to exactly that), and this image is a bare HFSX volume
   # inside it, so the root needs no Apple seal and no APFS.
   "rd=ufsroot0",
-  # Keep UFS strictly read-only during -SkipUserdata bring-up so 0047's
-  # sweet_log_thread cannot write to Android's userdata tail.
-  "ufsrw=0",
-  "rootrw=0",
-  "sweetlog=0",
+  # Mount the 16 GiB HFSX userdata root read-write and flush the 4 MiB
+  # persistent console log ring to the tail of userdata (sweetlog=1).
+  "ufsrw=1",
+  "rootrw=1",
+  "sweetlog=1",
   # SM8550 GICR stride is 0x40000 vs SWEET.h GICR_PE_SIZE = 0x20000; CPU 0 at
   # offset 0 is unaffected, so bring up single-CPU first before testing SMP.
   "cpus=1",
   "ignition_level=1",
+  "unentitled_ios_sim_launch=1",
   # The dyld shared cache is hardlinked into the root volume and is in no trust cache,
   # so dyld can only map it when the cache check is relaxed.
   "launchd_unsecure_cache=1",
   # The watchdog is not wired for this board yet; a live watchdog resets mid-boot.
   "wdt=-1",
   "wdt_test=no_user_checkin",
-  # Keep kernel output on the panel: fbcon_probe() maps /sweet-fbcon from the ADT.
+  # Keep kernel output on the panel during bring-up; copy GUI at 30 Hz.
   "sweetfb_noconsole=0",
+  "sweetfb_hz=30",
   # 0060/0072 default to enabled and touch hardcoded SM7150 MMIO; disable them
   # on SM8550 bring-up so they cannot fault or wedge the bus.
   "sweetkeys=0",
