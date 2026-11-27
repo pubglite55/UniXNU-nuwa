@@ -10,7 +10,7 @@ summary = "Xiaomi 13 Pro (nuwa, SM8550) Format 2 port targeting iOS 27.0.1 (24A4
 id = "configuration"
 status = "implemented"
 components = []
-paths = ["board.toml", "feeds.toml", "configs/**", "unixnu-patches/**", ".gitmodules", ".github/**", ".gitignore"]
+paths = ["board.toml", "feeds.toml", "configs/**", "patches/**", "unixnu-patches/**", ".gitmodules", ".github/**", ".gitignore"]
 inputs = ["SM8550, the iOS 27.0.1 profile (24A446, iPhone17,2 D94AP), and pinned UniXNU-sm8550-common feed."]
 configuration = ["board.soc_source = sm8550; board.os_profile = ios-27.0.1-24A446; schema_version = 2."]
 procedure = [
@@ -22,6 +22,7 @@ findings = [
   "Added unixnu-patches/ for ios-27.0.1-24A446 (iPhone17,2 D94AP) and fileset-24A446-d94ap-symbols.json.",
   "SoC feed pins UniXNU/UniXNU-sm8550-common at 2dc650ca76ae38715cd0712e60a44b14fe251745.",
   "Added !scripts/policies/**/*.bin to .gitignore so root policy binary headers and trusted keys stay tracked in git.",
+  "Updated sheng-startup-failure-log.patch context for iOS 27 (without macos-owner-data-firmlinks.patch) so all 100 patches apply cleanly.",
 ]
 evidence = [
   { kind = "source", reference = "board.toml", result = "Format 2 board configuration for nuwa on ios-27.0.1-24A446" },
