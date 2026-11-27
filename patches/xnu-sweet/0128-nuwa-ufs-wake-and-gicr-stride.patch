@@ -1,0 +1,127 @@
+diff --git a/bsd/dev/sweet_ufs.c b/bsd/dev/sweet_ufs.c
+index 6b926fe..3867a26 100644
+--- a/bsd/dev/sweet_ufs.c
++++ b/bsd/dev/sweet_ufs.c
+@@ -146,7 +146,7 @@ dma_clean(uint32_t off, uint32_t len)
+  * (to the device when write is set). Returns 0 or an errno.
+  */
+ static int
+-ufs_scsi(const uint8_t *cdb, unsigned cdb_len, uint32_t len, bool write)
++ufs_scsi_lun(uint8_t lun, const uint8_t *cdb, unsigned cdb_len, uint32_t len, bool write)
+ {
+ 	struct utrd *utrd = (struct utrd *)(su.dma + DMA_UTRL);
+ 	struct ucd *ucd = (struct ucd *)(su.dma + DMA_UCD);
+@@ -158,7 +158,7 @@ ufs_scsi(const uint8_t *cdb, unsigned cdb_len, uint32_t len, bool write)
+ 
+ 	ucd->cmd[0] = 0x01;                     /* COMMAND UPIU */
+ 	ucd->cmd[1] = len ? (write ? 0x20 : 0x40) : 0x00;      /* W: data out, R: data in */
+-	ucd->cmd[2] = su.lun;
++	ucd->cmd[2] = lun;
+ 	ucd->cmd[3] = ++su.tag;
+ 	ucd->cmd[12] = (uint8_t)(len >> 24);
+ 	ucd->cmd[13] = (uint8_t)(len >> 16);
+@@ -249,13 +249,25 @@ ufs_scsi(const uint8_t *cdb, unsigned cdb_len, uint32_t len, bool write)
+ 
+ 	uint32_t ocs = utrd->dw2 & 0xff;
+ 	if (ocs || ucd->resp[0] != 0x21 || ucd->resp[6] || ucd->resp[7]) {
+-		printf("SWEET UFS: command 0x%02x failed: ocs 0x%x upiu 0x%x response 0x%x status 0x%x\n",
+-		    cdb[0], ocs, ucd->resp[0], ucd->resp[6], ucd->resp[7]);
++		uint32_t seg = ((uint32_t)ucd->resp[10] << 8) | ucd->resp[11];
++		uint32_t sense_len = (ucd->resp[0] == 0x21 && seg >= 2) ?
++		    (((uint32_t)ucd->resp[32] << 8) | ucd->resp[33]) : 0;
++		uint32_t sense = (sense_len >= 14 &&
++		    ((ucd->resp[34] & 0x7f) == 0x70 || (ucd->resp[34] & 0x7f) == 0x71)) ?
++		    (((uint32_t)(ucd->resp[36] & 0xf) << 16) | ((uint32_t)ucd->resp[46] << 8) | ucd->resp[47]) : 0;
++		printf("SWEET UFS: lun 0x%02x cmd 0x%02x failed: ocs 0x%x upiu 0x%x resp 0x%x status 0x%x sense 0x%06x\n",
++		    lun, cdb[0], ocs, ucd->resp[0], ucd->resp[6], ucd->resp[7], sense);
+ 		return EIO;
+ 	}
+ 	return 0;
+ }
+ 
++static int
++ufs_scsi(const uint8_t *cdb, unsigned cdb_len, uint32_t len, bool write)
++{
++	return ufs_scsi_lun(su.lun, cdb, cdb_len, len, write);
++}
++
+ /* READ(10) of count device blocks at lba into the bounce buffer. */
+ static int
+ ufs_read_blocks(uint64_t lba, uint32_t count)
+@@ -624,9 +636,27 @@ sweet_ufs_init(void)
+ 	lck_mtx_lock(&sweet_ufs_lock);
+ 	error = ufs_take_over_host();
+ 	if (!error) {
++		/*
++		 * SM8550 firmware hands off the UFS device in UFS-PowerDown (0x33),
++		 * where logical units return CHECK CONDITION / NOT READY until woken
++		 * via START STOP UNIT (power condition ACTIVE) to W-LUN 0xD0.
++		 */
++		static const uint8_t ssu_wake[6] = { 0x1b, 0, 0, 0, 0x10, 0 };
++		int wake_err = ufs_scsi_lun(0xd0, ssu_wake, sizeof(ssu_wake), 0, false);
++		if (wake_err) {
++			/* First command on W-LUN 0xD0 may clear a pending Unit Attention. */
++			wake_err = ufs_scsi_lun(0xd0, ssu_wake, sizeof(ssu_wake), 0, false);
++		}
++		printf("SWEET UFS: wake W-LUN 0xd0 -> %d\n", wake_err);
++		for (int i = 0; i < 50; i++) {
++			delay(1000);
++		}
+ 		static const uint8_t tur[6] = { 0x00 };
+-		/* The first command after the bootloader may report a unit attention. */
+-		for (int i = 0; i < 3 && (error = ufs_scsi(tur, sizeof(tur), 0, false)); i++) {
++		/* The first command after wake/bootloader may report a unit attention. */
++		for (int i = 0; i < 20 && (error = ufs_scsi(tur, sizeof(tur), 0, false)); i++) {
++			for (int j = 0; j < 10; j++) {
++				delay(1000);
++			}
+ 		}
+ 	}
+ 	if (!error) {
+diff --git a/pexpert/arm/pe_fiq.c b/pexpert/arm/pe_fiq.c
+index 6089db9..2136196 100644
+--- a/pexpert/arm/pe_fiq.c
++++ b/pexpert/arm/pe_fiq.c
+@@ -25,6 +25,7 @@ SECURITY_READ_ONLY_LATE(uint32_t) sweet_vtimer_intid = SWEET_VTIMER_INTID;
+ static vm_offset_t gicd_base;
+ static vm_offset_t gicr_base;
+ static vm_offset_t gicr_size;
++static vm_offset_t gicr_pe_size = GICR_PE_SIZE;
+ 
+ static uint32_t
+ _gic_read32(vm_offset_t addr)
+@@ -56,7 +57,7 @@ find_gicr_pe_base()
+ 	// We only care about aff1 and aff0
+ 	uint32_t phys_id = __builtin_arm_rsr64("MPIDR_EL1") & (MPIDR_AFF1_MASK | MPIDR_AFF0_MASK);
+ 
+-	for (vm_offset_t offset = 0; offset < gicr_size; offset += GICR_PE_SIZE) {
++	for (vm_offset_t offset = 0; offset < gicr_size; offset += gicr_pe_size) {
+ 		vm_offset_t gicr_pe_base = gicr_base + offset;
+ 		uint64_t gicr_typer = gicr_read64(GICR_TYPER);
+ 		uint32_t aff_value = (uint32_t) (gicr_typer >> GICR_TYPER_AFFINITY_VALUE_SHIFT) & (MPIDR_AFF1_MASK | MPIDR_AFF0_MASK);
+@@ -116,7 +117,24 @@ pe_init_fiq()
+ 			}
+ 			sweet_vtimer_intid = intid;
+ 		}
+-		kprintf("SWEET GIC: virtual timer INTID %u\n", sweet_vtimer_intid);
++		void const *stride_prop;
++		unsigned int stride_size;
++		if (SecureDTGetProperty(entry, "redistributor-stride", &stride_prop, &stride_size) == kSuccess) {
++			uint64_t stride = 0;
++			if (stride_size == sizeof(uint64_t)) {
++				stride = *(uint64_t const *)stride_prop;
++			} else if (stride_size == sizeof(uint32_t)) {
++				stride = *(uint32_t const *)stride_prop;
++			} else {
++				panic("%s: invalid redistributor-stride size %u", __func__, stride_size);
++			}
++			if (stride < GICR_PE_SIZE || (stride & (stride - 1)) != 0 || stride > 0x100000ULL) {
++				panic("%s: invalid redistributor-stride 0x%llx", __func__, (unsigned long long)stride);
++			}
++			gicr_pe_size = (vm_offset_t)stride;
++		}
++		kprintf("SWEET GIC: virtual timer INTID %u, GICR stride 0x%lx\n",
++		    sweet_vtimer_intid, (unsigned long)gicr_pe_size);
+ #endif
+ 
+ 		vm_offset_t soc_base_phys = pe_arm_get_soc_base_phys();
