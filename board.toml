@@ -216,6 +216,8 @@ kernel_args = [
   # device and the bring-up screen is wiped by the next UniXNU menu before anyone can
   # read it. With it the kernel stops at the panic and keeps the text on the panel.
   "debug=0x14f",
+  "serial=3",
+  "keepsyms=1",
   # Root: bsd/dev/sweet_ufs.c publishes the GPT partition named userdata as ufsroot0
   # (boot-arg ufsroot= defaults to exactly that), and this image is a bare HFSX volume
   # inside it, so the root needs no Apple seal and no APFS.
