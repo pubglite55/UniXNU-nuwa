@@ -37,7 +37,8 @@ jobs:
           # fastboot flash userdata expects (sweet_ufs.c finds the GPT partition itself).
           hdiutil create -size "${size}m" -type UDIF -fs HFSX -layout NONE -volname iOSRoot ios16-root.dmg
           mkdir -p mnt
-          hdiutil attach ios16-root.dmg -mountpoint mnt -nobrowse
+          sudo hdiutil attach ios16-root.dmg -mountpoint mnt -owners on -nobrowse
+          sudo diskutil enableOwnership mnt
           df -h mnt
           ls mnt
 
@@ -47,9 +48,9 @@ jobs:
           sysos="$(find . -name '087-86593-047.dmg' -print -quit)"
           appos="$(find . -name '087-86715-047.dmg' -print -quit)"
           mkdir -p mnt-os mnt-sysos mnt-appos
-          hdiutil attach "$os" -mountpoint mnt-os -nobrowse -readonly
-          hdiutil attach "$sysos" -mountpoint mnt-sysos -nobrowse -readonly
-          hdiutil attach "$appos" -mountpoint mnt-appos -nobrowse -readonly
+          sudo hdiutil attach "$os" -mountpoint mnt-os -owners on -nobrowse -readonly
+          sudo hdiutil attach "$sysos" -mountpoint mnt-sysos -owners on -nobrowse -readonly
+          sudo hdiutil attach "$appos" -mountpoint mnt-appos -owners on -nobrowse -readonly
           echo "os:    $(ls mnt-os | head -3 | tr '\n' ' ')"
           echo "sysos: $(ls mnt-sysos | head -3 | tr '\n' ' ')"
           echo "appos: $(ls mnt-appos | head -3 | tr '\n' ' ')"
@@ -107,11 +108,14 @@ jobs:
 
       - name: Detach and pack
         run: |
-          sudo chown -R "$(id -u):$(id -g)" mnt 2>/dev/null || true
-          hdiutil detach mnt-os || true
-          hdiutil detach mnt-sysos || true
-          hdiutil detach mnt-appos || true
-          hdiutil detach mnt
+          test "$(stat -f '%u:%g' mnt/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64)" = "0:0"
+          test "$(stat -f '%u:%g' mnt/private/var/db/diagnostics)" = "272:272"
+          test "$(stat -f '%u:%g' mnt/private/var/mobile)" = "501:501"
+          test "$(stat -f '%u:%g' mnt/private/var/containers/Bundle)" = "33:33"
+          sudo hdiutil detach mnt-os || true
+          sudo hdiutil detach mnt-sysos || true
+          sudo hdiutil detach mnt-appos || true
+          sudo hdiutil detach mnt
           sync
           # Export the plain HFS+ payload (no UDIF trailer): read the backing device directly.
           attach="$(hdiutil attach -nomount ios16-root.dmg)"
