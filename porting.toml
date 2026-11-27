@@ -21,6 +21,7 @@ findings = [
   "Separated Route A Format 2 work onto a-track-format2 while keeping working B-track iOS 16.7.16 intact on main.",
   "Added unixnu-patches/ for ios-27.0.1-24A446 (iPhone17,2 D94AP) and fileset-24A446-d94ap-symbols.json.",
   "SoC feed pins UniXNU/UniXNU-sm8550-common at 2dc650ca76ae38715cd0712e60a44b14fe251745.",
+  "Added !scripts/policies/**/*.bin to .gitignore so root policy binary headers and trusted keys stay tracked in git.",
 ]
 evidence = [
   { kind = "source", reference = "board.toml", result = "Format 2 board configuration for nuwa on ios-27.0.1-24A446" },
@@ -91,7 +92,7 @@ configuration = ["CONFIG_XNU_SOURCE_STORAGE=y, CONFIG_XNU_SOURCE_STORAGE_TABLES=
 procedure = ["Compile ShengUfs + SourceStorage with ios-27.0.1-24A446 policy bundle and mount verified OS/SystemOS windows."]
 findings = [
   "userdata size (240,597,577,728 bytes) bounds data_gib=180 safely below partition capacity.",
-  "Staged iPhone17,2 OS/SystemOS root policy headers and trusted keys in scripts/policies/ios-27.0.1-24A446.",
+  "Committed iPhone17,2 OS/SystemOS manifest.header.bin and trusted-key.bin under scripts/policies/ios-27.0.1-24A446.",
 ]
 evidence = []
 completion = ["SourceStorage mounts OS, SystemOS, and persistent Data volumes cleanly on nuwa."]
