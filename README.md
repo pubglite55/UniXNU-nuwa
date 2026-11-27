@@ -1,78 +1,34 @@
-# UniXNU sheng
+# UniXNU nuwa
 
-Device support for Xiaomi Pad 6S Pro 12.4, codename `sheng`, with Qualcomm
-SM8550. The device profile selects
-[UniXNU-sm8550-common](https://github.com/UniXNU/UniXNU-sm8550-common). One
-branch builds every OS profile; `--os 17|26|27` picks the target (the 27
-profile is the one under active maintenance).
+Format 2 device support for Xiaomi 13 Pro (`nuwa`, Qualcomm SM8550), targeting `ios-27.0.1-24A446` (`iPhone17,2` / `D94AP`, `xnu-12377`, `arm64e`) on branch `a-track-format2`. Working B-track iOS 16.7.16 remains on `main` / `b-track-ios16`.
 
 ## Structure
 
 | Path | Contents |
 | --- | --- |
 | `porting.toml` | Subsystem inputs, findings, evidence and completion criteria |
-| `board.toml` | Device configuration and component selection |
-| `feeds.toml` | Pinned SoC source |
-| `configs/sheng_defconfig` | Device kernel settings |
-| `dts/sheng.dts` | Memory, CPU selection, and peripheral configuration |
-| `patches/xnu/series` | Board patches |
-| `proprietary-files.txt` | Firmware input paths |
-| `package/` | Device policy, display, input, and diagnostics |
-| `scripts/` | Device build and inspection tools |
-
-`Adreno740` and `AdrenoMetal` provide the GPU implementation. Shared GMU,
-command database, and GPU SMMU operations are in the SoC repository's
-`Sm8550Platform` kit. sheng supplies GPU votes, signed ZAP firmware,
-reserved memory, and display integration. GPU initialization uses the
-staged platform build. The hardware DTS contains GPU resources; the ADT
-exports nodes with `unixnu,adt-name`.
-
-`ShengUfs` includes the device's storage and persistence policy.
-`ShengHidInput` and `ShengNovatekTouch` provide the input integration.
-`QcomGeniSpi` provides the shared SPI controller interface.
-`Ath12kWifi` supplies the Wi-Fi stack through board PCIe, MSI, DMA,
-and network interfaces. The payload volume is 208 MiB. The device selects
-sRGB display properties and a 120 Hz display timing request.
-
-## Development record
-
-Maintain [porting.toml](porting.toml) with every subsystem change. It records
-hardware, configuration, procedures, findings, evidence and completion criteria.
-The [device page](https://unixnu.com/devices/sheng) renders this record.
-Maintainers and agents follow the [same guide](https://unixnu.com/porting/records).
-The required `Porting record` CI check validates structure, component coverage
-and updates to findings or evidence for changed code.
-
-This repository owns the ShengUfs, ShengHidInput, ShengNovatekTouch and
-ShengPreflight submodules. Shared components come from the selected profiles
-and UniXNU catalog. Read the [UFS guide](https://unixnu.com/porting/ufs) before
-changing storage resources or policy.
+| `board.toml` | Format 2 configuration and component selection |
+| `feeds.toml` | Pinned `UniXNU-sm8550-common` SoC feed |
+| `configs/nuwa_ios27_defconfig` | Device kernel config (`CONFIG_XNU_NATIVE_ADRENO` deferred in Stage 1) |
+| `dts/nuwa.dts` | Board memory, CPU cluster map, UFS, GPU and splash reservations |
+| `unixnu-patches/` | `ios-27.0.1-24A446` (`iPhone17,2`) profile patches applied to `UniXNU` |
+| `patches/xnu-12377/series` | Ordered board patches |
+| `package/` | Board probes and Stage 1 stubs (`NuwaStage1Stubs.cpp`, `ButtonProbe.cpp`, `LegacyDisplayProbe.cpp`) |
+| `scripts/prepare-nuwa-firmware-dtb.py` | Stages `uefi-nuwa` ABL DTB (`sm8550-xiaomi-nuwa.dtb`) |
+| `scripts/build-nuwa-legacy-display-27.py` | Builds Stage 1 GOP display + KeyStore + HID + button archive |
 
 ## Build
 
-One command from this repository builds everything: dependencies, preflight,
-patches, kernel, package, firmware, payload, boot image and the manifest.
+From `UniXNU` (local config validation, with `unixnu-patches/*.patch` applied):
 
 ```sh
-UNIXNU_UNIQUE_CHIP_ID=<8 hex digits> scripts/package.sh --os 27 --uefi ../uefi-sheng
+./unixnu defconfig nuwa_ios27_defconfig -D ../UniXNU-nuwa
+./unixnu status --json -D ../UniXNU-nuwa
+python3 scripts/porting-record.py check --device ../UniXNU-nuwa
 ```
 
-- The firmware inputs come from the official fastboot archive pinned in
-  `board.toml` `[firmware.image]`: the preflight downloads it with concurrent
-  HTTP ranges, keeps only the porting inputs, deletes the archive and
-  generates the `Binaries/sheng` modules the firmware volume builds from.
-  Extracted firmware lives in no repository.
-- `UNIXNU_UNIQUE_CHIP_ID` is the platform seed of the device, 8 hex digits.
-  It is baked into the images and stays out of every repository.
-- The kernelcache, trust caches and OS volumes come from the IPSW the OS
-  profile pins; the generated GPU headers come from the pinned sources the
-  kernel archives fetch.
-- Outputs land under `out/sheng/<profile>/<config>/` of the UniXNU checkout:
-  `boot/boot.img`, `payload/payload.img`, `kernel/kernel.macho` and
-  `package.manifest.json`.
-- `--check` stops after deps, preflight and patches; `--no-deps` skips
-  fetching on a machine whose sources are already pinned.
+Full packaging on macOS (`--os ios-27.0.1-24A446`):
 
-See the [packaging script](https://unixnu.com/porting/packaging) page for the
-fixed steps, the board.toml keys and the verification the run performs.
-
+```sh
+UNIXNU_UNIQUE_CHIP_ID=<8 hex digits> UNIXNU_SEED_FIRST_BOOT_MIGRATION=1 scripts/package.sh --os ios-27.0.1-24A446 --uefi ../uefi-nuwa --init-data
+```

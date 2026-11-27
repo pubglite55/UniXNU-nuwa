@@ -1,21 +1,6 @@
-[submodule "drivers/ShengNovatekTouch"]
-	path = drivers/ShengNovatekTouch
-	url = https://github.com/UniXNU/ShengNovatekTouch.git
-[submodule "drivers/ShengPreflight"]
-	path = drivers/ShengPreflight
-	url = https://github.com/UniXNU/ShengPreflight.git
-[submodule "drivers/Ath12kWifi"]
-	path = drivers/Ath12kWifi
-	url = https://github.com/UniXNU/Ath12kWifi.git
 [submodule "drivers/ShengUfs"]
 	path = drivers/ShengUfs
 	url = https://github.com/UniXNU/ShengUfs.git
 [submodule "drivers/ShengHidInput"]
 	path = drivers/ShengHidInput
 	url = https://github.com/UniXNU/ShengHidInput.git
-[submodule "drivers/QcaBluetooth"]
-	path = drivers/QcaBluetooth
-	url = https://github.com/UniXNU/QcaBluetooth.git
-[submodule "drivers/QcomDwc3"]
-	path = drivers/QcomDwc3
-	url = https://github.com/UniXNU/QcomDwc3.git
