@@ -246,11 +246,14 @@ kernel_args = [
   "sweetfb_noconsole=1",
   "sweetfb_hz=30",
   # 0060/0072 default to enabled and touch hardcoded SM7150 MMIO; disable them
-  # on SM8550 bring-up so they cannot fault or wedge the bus.
+  # on SM8550 bring-up so they cannot fault or wedge the bus. Enable nuwa's own
+  # SM8550 keys (PMK8550 PON + PM8550 GPIO6) and ST FTS touch (SPI4 bit-bang).
   "sweetkeys=0",
   "sweettouch=0",
   "sweetusb=0",
   "sweetbattery=0",
+  "nuwakeys=1",
+  "nuwatouch=1",
 ]
 
 [payload.adt]

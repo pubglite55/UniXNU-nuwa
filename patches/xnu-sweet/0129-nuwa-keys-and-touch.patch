@@ -1,0 +1,898 @@
+diff --git a/bsd/conf/files b/bsd/conf/files
+index 6630131..c021a88 100644
+--- a/bsd/conf/files
++++ b/bsd/conf/files
+@@ -111,6 +111,7 @@ bsd/dev/sweet_touch.c			standard
+ bsd/dev/sweet_rpmh.c			standard
+ bsd/dev/sweet_spmi.c			standard
+ bsd/dev/sweet_usb.c			standard
++bsd/dev/nuwa_input.c			standard
+ bsd/dev/mem.c				standard
+ bsd/dev/munge.c 			optional config_requires_u32_munging
+ bsd/dev/unix_startup.c			standard
+diff --git a/bsd/dev/nuwa_input.c b/bsd/dev/nuwa_input.c
+new file mode 100644
+index 0000000..07804c4
+--- /dev/null
++++ b/bsd/dev/nuwa_input.c
+@@ -0,0 +1,780 @@
++/*
++ * Xiaomi 13 Pro (nuwa, SM8550) polled physical keys and STMicroelectronics FTS
++ * touchscreen driver for B-track xnu-8796 (ios-sweet).
++ *
++ * Keys (boot-arg nuwakeys=1):
++ *   Read-only SPMI PMIC arbiter v7 observer EXT_READL on:
++ *     - PMK8550 PON (SID 0, periph 0x13, PPID 0x013) RT_STS (0x10):
++ *         bit 7 (0x80) = Power (key 0), bit 6 (0x40) = Vol- (key 2)
++ *     - PM8550 GPIO6 (SID 1, periph 0x8d, PPID 0x18d) RT_STS (0x10):
++ *         bit 0 (0x01, active-low) = Vol+ (key 1)
++ *
++ * Touch (boot-arg nuwatouch=1):
++ *   ST FTS (st,fts / FTM5 SALIXP) via SM8550 TLMM GPIO bit-bang SPI Mode 0:
++ *     MISO=GPIO44, MOSI=GPIO45, SCK=GPIO46, CS=GPIO47, RST=GPIO24, IRQ=GPIO25.
++ *   Note: TLMM GPIOs 32..39 are hypervisor-reserved and must never be touched.
++ *   Power rails ldob12 (VDD 1800 mV) and ldom6 (AVDD 3200 mV) are voted active
++ *   through SM8550 APPS RPMh RSC v3 (0x17a20000 + 0xd00) and AOP cmd-db
++ *   (0x81c60000) unless nuwatouchrpmh=0.
++ */
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++#include <sys/param.h>
++#include <sys/systm.h>
++#include <sys/errno.h>
++#include <kern/clock.h>
++#include <kern/thread.h>
++#include <kern/sched_prim.h>
++#include <machine/machine_routines.h>
++#include <pexpert/pexpert.h>
++
++extern vm_offset_t ml_io_map(vm_offset_t, vm_size_t);
++/* Mach MIG declaration is not included by BSD's exported thread.h. */
++extern kern_return_t thread_terminate(thread_t);
++extern void sweet_hid_key(int key, int down);
++extern void sweet_hid_touch(int finger, int down, int x, int y);
++void nuwa_keys_init(void);
++void nuwa_touch_init(void);
++
++/* ---- Shared MMIO and sleep helpers ---- */
++
++static uint32_t
++nuwa_rd32(vm_offset_t base, uint32_t off)
++{
++	uint32_t v = *(volatile uint32_t *)(base + off);
++	__asm__ volatile("dmb oshld" ::: "memory");
++	return v;
++}
++
++static void
++nuwa_wr32(vm_offset_t base, uint32_t off, uint32_t val)
++{
++	__asm__ volatile("dmb oshst" ::: "memory");
++	*(volatile uint32_t *)(base + off) = val;
++	__asm__ volatile("dsb osh" ::: "memory");
++}
++
++static void
++nuwa_wait_ms(void *chan, unsigned ms)
++{
++	uint64_t deadline;
++	clock_interval_to_deadline(ms, NSEC_PER_MSEC, &deadline);
++	(void)assert_wait_deadline(chan, THREAD_UNINT, deadline);
++	thread_block(THREAD_CONTINUE_NULL);
++}
++
++/* ---- SM8550 Physical Keys (SPMI PMIC Arbiter v7 observer read-only) ---- */
++
++#define NUWA_SPMI_CORE_PA   0x0c400000u
++#define NUWA_SPMI_CNFG_PA   0x0c42d000u
++#define NUWA_SPMI_OBS_PA    0x0c440000u
++#define NUWA_SPMI_NO_APID   0xffffu
++
++#define NUWA_PPID_PON       0x013u /* PMK8550 SID 0 periph 0x13 (pon_hlos) */
++#define NUWA_PPID_GPIO6     0x18du /* PM8550  SID 1 periph 0x8d (GPIO 6)   */
++
++#define NUWA_PMIC_SUBTYPE   0x05u
++#define NUWA_PMIC_RT_STS    0x10u
++#define NUWA_PMIC_MODE      0x40u
++#define NUWA_PMIC_EN        0x46u
++
++static vm_offset_t nuwa_spmi_core, nuwa_spmi_cnfg, nuwa_spmi_obs;
++static uint16_t nuwa_pon_apid = NUWA_SPMI_NO_APID;
++static uint16_t nuwa_gpio6_apid = NUWA_SPMI_NO_APID;
++static uint32_t nuwa_keys_last_status;
++static bool nuwa_keys_started;
++static int nuwa_keys_sleep_chan;
++
++static uint16_t
++nuwa_find_apid(uint16_t ppid, uint32_t count)
++{
++	uint16_t found = NUWA_SPMI_NO_APID;
++	int best_rank = 0;
++
++	for (uint32_t i = 0; i < count; ++i) {
++		uint32_t map = nuwa_rd32(nuwa_spmi_core, 0x2000u + 4u * i);
++		if (map == 0 || ((map >> 8) & 0xfffu) != ppid) {
++			continue;
++		}
++		uint32_t owner = nuwa_rd32(nuwa_spmi_cnfg, 4u * i) & 7u;
++		bool irq_owner = ((map >> 24) & 1u) != 0;
++		int rank = (owner == 0 && irq_owner) ? 3 : (owner == 0 ? 2 : 1);
++		if (rank > best_rank) {
++			best_rank = rank;
++			found = (uint16_t)i;
++		}
++	}
++	return found;
++}
++
++static bool
++nuwa_spmi_read8(uint16_t apid, uint8_t reg, uint8_t *out)
++{
++	if (apid == NUWA_SPMI_NO_APID) {
++		return false;
++	}
++	uint32_t off = 0x20u * apid; /* EE 0, observer stride 0x20 in arb v7 */
++	uint32_t cmd = (1u << 27) | ((uint32_t)reg << 4); /* EXT_READL, 1 byte */
++	__asm__ volatile("dmb oshst" ::: "memory");
++	*(volatile uint32_t *)(nuwa_spmi_obs + off) = cmd;
++	__asm__ volatile("dsb osh" ::: "memory");
++	for (unsigned i = 0; i < 2000; ++i) {
++		uint32_t st = nuwa_rd32(nuwa_spmi_obs, off + 0x08u);
++		nuwa_keys_last_status = st;
++		if (st & 1u) {
++			if (st & 0x0eu) {
++				return false;
++			}
++			*out = (uint8_t)nuwa_rd32(nuwa_spmi_obs, off + 0x18u);
++			return true;
++		}
++		delay(1);
++	}
++	return false;
++}
++
++static void
++nuwa_keys_thread(void *arg, wait_result_t result)
++{
++	int state[3] = {0, 0, 0};
++	unsigned errors = 0;
++	(void)arg;
++	(void)result;
++
++	for (;;) {
++		uint8_t pon = 0, gpio = 0xff;
++		bool pok = (nuwa_pon_apid != NUWA_SPMI_NO_APID) &&
++		    nuwa_spmi_read8(nuwa_pon_apid, NUWA_PMIC_RT_STS, &pon);
++		bool gok = (nuwa_gpio6_apid != NUWA_SPMI_NO_APID) &&
++		    nuwa_spmi_read8(nuwa_gpio6_apid, NUWA_PMIC_RT_STS, &gpio);
++		int now[3] = {
++			!!(pon & 0x80u), /* key 0: Power (KPDPWR) */
++			!(gpio & 0x01u), /* key 1: Vol+ (PM8550 GPIO6, active-low) */
++			!!(pon & 0x40u), /* key 2: Vol- (RESIN) */
++		};
++		if ((nuwa_pon_apid != NUWA_SPMI_NO_APID && !pok) ||
++		    (nuwa_gpio6_apid != NUWA_SPMI_NO_APID && !gok)) {
++			if ((errors++ % 250u) == 0) {
++				printf("NUWA KEYS: read error pon-ok=%d gpio-ok=%d arb-status=%#x\n",
++				    pok, gok, nuwa_keys_last_status);
++			}
++		} else {
++			errors = 0;
++		}
++		for (int k = 0; k < 3; ++k) {
++			bool ok = (k == 1) ? gok : pok;
++			if (ok && now[k] != state[k]) {
++				state[k] = now[k];
++				printf("NUWA KEYS: key=%d down=%d pon=%#x gpio6=%#x\n",
++				    k, state[k], pon, gpio);
++				sweet_hid_key(k, state[k]);
++			}
++		}
++		nuwa_wait_ms(&nuwa_keys_sleep_chan, 20);
++	}
++}
++
++void
++nuwa_keys_init(void)
++{
++	int enabled = 0;
++	thread_t thread;
++
++	if (nuwa_keys_started) {
++		return;
++	}
++	nuwa_keys_started = true;
++	(void)PE_parse_boot_argn("nuwakeys", &enabled, sizeof(enabled));
++	if (!enabled) {
++		printf("NUWA KEYS: disabled (nuwakeys=0)\n");
++		return;
++	}
++	nuwa_spmi_core = ml_io_map(NUWA_SPMI_CORE_PA, 0x3000);
++	nuwa_spmi_cnfg = ml_io_map(NUWA_SPMI_CNFG_PA, 0x4000);
++	nuwa_spmi_obs  = ml_io_map(NUWA_SPMI_OBS_PA, 0x8000);
++	if (!nuwa_spmi_core || !nuwa_spmi_cnfg || !nuwa_spmi_obs) {
++		printf("NUWA KEYS: MMIO mapping failed\n");
++		return;
++	}
++	uint32_t ver = nuwa_rd32(nuwa_spmi_core, 0);
++	uint32_t count = nuwa_rd32(nuwa_spmi_core, 4) & 0x7ffu;
++	if (ver < 0x70000000u || ver >= 0x80000000u || count == 0 || count > 1024) {
++		printf("NUWA KEYS: unsupported arbiter version=%#x apids=%u\n", ver, count);
++		return;
++	}
++	nuwa_pon_apid   = nuwa_find_apid(NUWA_PPID_PON, count);
++	nuwa_gpio6_apid = nuwa_find_apid(NUWA_PPID_GPIO6, count);
++
++	uint8_t pon = 0, gpio = 0xff, mode = 0, en = 0, subtype = 0;
++	bool pok = false, gok = false, mok = false, eok = false, sok = false;
++	for (unsigned attempt = 0; attempt < 3; ++attempt) {
++		pok = nuwa_spmi_read8(nuwa_pon_apid, NUWA_PMIC_RT_STS, &pon);
++		gok = nuwa_spmi_read8(nuwa_gpio6_apid, NUWA_PMIC_RT_STS, &gpio);
++		if ((nuwa_pon_apid == NUWA_SPMI_NO_APID || pok) &&
++		    (nuwa_gpio6_apid == NUWA_SPMI_NO_APID || gok)) {
++			break;
++		}
++		for (int ms = 0; ms < 25; ++ms) {
++			delay(1000);
++		}
++	}
++	mok = nuwa_spmi_read8(nuwa_gpio6_apid, NUWA_PMIC_MODE, &mode);
++	eok = nuwa_spmi_read8(nuwa_gpio6_apid, NUWA_PMIC_EN, &en);
++	sok = nuwa_spmi_read8(nuwa_gpio6_apid, NUWA_PMIC_SUBTYPE, &subtype);
++	printf("NUWA KEYS: arb=%#x apids=%u pon-apid=%u gpio6-apid=%u "
++	    "pon=%#x/%d gpio=%#x/%d mode=%#x/%d en=%#x/%d subtype=%#x/%d\n",
++	    ver, count, nuwa_pon_apid, nuwa_gpio6_apid,
++	    pon, pok, gpio, gok, mode, mok, en, eok, subtype, sok);
++
++	if (nuwa_gpio6_apid != NUWA_SPMI_NO_APID && (!eok || !(en & 0x80u))) {
++		printf("NUWA KEYS: GPIO6 not enabled as input; volume-up withheld\n");
++		nuwa_gpio6_apid = NUWA_SPMI_NO_APID;
++	}
++	if (nuwa_pon_apid == NUWA_SPMI_NO_APID && nuwa_gpio6_apid == NUWA_SPMI_NO_APID) {
++		printf("NUWA KEYS: no usable key APIDs; stopped\n");
++		return;
++	}
++	kern_return_t kr = kernel_thread_start(nuwa_keys_thread, NULL, &thread);
++	if (kr == KERN_SUCCESS) {
++		thread_deallocate(thread);
++	} else {
++		printf("NUWA KEYS: kernel_thread_start failed %d\n", kr);
++	}
++}
++
++/* ---- SM8550 RPMh v3 rails (ldob12 1.8V + ldom6 3.2V) + TLMM bit-bang FTS ---- */
++
++#define NUWA_CMD_DB_PA      0x81c60000u
++#define NUWA_CMD_DB_SIZE    0x20000u
++#define NUWA_CMD_DB_MAGIC   0x0c0330dbu
++#define NUWA_CMD_DB_HDR     144u
++#define NUWA_CMD_DB_ENT     24u
++
++#define NUWA_RSC_DRV2_PA    0x17a20000u
++#define NUWA_RSC_SIZE       0x10000u
++#define NUWA_RSC_TCS_OFF    0x0d00u
++#define NUWA_RSC_TCS_STRIDE 672u
++
++#define NUWA_TLMM_PA        0x0f100000u
++#define NUWA_TLMM_SIZE      0x34000u /* covers GPIO 0..51 cleanly; never touch 32..39 */
++#define NUWA_GPIO_CTL(n)    ((uint32_t)(n) * 0x1000u)
++#define NUWA_GPIO_IO(n)     (NUWA_GPIO_CTL(n) + 4u)
++
++#define NUWA_PIN_RST        24u
++#define NUWA_PIN_IRQ        25u
++#define NUWA_PIN_MISO       44u
++#define NUWA_PIN_MOSI       45u
++#define NUWA_PIN_SCK        46u
++#define NUWA_PIN_CS         47u
++
++#define NUWA_TOUCH_MAX      10u
++#define FTS_MAX_EVENTS      32u
++
++static vm_offset_t nuwa_tlmm;
++static int nuwa_touch_sleep_chan;
++static bool nuwa_touch_started;
++
++static uint16_t
++nuwa_cmddb_u16(vm_offset_t db, uint32_t off)
++{
++	uint32_t v = nuwa_rd32(db, off & ~3u);
++	return (uint16_t)(v >> (8u * (off & 3u)));
++}
++
++static bool
++nuwa_cmddb_lookup(vm_offset_t db, const char *name, uint32_t *addr_out)
++{
++	uint32_t key[2] = {0, 0};
++	for (unsigned i = 0; i < 8 && name[i]; ++i) {
++		key[i / 4] |= (uint32_t)(uint8_t)name[i] << (8u * (i % 4));
++	}
++	for (unsigned s = 0; s < 8; ++s) {
++		uint32_t h = 8u + 16u * s;
++		uint16_t slave = nuwa_cmddb_u16(db, h);
++		if (!slave) {
++			break;
++		}
++		uint32_t heads = NUWA_CMD_DB_HDR + nuwa_cmddb_u16(db, h + 2);
++		uint16_t count = nuwa_cmddb_u16(db, h + 6);
++		if (heads > NUWA_CMD_DB_SIZE ||
++		    (uint32_t)count * NUWA_CMD_DB_ENT > NUWA_CMD_DB_SIZE - heads) {
++			return false;
++		}
++		for (unsigned e = 0; e < count; ++e) {
++			uint32_t ent = heads + e * NUWA_CMD_DB_ENT;
++			if (nuwa_rd32(db, ent) == key[0] && nuwa_rd32(db, ent + 4) == key[1]) {
++				uint32_t addr = nuwa_rd32(db, ent + 16);
++				if ((addr >> 16) != 4u || (addr & 0xfu) != 0u) {
++					return false;
++				}
++				*addr_out = addr;
++				return true;
++			}
++		}
++	}
++	return false;
++}
++
++static void
++nuwa_rpmh_send1(vm_offset_t tcs_base, unsigned tcs, uint32_t addr, uint32_t val)
++{
++	uint32_t b = NUWA_RSC_TCS_STRIDE * tcs;
++	uint32_t bit = 1u << tcs;
++
++	nuwa_wr32(tcs_base, b + 0x24u, 0);              /* CONTROL = 0 */
++	nuwa_wr32(tcs_base, 0x08u, bit);                /* IRQ_CLEAR */
++	nuwa_wr32(tcs_base, b + 0x34u, 0x10108u);       /* MSGID: write, ack, 4B */
++	nuwa_wr32(tcs_base, b + 0x38u, addr);           /* ADDR */
++	nuwa_wr32(tcs_base, b + 0x3cu, val);            /* DATA */
++	nuwa_wr32(tcs_base, b + 0x20u, 1u);             /* WAIT_FOR_CMPL */
++	nuwa_wr32(tcs_base, b + 0x2cu, 1u);             /* CMD_ENABLE */
++	nuwa_wr32(tcs_base, b + 0x24u, 1u << 16);       /* ACTIVE_MODE */
++	nuwa_wr32(tcs_base, b + 0x24u, (1u << 16) | (1u << 24)); /* TRIGGER */
++	nuwa_wait_ms(&nuwa_touch_sleep_chan, 3);
++	nuwa_wr32(tcs_base, 0x08u, bit);                /* IRQ_CLEAR */
++	nuwa_wr32(tcs_base, b + 0x24u, 0);              /* CONTROL = 0 */
++	nuwa_wr32(tcs_base, b + 0x2cu, 0);              /* CMD_ENABLE = 0 */
++	nuwa_wr32(tcs_base, b + 0x20u, 0);              /* WAIT_FOR_CMPL = 0 */
++}
++
++static bool
++nuwa_rpmh_enable_rails(void)
++{
++	vm_offset_t db = ml_io_map(NUWA_CMD_DB_PA, NUWA_CMD_DB_SIZE);
++	vm_offset_t rsc = ml_io_map(NUWA_RSC_DRV2_PA, NUWA_RSC_SIZE);
++	if (!db || !rsc) {
++		printf("NUWA TOUCH: RPMh/cmd-db map failed\n");
++		return false;
++	}
++	uint32_t db_ver = nuwa_rd32(db, 0);
++	uint32_t db_magic = nuwa_rd32(db, 4);
++	uint32_t db_flags = nuwa_rd32(db, 140);
++	if (db_magic != NUWA_CMD_DB_MAGIC) {
++		printf("NUWA TOUCH: bad cmd-db magic=%#x ver=%#x flags=%#x\n",
++		    db_magic, db_ver, db_flags);
++		return false;
++	}
++	uint32_t ldob12 = 0, ldom6 = 0;
++	if (!nuwa_cmddb_lookup(db, "ldob12", &ldob12) ||
++	    !nuwa_cmddb_lookup(db, "ldom6", &ldom6)) {
++		printf("NUWA TOUCH: cmd-db missing ldob12/ldom6\n");
++		return false;
++	}
++	uint32_t drv_id = nuwa_rd32(rsc, 0);
++	uint32_t config = nuwa_rd32(rsc, 0x0cu);
++	unsigned major = (drv_id >> 16) & 0xffu;
++	if (major < 3u || drv_id == 0xffffffffu) {
++		printf("NUWA TOUCH: unexpected RSC drv_id=%#x config=%#x\n", drv_id, config);
++		return false;
++	}
++	vm_offset_t tcs_base = rsc + NUWA_RSC_TCS_OFF;
++	unsigned chosen = 0;
++	bool found_idle = false;
++	for (unsigned t = 0; t < 3; ++t) {
++		uint32_t b = NUWA_RSC_TCS_STRIDE * t;
++		uint32_t st = nuwa_rd32(tcs_base, b + 0x28u);
++		uint32_t ctl = nuwa_rd32(tcs_base, b + 0x24u);
++		uint32_t en = nuwa_rd32(tcs_base, b + 0x2cu);
++		printf("NUWA TOUCH: RSC TCS%u status=%#x ctl=%#x en=%#x\n", t, st, ctl, en);
++		if (!found_idle && (st & 1u) && ctl == 0 && en == 0) {
++			chosen = t;
++			found_idle = true;
++		}
++	}
++	nuwa_wr32(tcs_base, 0x00u, nuwa_rd32(tcs_base, 0x00u) | 7u);
++	/* Match vendor fts_enable_reg order: VDD (ldob12 1.8V) then AVDD (ldom6 3.2V). */
++	nuwa_rpmh_send1(tcs_base, chosen, ldob12 + 8u, 7u);
++	nuwa_rpmh_send1(tcs_base, chosen, ldob12 + 0u, 1800u);
++	nuwa_rpmh_send1(tcs_base, chosen, ldob12 + 4u, 1u);
++	nuwa_wait_ms(&nuwa_touch_sleep_chan, 2);
++
++	nuwa_rpmh_send1(tcs_base, chosen, ldom6 + 8u, 7u);
++	nuwa_rpmh_send1(tcs_base, chosen, ldom6 + 0u, 3200u);
++	nuwa_rpmh_send1(tcs_base, chosen, ldom6 + 4u, 1u);
++	nuwa_wait_ms(&nuwa_touch_sleep_chan, 15);
++
++	printf("NUWA TOUCH: rpmh drv_id=%#x tcs=%u ldob12=%#x ldom6=%#x enabled\n",
++	    drv_id, chosen, ldob12, ldom6);
++	return true;
++}
++
++static void
++nuwa_gpio_cfg(unsigned pin, unsigned pull, unsigned drive, bool out, bool high)
++{
++	if (out) {
++		uint32_t io = nuwa_rd32(nuwa_tlmm, NUWA_GPIO_IO(pin));
++		nuwa_wr32(nuwa_tlmm, NUWA_GPIO_IO(pin), (io & ~2u) | (high ? 2u : 0u));
++	}
++	uint32_t cfg = (pull & 3u) | ((drive & 7u) << 6) | (out ? 0x200u : 0u);
++	nuwa_wr32(nuwa_tlmm, NUWA_GPIO_CTL(pin), cfg);
++}
++
++static inline void
++nuwa_gpio_set(unsigned pin, bool high)
++{
++	*(volatile uint32_t *)(nuwa_tlmm + NUWA_GPIO_IO(pin)) = high ? 2u : 0u;
++	__asm__ volatile("dsb osh" ::: "memory");
++}
++
++static inline unsigned
++nuwa_gpio_get(unsigned pin)
++{
++	uint32_t v = *(volatile uint32_t *)(nuwa_tlmm + NUWA_GPIO_IO(pin));
++	__asm__ volatile("dmb oshld" ::: "memory");
++	return v & 1u;
++}
++
++static uint8_t
++nuwa_spi_byte(uint8_t tx)
++{
++	uint8_t rx = 0;
++	for (int bit = 7; bit >= 0; --bit) {
++		nuwa_gpio_set(NUWA_PIN_MOSI, ((tx >> bit) & 1u) != 0);
++		delay(1);
++		nuwa_gpio_set(NUWA_PIN_SCK, true);
++		delay(1);
++		rx = (uint8_t)((rx << 1) | nuwa_gpio_get(NUWA_PIN_MISO));
++		nuwa_gpio_set(NUWA_PIN_SCK, false);
++	}
++	return rx;
++}
++
++static void
++nuwa_spi_write(const uint8_t *tx, unsigned nt)
++{
++	nuwa_gpio_set(NUWA_PIN_SCK, false);
++	nuwa_gpio_set(NUWA_PIN_CS, false);
++	delay(2);
++	for (unsigned i = 0; i < nt; ++i) {
++		(void)nuwa_spi_byte(tx[i]);
++	}
++	delay(10);
++	nuwa_gpio_set(NUWA_PIN_CS, true);
++	nuwa_gpio_set(NUWA_PIN_MOSI, false);
++	delay(10);
++}
++
++static void
++nuwa_spi_write_read(const uint8_t *tx, unsigned nt, uint8_t *rx, unsigned nr,
++    bool has_dummy, uint8_t *dummy_out)
++{
++	nuwa_gpio_set(NUWA_PIN_SCK, false);
++	nuwa_gpio_set(NUWA_PIN_CS, false);
++	delay(2);
++	for (unsigned i = 0; i < nt; ++i) {
++		(void)nuwa_spi_byte(tx[i]);
++	}
++	uint8_t dummy = 0;
++	if (has_dummy) {
++		dummy = nuwa_spi_byte(0x00);
++	}
++	if (dummy_out) {
++		*dummy_out = dummy;
++	}
++	for (unsigned i = 0; i < nr; ++i) {
++		rx[i] = nuwa_spi_byte(0x00);
++	}
++	delay(10);
++	nuwa_gpio_set(NUWA_PIN_CS, true);
++	nuwa_gpio_set(NUWA_PIN_MOSI, false);
++	delay(10);
++}
++
++static void
++nuwa_fts_hwreg_write(uint32_t addr, uint8_t val)
++{
++	const uint8_t cmd[6] = {
++		0xfa,
++		(uint8_t)(addr >> 24),
++		(uint8_t)(addr >> 16),
++		(uint8_t)(addr >> 8),
++		(uint8_t)(addr),
++		val
++	};
++	nuwa_spi_write(cmd, sizeof(cmd));
++}
++
++static void
++nuwa_fts_hwreg_read(uint32_t addr, uint8_t *rx, unsigned nr, uint8_t *dummy_out)
++{
++	const uint8_t cmd[5] = {
++		0xfb,
++		(uint8_t)(addr >> 24),
++		(uint8_t)(addr >> 16),
++		(uint8_t)(addr >> 8),
++		(uint8_t)(addr)
++	};
++	nuwa_spi_write_read(cmd, sizeof(cmd), rx, nr, true, dummy_out);
++}
++
++static void
++nuwa_fts_spi4_mode_set(void)
++{
++	nuwa_fts_hwreg_write(0x20000032u, 0x10u); /* GPIO direction */
++	nuwa_fts_hwreg_write(0x20000034u, 0x02u); /* GPIO pull-up */
++	nuwa_fts_hwreg_write(0x2000003eu, 0x07u); /* GPIO config reg3 (SALIXP) */
++	nuwa_fts_hwreg_write(0x2000003du, 0x30u); /* GPIO config reg0 */
++	nuwa_fts_hwreg_write(0x2000002du, 0x02u); /* ICR: SPI4 */
++}
++
++static void
++nuwa_fts_drain(unsigned max_events)
++{
++	const uint8_t cmd[1] = {0x87};
++	uint8_t evt[8];
++	for (unsigned i = 0; i < max_events; ++i) {
++		nuwa_spi_write_read(cmd, 1, evt, 8, true, NULL);
++		if (evt[0] == 0x00 || evt[0] == 0xff) {
++			break;
++		}
++	}
++}
++
++static void
++nuwa_fts_release_all(uint32_t *active_mask, const int *last_x, const int *last_y)
++{
++	for (unsigned id = 0; id < NUWA_TOUCH_MAX; ++id) {
++		uint32_t bit = 1u << id;
++		if (*active_mask & bit) {
++			sweet_hid_touch((int)id, 0, last_x[id], last_y[id]);
++		}
++	}
++	*active_mask = 0;
++}
++
++static void
++nuwa_touch_thread(void *arg, wait_result_t result)
++{
++	unsigned delay_s = 15;
++	int use_rpmh = 1, super_res = 1;
++	(void)arg;
++	(void)result;
++
++	(void)PE_parse_boot_argn("nuwatouchdelay", &delay_s, sizeof(delay_s));
++	(void)PE_parse_boot_argn("nuwatouchrpmh", &use_rpmh, sizeof(use_rpmh));
++	(void)PE_parse_boot_argn("nuwatouchsuper", &super_res, sizeof(super_res));
++	printf("NUWA TOUCH: starting in %u s (rpmh=%d super=%d)\n",
++	    delay_s, use_rpmh, super_res);
++	nuwa_wait_ms(&nuwa_touch_sleep_chan, delay_s * 1000u);
++
++	nuwa_tlmm = ml_io_map(NUWA_TLMM_PA, NUWA_TLMM_SIZE);
++	if (!nuwa_tlmm) {
++		printf("NUWA TOUCH: TLMM map failed\n");
++		goto out;
++	}
++	printf("NUWA TOUCH: init TLMM rst=%#x/%#x irq=%#x/%#x miso=%#x/%#x "
++	    "mosi=%#x/%#x sck=%#x/%#x cs=%#x/%#x\n",
++	    nuwa_rd32(nuwa_tlmm, NUWA_GPIO_CTL(NUWA_PIN_RST)),
++	    nuwa_rd32(nuwa_tlmm, NUWA_GPIO_IO(NUWA_PIN_RST)),
++	    nuwa_rd32(nuwa_tlmm, NUWA_GPIO_CTL(NUWA_PIN_IRQ)),
++	    nuwa_rd32(nuwa_tlmm, NUWA_GPIO_IO(NUWA_PIN_IRQ)),
++	    nuwa_rd32(nuwa_tlmm, NUWA_GPIO_CTL(NUWA_PIN_MISO)),
++	    nuwa_rd32(nuwa_tlmm, NUWA_GPIO_IO(NUWA_PIN_MISO)),
++	    nuwa_rd32(nuwa_tlmm, NUWA_GPIO_CTL(NUWA_PIN_MOSI)),
++	    nuwa_rd32(nuwa_tlmm, NUWA_GPIO_IO(NUWA_PIN_MOSI)),
++	    nuwa_rd32(nuwa_tlmm, NUWA_GPIO_CTL(NUWA_PIN_SCK)),
++	    nuwa_rd32(nuwa_tlmm, NUWA_GPIO_IO(NUWA_PIN_SCK)),
++	    nuwa_rd32(nuwa_tlmm, NUWA_GPIO_CTL(NUWA_PIN_CS)),
++	    nuwa_rd32(nuwa_tlmm, NUWA_GPIO_IO(NUWA_PIN_CS)));
++
++	/* Configure SPI4 GPIO bit-bang pins (drive=2 -> 6 mA) + IRQ + active-high RST=0. */
++	nuwa_gpio_cfg(NUWA_PIN_CS,   0, 2, true,  true);
++	nuwa_gpio_cfg(NUWA_PIN_SCK,  0, 2, true,  false);
++	nuwa_gpio_cfg(NUWA_PIN_MOSI, 0, 2, true,  false);
++	nuwa_gpio_cfg(NUWA_PIN_MISO, 0, 2, false, false);
++	nuwa_gpio_cfg(NUWA_PIN_IRQ,  3, 3, false, false);
++	nuwa_gpio_cfg(NUWA_PIN_RST,  3, 3, true,  false);
++
++	if (use_rpmh) {
++		(void)nuwa_rpmh_enable_rails();
++	}
++
++	/* Hold reset LOW 10 ms, release HIGH, wait 50 ms for FTM5 flash boot. */
++	nuwa_gpio_set(NUWA_PIN_RST, false);
++	nuwa_wait_ms(&nuwa_touch_sleep_chan, 10);
++	nuwa_gpio_set(NUWA_PIN_RST, true);
++	nuwa_wait_ms(&nuwa_touch_sleep_chan, 50);
++
++	const uint8_t fifo_cmd[1] = {0x87};
++	uint8_t dummy = 0, evt[8] = {0};
++	bool got_ready = false, logged_first = false;
++	for (unsigned i = 0; i < 40; ++i) {
++		nuwa_spi_write_read(fifo_cmd, 1, evt, 8, true, &dummy);
++		if (evt[0] != 0x00 && !logged_first) {
++			logged_first = true;
++			printf("NUWA TOUCH: boot fifo dummy=%02x evt=%02x %02x %02x %02x %02x %02x %02x %02x\n",
++			    dummy, evt[0], evt[1], evt[2], evt[3], evt[4], evt[5], evt[6], evt[7]);
++		}
++		if (evt[0] == 0x03) {
++			got_ready = true;
++			break;
++		}
++		nuwa_wait_ms(&nuwa_touch_sleep_chan, 10);
++	}
++
++	uint8_t id[2] = {0, 0}, fw[2] = {0, 0}, d1 = 0, d2 = 0;
++	nuwa_fts_hwreg_read(0x20000000u, id, 2, &d1);
++	nuwa_fts_hwreg_read(0x20000004u, fw, 2, &d2);
++	printf("NUWA TOUCH: probe1 id=%02x:%02x (d=%02x) fw=%02x:%02x (d=%02x) ready=%d irq=%u\n",
++	    id[0], id[1], d1, fw[0], fw[1], d2, got_ready, nuwa_gpio_get(NUWA_PIN_IRQ));
++
++	if (id[0] != 0x36) {
++		nuwa_fts_spi4_mode_set();
++		nuwa_wait_ms(&nuwa_touch_sleep_chan, 15);
++		nuwa_fts_hwreg_read(0x20000000u, id, 2, &d1);
++		nuwa_fts_hwreg_read(0x20000004u, fw, 2, &d2);
++		printf("NUWA TOUCH: probe2 (spi4-set) id=%02x:%02x (d=%02x) fw=%02x:%02x (d=%02x) irq=%u\n",
++		    id[0], id[1], d1, fw[0], fw[1], d2, nuwa_gpio_get(NUWA_PIN_IRQ));
++	}
++
++	if (id[0] != 0x36) {
++		printf("NUWA TOUCH: ST FTS chip not detected (expected id[0]=0x36); stopping\n");
++		goto out;
++	}
++
++	/* Query SysInfo (load to framebuffer 0x0000 -> read 64 bytes) for fw/cfg/res diagnostics. */
++	const uint8_t load_sys[3] = {0xa4, 0x06, 0x01};
++	const uint8_t fb_cmd[3] = {0xa7, 0x00, 0x00};
++	uint8_t sys[64] = {0};
++	nuwa_spi_write(load_sys, sizeof(load_sys));
++	nuwa_wait_ms(&nuwa_touch_sleep_chan, 20);
++	nuwa_spi_write_read(fb_cmd, sizeof(fb_cmd), sys, sizeof(sys), true, NULL);
++	uint16_t sys_fw = (uint16_t)sys[16] | ((uint16_t)sys[17] << 8);
++	uint16_t sys_cfg = (uint16_t)sys[20] | ((uint16_t)sys[21] << 8);
++	uint16_t sys_x = (uint16_t)sys[48] | ((uint16_t)sys[49] << 8);
++	uint16_t sys_y = (uint16_t)sys[50] | ((uint16_t)sys[51] << 8);
++	printf("NUWA TOUCH: sys[0..1]=%02x:%02x fw=%04x cfg=%04x scrRes=%ux%u\n",
++	    sys[0], sys[1], sys_fw, sys_cfg, sys_x, sys_y);
++
++	nuwa_fts_drain(32);
++	/* Enable FTM5 interrupt output + reset scan mode (OFF 50ms -> ON). */
++	nuwa_fts_hwreg_write(0x20000029u, 0x41u);
++	const uint8_t scan_off[3] = {0xa0, 0x00, 0x00};
++	const uint8_t scan_on[3]  = {0xa0, 0x00, 0x01};
++	nuwa_spi_write(scan_off, sizeof(scan_off));
++	nuwa_wait_ms(&nuwa_touch_sleep_chan, 50);
++	nuwa_spi_write(scan_on, sizeof(scan_on));
++	nuwa_wait_ms(&nuwa_touch_sleep_chan, 20);
++	nuwa_fts_drain(32);
++
++	PE_Video video;
++	bzero(&video, sizeof(video));
++	PE_current_console(&video);
++	int panelW = (video.v_width >= 320 && video.v_width <= 4096) ? (int)video.v_width : 1440;
++	int panelH = (video.v_height >= 320 && video.v_height <= 4096) ? (int)video.v_height : 3200;
++	printf("NUWA TOUCH: sensing active, irq=%u panel=%dx%d super=%d\n",
++	    nuwa_gpio_get(NUWA_PIN_IRQ), panelW, panelH, super_res);
++
++	uint32_t active_mask = 0;
++	int last_x[NUWA_TOUCH_MAX] = {0};
++	int last_y[NUWA_TOUCH_MAX] = {0};
++	unsigned ticks = 0, enter_logs = 0, misc_logs = 0;
++	uint8_t fifo[FTS_MAX_EVENTS * 8];
++
++	for (;;) {
++		if (nuwa_gpio_get(NUWA_PIN_IRQ) == 0u || active_mask != 0u || (++ticks % 6u) == 0u) {
++			nuwa_spi_write_read(fifo_cmd, 1, fifo, 8, true, NULL);
++			if (fifo[0] != 0x00 && fifo[0] != 0xff) {
++				unsigned rem = fifo[7] & 0x1fu;
++				if (rem > FTS_MAX_EVENTS - 1u) {
++					rem = FTS_MAX_EVENTS - 1u;
++				}
++				if (rem > 0) {
++					nuwa_spi_write_read(fifo_cmd, 1, &fifo[8], rem * 8u, true, NULL);
++				}
++				for (unsigned i = 0; i < rem + 1u; ++i) {
++					const uint8_t *e = &fifo[i * 8u];
++					if (e[0] == 0x00) {
++						break;
++					}
++					uint8_t hi = (uint8_t)(e[0] & 0xf0u);
++					if (hi == 0x10u || hi == 0x20u) { /* ENTER / MOTION */
++						unsigned ttype = e[1] & 0x0fu;
++						unsigned tid = (e[1] >> 4) & 0x0fu;
++						if (tid >= NUWA_TOUCH_MAX ||
++						    (ttype != 1u && ttype != 2u && ttype != 4u)) {
++							continue;
++						}
++						unsigned rx = 0, ry = 0;
++						int px = 0, py = 0;
++						if (super_res) {
++							rx = ((unsigned)e[3] << 8) | e[2];
++							ry = ((unsigned)e[5] << 8) | e[4];
++							px = (int)(rx / 10u);
++							py = (int)(ry / 10u);
++						} else {
++							px = (int)((((unsigned)e[3] & 0x0fu) << 8) | e[2]);
++							py = (int)(((unsigned)e[4] << 4) | ((e[3] >> 4) & 0x0fu));
++						}
++						if (px < 0) px = 0;
++						if (px >= panelW) px = panelW - 1;
++						if (py < 0) py = 0;
++						if (py >= panelH) py = panelH - 1;
++						uint32_t bit = 1u << tid;
++						if (hi == 0x10u && enter_logs < 24u) {
++							++enter_logs;
++							printf("NUWA TOUCH: enter#%u [%02x %02x %02x %02x %02x %02x %02x %02x] -> id=%u (%d,%d)\n",
++							    enter_logs, e[0], e[1], e[2], e[3], e[4], e[5], e[6], e[7], tid, px, py);
++						}
++						if (!(active_mask & bit) || px != last_x[tid] || py != last_y[tid]) {
++							sweet_hid_touch((int)tid, 1, px, py);
++							last_x[tid] = px;
++							last_y[tid] = py;
++							active_mask |= bit;
++						}
++					} else if (hi == 0x30u) { /* LEAVE */
++						if (e[1] == 0xb5u && active_mask != 0u) {
++							continue; /* FOD-only release while finger active */
++						}
++						unsigned tid = (e[1] >> 4) & 0x0fu;
++						if (tid < NUWA_TOUCH_MAX) {
++							uint32_t bit = 1u << tid;
++							if (active_mask & bit) {
++								active_mask &= ~bit;
++								sweet_hid_touch((int)tid, 0, last_x[tid], last_y[tid]);
++							}
++						}
++					} else if (e[0] == 0x03u) { /* CONTROLLER_READY */
++						printf("NUWA TOUCH: controller reset detected (%02x %02x %02x); re-arming\n",
++						    e[1], e[2], e[3]);
++						nuwa_fts_release_all(&active_mask, last_x, last_y);
++						nuwa_fts_hwreg_write(0x20000029u, 0x41u);
++						nuwa_spi_write(scan_on, sizeof(scan_on));
++					} else if (misc_logs < 16u) {
++						++misc_logs;
++						printf("NUWA TOUCH: evt#%u [%02x %02x %02x %02x %02x %02x %02x %02x]\n",
++						    misc_logs, e[0], e[1], e[2], e[3], e[4], e[5], e[6], e[7]);
++					}
++				}
++			}
++		}
++		nuwa_wait_ms(&nuwa_touch_sleep_chan, 8);
++	}
++
++out:
++	(void)thread_terminate(current_thread());
++	thread_block(THREAD_CONTINUE_NULL);
++}
++
++void
++nuwa_touch_init(void)
++{
++	int enabled = 0;
++	thread_t thread;
++
++	if (nuwa_touch_started) {
++		return;
++	}
++	nuwa_touch_started = true;
++	(void)PE_parse_boot_argn("nuwatouch", &enabled, sizeof(enabled));
++	if (!enabled) {
++		printf("NUWA TOUCH: disabled (nuwatouch=0)\n");
++		return;
++	}
++	kern_return_t kr = kernel_thread_start(nuwa_touch_thread, NULL, &thread);
++	if (kr == KERN_SUCCESS) {
++		thread_deallocate(thread);
++	} else {
++		printf("NUWA TOUCH: kernel_thread_start failed %d\n", kr);
++	}
++}
++#endif /* ARM64_BOARD_CONFIG_SWEET */
+diff --git a/bsd/dev/sweet_ufs.c b/bsd/dev/sweet_ufs.c
+index 3867a26..dabca34 100644
+--- a/bsd/dev/sweet_ufs.c
++++ b/bsd/dev/sweet_ufs.c
+@@ -53,6 +53,8 @@ extern void sweet_sample_start(void);
+ extern void sweet_keys_init(void);
+ extern void sweet_touch_init(void);
+ extern void sweet_usb_probe(void);
++extern void nuwa_keys_init(void);
++extern void nuwa_touch_init(void);
+ 
+ #define REG_CAP         0x00
+ #define REG_IS          0x20
+@@ -690,6 +692,8 @@ sweet_ufs_init(void)
+ 	sweet_keys_init();
+ 	sweet_touch_init();
+ 	sweet_usb_probe();
++	nuwa_keys_init();
++	nuwa_touch_init();
+ 	return 0;
+ }
+ 
+diff --git a/iokit/Kernel/arm/hid/SweetHID.cpp b/iokit/Kernel/arm/hid/SweetHID.cpp
+index 27bc49d..5379a49 100644
+--- a/iokit/Kernel/arm/hid/SweetHID.cpp
++++ b/iokit/Kernel/arm/hid/SweetHID.cpp
+@@ -367,7 +367,7 @@ protected:
+ 	virtual UInt32 getProductID() APPLE_KEXT_OVERRIDE { return 2; }
+ private:
+ 	IOLock *fLock;
+-	int fLogicalW, fLogicalH, fOffX, fOffY;
++	int fPanelW, fPanelH, fLogicalW, fLogicalH, fOffX, fOffY;
+ 	bool fDown[SWEET_TOUCH_FINGERS];
+ 	bool fEdge[SWEET_TOUCH_FINGERS];
+ 	IOFixed fX[SWEET_TOUCH_FINGERS];
+@@ -432,19 +432,29 @@ SweetHIDTouch::start(IOService *provider)
+ 	if (!fLock || !IOHIDEventService::start(provider)) {
+ 		return false;
+ 	}
++	PE_Video video;
++	bzero(&video, sizeof(video));
++	PE_current_console(&video);
++	fPanelW = (video.v_width >= 320 && video.v_width <= 4096) ? (int)video.v_width : 1080;
++	fPanelH = (video.v_height >= 320 && video.v_height <= 4096) ? (int)video.v_height : 2400;
+ 	int native = 0;
+ 	PE_parse_boot_argn("sweetfb_native", &native, sizeof(native));
+-	fLogicalW = native ? 1080 : 1125;
+-	fLogicalH = native ? 2400 : 2436;
+-	fOffX = (fLogicalW - 1080) / 2;
+-	fOffY = (fLogicalH - 2400) / 2;
++	fLogicalW = fPanelW;
++	fLogicalH = fPanelH;
++	if (!native && fPanelW <= 1125 && fPanelH <= 2436) {
++		fLogicalW = 1125;
++		fLogicalH = 2436;
++	}
++	fOffX = (fLogicalW - fPanelW) / 2;
++	fOffY = (fLogicalH - fPanelH) / 2;
+ 	/* The digitizer covers the main display (backboardd maps it 1:1). */
+ 	setProperty("DisplayIntegrated", kOSBooleanTrue);
+-	setProperty("SurfaceWidth", (unsigned long long)(68 << 16), 32);	/* mm, 16.16 */
+-	setProperty("SurfaceHeight", (unsigned long long)(151 << 16), 32);
++	setProperty("SurfaceWidth", (unsigned long long)((fPanelW == 1440 ? 71 : 68) << 16), 32);	/* mm, 16.16 */
++	setProperty("SurfaceHeight", (unsigned long long)((fPanelW == 1440 ? 157 : 151) << 16), 32);
+ 	gSweetTouch = this;
+ 	registerService();
+-	IOLog("SWEET HID: touch registered\n");
++	IOLog("SWEET HID: touch registered panel=%dx%d logical=%dx%d off=%d,%d\n",
++	    fPanelW, fPanelH, fLogicalW, fLogicalH, fOffX, fOffY);
+ 	return true;
+ }
+ 
+@@ -458,12 +468,12 @@ SweetHIDTouch::touch(int finger, bool down, int x, int y)
+ 	if (finger < 0 || finger >= SWEET_TOUCH_FINGERS) {
+ 		return;
+ 	}
+-	x = x < 0 ? 0 : (x > 1079 ? 1079 : x);
+-	y = y < 0 ? 0 : (y > 2399 ? 2399 : y);
++	x = x < 0 ? 0 : (x > fPanelW - 1 ? fPanelW - 1 : x);
++	y = y < 0 ? 0 : (y > fPanelH - 1 ? fPanelH - 1 : y);
+ 
+ 	IOLockLock(fLock);
+ 	bool was = fDown[finger];
+-	/* Panel pixels -> the presented 1125x2436 display (SweetFramebuffer.cpp). */
++	/* Panel pixels -> the presented display coordinates (SweetFramebuffer.cpp). */
+ 	IOFixed nx = (IOFixed)(((int64_t)(x + fOffX) << 16) / fLogicalW);
+ 	IOFixed ny = (IOFixed)(((int64_t)(y + fOffY) << 16) / fLogicalH);
+ 	bool moved = down && (nx != fX[finger] || ny != fY[finger]);
+@@ -472,8 +482,9 @@ SweetHIDTouch::touch(int finger, bool down, int x, int y)
+ 		return;
+ 	}
+ 	if (!was && down) {
+-		fEdge[finger] = x < SWEET_TOUCH_EDGE_PX || x > 1079 - SWEET_TOUCH_EDGE_PX ||
+-		    y < SWEET_TOUCH_EDGE_PX || y > 2399 - SWEET_TOUCH_EDGE_PX;
++		int edge = (SWEET_TOUCH_EDGE_PX * fPanelW + 540) / 1080;
++		fEdge[finger] = x < edge || x > (fPanelW - 1) - edge ||
++		    y < edge || y > (fPanelH - 1) - edge;
+ 	}
+ 
+ 	collection = IOHIDEvent::digitizerEvent(now, 0, kIOHIDDigitizerTransducerTypeHand, false, 0, 0, 0);
