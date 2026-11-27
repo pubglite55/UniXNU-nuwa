@@ -12,10 +12,10 @@ index 6630131..c021a88 100644
  bsd/dev/unix_startup.c			standard
 diff --git a/bsd/dev/nuwa_input.c b/bsd/dev/nuwa_input.c
 new file mode 100644
-index 0000000..07804c4
+index 0000000..8dbd97e
 --- /dev/null
 +++ b/bsd/dev/nuwa_input.c
-@@ -0,0 +1,780 @@
+@@ -0,0 +1,794 @@
 +/*
 + * Xiaomi 13 Pro (nuwa, SM8550) polled physical keys and STMicroelectronics FTS
 + * touchscreen driver for B-track xnu-8796 (ios-sweet).
@@ -535,7 +535,7 @@ index 0000000..07804c4
 +}
 +
 +static void
-+nuwa_fts_drain(unsigned max_events)
++nuwa_fts_drain(unsigned max_events, bool log_events)
 +{
 +	const uint8_t cmd[1] = {0x87};
 +	uint8_t evt[8];
@@ -544,7 +544,28 @@ index 0000000..07804c4
 +		if (evt[0] == 0x00 || evt[0] == 0xff) {
 +			break;
 +		}
++		if (log_events) {
++			printf("NUWA TOUCH: init-evt#%u [%02x %02x %02x %02x %02x %02x %02x %02x]\n",
++			    i + 1u, evt[0], evt[1], evt[2], evt[3], evt[4], evt[5], evt[6], evt[7]);
++		}
 +	}
++}
++
++static void
++nuwa_fts_start_sensing(bool disable_thp)
++{
++	const uint8_t scan_off[3] = {0xa0, 0x00, 0x00};
++	const uint8_t thp_off[3]  = {0xc0, 0x21, 0x01};
++	const uint8_t scan_on[3]  = {0xa0, 0x00, 0x01};
++
++	nuwa_spi_write(scan_off, sizeof(scan_off));
++	nuwa_wait_ms(&nuwa_touch_sleep_chan, 20);
++	if (disable_thp) {
++		nuwa_spi_write(thp_off, sizeof(thp_off));
++		nuwa_wait_ms(&nuwa_touch_sleep_chan, 10);
++	}
++	nuwa_spi_write(scan_on, sizeof(scan_on));
++	nuwa_wait_ms(&nuwa_touch_sleep_chan, 20);
 +}
 +
 +static void
@@ -563,15 +584,16 @@ index 0000000..07804c4
 +nuwa_touch_thread(void *arg, wait_result_t result)
 +{
 +	unsigned delay_s = 15;
-+	int use_rpmh = 1, super_res = 1;
++	int use_rpmh = 1, super_res = 1, thp_off = 1;
 +	(void)arg;
 +	(void)result;
 +
 +	(void)PE_parse_boot_argn("nuwatouchdelay", &delay_s, sizeof(delay_s));
 +	(void)PE_parse_boot_argn("nuwatouchrpmh", &use_rpmh, sizeof(use_rpmh));
 +	(void)PE_parse_boot_argn("nuwatouchsuper", &super_res, sizeof(super_res));
-+	printf("NUWA TOUCH: starting in %u s (rpmh=%d super=%d)\n",
-+	    delay_s, use_rpmh, super_res);
++	(void)PE_parse_boot_argn("nuwatouchthpoff", &thp_off, sizeof(thp_off));
++	printf("NUWA TOUCH: starting in %u s (rpmh=%d super=%d thp-off=%d)\n",
++	    delay_s, use_rpmh, super_res, thp_off);
 +	nuwa_wait_ms(&nuwa_touch_sleep_chan, delay_s * 1000u);
 +
 +	nuwa_tlmm = ml_io_map(NUWA_TLMM_PA, NUWA_TLMM_SIZE);
@@ -649,38 +671,31 @@ index 0000000..07804c4
 +		goto out;
 +	}
 +
-+	/* Query SysInfo (load to framebuffer 0x0000 -> read 64 bytes) for fw/cfg/res diagnostics. */
++	/* Query SysInfo (load to framebuffer 0x0000 -> read 96 bytes) for fw/cfg/res diagnostics. */
 +	const uint8_t load_sys[3] = {0xa4, 0x06, 0x01};
 +	const uint8_t fb_cmd[3] = {0xa7, 0x00, 0x00};
-+	uint8_t sys[64] = {0};
++	uint8_t sys[96] = {0};
 +	nuwa_spi_write(load_sys, sizeof(load_sys));
 +	nuwa_wait_ms(&nuwa_touch_sleep_chan, 20);
 +	nuwa_spi_write_read(fb_cmd, sizeof(fb_cmd), sys, sizeof(sys), true, NULL);
 +	uint16_t sys_fw = (uint16_t)sys[16] | ((uint16_t)sys[17] << 8);
 +	uint16_t sys_cfg = (uint16_t)sys[20] | ((uint16_t)sys[21] << 8);
-+	uint16_t sys_x = (uint16_t)sys[48] | ((uint16_t)sys[49] << 8);
-+	uint16_t sys_y = (uint16_t)sys[50] | ((uint16_t)sys[51] << 8);
++	uint16_t sys_x = (uint16_t)sys[80] | ((uint16_t)sys[81] << 8);
++	uint16_t sys_y = (uint16_t)sys[82] | ((uint16_t)sys[83] << 8);
 +	printf("NUWA TOUCH: sys[0..1]=%02x:%02x fw=%04x cfg=%04x scrRes=%ux%u\n",
 +	    sys[0], sys[1], sys_fw, sys_cfg, sys_x, sys_y);
 +
-+	nuwa_fts_drain(32);
-+	/* Enable FTM5 interrupt output + reset scan mode (OFF 50ms -> ON). */
-+	nuwa_fts_hwreg_write(0x20000029u, 0x41u);
-+	const uint8_t scan_off[3] = {0xa0, 0x00, 0x00};
-+	const uint8_t scan_on[3]  = {0xa0, 0x00, 0x01};
-+	nuwa_spi_write(scan_off, sizeof(scan_off));
-+	nuwa_wait_ms(&nuwa_touch_sleep_chan, 50);
-+	nuwa_spi_write(scan_on, sizeof(scan_on));
-+	nuwa_wait_ms(&nuwa_touch_sleep_chan, 20);
-+	nuwa_fts_drain(32);
++	nuwa_fts_drain(32, false);
++	nuwa_fts_start_sensing(thp_off != 0);
++	nuwa_fts_drain(16, true);
 +
 +	PE_Video video;
 +	bzero(&video, sizeof(video));
 +	PE_current_console(&video);
 +	int panelW = (video.v_width >= 320 && video.v_width <= 4096) ? (int)video.v_width : 1440;
 +	int panelH = (video.v_height >= 320 && video.v_height <= 4096) ? (int)video.v_height : 3200;
-+	printf("NUWA TOUCH: sensing active, irq=%u panel=%dx%d super=%d\n",
-+	    nuwa_gpio_get(NUWA_PIN_IRQ), panelW, panelH, super_res);
++	printf("NUWA TOUCH: sensing active, thp-off=%d irq=%u panel=%dx%d super=%d\n",
++	    thp_off, nuwa_gpio_get(NUWA_PIN_IRQ), panelW, panelH, super_res);
 +
 +	uint32_t active_mask = 0;
 +	int last_x[NUWA_TOUCH_MAX] = {0};
@@ -755,8 +770,7 @@ index 0000000..07804c4
 +						printf("NUWA TOUCH: controller reset detected (%02x %02x %02x); re-arming\n",
 +						    e[1], e[2], e[3]);
 +						nuwa_fts_release_all(&active_mask, last_x, last_y);
-+						nuwa_fts_hwreg_write(0x20000029u, 0x41u);
-+						nuwa_spi_write(scan_on, sizeof(scan_on));
++						nuwa_fts_start_sensing(thp_off != 0);
 +					} else if (misc_logs < 16u) {
 +						++misc_logs;
 +						printf("NUWA TOUCH: evt#%u [%02x %02x %02x %02x %02x %02x %02x %02x]\n",
