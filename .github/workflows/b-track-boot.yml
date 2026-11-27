@@ -70,6 +70,7 @@ jobs:
       - name: Install payload/bootimg dependencies
         timeout-minutes: 20
         run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft*.list /etc/apt/sources.list.d/microsoft*.sources
           sudo apt-get -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 \
                        -o Acquire::Retries=3 update
           sudo apt-get -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 \
