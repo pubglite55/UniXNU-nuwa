@@ -435,4 +435,45 @@ run(['xcrun', 'ar', 'rcs', archive, late, OUT / 'original-bindings.o', OUT / 'or
      OUT / 'KeyStoreProbe.o', keyevents_late,
      hid_late, OUT / 'hid-bindings.o', OUT / 'hid-addresses.o', OUT / 'HidInputProbe.o',
      OUT / 'ButtonProbe.o', OUT / 'NuwaStage1Stubs.o'])
+
+sources = [
+    ROOT / 'drivers/GopFramebuffer/NativeLegacyDisplay.cpp',
+    ROOT / 'drivers/GopFramebuffer/NativeLegacyRequest.h',
+    ROOT / 'drivers/GopFramebuffer/NativeGOPPresenter.cpp',
+    ROOT / 'drivers/GopFramebuffer/NativeGOPWire.h',
+    ROOT / 'drivers/GopFramebuffer/NativeHalfCodes.h',
+    KITS / 'LegacyDisplayProbe.cpp',
+    ABI_PATH,
+    KITS / 'KeyStoreProbe.cpp',
+    ROOT / 'drivers/AppleKeyStoreState/NativeKeyStoreEvents.cpp',
+    abi_fixture('hid-device'),
+    DEVICE / 'drivers/ShengHidInput/NativeHidInput.cpp',
+    KITS / 'HidInputProbe.cpp',
+    KITS / 'ButtonProbe.cpp',
+    KITS / 'NuwaStage1Stubs.cpp',
+    KITS / 'BootResetCore.h',
+    KITS / 'ShengSleep.h',
+]
+
+
+def source_name(path):
+    try:
+        return str(path.relative_to(ROOT))
+    except ValueError:
+        return str(path)
+
+
+(OUT / 'build-report.json').write_text(json.dumps(dict(
+    source_sha256={source_name(p): sha(p) for p in sources},
+    generated_abi_sha256=sha(OUT / 'OriginalLegacyFramebufferABI.h'),
+    kernelcache_sha256=abi['kernelcache_sha256'],
+    compiled_object_sha256=sha(obj),
+    archive_sha256=sha(archive),
+    bindings={n: hex(v) for n, v in bindings.items()},
+    virtual_entries=len(slots),
+    owned_entries=owned,
+    inherited_native_entries=native,
+    original_bindings='fixed-collection-addresses',
+    original_instructions_modified=False,
+), indent=2) + '\n')
 print(f'Built Stage 1 nuwa legacy display + HID archive: {archive} ({len(owned)} owned, {len(native)} native, {len(bindings)} bindings)')

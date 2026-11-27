@@ -121,6 +121,7 @@ procedure = ["Build libNativeLegacyDisplay.late.a against iPhone17,2 IOMobileFra
 findings = [
   "UEFI SimpleFb/DisplayDxe on nuwa runs at 1440x3200 BGRA with splash_region injected via bootimg.dtb_node.",
   "Aligned NativeHidInput.cpp include order in build-nuwa-legacy-display-27.py (-I hid-headers/include -idirafter SDK Kernel headers before XNU flags) with build-sheng-source-drivers.py.",
+  "Emitted build/native-legacy-display/build-report.json (archive_sha256 and Stage 1 source_sha256) in build-nuwa-legacy-display-27.py to satisfy build-xnu-4k-baseline.sh link verification.",
 ]
 evidence = []
 completion = ["SpringBoard Lock Screen renders via CPU GOP swap path on nuwa."]
@@ -219,6 +220,7 @@ findings = [
   "Aligned NativeHidInput.cpp include precedence in build-nuwa-legacy-display-27.py with build-sheng-source-drivers.py (-I hid-headers/include -idirafter SDK Kernel headers first).",
   "payload.runtime disables gpu_addon for Stage 1 while keeping Data seed (180 GiB) and trust cache bundling active.",
   "Routed ShengUfs via [kernel.embedded_components] to build-sheng-source-storage.py --policy-dir scripts/policies/ios-27.0.1-24A446 so component-ShengUfs does not invoke ambiguous *24A446 lookup.",
+  "Emitted build/native-legacy-display/build-report.json in build-nuwa-legacy-display-27.py so XNU final link verification accepts libNativeLegacyDisplay.late.a.",
 ]
 evidence = [
   { kind = "source", reference = "scripts/build-nuwa-legacy-display-27.py", result = "Stage 1 legacy display + KeyStore + HID + button archive recipe for D94AP" },
