@@ -44,6 +44,8 @@ FB_HEIGHT = 3200
 FB_STRIDE = FB_WIDTH * 4
 UFS_PHY = 0x1d80000
 UFS_PHY_SIZE = 0x2000
+PRAM_BASE = 0x0A00000000
+PRAM_SIZE = 0x100000
 
 
 def node(name, properties=(), children=()):
@@ -122,30 +124,65 @@ def main():
     if (not cpu_regs or cpu_regs[0] != 0 or len(set(cpu_regs)) != len(cpu_regs) or len(cpu_regs) > 8
             or any(reg < 0 or reg > 0xffff or reg & 0xff for reg in cpu_regs)):
         parser.error('--cpu-regs: up to eight distinct Affinity1-numbered cores, boot CPU 0 first')
-    cpus = [node('cpu%d' % index, [('state', b'running\0' if index == 0 else b'waiting\0'),
-                                   ('reg', struct.pack('<I', reg)),
-                                   ('device_type', b'cpu\0'), ('compatible', b'arm,cortex-a715\0'),
-                                   ('timebase-frequency', struct.pack('<I', TIMEBASE))])
-            for index, reg in enumerate(cpu_regs)]
+
+    phandle_iter = iter(range(1, 1000))
+
+    def b_ph():
+        return [('AAPL,phandle', struct.pack('<I', next(phandle_iter)))] if args.iphone_identity else []
+
+    if args.iphone_identity:
+        cpus = [node('cpu%d' % index, [
+            *b_ph(),
+            ('device_type', b'cpu\0'),
+            ('compatible', b'qcom,kryo470\0ARM,v8\0'),
+            ('reg', struct.pack('<I', reg)),
+            ('cpu-id', struct.pack('<I', index)),
+            ('cluster-id', struct.pack('<I', 0)),
+            ('cluster-type', struct.pack('<I', 0)),
+            ('die-cluster-id', struct.pack('<I', 0)),
+            ('cluster-core-id', struct.pack('<I', index)),
+            ('l2-cache-id', struct.pack('<I', index)),
+            ('l3-cache-id', struct.pack('<I', 0)),
+            ('state', b'running\0' if index == 0 else b'stopped\0'),
+            ('timebase-frequency', struct.pack('<I', TIMEBASE)),
+            ('clock-frequency', struct.pack('<I', 2304000000 if index >= 6 else 1804800000)),
+            ('bus-frequency', struct.pack('<I', 100000000)),
+            ('memory-frequency', struct.pack('<I', 1866000000)),
+            ('peripheral-frequency', struct.pack('<I', TIMEBASE)),
+            ('fixed-frequency', struct.pack('<I', TIMEBASE)),
+        ]) for index, reg in enumerate(cpu_regs)]
+    else:
+        cpus = [node('cpu%d' % index, [('state', b'running\0' if index == 0 else b'waiting\0'),
+                                       ('reg', struct.pack('<I', reg)),
+                                       ('device_type', b'cpu\0'), ('compatible', b'arm,cortex-a715\0'),
+                                       ('timebase-frequency', struct.pack('<I', TIMEBASE))])
+                for index, reg in enumerate(cpu_regs)]
     tree = node('device-tree', [
+        *b_ph(),
         # hw.product/hw.machine/hw.target come from the root 'model'/'target-type' (IODTPlatformExpert);
         # libMobileGestalt prefix-matches hw.product against iPhone/iPod/iPad, so the iPad identity needs both here.
         ('model', b'iPhone10,3\0' if args.iphone_identity else (b'iPad7,1\0' if args.ipad_identity else b'nuwa-first-boot\0')),
-        *([('target-type', b'D22\0')] if args.iphone_identity else ([('target-type', b'J120\0')] if args.ipad_identity else [])),
+        *([('target-type', b'D22\0'),
+           ('target-sub-type', b'D22AP\0'),
+           ('manufacturer', b'Apple Inc.\0')] if args.iphone_identity else ([('target-type', b'J120\0')] if args.ipad_identity else [])),
         # Root compatible strings of the compiled board DT (xiaomi,nuwa / qcom,sm8550).
-        ('compatible', b'D22AP\0iPhone10,3\0xiaomi,nuwa\0qcom,sm8550\0AppleARM\0' if args.iphone_identity
+        ('compatible', b'D22AP\0iPhone10,3\0xiaomi,sweet\0xiaomi,nuwa\0qcom,sm8550\0AppleARM\0' if args.iphone_identity
                        else b'xiaomi,nuwa\0qcom,sm8550\0'),
         ('#address-cells', struct.pack('<I', 2)),
         ('#size-cells', struct.pack('<I', 2)),
     ], [
-        node('chosen', [('random-seed', os.urandom(64)),
+        node('chosen', [*b_ph(),
+                        ('random-seed', os.urandom(64)),
                         # B-track: the iOS 16 userland expects iBoot-style /chosen keys.
-                        # boot-manifest-hash is read by /sbin/mount -P 1, crypto-hash-method by
-                        # libimg4/cryptexd, display-scale by MobileGestalt/SpringBoard (3 = @3x),
-                        # and the security-status tuple makes mobileactivationd take its native
-                        # Hactivation branch (Activated with no activation record).
+                        # boot-manifest-hash is read by /sbin/mount -P 1, embedded-panic-log-size
+                        # by pe_init.c alongside /pram, display-scale by MobileGestalt/SpringBoard
+                        # (3 = @3x), and the security-status tuple makes mobileactivationd take
+                        # its native Hactivation branch (Activated with no activation record).
                         *([('boot-manifest-hash', __import__('hashlib').sha384(b'nuwa boot manifest').digest()),
-                           ('crypto-hash-method', b'sha2-384\0'),
+                           ('debug-enabled', struct.pack('<I', 1)),
+                           ('embedded-panic-log-size', struct.pack('<I', PRAM_SIZE)),
+                           ('firmware-version', b'nuwa-b-track\0'),
+                           ('system-firmware-version', b'nuwa-b-track\0'),
                            ('display-scale', struct.pack('<I', 3)),
                            ('certificate-production-status', struct.pack('<I', 0)),
                            ('effective-production-status-ap', struct.pack('<I', 0)),
@@ -182,26 +219,32 @@ def main():
                         # enforcing; it does not relax it.
                         ('amfi-only-platform-code', struct.pack('<I', 1)),
                         *empty_nvram_proxy()],
-             [node('memory-map', ([("PackedRAMDisk" if args.packed_data_ramdisk else "RAMDisk", bytes(16))] if (args.data_ramdisk or args.packed_data_ramdisk) else []) +
+             [node('memory-map', [*b_ph()] +
+                                 ([("PackedRAMDisk" if args.packed_data_ramdisk else "RAMDisk", bytes(16))] if (args.data_ramdisk or args.packed_data_ramdisk) else []) +
                                  ([('TrustCache', bytes(16))] if args.trust_cache else [])),
               # Read by the original AppleImage4 at start-up; present and empty here.
-              node('manifest-properties'),
+              node('manifest-properties', [*b_ph()]),
               # B-track: SIP relaxed like csrutil disable (lp-sip0), unsealed root (lp-sip1).
-              *([node('asmb', [('lp-sip0', struct.pack('<Q', 0x6f)), ('lp-sip1', struct.pack('<I', 1))])]
+              *([node('asmb', [*b_ph(), ('lp-sip0', struct.pack('<Q', 0x6f)), ('lp-sip1', struct.pack('<I', 1))])]
                 if args.iphone_identity else [])]),
-        node('cpus', children=cpus),
-        *([node('psci', [('compatible', b'arm,psci-1.0\0'), ('method', args.psci_method.encode() + b'\0')])] if len(cpus) > 1 else []),
+        node('cpus', [*b_ph(), ('#address-cells', struct.pack('<I', 1)), ('#size-cells', struct.pack('<I', 0))] if args.iphone_identity else [], children=cpus),
+        *([node('psci', [*b_ph(), ('compatible', b'arm,psci-1.0\0'), ('method', args.psci_method.encode() + b'\0')])] if len(cpus) > 1 else []),
         # Suspend/resume is not implemented for this board. Use the original
         # root-domain policy input rather than allowing the CPU to park forever.
-        node('defaults', [('sleep-disabled', struct.pack('<I', 1))]),
-        node('options', []),
+        node('defaults', [*b_ph(), ('sleep-disabled', struct.pack('<I', 1)),
+                          *([('no-effaceable-storage', struct.pack('<I', 1))] if args.iphone_identity else [])]),
+        node('options', [*b_ph()]),
         # The original AppleImage4 panics without a product node. Name and model are the
         # board DT's own strings.
-        *( [node('buttons', [('compatible', b'buttons\0'), ('device_type', b'buttons\0'),
+        *( [node('buttons', [*b_ph(),
+                             ('compatible', b'buttons\0'), ('device_type', b'buttons\0'),
                              # No 'menu' entry: nuwa has no Home button. 2 = the non-mechanical answer BSPlatform passes through.
-                             ('button-names', b'hold\0voldown\0volup\0'),
-                             ('home-button-type', struct.pack('<I', 2))])] if args.ipad_identity else [] ),
-        node('product', [('product-name', b'iPad Pro (12.9-inch) (2nd generation)\0' if args.ipad_identity else b'Xiaomi 13 Pro\0'),
+                             ('button-names', b'volup\0voldown\0hold\0' if args.iphone_identity else b'hold\0voldown\0volup\0'),
+                             ('home-button-type', struct.pack('<I', 2)),
+                             *([('opposed-power-vol-buttons', struct.pack('<I', 1))] if args.iphone_identity else [])])]
+           if (args.ipad_identity or args.iphone_identity) else [] ),
+        node('product', [*b_ph(),
+                         ('product-name', b'iPad Pro (12.9-inch) (2nd generation)\0' if args.ipad_identity else b'Xiaomi 13 Pro\0'),
                          ('model', b'xiaomi,nuwa\0'),
                          *( [('product-description', b'iPad Pro (12.9-inch) (2nd generation)\0'),
                              ('artwork-device-idiom', b'pad\0'),
@@ -210,39 +253,51 @@ def main():
                              ('artwork-display-gamut', b'P3\0'),
                              ('compatible-device-fallback', b'iPad6,7\0'),
                              ('thin-bezel', struct.pack('<I', 1))] if args.ipad_identity else [] )]),
-        node('arm-io', [('device_type', b'arm-io\0'),
+        *([node('pram', [*b_ph(), ('reg', struct.pack('<QQ', PRAM_BASE, PRAM_SIZE))])]
+          if args.iphone_identity else []),
+        node('arm-io', [*b_ph(),
+                        ('device_type', b'sweet-io\0' if args.iphone_identity else b'arm-io\0'),
+                        *([('compatible', b'sweet-io\0arm-io\0')] if args.iphone_identity else []),
                         ('#address-cells', struct.pack('<I', 2)),
                         ('#size-cells', struct.pack('<I', 2)),
                         ('ranges', struct.pack('<QQQ', 0, ARMIO_BASE, 0x08000000))],
-             [node('intc', [('compatible', b'arm,gic-v3\0'),
-                            ('reg', struct.pack('<4Q',
-                                                GIC_DIST - ARMIO_BASE, GIC_DIST_SIZE,
-                                                GIC_REDIST - ARMIO_BASE, GIC_REDIST_SIZE)),
-                            ('redistributor-stride', struct.pack('<Q', 0x40000)),
-                            # 0017 reads this on the GIC node; without it the kernel
-                            # falls back to SWEET_VTIMER_INTID, which was sweet's 19.
-                            # SM8550 (m2381 measurement + QEMU virt convention): 27 (PPI11).
-                            ('virtual-timer-intid', struct.pack('<I', 27))]),
-              # UFS (0x1d84000) lies below the arm-io window, so a child reg offset would be
-              # negative. The node exists only for class matching; NativeUfs takes its
-              # physical windows from the board DT constants in GccUfs.h.
-              node('ufshc', [('compatible', b'qcom,sm8550-ufshc\0')])]),
+             [node('gic' if args.iphone_identity else 'intc',
+                   [*b_ph(),
+                    ('compatible', b'arm,gic-v3\0'),
+                    *([('interrupt-controller', b'')] if args.iphone_identity else []),
+                    ('reg', struct.pack('<4Q',
+                                        GIC_DIST - ARMIO_BASE, GIC_DIST_SIZE,
+                                        GIC_REDIST - ARMIO_BASE, GIC_REDIST_SIZE)),
+                    ('redistributor-stride', struct.pack('<Q', 0x40000)),
+                    # 0017 reads this on the GIC node; without it the kernel
+                    # falls back to SWEET_VTIMER_INTID, which was sweet's 19.
+                    # SM8550 (m2381 measurement + QEMU virt convention): 27 (PPI11).
+                    ('virtual-timer-intid', struct.pack('<I', 27))]),
+              *([node('wdt', [*b_ph(), ('no-pmu', struct.pack('<I', 1))]),
+                 # IOMobileFramebuffer.framework counts /arm-io children with this device_type.
+                 node('disp0', [*b_ph(),
+                                ('device_type', b'display-subsystem\0'),
+                                ('compatible', b'sweet,display\0'),
+                                ('canvas-width', struct.pack('<I', FB_WIDTH)),
+                                ('canvas-height', struct.pack('<I', FB_HEIGHT))])]
+                if args.iphone_identity else [
+                    # UFS (0x1d84000) lies below the arm-io window, so a child reg offset would be
+                    # negative. The node exists only for class matching; NativeUfs takes its
+                    # physical windows from the board DT constants in GccUfs.h.
+                    node('ufshc', [('compatible', b'qcom,sm8550-ufshc\0')])])]),
         # B-track: bsd/dev/sweet_ufs.c looks up /sweet-ufs and reads reg as the UFS host base.
-        *([node('sweet-ufs', [('compatible', b'qcom,ufshc\0'),
+        *([node('sweet-ufs', [*b_ph(),
+                              ('compatible', b'qcom,ufshc\0'),
                               ('reg', struct.pack('<QQ', UFS_HC, UFS_HC_SIZE))])]
           if args.iphone_identity else []),
         # B-track console: pexpert/arm/serial.c fbcon_probe() finds this by name and maps
         # reg as the framebuffer, so kernel printf lands on the panel instead of nowhere.
         # It requires stride >= width * 4.
-        *([node('sweet-fbcon', [('reg', struct.pack('<QQ', FB_BASE, FB_SIZE)),
+        *([node('sweet-fbcon', [*b_ph(),
+                                ('reg', struct.pack('<QQ', FB_BASE, FB_SIZE)),
                                 ('width', struct.pack('<I', FB_WIDTH)),
                                 ('height', struct.pack('<I', FB_HEIGHT)),
-                                ('stride', struct.pack('<I', FB_STRIDE))]),
-           # IOMobileFramebuffer.framework counts /arm-io children with this device_type.
-           node('disp0', [('device_type', b'display-subsystem\0'),
-                          ('compatible', b'sweet,display\0'),
-                          ('canvas-width', struct.pack('<I', FB_WIDTH)),
-                          ('canvas-height', struct.pack('<I', FB_HEIGHT))])]
+                                ('stride', struct.pack('<I', FB_STRIDE))])]
           if args.iphone_identity else []),
     ])
     args.output.parent.mkdir(parents=True, exist_ok=True)

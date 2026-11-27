@@ -222,10 +222,14 @@ kernel_args = [
   # (boot-arg ufsroot= defaults to exactly that), and this image is a bare HFSX volume
   # inside it, so the root needs no Apple seal and no APFS.
   "rd=ufsroot0",
-  "ufsrw=1",
-  "rootrw=1",
-  # All eight cores are running: the ADT lists them 0x0..0x700 and /psci is present.
-  "cpus=8",
+  # Keep UFS strictly read-only during -SkipUserdata bring-up so 0047's
+  # sweet_log_thread cannot write to Android's userdata tail.
+  "ufsrw=0",
+  "rootrw=0",
+  "sweetlog=0",
+  # SM8550 GICR stride is 0x40000 vs SWEET.h GICR_PE_SIZE = 0x20000; CPU 0 at
+  # offset 0 is unaffected, so bring up single-CPU first before testing SMP.
+  "cpus=1",
   "ignition_level=1",
   # The dyld shared cache is hardlinked into the root volume and is in no trust cache,
   # so dyld can only map it when the cache check is relaxed.
@@ -235,6 +239,12 @@ kernel_args = [
   "wdt_test=no_user_checkin",
   # Keep kernel output on the panel: fbcon_probe() maps /sweet-fbcon from the ADT.
   "sweetfb_noconsole=0",
+  # 0060/0072 default to enabled and touch hardcoded SM7150 MMIO; disable them
+  # on SM8550 bring-up so they cannot fault or wedge the bus.
+  "sweetkeys=0",
+  "sweettouch=0",
+  "sweetusb=0",
+  "sweetbattery=0",
 ]
 
 [payload.adt]
