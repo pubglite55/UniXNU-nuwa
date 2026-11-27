@@ -23,6 +23,7 @@ findings = [
   "SoC feed pins UniXNU/UniXNU-sm8550-common at 2dc650ca76ae38715cd0712e60a44b14fe251745.",
   "Added !scripts/policies/**/*.bin to .gitignore so root policy binary headers and trusted keys stay tracked in git.",
   "Updated sheng-startup-failure-log.patch context and hunk count (5,7) for iOS 27 so git apply accepts all 100 patches cleanly.",
+  "Routed ShengUfs via [kernel.embedded_components] to build-sheng-source-storage.py --policy-dir scripts/policies/ios-27.0.1-24A446 to avoid ambiguous *24A446 lookup against UniXNU upstream policies.",
 ]
 evidence = [
   { kind = "source", reference = "board.toml", result = "Format 2 board configuration for nuwa on ios-27.0.1-24A446" },
@@ -37,7 +38,7 @@ next_action = ["Commit Format 2 files on a-track-format2 and run the macOS CI bu
 id = "firmware"
 status = "implemented"
 components = ["DarwinBoot"]
-paths = ["board.toml", "scripts/prepare-nuwa-firmware-dtb.py"]
+paths = ["scripts/prepare-nuwa-firmware-dtb.py"]
 inputs = ["pubglite55/uefi-nuwa NuwaPkg DSC/FDF and stock ABL DTB sm8550-xiaomi-nuwa.dtb (131353 bytes)."]
 configuration = [
   "firmware.config = nuwa; firmware.dsc = Platforms/Xiaomi/nuwaPkg/nuwa.dsc.",
@@ -47,6 +48,7 @@ procedure = ["Run scripts/prepare-nuwa-firmware-dtb.py during firmware preflight
 findings = [
   "Verified sm8550-xiaomi-nuwa.dtb starts with FDT magic 0xd00dfeed and omits splash_region, so bootimg.dtb_node adds /reserved-memory/splash_region.",
   "nuwa ABL rejects v0/v1 boot images; header_version = 3 is required.",
+  "Moved board.toml path ownership solely to configuration area while routing ShengUfs via [kernel.embedded_components] to build-sheng-source-storage.py --policy-dir scripts/policies/ios-27.0.1-24A446.",
 ]
 evidence = [
   { kind = "source", reference = "scripts/prepare-nuwa-firmware-dtb.py", result = "Stages and validates uefi-nuwa stock ABL DTB for bootimg" },
@@ -59,11 +61,14 @@ next_action = ["Build firmware and boot.img via package.yml on macos-26."]
 id = "cpu"
 status = "planned"
 components = ["ArmDTPlatform", "ArmCpu"]
-paths = ["dts/nuwa.dts", "board.toml"]
+paths = ["dts/nuwa.dts"]
 inputs = ["SM8550 GICv3, architectural timers, and cpu0..cpu7 topology (3 E-cores + 5 P-cores in mainline DT)."]
 configuration = ["dts/nuwa.dts includes sm8550.dtsi and sets smp=1, armcpu-spi-ipi=1, armcpu-self-ipi=1."]
 procedure = ["Include ArmDTPlatform and ArmCpu from components.toml and verify SMP bring-up in Stage 1 logs."]
-findings = ["Inherited SM8550 CPU/GICv3 configuration from UniXNU-sm8550-common."]
+findings = [
+  "Inherited SM8550 CPU/GICv3 configuration from UniXNU-sm8550-common.",
+  "Moved board.toml path ownership solely to configuration area; ShengUfs is now bound via [kernel.embedded_components] in board.toml.",
+]
 evidence = []
 completion = ["All CPU cores initialize cleanly without early PANIC or IPI stalls on nuwa hardware."]
 limits = ["A-track xnu-12377 SMP bring-up not yet tested on nuwa hardware."]
@@ -73,11 +78,14 @@ next_action = ["Build and boot Stage 1 kernel on nuwa after CI packaging."]
 id = "memory"
 status = "planned"
 components = ["RamBlock"]
-paths = ["dts/nuwa.dts", "board.toml", "configs/nuwa_ios27_defconfig"]
+paths = ["dts/nuwa.dts", "configs/nuwa_ios27_defconfig"]
 inputs = ["12 GiB physical DRAM, MMU-safe framebuffer region 0xb8000000+0x2b00000, and packed Data RAM disk."]
 configuration = ["memory@80000000 size 0x80000000; owned_memory_size = 0x130000000; data_gib = 180."]
 procedure = ["Build RamBlock and boot with panic_screen=true and packed Data RAM disk."]
-findings = ["nuwa UEFI window leaves physical addresses above 0xBEE00000 unmapped during early boot; UEFI GOP splash sits at 0xb8000000."]
+findings = [
+  "nuwa UEFI window leaves physical addresses above 0xBEE00000 unmapped during early boot; UEFI GOP splash sits at 0xb8000000.",
+  "Moved board.toml path ownership solely to configuration area; ShengUfs is bound via [kernel.embedded_components] to build-sheng-source-storage.py --policy-dir scripts/policies/ios-27.0.1-24A446.",
+]
 evidence = []
 completion = ["arm_vm_init completes and RamBlock exposes packed Data disk cleanly."]
 limits = ["No A-track hardware memory run recorded yet."]
@@ -87,7 +95,7 @@ next_action = ["Boot Stage 1 image and inspect panic/console output if halted."]
 id = "storage"
 status = "planned"
 components = ["ShengUfs", "VerifiedRoot", "VirtioMmioBlock"]
-paths = ["board.toml", "configs/nuwa_ios27_defconfig", "scripts/policies/**"]
+paths = ["configs/nuwa_ios27_defconfig", "scripts/policies/**"]
 inputs = ["SM8550 UFS LUN 0 userdata partition: first_lba=3110976, last_lba=61850618, lba_bytes=4096 (~224 GiB)."]
 configuration = ["CONFIG_XNU_SOURCE_STORAGE=y, CONFIG_XNU_SOURCE_STORAGE_TABLES=\"userdata\", CONFIG_XNU_OWNER_ROOT_AUDIT=y, CONFIG_XNU_OWNER_ROOT_TRUST=y."]
 procedure = ["Compile ShengUfs + SourceStorage with ios-27.0.1-24A446 policy bundle and mount verified OS/SystemOS windows."]
@@ -95,6 +103,7 @@ findings = [
   "userdata size (240,597,577,728 bytes) bounds data_gib=180 safely below partition capacity.",
   "Committed iPhone17,2 OS/SystemOS manifest.header.bin and trusted-key.bin under scripts/policies/ios-27.0.1-24A446.",
   "Removed leftover ipados/macos policy directories under scripts/policies/ so build-sheng-source-storage.py uniquely resolves *24A446 to ios-27.0.1-24A446.",
+  "Bound ShengUfs via [kernel.embedded_components] to build-sheng-source-storage.py --policy-dir scripts/policies/ios-27.0.1-24A446 so UniXNU upstream ipados-27.0.1-24A446 policy fixtures cannot cause ambiguous *24A446 lookup.",
 ]
 evidence = []
 completion = ["SourceStorage mounts OS, SystemOS, and persistent Data volumes cleanly on nuwa."]
@@ -122,12 +131,13 @@ next_action = ["Verify libNativeLegacyDisplay.late.a links cleanly in xnu-12377 
 id = "input"
 status = "planned"
 components = []
-paths = ["package/ButtonProbe.cpp", "package/HidInputProbe.cpp", "package/NuwaStage1Stubs.cpp", "scripts/hid-device-24A446-d94ap.json", "board.toml"]
+paths = ["package/ButtonProbe.cpp", "package/HidInputProbe.cpp", "package/NuwaStage1Stubs.cpp", "scripts/hid-device-24A446-d94ap.json"]
 inputs = ["PMK8550 PON (PPID 0x013: Power bit 7, Vol- bit 6), PM8550 GPIO6 (PPID 0x18d: active-low Vol+ bit 0), ST FTM5 SPI touch on TLMM 24/25/44-47."]
 configuration = ["Stage 1 compiles ButtonProbe.cpp for SPMI physical buttons and D94AP IOHIDDevice bindings; ST FTM5 touch deferred behind NuwaStage1Stubs.cpp."]
 procedure = ["Enable buttons=1 and offline-hid-input=1 in Stage 1; port ST FTM5 touch driver in Stage 2 using B-track SPI/THP findings."]
 findings = [
   "Prior B-track bring-up on nuwa verified SPMI Arbiter v7 PON+GPIO6 button mapping and ST FTM5 SPI4 initialization (ldob12/ldom6 + 0xc0 0x21 0x01 THP-off sequence).",
+  "Moved board.toml path ownership solely to configuration area; ShengUfs is now bound via [kernel.embedded_components] to build-sheng-source-storage.py --policy-dir scripts/policies/ios-27.0.1-24A446.",
 ]
 evidence = []
 completion = ["Physical buttons and ST FTM5 multitouch respond in iOS 27."]
@@ -152,11 +162,14 @@ next_action = ["Extract nuwa qcdxkmsuc8550 ZAP firmware and GMU vote inputs in S
 id = "network"
 status = "planned"
 components = []
-paths = ["dts/nuwa.dts", "board.toml"]
+paths = ["dts/nuwa.dts"]
 inputs = ["Qualcomm WCN7850 Wi-Fi/Bluetooth DT nodes in dts/nuwa.dts."]
 configuration = ["wlan and bluetooth DT nodes declared; Ath12kWifi and QcaBluetooth omitted from Stage 1."]
 procedure = ["Add Ath12kWifi and QcaBluetooth in later stages after display and input are verified."]
-findings = ["Exporting minimal wlan/bluetooth ADT placeholders avoids early launchd evaluation failures."]
+findings = [
+  "Exporting minimal wlan/bluetooth ADT placeholders avoids early launchd evaluation failures.",
+  "Moved board.toml path ownership solely to configuration area; ShengUfs is bound via [kernel.embedded_components] to build-sheng-source-storage.py --policy-dir scripts/policies/ios-27.0.1-24A446.",
+]
 evidence = []
 completion = ["WCN7850 Wi-Fi and Bluetooth initialize cleanly."]
 limits = ["Wi-Fi and Bluetooth deferred past Stage 1."]
@@ -194,7 +207,7 @@ next_action = ["Port backlight and fuel-gauge probes after Stage 1."]
 id = "packaging"
 status = "implemented"
 components = ["XnuPrelink", "AppleKeyStoreState"]
-paths = [".github/workflows/package.yml", "scripts/package.sh", "scripts/build-nuwa-legacy-display-27.py", "scripts/fileset-24A446-d94ap-symbols.json", "package/NuwaStage1Stubs.cpp", "board.toml"]
+paths = [".github/workflows/package.yml", "scripts/package.sh", "scripts/build-nuwa-legacy-display-27.py", "scripts/fileset-24A446-d94ap-symbols.json", "package/NuwaStage1Stubs.cpp"]
 inputs = ["UniXNU release pipeline, XnuPrelink, AppleKeyStoreState, D94AP fileset fixtures, and macos-26 GitHub Actions runner."]
 configuration = [
   "package.yml builds out/nuwa/ios-27.0.1-24A446/nuwa_ios27 using pubglite55/uefi-nuwa and unixnu-patches.",
@@ -205,6 +218,7 @@ findings = [
   "build-nuwa-legacy-display-27.py builds libNativeLegacyDisplay.late.a for D94AP without sheng-only firmware files (nanosic/MCU_Upgrade.bin or novatek_nt36532).",
   "Aligned NativeHidInput.cpp include precedence in build-nuwa-legacy-display-27.py with build-sheng-source-drivers.py (-I hid-headers/include -idirafter SDK Kernel headers first).",
   "payload.runtime disables gpu_addon for Stage 1 while keeping Data seed (180 GiB) and trust cache bundling active.",
+  "Routed ShengUfs via [kernel.embedded_components] to build-sheng-source-storage.py --policy-dir scripts/policies/ios-27.0.1-24A446 so component-ShengUfs does not invoke ambiguous *24A446 lookup.",
 ]
 evidence = [
   { kind = "source", reference = "scripts/build-nuwa-legacy-display-27.py", result = "Stage 1 legacy display + KeyStore + HID + button archive recipe for D94AP" },
@@ -218,11 +232,14 @@ next_action = ["Configure UNIXNU_UNIQUE_CHIP_ID secret and dispatch package.yml 
 id = "diagnostics"
 status = "planned"
 components = []
-paths = ["board.toml", "configs/nuwa_ios27_defconfig", "package/NuwaStage1Stubs.cpp"]
+paths = ["configs/nuwa_ios27_defconfig", "package/NuwaStage1Stubs.cpp"]
 inputs = ["panic_screen=true framebuffer text and kernel boot-args (debug=0x14e, log=1)."]
 configuration = ["panic_screen = true, serial=3 omitted because nuwa exposes no wired UART."]
 procedure = ["Inspect on-screen panic output or persistent logs during Stage 1 bring-up."]
-findings = ["Leaving out serial=3 avoids probing an unwired UART console during early boot."]
+findings = [
+  "Leaving out serial=3 avoids probing an unwired UART console during early boot.",
+  "Moved board.toml path ownership solely to configuration area; ShengUfs is now bound via [kernel.embedded_components] in board.toml.",
+]
 evidence = []
 completion = ["Boot stages and any failure diagnostics are readable on nuwa."]
 limits = ["Stage 1 runtime diagnostics not yet captured on nuwa hardware."]

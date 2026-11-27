@@ -22,7 +22,6 @@
   "component:ArmDTPlatform",
   "component:ArmCpu",
   "build-libpthread-kernel.py",
-  "component:ShengUfs",
   "build-sheng-source-storage.py --policy-dir scripts/policies/ios-27.0.1-24A446",
   "component:RamBlock",
   "component:AppleKeyStoreState",
@@ -31,6 +30,9 @@
 ]
 "config_fragments" = ["arch:configs/common.config", "os:configs/ios.config"]
 "patch_series" = ["arch:patches/xnu/series", "soc:patches/xnu-12377/series", "os:patches/xnu/series", "device:patches/xnu-12377/series"]
+
+["kernel"."embedded_components"]
+"ShengUfs" = "build-sheng-source-storage.py --policy-dir scripts/policies/ios-27.0.1-24A446"
 
 ["firmware"]
 "config" = "nuwa"
