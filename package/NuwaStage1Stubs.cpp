@@ -8,8 +8,6 @@
 
 extern "C" {
 
-void native_touch_probe(void) {}
-void sheng_cpufreq_probe(void) {}
 void sheng_gpu_power_probe(void) {}
 void sheng_wifi_probe(void) {}
 void sheng_adsp_probe(void) {}
@@ -17,13 +15,6 @@ void sheng_battery_probe(void) {}
 void sheng_audio_probe(void) {}
 void sheng_backlight_probe(void) {}
 void sheng_dpu_probe(void) {}
-
-volatile uint32_t native_touch_seq = 0;
-volatile uint32_t native_touch_count = 0;
-volatile uint32_t native_touch_hid_reports = 0;
-volatile int native_touch_xs[12] = {0};
-volatile int native_touch_ys[12] = {0};
-volatile int native_touch_ids[12] = {0};
 
 // D94AP (iPhone17,2 / 24A446) IOMFBSwapIORequest field layout for LegacyDisplayProbe.cpp.
 extern const unsigned native_legacy_request_layout[6] = {17, 81, 984, 996, 1008, 2944};
@@ -50,8 +41,6 @@ uint64_t cs_native4k_record_ticks = 0;
 void (*native_adreno_bo_hook)(const void *) = nullptr;
 volatile uint64_t (*native_adreno_tl)[8] = nullptr;
 volatile uint32_t native_adreno_tl_cap = 0;
-volatile uint32_t native_cpufreq_count = 0;
-void *native_cpufreq_ring = nullptr;
 
 // Deferred GPU / Touch / RamBlock hooks.
 bool ml_static_mfree_prepare(uintptr_t, size_t) { return false; }
@@ -61,7 +50,6 @@ uint64_t native_gpu_role_thread(uint32_t, uint32_t) { return 0; }
 bool native_gpu_trace_enabled(void) { return false; }
 void native_gpu_trace_record(void) {}
 uint32_t native_gpu_trace_snapshot(void *, uint32_t) { return 0; }
-void native_touch_set_sink(void (*)(void *), void *) {}
 const void *sheng_touch_trace_freeze(uint32_t *total) { if (total) *total = 0; return nullptr; }
 
 // Optional LegacyDisplayProbe.cpp board probes.
@@ -73,7 +61,6 @@ void sheng_keyboard_probe(void) {}
 void sheng_sleep_probe(void) {}
 void sheng_software_aes_probe(void) {}
 void sheng_thermal_level_probe(void) {}
-void sheng_thermal_probe(void) {}
 void sheng_usb_probe(void) {}
 void sheng_video_probe(void) {}
 

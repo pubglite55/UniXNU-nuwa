@@ -96,14 +96,30 @@
   "aks-sls=3",
   "offline-hid-input=1",
   "offline-hid-home=1",
+  "touch=4",
+  "touch-hid=1",
   "buttons=1",
+  "cpufreq=4",
+  "thermal=1",
+  "thermal-ms=100",
+  "lite=1",
   "log=1",
+  "log-display=1",
+  "log-sys=1",
+  "log-input=1",
+  "log-power=1",
   "smp=1",
   "armcpu-spi-ipi=1",
   "armcpu-self-ipi=1",
   "data-persist=2",
   "disable-watchdogd=1",
 ]
+
+["payload"."install"]
+"title" = "Install and boot"
+"confirm" = "ERASE all iOS user data and install again?"
+"confirm_titles" = ["Erase Data, skip Hello, boot", "Erase Data, show Hello, boot"]
+"confirm_args" = ["data-reset=1", "data-reset=2"]
 
 [payload.runtime]
 tool = "scripts/build-boot-runtime.py"

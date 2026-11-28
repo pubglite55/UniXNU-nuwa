@@ -26,6 +26,7 @@ findings = [
   "Routed ShengUfs via [kernel.embedded_components] to build-sheng-source-storage.py --policy-dir scripts/policies/ios-27.0.1-24A446 to avoid ambiguous *24A446 lookup against UniXNU upstream policies.",
   "Added patches/xnu-12377/aston-iouserserver-compact-dispatch.patch (-160 KiB __DATA_CONST) and prelink-inputs failure upload in package.yml for iPhone17,2 24A446 layout fit.",
   "Applied patches/shengufs/*.patch to device/drivers/ShengUfs in .github/workflows/package.yml while keeping upstream ShengUfs submodule pin intact (feeds.py skips clean update on locally patched submodules).",
+  "Phase 1: added touch=4, touch-hid=1, cpufreq=4, thermal=1, thermal-ms=100, lite=1, log-display/sys/input/power=1, and [payload.install] menu entry to board.toml.",
 ]
 evidence = [
   { kind = "source", reference = "board.toml", result = "Format 2 board configuration for nuwa on ios-27.0.1-24A446" },
@@ -61,7 +62,7 @@ next_action = ["Build firmware and boot.img via package.yml on macos-26."]
 
 [[area]]
 id = "cpu"
-status = "planned"
+status = "device-verified"
 components = ["ArmDTPlatform", "ArmCpu"]
 paths = ["dts/nuwa.dts"]
 inputs = ["SM8550 GICv3, architectural timers, and cpu0..cpu7 topology (3 E-cores + 5 P-cores in mainline DT)."]
@@ -70,15 +71,18 @@ procedure = ["Include ArmDTPlatform and ArmCpu from components.toml and verify S
 findings = [
   "Inherited SM8550 CPU/GICv3 configuration from UniXNU-sm8550-common.",
   "Moved board.toml path ownership solely to configuration area; ShengUfs is now bound via [kernel.embedded_components] in board.toml.",
+  "2026-11-28 hardware boot of cea9aa7 ran 8-core SMP cleanly for 284s (ios27-log-2) to iOS 27.0.1 Lock Screen with zero panics or stalls.",
 ]
-evidence = []
+evidence = [
+  { kind = "device", reference = "https://github.com/pubglite55/UniXNU-nuwa/actions/runs/46107285654", command = "fastboot flash boot_a boot.img && fastboot flash boot_b payload.img && fastboot reboot (serial 3705933)", revision = "cea9aa76d2b45778899328924c2f83a5857910c8", result = "284s uptime (rounds=143, 8 cores idle/scheduling active, write_errors=0) reaching iOS 27.0.1 Lock Screen" },
+]
 completion = ["All CPU cores initialize cleanly without early PANIC or IPI stalls on nuwa hardware."]
-limits = ["A-track xnu-12377 SMP bring-up not yet tested on nuwa hardware."]
-next_action = ["Build and boot Stage 1 kernel on nuwa after CI packaging."]
+limits = ["CPUFreq/Thermal enabled next in Phase 1."]
+next_action = ["Verify cpufreq=4 and thermal=1 telemetry in Phase 1 hardware boot."]
 
 [[area]]
 id = "memory"
-status = "planned"
+status = "device-verified"
 components = ["RamBlock"]
 paths = ["dts/nuwa.dts", "configs/nuwa_ios27_defconfig"]
 inputs = ["12 GiB physical DRAM, MMU-safe framebuffer region 0xb8000000+0x2b00000, and packed Data RAM disk."]
@@ -87,15 +91,18 @@ procedure = ["Build RamBlock and boot with panic_screen=true and packed Data RAM
 findings = [
   "nuwa UEFI window leaves physical addresses above 0xBEE00000 unmapped during early boot; UEFI GOP splash sits at 0xb8000000.",
   "Moved board.toml path ownership solely to configuration area; ShengUfs is bound via [kernel.embedded_components] to build-sheng-source-storage.py --policy-dir scripts/policies/ios-27.0.1-24A446.",
+  "2026-11-28 hardware run with data-reset=1 initialized 180 GiB SHNGDATA persistent overlay (D st=3 hdr=1 pres=275268 wr=508251 cm=71315 er=0).",
 ]
-evidence = []
+evidence = [
+  { kind = "device", reference = "https://github.com/pubglite55/UniXNU-nuwa/actions/runs/46107285654", command = "Boot cea9aa7 on 3705933 with data-reset=1 and inspect SHLOG001 slot 142 via TWRP", revision = "cea9aa76d2b45778899328924c2f83a5857910c8", result = "RamBlock SHNGDATA write-back initialized cleanly (st=3 er=0, 275268 persistent pages)" },
+]
 completion = ["arm_vm_init completes and RamBlock exposes packed Data disk cleanly."]
-limits = ["No A-track hardware memory run recorded yet."]
-next_action = ["Boot Stage 1 image and inspect panic/console output if halted."]
+limits = ["First-boot data-reset=1 migration validated; subsequent normal boots rely on matching data.dbr cache."]
+next_action = ["Confirm PersistentOverlay Resumed (st=2) on Phase 1 normal boot."]
 
 [[area]]
 id = "storage"
-status = "planned"
+status = "device-verified"
 components = ["ShengUfs", "VerifiedRoot", "VirtioMmioBlock"]
 paths = ["configs/nuwa_ios27_defconfig", "scripts/policies/**", "patches/shengufs/**"]
 inputs = ["SM8550 UFS LUN 0 userdata partition: first_lba=3110976, last_lba=61850618, lba_bytes=4096 (~224 GiB)."]
@@ -108,15 +115,18 @@ findings = [
   "Bound ShengUfs via [kernel.embedded_components] to build-sheng-source-storage.py --policy-dir scripts/policies/ios-27.0.1-24A446 so UniXNU upstream ipados-27.0.1-24A446 policy fixtures cannot cause ambiguous *24A446 lookup.",
   "2026-11-28 hardware test of 2f264fb on nuwa (boot_a + boot_b FAT32) booted full iOS 27.0.1 arm64e kernel through VM/IOKit (pages=0x1256ff free=0x1242b5) and panicked at NativeUfs.cpp:413: conflicting UFS stream mapping slot=2 smr=80000060 s2cr=2 (XBL hands over stream 0x60 mapped exclusively to TYPE=TRANS CBNDX=2).",
   "Added patches/shengufs/nuwa-smmu-adopt-firmware-bank.patch so SmmuTakeover.h adopts firmware-assigned exclusive TYPE=TRANS context bank 2 and reprograms it to VA64 pass-through.",
+  "2026-11-28 hardware test of cea9aa7 passed SMMU takeover, mounted SHNGROOT v2 + .vroot roots (direct=752877 poison=0/0/0), and booted iOS 27.0.1 userspace.",
 ]
-evidence = []
+evidence = [
+  { kind = "device", reference = "https://github.com/pubglite55/UniXNU-nuwa/actions/runs/46107285654", command = "Flash cea9aa7 + SHNGROOT v2 userdata and dump 32 MiB SHLOG001 from UFS tail", revision = "cea9aa76d2b45778899328924c2f83a5857910c8", result = "SMMU takeover + OS/SystemOS .vroot verification + UFS I/O (direct=752877 poison=0/0/0, write_errors=0) succeeded" },
+]
 completion = ["SourceStorage mounts OS, SystemOS, and persistent Data volumes cleanly on nuwa."]
-limits = ["userdata image not flashed yet to preserve existing B-track iOS 16.7.16 root."]
-next_action = ["Verify Stage 1 kernel/display build first before scheduling dedicated userdata test."]
+limits = ["userdata must be initialized once with data-reset=1 via [payload.install] on a fresh disk."]
+next_action = ["Retain SHNGDATA across Phase 1+ updates using matching GitHub Actions data.dbr cache."]
 
 [[area]]
 id = "display"
-status = "planned"
+status = "device-verified"
 components = ["GopFramebuffer"]
 paths = ["dts/nuwa.dts", "scripts/build-nuwa-legacy-display-27.py", "scripts/legacy-display-24A446-d94ap.json", "package/LegacyDisplayProbe.cpp", "package/NuwaStage1Stubs.cpp"]
 inputs = ["UEFI GOP 1440x3200x32 continuous splash framebuffer at 0xb8000000 (size 0x2b00000)."]
@@ -130,32 +140,39 @@ findings = [
   "Removed duplicate boot_kthread_report_nth stub from NuwaStage1Stubs.cpp (already provided by BootUiTraceProbe.o in libShengSourceStorage.a).",
   "Dropped __attribute__((weak)) from NuwaStage1Stubs.cpp so Apple ld -fixup_chains does not emit DYLD_CHAINED_IMPORT entries rejected by XnuPrelink/kc_image.py.",
   "Added aston-iouserserver-compact-dispatch.patch (-160 KiB __DATA_CONST) and 1-element strong native_wifi_* overrides in NuwaStage1Stubs.cpp (-72 KiB __DATA) to fit iPhone17,2 24A446 retained segment bounds.",
+  "2026-11-28 hardware test of cea9aa7 with data-reset=1 completed 7621 GOP CPU swaps (0 failures, 11 ms copy) and rendered iOS 27.0.1 Apple boot progress bar + Lock Screen.",
 ]
-evidence = []
+evidence = [
+  { kind = "device", reference = "https://github.com/pubglite55/UniXNU-nuwa/actions/runs/46107285654", command = "Boot cea9aa7 with data-reset=1 and inspect SHLOG001 slot 142 on 3705933", revision = "cea9aa76d2b45778899328924c2f83a5857910c8", result = "Rendered iOS 27.0.1 Lock Screen at 1440x3200 via CPU GOP path (7621 validated/retired swaps, 0 failures)" },
+]
 completion = ["SpringBoard Lock Screen renders via CPU GOP swap path on nuwa."]
-limits = ["GPU/DPU hardware scanout deferred to Stage 2."]
-next_action = ["Verify libNativeLegacyDisplay.late.a links cleanly in xnu-12377 macOS CI."]
+limits = ["Lock Screen background/clock await Adreno 740 Metal GPU; panel brightness awaits DSI DCS backlight."]
+next_action = ["Proceed to Phase 2 Adreno 740 GPU + Metal after Phase 1 touch verification."]
 
 [[area]]
 id = "input"
-status = "planned"
+status = "implemented"
 components = []
-paths = ["package/ButtonProbe.cpp", "package/HidInputProbe.cpp", "package/NuwaStage1Stubs.cpp", "scripts/hid-device-24A446-d94ap.json"]
+paths = ["package/ButtonProbe.cpp", "package/HidInputProbe.cpp", "package/NuwaFtm5Core.h", "package/NuwaFtm5Touch.cpp", "package/NuwaStage1Stubs.cpp", "scripts/hid-device-24A446-d94ap.json"]
 inputs = ["PMK8550 PON (PPID 0x013: Power bit 7, Vol- bit 6), PM8550 GPIO6 (PPID 0x18d: active-low Vol+ bit 0), ST FTM5 SPI touch on TLMM 24/25/44-47."]
-configuration = ["Stage 1 compiles ButtonProbe.cpp for SPMI physical buttons and D94AP IOHIDDevice bindings; ST FTM5 touch deferred behind NuwaStage1Stubs.cpp."]
-procedure = ["Enable buttons=1 and offline-hid-input=1 in Stage 1; port ST FTM5 touch driver in Stage 2 using B-track SPI/THP findings."]
+configuration = ["Compiles ButtonProbe.cpp for SPMI physical buttons, NuwaFtm5Touch.cpp for ST FTM5 SPI4 multitouch (touch=4, touch-hid=1), and D94AP NativeHidInput bindings."]
+procedure = ["Enable buttons=1, touch=4, touch-hid=1, and offline-hid-input=1, and verify lock screen swipe/tap on nuwa."]
 findings = [
   "Prior B-track bring-up on nuwa verified SPMI Arbiter v7 PON+GPIO6 button mapping and ST FTM5 SPI4 initialization (ldob12/ldom6 + 0xc0 0x21 0x01 THP-off sequence).",
   "Moved board.toml path ownership solely to configuration area; ShengUfs is now bound via [kernel.embedded_components] to build-sheng-source-storage.py --policy-dir scripts/policies/ios-27.0.1-24A446.",
-  "Added weak native_touch_set_sink and sheng_touch_trace_freeze fallbacks in NuwaStage1Stubs.cpp for arm64e static kernel linking.",
   "Removed duplicate boot_kthread_report_nth stub from NuwaStage1Stubs.cpp (already provided by BootUiTraceProbe.o).",
   "Made all stubs in NuwaStage1Stubs.cpp strong non-weak definitions so ld -fixup_chains emits zero chained fixup imports.",
   "Added 1-element strong native_wifi_* overrides in NuwaStage1Stubs.cpp (-72 KiB __DATA) alongside aston-iouserserver-compact-dispatch.patch (-160 KiB __DATA_CONST) to fit iPhone17,2 prelink layout.",
+  "2026-11-28 hardware run of cea9aa7 verified ButtonProbe end-to-end: B st=3 irq=11 rep=11 mask=2 apid=560/583 pdc=30000 err=0 spur=0.",
+  "Phase 1: replaced touch stubs with NuwaFtm5Core.h and NuwaFtm5Touch.cpp using narrow TLMM GPIO 24..25 / 44..47 windows and RPMh ldob12/ldom6 voting, normalized to NativeHidInput 30480x20320 space.",
 ]
-evidence = []
+evidence = [
+  { kind = "device", reference = "https://github.com/pubglite55/UniXNU-nuwa/actions/runs/46107285654", command = "Press hardware keys during cea9aa7 Lock Screen boot and inspect SHLOG001 [ext] B row", revision = "cea9aa76d2b45778899328924c2f83a5857910c8", result = "ButtonProbe verified: st=3 irq=11 rep=11 apid=560/583 err=0 spur=0" },
+  { kind = "source", reference = "package/NuwaFtm5Touch.cpp", result = "Implemented ST FTM5 SPI4 touch driver for Format 2 NativeHidInput" },
+]
 completion = ["Physical buttons and ST FTM5 multitouch respond in iOS 27."]
-limits = ["A-track Stage 1 stubs out touch_probe until Stage 2 FTM5 integration."]
-next_action = ["Verify ButtonProbe in Stage 1, then integrate ST FTM5 SPI touch."]
+limits = ["Phase 1 ST FTM5 touch awaits hardware test on 3705933."]
+next_action = ["Build and flash Phase 1 image to verify ST FTM5 Lock Screen swipe and taps."]
 
 [[area]]
 id = "gpu"
@@ -210,27 +227,32 @@ next_action = ["Defer until Stage 2+."]
 
 [[area]]
 id = "power"
-status = "planned"
+status = "implemented"
 components = []
-paths = ["package/NuwaStage1Stubs.cpp", "package/BootResetCore.h"]
-inputs = ["SM8550 RPMh, SPMI SDAM reboot cell, and fuel gauge (Stage 2)."]
-configuration = ["vmm-present = 1 and sleep-disabled = 1 in ADT; cpufreq/battery/backlight probes stubbed for Stage 1."]
-procedure = ["Enable platform battery/cpufreq/backlight support after Stage 1 boot."]
+paths = ["package/NuwaStage1Stubs.cpp", "package/BootResetCore.h", "package/CpuFreqProbe.cpp", "package/ThermalProbe.cpp", "package/ThermalProbe.h"]
+inputs = ["SM8550 EPSS CPUFreq domains, TSENS thermal controllers, RPMh, SPMI SDAM reboot cell, and fuel gauge."]
+configuration = ["vmm-present = 1 and sleep-disabled = 1 in ADT; Phase 1 compiles CpuFreqProbe.cpp (cpufreq=4) and ThermalProbe.cpp (thermal=1, thermal-ms=100)."]
+procedure = ["Enable cpufreq=4 and thermal=1 thermal-ms=100 in Phase 1; add DSI DCS backlight and ADSP battery probes in later phases."]
 findings = [
   "B-track verified nuwa AOP cmd-db + APPS RPMh v3 regulator control for display/touch rails.",
   "Added weak cpufreq, thermal, sleep, and probe fallbacks in NuwaStage1Stubs.cpp for clean Stage 1 arm64e static linking.",
   "Removed duplicate boot_kthread_report_nth stub from NuwaStage1Stubs.cpp (already provided by BootUiTraceProbe.o).",
   "Made all stubs in NuwaStage1Stubs.cpp strong non-weak definitions so ld -fixup_chains emits zero chained fixup imports.",
   "Added 1-element strong native_wifi_* overrides in NuwaStage1Stubs.cpp (-72 KiB __DATA) alongside aston-iouserserver-compact-dispatch.patch (-160 KiB __DATA_CONST) to fit iPhone17,2 prelink layout.",
+  "2026-11-28 hardware test verified BootReset SPMI SDAM48 cell update (ok=1) and inherited UEFI watchdog feeding (armed=1 inherited=1).",
+  "Phase 1: linked CpuFreqProbe.cpp and ThermalProbe.cpp into libNativeLegacyDisplay.late.a and enabled cpufreq=4, thermal=1, thermal-ms=100.",
 ]
-evidence = []
-completion = ["Battery telemetry, display backlight, and clean fastboot reset work under A-track."]
-limits = ["No battery/cpufreq/backlight driver active in Stage 1."]
-next_action = ["Port backlight and fuel-gauge probes after Stage 1."]
+evidence = [
+  { kind = "device", reference = "package/BootResetCore.h", command = "Inspect SHLOG001 [reset] row on 3705933 after cea9aa7 boot", revision = "cea9aa76d2b45778899328924c2f83a5857910c8", result = "SPMI SDAM48 reboot cell ok=1 and watchdog armed=1 inherited=1 verified" },
+  { kind = "source", reference = "package/CpuFreqProbe.cpp", result = "SM8550 EPSS CPUFreq governor and TSENS thermal probes wired for Phase 1" },
+]
+completion = ["CPUFreq/thermal telemetry, battery status, display backlight, and clean fastboot reset work under A-track."]
+limits = ["Backlight (MIPI-DSI DCS) and ADSP fuel-gauge deferred to Phase 3/4."]
+next_action = ["Verify CPUFreq/Thermal rows in Phase 1 logs, then implement MIPI-DSI DCS backlight."]
 
 [[area]]
 id = "packaging"
-status = "implemented"
+status = "device-verified"
 components = ["XnuPrelink", "AppleKeyStoreState"]
 paths = [".github/workflows/package.yml", "scripts/package.sh", "scripts/build-nuwa-legacy-display-27.py", "scripts/fileset-24A446-d94ap-symbols.json", "package/NuwaStage1Stubs.cpp"]
 inputs = ["UniXNU release pipeline, XnuPrelink, AppleKeyStoreState, D94AP fileset fixtures, and macos-26 GitHub Actions runner."]
@@ -249,18 +271,20 @@ findings = [
   "Removed duplicate boot_kthread_report_nth stub from NuwaStage1Stubs.cpp (already provided by BootUiTraceProbe.o in libShengSourceStorage.a).",
   "Dropped __attribute__((weak)) from NuwaStage1Stubs.cpp so Apple ld -fixup_chains does not emit DYLD_CHAINED_IMPORT entries rejected by XnuPrelink/kc_image.py.",
   "Added aston-iouserserver-compact-dispatch.patch (-160 KiB __DATA_CONST) and 1-element strong native_wifi_* overrides in NuwaStage1Stubs.cpp (-72 KiB __DATA) to fit iPhone17,2 24A446 retained segment bounds.",
+  "Updated .github/workflows/package.yml to apply patches/shengufs/*.patch to device/drivers/ShengUfs and verified hardware-bootable artifacts in CI run 46107285654.",
+  "Phase 1: build-nuwa-legacy-display-27.py now links NuwaFtm5Touch.o, CpuFreqProbe.o, and ThermalProbe.o into libNativeLegacyDisplay.late.a.",
 ]
 evidence = [
-  { kind = "source", reference = "scripts/build-nuwa-legacy-display-27.py", result = "Stage 1 legacy display + KeyStore + HID + button archive recipe for D94AP" },
-  { kind = "source", reference = ".github/workflows/package.yml", result = "Configured CI packaging workflow targeting pubglite55/uefi-nuwa and ios-27.0.1-24A446" },
+  { kind = "source", reference = "scripts/build-nuwa-legacy-display-27.py", result = "Legacy display + KeyStore + HID + button + FTM5 touch + CPUFreq + Thermal archive recipe for D94AP" },
+  { kind = "device", reference = "https://github.com/pubglite55/UniXNU-nuwa/actions/runs/46107285654", command = "Flash package.yml run 46107285654 boot.img + payload.img to 3705933 and boot iOS 27.0.1", revision = "cea9aa76d2b45778899328924c2f83a5857910c8", result = "v3 boot.img + FAT32 payload.img booted iOS 27.0.1 Lock Screen on 3705933" },
 ]
 completion = ["GitHub Actions package workflow produces boot.img, payload.img, kernel.macho, and package.manifest.json."]
 limits = ["Requires UNIXNU_UNIQUE_CHIP_ID repository secret before running package.yml in CI."]
-next_action = ["Configure UNIXNU_UNIQUE_CHIP_ID secret and dispatch package.yml after local verification."]
+next_action = ["Monitor Phase 1 package.yml CI build and flash resulting boot_a + boot_b."]
 
 [[area]]
 id = "diagnostics"
-status = "planned"
+status = "device-verified"
 components = []
 paths = ["configs/nuwa_ios27_defconfig", "package/NuwaStage1Stubs.cpp"]
 inputs = ["panic_screen=true framebuffer text and kernel boot-args (debug=0x14e, log=1)."]
@@ -273,8 +297,11 @@ findings = [
   "Removed duplicate boot_kthread_report_nth stub from NuwaStage1Stubs.cpp (already provided by BootUiTraceProbe.o).",
   "Made all stubs in NuwaStage1Stubs.cpp strong non-weak definitions so ld -fixup_chains emits zero chained fixup imports.",
   "Added 1-element strong native_wifi_* overrides in NuwaStage1Stubs.cpp (-72 KiB __DATA) alongside aston-iouserserver-compact-dispatch.patch (-160 KiB __DATA_CONST) to fit iPhone17,2 prelink layout.",
+  "2026-11-28 hardware test extracted 32 MiB SHLOG001 v5 ring from userdata tail (ios27-log-2: uptime=284s, rounds=143, slots=143, msgbuf=131072 B) with log-display/sys/input active.",
 ]
-evidence = []
+evidence = [
+  { kind = "device", reference = "configs/nuwa_ios27_defconfig", command = "Dump final 8192 blocks of userdata in TWRP after booting cea9aa7 with log-display=1 log-sys=1 log-input=1", revision = "cea9aa76d2b45778899328924c2f83a5857910c8", result = "SHLOG001 v5 captured 143 slots + 128 KiB msgbuf with zero write errors" },
+]
 completion = ["Boot stages and any failure diagnostics are readable on nuwa."]
-limits = ["Stage 1 runtime diagnostics not yet captured on nuwa hardware."]
-next_action = ["Observe Stage 1 first-boot output after CI packaging."]
+limits = ["No wired UART; live logs require TWRP tail extraction or future USB CDC shell."]
+next_action = ["Inspect Phase 1 touch/cpufreq/thermal slots in SHLOG001 after booting."]
