@@ -1,0 +1,91 @@
+name: userdata-ios27
+
+on:
+  push:
+    branches: [a-track-userdata]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: userdata-ios27-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  userdata:
+    runs-on: macos-26
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: device
+          submodules: false
+      - uses: actions/checkout@v4
+        with:
+          repository: UniXNU/UniXNU
+          ref: e7bddb9a7eecdcf81f36da9fa38bd9d4d3f155c2
+          path: UniXNU
+          submodules: false
+      - name: apply iOS 27 profile patches
+        working-directory: UniXNU
+        run: |
+          for p in ../device/unixnu-patches/*.patch; do
+            echo "apply $p"
+            git apply "$p"
+          done
+      - name: tools
+        run: |
+          brew install blacktop/tap/ipsw zstd
+          df -h
+      - name: self-test sparse builder
+        run: python3 device/scripts/build-nuwa-userdata-sparse.py --self-test
+      - name: build SHNGROOT v2 sparse userdata pieces
+        run: |
+          python3 device/scripts/build-nuwa-userdata-sparse.py \
+            --unixnu UniXNU \
+            --device device \
+            --out userdata-out \
+            --max-piece-mib 1200
+          ls -lh userdata-out/manifest userdata-out/bucket-*
+          df -h
+      - name: upload manifest
+        uses: actions/upload-artifact@v4
+        with:
+          name: userdata-ios27-manifest
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+          path: userdata-out/manifest/*
+      - name: upload bucket 1
+        uses: actions/upload-artifact@v4
+        with:
+          name: userdata-ios27-bucket-1
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: ignore
+          path: userdata-out/bucket-1/*
+      - name: upload bucket 2
+        uses: actions/upload-artifact@v4
+        with:
+          name: userdata-ios27-bucket-2
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: ignore
+          path: userdata-out/bucket-2/*
+      - name: upload bucket 3
+        uses: actions/upload-artifact@v4
+        with:
+          name: userdata-ios27-bucket-3
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: ignore
+          path: userdata-out/bucket-3/*
+      - name: upload bucket 4
+        uses: actions/upload-artifact@v4
+        with:
+          name: userdata-ios27-bucket-4
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: ignore
+          path: userdata-out/bucket-4/*
