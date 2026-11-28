@@ -8,7 +8,6 @@
 
 extern "C" {
 
-void sheng_gpu_power_probe(void) {}
 void sheng_wifi_probe(void) {}
 void sheng_adsp_probe(void) {}
 void sheng_battery_probe(void) {}
@@ -37,19 +36,8 @@ uint64_t cs_native4k_digest_bytes[2] = {0, 0};
 uint64_t cs_native4k_chunk_ticks = 0;
 uint64_t cs_native4k_record_ticks = 0;
 
-// Deferred Stage 2 GPU / CPUFreq data globals.
-void (*native_adreno_bo_hook)(const void *) = nullptr;
-volatile uint64_t (*native_adreno_tl)[8] = nullptr;
-volatile uint32_t native_adreno_tl_cap = 0;
-
-// Deferred GPU / Touch / RamBlock hooks.
+// Deferred Stage 2+ Touch / RamBlock hooks.
 bool ml_static_mfree_prepare(uintptr_t, size_t) { return false; }
-uint32_t native_adreno_fences(void *, void *, uint32_t) { return 0; }
-uint32_t native_adreno_fences_detail(void *, void *, uint32_t) { return 0; }
-uint64_t native_gpu_role_thread(uint32_t, uint32_t) { return 0; }
-bool native_gpu_trace_enabled(void) { return false; }
-void native_gpu_trace_record(void) {}
-uint32_t native_gpu_trace_snapshot(void *, uint32_t) { return 0; }
 const void *sheng_touch_trace_freeze(uint32_t *total) { if (total) *total = 0; return nullptr; }
 
 // Optional LegacyDisplayProbe.cpp board probes.
@@ -72,5 +60,20 @@ char native_wifi_note[1][112] = {{0}};
 volatile uint32_t native_wifi_note_n = 0;
 volatile uint32_t native_wifi_pmic[1] = {0};
 volatile uint32_t native_wifi_dump[1] = {0};
+
+// Single-element strong overrides for unused BootLog.c weak rings (BootLogDefaults.o);
+// every read in BootLog.c is guarded by its corresponding count/head/rows/lines/errors == 0.
+char native_lookup_log[1][112] = {{0}};
+volatile unsigned native_lookup_count = 0;
+uint64_t sheng_prof_ring[1] = {0};
+uint32_t sheng_prof_head = 0;
+char vt_host_trace[1][112] = {{0}};
+volatile uint32_t vt_host_trace_count = 0;
+char boot_progress_banner_text[1][120] = {{0}};
+volatile unsigned boot_progress_banner_rows = 0;
+char native_video_fw_error[1][200] = {{0}};
+volatile uint32_t native_video_fw_errors = 0;
+char native_video_fw_text[1][100] = {{0}};
+volatile uint32_t native_video_fw_lines = 0;
 
 }

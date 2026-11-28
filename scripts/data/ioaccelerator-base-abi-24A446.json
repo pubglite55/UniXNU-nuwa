@@ -1,0 +1,13 @@
+{
+  "kernelcache_sha256": "fa07057bf34f33af1ec26681ad0c87c13e5aaa548a300740eddb0e92876e5f95",
+  "collection_slide": "0x0",
+  "metaclass": "0xfffffff00b952818",
+  "instance_bytes": 136,
+  "virtual_entries": 168,
+  "operational_overrides": [],
+  "metadata_overrides": [0, 1, 7],
+  "protected_compatible_constructor_aliases": ["0xfffffff00a04e610", "0xfffffff00a04e648"],
+  "nondeleting_destructor": "0xfffffff00a04e680",
+  "get_meta_class": "0xfffffff00a04e6f0",
+  "evidence": "D94AP (iPhone17,2 / 24A446) IOGPUFamily static initializer at 0xfffffff00a0533e8 constructs IOAcceleratorES::gMetaClass (0xfffffff00b952818) with parent IOService::gMetaClass (0xfffffff00b7c0260) and size 0x88. Vtable 0xfffffff008298490 (+0x10 address point 0xfffffff0082984a0) has 168 IOService entries; only slots 0, 1 (destructors 0xfffffff00a04e688, 0xfffffff00a04e690) and 7 (getMetaClass 0xfffffff00a04e6f0) differ from IOService's. Both C2 constructors (0xfffffff00a04e610, 0xfffffff00a04e648) call IOService::IOService(const OSMetaClass *) via stub 0xfffffff00a061d40 (-> 0xfffffff00b2c6354) and store the signed vtable (DA, 0xcda1); nondeleting destructor D2 (0xfffffff00a04e680) tail-calls IOService::~IOService via stub 0xfffffff00a061d50 (-> 0xfffffff00b2c63bc)."
+}

@@ -380,6 +380,17 @@ compile_cpp(KITS / 'ButtonProbe.cpp', OUT / 'ButtonProbe.o', ('-I', str(KITS)))
 compile_cpp(KITS / 'NuwaFtm5Touch.cpp', OUT / 'NuwaFtm5Touch.o', ('-I', str(KITS)))
 compile_cpp(KITS / 'CpuFreqProbe.cpp', OUT / 'CpuFreqProbe.o', ('-I', str(KITS)))
 compile_cpp(KITS / 'ThermalProbe.cpp', OUT / 'ThermalProbe.o', ('-I', str(KITS)))
+gpu_includes = tuple(
+    x for d in (
+        'kits/sheng',
+        'drivers/Adreno740',
+        'kits/ArmSmmu4K',
+        'kits/AdrenoFirmware',
+        'kits/AdrenoPM4',
+        'kits/Sm8550Platform',
+    ) for x in ('-I', str(ROOT / d))
+)
+compile_cpp(KITS / 'GpuPowerProbe.cpp', OUT / 'GpuPowerProbe.o', gpu_includes)
 compile_cpp(KITS / 'NuwaStage1Stubs.cpp', OUT / 'NuwaStage1Stubs.o')
 
 hid_abi = json.loads(abi_fixture('hid-device').read_text())
@@ -438,7 +449,7 @@ run(['xcrun', 'ar', 'rcs', archive, late, OUT / 'original-bindings.o', OUT / 'or
      OUT / 'KeyStoreProbe.o', keyevents_late,
      hid_late, OUT / 'hid-bindings.o', OUT / 'hid-addresses.o', OUT / 'HidInputProbe.o',
      OUT / 'ButtonProbe.o', OUT / 'NuwaFtm5Touch.o', OUT / 'CpuFreqProbe.o',
-     OUT / 'ThermalProbe.o', OUT / 'NuwaStage1Stubs.o'])
+     OUT / 'ThermalProbe.o', OUT / 'GpuPowerProbe.o', OUT / 'NuwaStage1Stubs.o'])
 
 sources = [
     ROOT / 'drivers/GopFramebuffer/NativeLegacyDisplay.cpp',
@@ -459,6 +470,8 @@ sources = [
     KITS / 'CpuFreqProbe.cpp',
     KITS / 'ThermalProbe.cpp',
     KITS / 'ThermalProbe.h',
+    KITS / 'GpuPowerProbe.cpp',
+    KITS / 'GpuPowerBoard.h',
     KITS / 'NuwaStage1Stubs.cpp',
     KITS / 'BootResetCore.h',
     KITS / 'ShengSleep.h',

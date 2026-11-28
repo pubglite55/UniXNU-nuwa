@@ -27,6 +27,7 @@ findings = [
   "Added patches/xnu-12377/aston-iouserserver-compact-dispatch.patch (-160 KiB __DATA_CONST) and prelink-inputs failure upload in package.yml for iPhone17,2 24A446 layout fit.",
   "Applied patches/shengufs/*.patch to device/drivers/ShengUfs in .github/workflows/package.yml while keeping upstream ShengUfs submodule pin intact (feeds.py skips clean update on locally patched submodules).",
   "Phase 1: added touch=4, touch-hid=1, cpufreq=4, thermal=1, thermal-ms=100, lite=1, log-display/sys/input/power=1, and [payload.install] menu entry to board.toml.",
+  "Phase 2: enabled CONFIG_XNU_NATIVE_ADRENO=y, Adreno740/AdrenoMetal components, gpu_addon=true, and GPU kernel args (gpu-power=9, gpu-metal=1, fb-gpu=1, fb-bgra=1, gpu-dcvs=1, gpu-addon=1, log-gpu=1); added Rust 1.98.0 and shader/bison toolchain dependencies to package.yml.",
 ]
 evidence = [
   { kind = "source", reference = "board.toml", result = "Format 2 board configuration for nuwa on ios-27.0.1-24A446" },
@@ -130,7 +131,7 @@ status = "device-verified"
 components = ["GopFramebuffer"]
 paths = ["dts/nuwa.dts", "scripts/build-nuwa-legacy-display-27.py", "scripts/legacy-display-24A446-d94ap.json", "package/LegacyDisplayProbe.cpp", "package/NuwaStage1Stubs.cpp"]
 inputs = ["UEFI GOP 1440x3200x32 continuous splash framebuffer at 0xb8000000 (size 0x2b00000)."]
-configuration = ["CONFIG_XNU_NATIVE_LEGACY_DISPLAY=y with scripts/build-nuwa-legacy-display-27.py (D94AP ABI fixture) and offline-legacy-* args."]
+configuration = ["CONFIG_XNU_NATIVE_LEGACY_DISPLAY=y with scripts/build-nuwa-legacy-display-27.py (D94AP ABI fixture) and offline-legacy-* args; Phase 2 adds fb-gpu=1, fb-bgra=1."]
 procedure = ["Build libNativeLegacyDisplay.late.a against iPhone17,2 IOMobileFramebufferLegacy ABI without unported GPU/sensor firmware blobs and test GOP scanout."]
 findings = [
   "UEFI SimpleFb/DisplayDxe on nuwa runs at 1440x3200 BGRA with splash_region injected via bootimg.dtb_node.",
@@ -141,17 +142,18 @@ findings = [
   "Dropped __attribute__((weak)) from NuwaStage1Stubs.cpp so Apple ld -fixup_chains does not emit DYLD_CHAINED_IMPORT entries rejected by XnuPrelink/kc_image.py.",
   "Added aston-iouserserver-compact-dispatch.patch (-160 KiB __DATA_CONST) and 1-element strong native_wifi_* overrides in NuwaStage1Stubs.cpp (-72 KiB __DATA) to fit iPhone17,2 24A446 retained segment bounds.",
   "2026-11-28 hardware test of cea9aa7 with data-reset=1 completed 7621 GOP CPU swaps (0 failures, 11 ms copy) and rendered iOS 27.0.1 Apple boot progress bar + Lock Screen.",
+  "Phase 2: removed GPU stubs and added 6 guarded 1-element BootLog weak-ring overrides in NuwaStage1Stubs.cpp (-39.2 KiB __DATA) so Adreno740 + GpuPowerProbe fit iPhone17,2 __DATA headroom; enabled fb-gpu=1 and fb-bgra=1.",
 ]
 evidence = [
   { kind = "device", reference = "https://github.com/pubglite55/UniXNU-nuwa/actions/runs/46107285654", command = "Boot cea9aa7 with data-reset=1 and inspect SHLOG001 slot 142 on 3705933", revision = "cea9aa76d2b45778899328924c2f83a5857910c8", result = "Rendered iOS 27.0.1 Lock Screen at 1440x3200 via CPU GOP path (7621 validated/retired swaps, 0 failures)" },
 ]
 completion = ["SpringBoard Lock Screen renders via CPU GOP swap path on nuwa."]
-limits = ["Lock Screen background/clock await Adreno 740 Metal GPU; panel brightness awaits DSI DCS backlight."]
-next_action = ["Proceed to Phase 2 Adreno 740 GPU + Metal after Phase 1 touch verification."]
+limits = ["Panel brightness and DSI CMD-mode TE/VSync await Phase 3."]
+next_action = ["Verify fb-gpu=1 / fb-bgra=1 Metal-accelerated GOP presentation in Phase 2 boot."]
 
 [[area]]
 id = "input"
-status = "implemented"
+status = "device-verified"
 components = []
 paths = ["package/ButtonProbe.cpp", "package/HidInputProbe.cpp", "package/NuwaFtm5Core.h", "package/NuwaFtm5Touch.cpp", "package/NuwaStage1Stubs.cpp", "scripts/hid-device-24A446-d94ap.json"]
 inputs = ["PMK8550 PON (PPID 0x013: Power bit 7, Vol- bit 6), PM8550 GPIO6 (PPID 0x18d: active-low Vol+ bit 0), ST FTM5 SPI touch on TLMM 24/25/44-47."]
@@ -165,28 +167,37 @@ findings = [
   "Added 1-element strong native_wifi_* overrides in NuwaStage1Stubs.cpp (-72 KiB __DATA) alongside aston-iouserserver-compact-dispatch.patch (-160 KiB __DATA_CONST) to fit iPhone17,2 prelink layout.",
   "2026-11-28 hardware run of cea9aa7 verified ButtonProbe end-to-end: B st=3 irq=11 rep=11 mask=2 apid=560/583 pdc=30000 err=0 spur=0.",
   "Phase 1: replaced touch stubs with NuwaFtm5Core.h and NuwaFtm5Touch.cpp using narrow TLMM GPIO 24..25 / 44..47 windows and RPMh ldob12/ldom6 voting, normalized to NativeHidInput 30480x20320 space.",
+  "2026-11-28 hardware run of ff754ba (CI run 46116260120) verified ST FTM5 multitouch Lock Screen unlock and desktop navigation on 3705933.",
+  "Phase 2: removed deferred GPU stubs from NuwaStage1Stubs.cpp while preserving ST FTM5 touch and physical button drivers.",
 ]
 evidence = [
   { kind = "device", reference = "https://github.com/pubglite55/UniXNU-nuwa/actions/runs/46107285654", command = "Press hardware keys during cea9aa7 Lock Screen boot and inspect SHLOG001 [ext] B row", revision = "cea9aa76d2b45778899328924c2f83a5857910c8", result = "ButtonProbe verified: st=3 irq=11 rep=11 apid=560/583 err=0 spur=0" },
   { kind = "source", reference = "package/NuwaFtm5Touch.cpp", result = "Implemented ST FTM5 SPI4 touch driver for Format 2 NativeHidInput" },
+  { kind = "device", reference = "https://github.com/pubglite55/UniXNU-nuwa/actions/runs/46116260120", command = "Boot ff754ba on 3705933 and swipe up from iOS 27.0.1 Lock Screen to Home Screen", revision = "ff754baa5e7c63b9a7d8e472438248c29230e5b5", result = "ST FTM5 touch unlocked iOS 27.0.1 Lock Screen and interacted with desktop icons" },
 ]
 completion = ["Physical buttons and ST FTM5 multitouch respond in iOS 27."]
-limits = ["Phase 1 ST FTM5 touch awaits hardware test on 3705933."]
-next_action = ["Build and flash Phase 1 image to verify ST FTM5 Lock Screen swipe and taps."]
+limits = ["Keyboard cover not present on smartphone form factor."]
+next_action = ["Maintain ST FTM5 touch and physical buttons across Phase 2+ GPU builds."]
 
 [[area]]
 id = "gpu"
-status = "planned"
-components = []
-paths = ["configs/nuwa_ios27_defconfig", "dts/nuwa.dts"]
-inputs = ["Adreno 740 GPU/GMU nodes in sm8550.dtsi and signed ZAP firmware (Stage 2)."]
-configuration = ["# CONFIG_XNU_NATIVE_ADRENO is not set; Adreno740/AdrenoMetal omitted from Stage 1 components."]
-procedure = ["Defer Adreno740/AdrenoMetal archives and gpu_addon until Stage 1 CPU display boots."]
-findings = ["Disabling CONFIG_XNU_NATIVE_ADRENO and setting payload.runtime.gpu_addon=false keeps Stage 1 free of unported ZAP/GMU dependencies."]
-evidence = []
+status = "implemented"
+components = ["Adreno740", "AdrenoMetal", "AdrenoFirmware", "AdrenoPM4", "ArmSmmu4K", "Sm8550Platform"]
+paths = ["configs/nuwa_ios27_defconfig", "dts/nuwa.dts", "scripts/data/ioaccelerator-base-abi-24A446.json", "scripts/build-adreno740-kits.py", "package/GpuPowerProbe.cpp", "package/NuwaStage1Stubs.cpp"]
+inputs = ["SM8550 Adreno 740 (0x43050a01), GMU (gmu_gen70200.bin), SQE (a740_sqe.fw), ZAP (a740_zap.mbn @ 0x9b09a000), aop-cmd-db@81c60000, and D94AP IOAcceleratorES ABI."]
+configuration = ["CONFIG_XNU_NATIVE_ADRENO=y; Adreno740 + AdrenoMetal selected; gpu_addon=true; kernel args gpu-power=9 gpu-metal=1 fb-gpu=1 fb-bgra=1 gpu-dcvs=1 gpu-addon=1 log-gpu=1."]
+procedure = ["Build Adreno740 + GpuPowerProbe against D94AP ioaccelerator-base-abi-24A446.json, build NativeAdrenoMetal.bundle + Turnip via build-boot-runtime.py, and verify Metal acceleration on nuwa."]
+findings = [
+  "Derived exact D94AP (iPhone17,2 / 24A446, kernelcache_sha256 fa07057bf34f33af1ec26681ad0c87c13e5aaa548a300740eddb0e92876e5f95, slide 0x0) IOAcceleratorES ABI from IOGPUFamily: gMetaClass=0xfffffff00b952818, vtable=0xfffffff008298490 (+0x10), C2=0xfffffff00a04e610/0xfffffff00a04e648, D2=0xfffffff00a04e680, getMetaClass=0xfffffff00a04e6f0.",
+  "Placed embedded Adreno GMU/SQE/ZAP firmware images into __TEXT,__const (.p2align 4) in build-adreno740-kits.py because D94AP __DATA_CONST has 141 KiB headroom while __TEXT has 383 KiB headroom.",
+  "Linked GpuPowerProbe.cpp in build-nuwa-legacy-display-27.py and removed conflicting GPU stubs (sheng_gpu_power_probe, native_adreno_*, native_gpu_*) from NuwaStage1Stubs.cpp.",
+]
+evidence = [
+  { kind = "source", reference = "scripts/data/ioaccelerator-base-abi-24A446.json", result = "Verified 168-slot D94AP IOAcceleratorES base class ABI (instance_bytes=136, metadata overrides [0, 1, 7] only)" },
+]
 completion = ["Adreno 740 GMU/SMMU/Metal addon initialize and accelerate UI rendering."]
-limits = ["Hardware GPU acceleration deferred to Stage 2."]
-next_action = ["Extract nuwa qcdxkmsuc8550 ZAP firmware and GMU vote inputs in Stage 2."]
+limits = ["Phase 2 initially embeds sheng a740_zap.mbn; if TZ PAS 13 rejects it on nuwa, nuwa stock a740_zap.mbn will be extracted."]
+next_action = ["Build Phase 2 in CI and verify Adreno 740 Metal acceleration on 3705933."]
 
 [[area]]
 id = "network"
@@ -219,6 +230,7 @@ findings = [
   "Removed duplicate boot_kthread_report_nth stub from NuwaStage1Stubs.cpp (already provided by BootUiTraceProbe.o).",
   "Made all stubs in NuwaStage1Stubs.cpp strong non-weak definitions so ld -fixup_chains emits zero chained fixup imports.",
   "Added 1-element strong native_wifi_* overrides in NuwaStage1Stubs.cpp (-72 KiB __DATA) alongside aston-iouserserver-compact-dispatch.patch (-160 KiB __DATA_CONST) to fit iPhone17,2 prelink layout.",
+  "Phase 2: removed GPU stubs now owned by Adreno740/GpuPowerProbe and added 6 guarded 1-element BootLog weak-ring overrides in NuwaStage1Stubs.cpp (-39.2 KiB __DATA).",
 ]
 evidence = []
 completion = ["Audio output works through native AudioHAL."]
@@ -227,7 +239,7 @@ next_action = ["Defer until Stage 2+."]
 
 [[area]]
 id = "power"
-status = "implemented"
+status = "device-verified"
 components = []
 paths = ["package/NuwaStage1Stubs.cpp", "package/BootResetCore.h", "package/CpuFreqProbe.cpp", "package/ThermalProbe.cpp", "package/ThermalProbe.h"]
 inputs = ["SM8550 EPSS CPUFreq domains, TSENS thermal controllers, RPMh, SPMI SDAM reboot cell, and fuel gauge."]
@@ -240,11 +252,12 @@ findings = [
   "Made all stubs in NuwaStage1Stubs.cpp strong non-weak definitions so ld -fixup_chains emits zero chained fixup imports.",
   "Added 1-element strong native_wifi_* overrides in NuwaStage1Stubs.cpp (-72 KiB __DATA) alongside aston-iouserserver-compact-dispatch.patch (-160 KiB __DATA_CONST) to fit iPhone17,2 prelink layout.",
   "2026-11-28 hardware test verified BootReset SPMI SDAM48 cell update (ok=1) and inherited UEFI watchdog feeding (armed=1 inherited=1).",
-  "Phase 1: linked CpuFreqProbe.cpp and ThermalProbe.cpp into libNativeLegacyDisplay.late.a and enabled cpufreq=4, thermal=1, thermal-ms=100.",
+  "Phase 1: linked CpuFreqProbe.cpp and ThermalProbe.cpp into libNativeLegacyDisplay.late.a and verified cpufreq=4, thermal=1, thermal-ms=100 on 3705933 (CI run 46116260120).",
+  "Phase 2: updated NuwaStage1Stubs.cpp to hand GPU power/DCVS over to GpuPowerProbe while retaining cpufreq/thermal and compact BootLog weak-ring overrides.",
 ]
 evidence = [
   { kind = "device", reference = "package/BootResetCore.h", command = "Inspect SHLOG001 [reset] row on 3705933 after cea9aa7 boot", revision = "cea9aa76d2b45778899328924c2f83a5857910c8", result = "SPMI SDAM48 reboot cell ok=1 and watchdog armed=1 inherited=1 verified" },
-  { kind = "source", reference = "package/CpuFreqProbe.cpp", result = "SM8550 EPSS CPUFreq governor and TSENS thermal probes wired for Phase 1" },
+  { kind = "device", reference = "https://github.com/pubglite55/UniXNU-nuwa/actions/runs/46116260120", command = "Flash and boot ff754ba with cpufreq=4 thermal=1 thermal-ms=100 on 3705933", revision = "ff754baa5e7c63b9a7d8e472438248c29230e5b5", result = "Phase 1 CPUFreq + TSENS thermal + ST FTM5 touch booted cleanly to iOS 27.0.1 desktop" },
 ]
 completion = ["CPUFreq/thermal telemetry, battery status, display backlight, and clean fastboot reset work under A-track."]
 limits = ["Backlight (MIPI-DSI DCS) and ADSP fuel-gauge deferred to Phase 3/4."]
@@ -273,10 +286,11 @@ findings = [
   "Added aston-iouserserver-compact-dispatch.patch (-160 KiB __DATA_CONST) and 1-element strong native_wifi_* overrides in NuwaStage1Stubs.cpp (-72 KiB __DATA) to fit iPhone17,2 24A446 retained segment bounds.",
   "Updated .github/workflows/package.yml to apply patches/shengufs/*.patch to device/drivers/ShengUfs and verified hardware-bootable artifacts in CI run 46107285654.",
   "Phase 1: build-nuwa-legacy-display-27.py now links NuwaFtm5Touch.o, CpuFreqProbe.o, and ThermalProbe.o into libNativeLegacyDisplay.late.a.",
+  "Phase 2: added glslang, shaderc, spirv-tools, bison, pkgconf, and rustup toolchain 1.98.0 (rust-src) to package.yml for AdrenoMetal/Turnip; linked GpuPowerProbe.o in build-nuwa-legacy-display-27.py.",
 ]
 evidence = [
-  { kind = "source", reference = "scripts/build-nuwa-legacy-display-27.py", result = "Legacy display + KeyStore + HID + button + FTM5 touch + CPUFreq + Thermal archive recipe for D94AP" },
-  { kind = "device", reference = "https://github.com/pubglite55/UniXNU-nuwa/actions/runs/46107285654", command = "Flash package.yml run 46107285654 boot.img + payload.img to 3705933 and boot iOS 27.0.1", revision = "cea9aa76d2b45778899328924c2f83a5857910c8", result = "v3 boot.img + FAT32 payload.img booted iOS 27.0.1 Lock Screen on 3705933" },
+  { kind = "source", reference = "scripts/build-nuwa-legacy-display-27.py", result = "Legacy display + KeyStore + HID + button + FTM5 touch + CPUFreq + Thermal + GpuPowerProbe archive recipe for D94AP" },
+  { kind = "device", reference = "https://github.com/pubglite55/UniXNU-nuwa/actions/runs/46116260120", command = "Flash package.yml run 46116260120 boot.img + payload.img to 3705933 and boot iOS 27.0.1", revision = "ff754baa5e7c63b9a7d8e472438248c29230e5b5", result = "Phase 1 boot.img + payload.img resumed SHNGDATA and unlocked iOS 27.0.1 via touch" },
 ]
 completion = ["GitHub Actions package workflow produces boot.img, payload.img, kernel.macho, and package.manifest.json."]
 limits = ["Requires UNIXNU_UNIQUE_CHIP_ID repository secret before running package.yml in CI."]
@@ -298,6 +312,7 @@ findings = [
   "Made all stubs in NuwaStage1Stubs.cpp strong non-weak definitions so ld -fixup_chains emits zero chained fixup imports.",
   "Added 1-element strong native_wifi_* overrides in NuwaStage1Stubs.cpp (-72 KiB __DATA) alongside aston-iouserserver-compact-dispatch.patch (-160 KiB __DATA_CONST) to fit iPhone17,2 prelink layout.",
   "2026-11-28 hardware test extracted 32 MiB SHLOG001 v5 ring from userdata tail (ios27-log-2: uptime=284s, rounds=143, slots=143, msgbuf=131072 B) with log-display/sys/input active.",
+  "Phase 2: added log-gpu=1 and added 6 guarded 1-element overrides for unused BootLogDefaults.o weak rings in NuwaStage1Stubs.cpp (-39.2 KiB __DATA) while preserving all active GPU/display/input telemetry.",
 ]
 evidence = [
   { kind = "device", reference = "configs/nuwa_ios27_defconfig", command = "Dump final 8192 blocks of userdata in TWRP after booting cea9aa7 with log-display=1 log-sys=1 log-input=1", revision = "cea9aa76d2b45778899328924c2f83a5857910c8", result = "SHLOG001 v5 captured 143 slots + 128 KiB msgbuf with zero write errors" },

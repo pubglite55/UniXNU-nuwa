@@ -24,6 +24,14 @@
   "build-libpthread-kernel.py",
   "build-sheng-source-storage.py --policy-dir scripts/policies/ios-27.0.1-24A446",
   "component:RamBlock",
+  "component:Adreno740",
+  "fetch-sheng-dts.py",
+  "fetch-adreno-inputs.py",
+  "prepare-sheng-gmu.py",
+  "prepare-sheng-gpu-smmu.py",
+  "prepare-sheng-gmu-votes.py",
+  "build-adreno740-kits.py",
+  "build-adreno740-accelerator.py",
   "component:AppleKeyStoreState",
   "build-nuwa-legacy-display-27.py",
   "build-fileset-release-reference.py --tree . --lto",
@@ -113,6 +121,13 @@
   "armcpu-self-ipi=1",
   "data-persist=2",
   "disable-watchdogd=1",
+  "gpu-power=9",
+  "gpu-metal=1",
+  "fb-gpu=1",
+  "fb-bgra=1",
+  "gpu-dcvs=1",
+  "gpu-addon=1",
+  "log-gpu=1",
 ]
 
 ["payload"."install"]
@@ -127,7 +142,7 @@ target = "ios27"
 build = "24A446"
 data_gib = 180
 skip_setup = true
-gpu_addon = false
+gpu_addon = true
 trust_components = ["StaticTrustCache", "Cryptex1,SystemTrustCache", "Cryptex1,AppTrustCache"]
 
 ["payload"."adt"]
@@ -152,7 +167,7 @@ trust_components = ["StaticTrustCache", "Cryptex1,SystemTrustCache", "Cryptex1,A
 "include_dirs" = ["soc:dts"]
 
 ["components"]
-"include" = ["ArmDTPlatform", "ArmCpu", "XnuPrelink", "DarwinBoot", "ShengUfs", "RamBlock", "GopFramebuffer", "AppleKeyStoreState"]
+"include" = ["ArmDTPlatform", "ArmCpu", "XnuPrelink", "DarwinBoot", "ShengUfs", "RamBlock", "GopFramebuffer", "AppleKeyStoreState", "Adreno740", "AdrenoMetal"]
 
 ["adt"]
 
