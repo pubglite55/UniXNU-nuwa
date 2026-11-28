@@ -27,7 +27,7 @@ findings = [
   "Added patches/xnu-12377/aston-iouserserver-compact-dispatch.patch (-160 KiB __DATA_CONST) and prelink-inputs failure upload in package.yml for iPhone17,2 24A446 layout fit.",
   "Applied patches/shengufs/*.patch to device/drivers/ShengUfs in .github/workflows/package.yml while keeping upstream ShengUfs submodule pin intact (feeds.py skips clean update on locally patched submodules).",
   "Phase 1: added touch=4, touch-hid=1, cpufreq=4, thermal=1, thermal-ms=100, lite=1, log-display/sys/input/power=1, and [payload.install] menu entry to board.toml.",
-  "Phase 2: enabled CONFIG_XNU_NATIVE_ADRENO=y, Adreno740/AdrenoMetal components, gpu_addon=true, and GPU kernel args (gpu-power=9, gpu-metal=1, fb-gpu=1, fb-bgra=1, gpu-dcvs=1, gpu-addon=1, log-gpu=1); added Rust 1.98.0 and shader/bison toolchain dependencies to package.yml.",
+  "Phase 2: enabled CONFIG_XNU_NATIVE_ADRENO=y, Adreno740/AdrenoMetal components, gpu_addon=true, and GPU kernel args (gpu-power=9, gpu-metal=1, fb-gpu=1, fb-bgra=1, gpu-dcvs=1, gpu-addon=1, log-gpu=1); added Rust 1.98.0 (including /opt/homebrew/opt/rustup/bin PATH export) and shader/bison toolchain dependencies to package.yml.",
 ]
 evidence = [
   { kind = "source", reference = "board.toml", result = "Format 2 board configuration for nuwa on ios-27.0.1-24A446" },
@@ -93,6 +93,7 @@ findings = [
   "nuwa UEFI window leaves physical addresses above 0xBEE00000 unmapped during early boot; UEFI GOP splash sits at 0xb8000000.",
   "Moved board.toml path ownership solely to configuration area; ShengUfs is bound via [kernel.embedded_components] to build-sheng-source-storage.py --policy-dir scripts/policies/ios-27.0.1-24A446.",
   "2026-11-28 hardware run with data-reset=1 initialized 180 GiB SHNGDATA persistent overlay (D st=3 hdr=1 pres=275268 wr=508251 cm=71315 er=0).",
+  "Phase 2: retained owned_memory_size=0x130000000, RamBlock, and data_gib=180 configuration in configs/nuwa_ios27_defconfig across Adreno 740 integration.",
 ]
 evidence = [
   { kind = "device", reference = "https://github.com/pubglite55/UniXNU-nuwa/actions/runs/46107285654", command = "Boot cea9aa7 on 3705933 with data-reset=1 and inspect SHLOG001 slot 142 via TWRP", revision = "cea9aa76d2b45778899328924c2f83a5857910c8", result = "RamBlock SHNGDATA write-back initialized cleanly (st=3 er=0, 275268 persistent pages)" },
@@ -117,6 +118,7 @@ findings = [
   "2026-11-28 hardware test of 2f264fb on nuwa (boot_a + boot_b FAT32) booted full iOS 27.0.1 arm64e kernel through VM/IOKit (pages=0x1256ff free=0x1242b5) and panicked at NativeUfs.cpp:413: conflicting UFS stream mapping slot=2 smr=80000060 s2cr=2 (XBL hands over stream 0x60 mapped exclusively to TYPE=TRANS CBNDX=2).",
   "Added patches/shengufs/nuwa-smmu-adopt-firmware-bank.patch so SmmuTakeover.h adopts firmware-assigned exclusive TYPE=TRANS context bank 2 and reprograms it to VA64 pass-through.",
   "2026-11-28 hardware test of cea9aa7 passed SMMU takeover, mounted SHNGROOT v2 + .vroot roots (direct=752877 poison=0/0/0), and booted iOS 27.0.1 userspace.",
+  "Phase 2: retained unchanged SourceStorage UFS/SHNGROOT/SHNGDATA config in configs/nuwa_ios27_defconfig while enabling CONFIG_XNU_NATIVE_ADRENO=y.",
 ]
 evidence = [
   { kind = "device", reference = "https://github.com/pubglite55/UniXNU-nuwa/actions/runs/46107285654", command = "Flash cea9aa7 + SHNGROOT v2 userdata and dump 32 MiB SHLOG001 from UFS tail", revision = "cea9aa76d2b45778899328924c2f83a5857910c8", result = "SMMU takeover + OS/SystemOS .vroot verification + UFS I/O (direct=752877 poison=0/0/0, write_errors=0) succeeded" },
@@ -286,7 +288,7 @@ findings = [
   "Added aston-iouserserver-compact-dispatch.patch (-160 KiB __DATA_CONST) and 1-element strong native_wifi_* overrides in NuwaStage1Stubs.cpp (-72 KiB __DATA) to fit iPhone17,2 24A446 retained segment bounds.",
   "Updated .github/workflows/package.yml to apply patches/shengufs/*.patch to device/drivers/ShengUfs and verified hardware-bootable artifacts in CI run 46107285654.",
   "Phase 1: build-nuwa-legacy-display-27.py now links NuwaFtm5Touch.o, CpuFreqProbe.o, and ThermalProbe.o into libNativeLegacyDisplay.late.a.",
-  "Phase 2: added glslang, shaderc, spirv-tools, bison, pkgconf, and rustup toolchain 1.98.0 (rust-src) to package.yml for AdrenoMetal/Turnip; linked GpuPowerProbe.o in build-nuwa-legacy-display-27.py.",
+  "Phase 2: added glslang, shaderc, spirv-tools, bison, pkgconf, and rustup toolchain 1.98.0 (rust-src) to package.yml for AdrenoMetal/Turnip; linked GpuPowerProbe.o in build-nuwa-legacy-display-27.py; exported Homebrew rustup/bin alongside cargo/bison PATH in tools step.",
 ]
 evidence = [
   { kind = "source", reference = "scripts/build-nuwa-legacy-display-27.py", result = "Legacy display + KeyStore + HID + button + FTM5 touch + CPUFreq + Thermal + GpuPowerProbe archive recipe for D94AP" },

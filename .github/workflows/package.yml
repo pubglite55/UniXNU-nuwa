@@ -86,18 +86,19 @@ jobs:
           brew install dtc llvm lld cmake mtools ninja glslang shaderc spirv-tools bison pkgconf rustup blacktop/tap/ipsw
           {
             echo "$HOME/.cargo/bin"
+            echo "/opt/homebrew/opt/rustup/bin"
             echo "/opt/homebrew/opt/llvm/bin"
             echo "/opt/homebrew/opt/lld/bin"
             echo "/opt/homebrew/opt/bison/bin"
           } >> "$GITHUB_PATH"
+          export PATH="$HOME/.cargo/bin:/opt/homebrew/opt/rustup/bin:/opt/homebrew/opt/bison/bin:$PATH"
           rustup toolchain install 1.98.0 --profile minimal --component rust-src
           ok=1
           for t in clang xcodebuild make git ninja cmake dtc fdtget fdtput aea compression_tool \
-                   mformat mcopy glslangValidator ipsw; do
+                   mformat mcopy glslangValidator cargo rustup bison ipsw; do
             command -v "$t" >/dev/null || { echo "missing tool: $t"; ok=0; }
           done
-          [ -x "$HOME/.cargo/bin/cargo" ] || { echo "missing tool: cargo"; ok=0; }
-          [ -x "/opt/homebrew/opt/bison/bin/bison" ] || { echo "missing tool: bison"; ok=0; }
+          rustup run 1.98.0 cargo --version >/dev/null || { echo "missing rust 1.98.0 cargo"; ok=0; }
           for t in lld-link llvm-lib llvm-rc llvm-nm llvm-objcopy; do
             [ -f "/opt/homebrew/opt/llvm/bin/$t" ] || [ -f "/opt/homebrew/opt/lld/bin/$t" ] || { echo "missing tool: $t"; ok=0; }
           done
