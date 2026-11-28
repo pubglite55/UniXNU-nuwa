@@ -63,11 +63,7 @@ volatile uint32_t native_wifi_pmic[1] = {0};
 volatile uint32_t native_wifi_dump[1] = {0};
 
 // Single-element strong overrides for unused BootLog.c weak rings (BootLogDefaults.o);
-// every read in BootLog.c is guarded by its corresponding count/head/rows/lines/errors == 0.
-char native_lookup_log[1][112] = {{0}};
-volatile unsigned native_lookup_count = 0;
-uint64_t sheng_prof_ring[1] = {0};
-uint32_t sheng_prof_head = 0;
+// every read in BootLog.c is guarded by its corresponding count/rows/lines/errors == 0.
 char vt_host_trace[1][112] = {{0}};
 volatile uint32_t vt_host_trace_count = 0;
 char boot_progress_banner_text[1][120] = {{0}};
