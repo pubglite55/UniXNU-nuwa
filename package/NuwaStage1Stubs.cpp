@@ -36,8 +36,9 @@ uint64_t cs_native4k_digest_bytes[2] = {0, 0};
 uint64_t cs_native4k_chunk_ticks = 0;
 uint64_t cs_native4k_record_ticks = 0;
 
-// Deferred Stage 2+ Touch / RamBlock hooks.
+// Deferred Stage 2+ Touch / RamBlock / NativeAdrenoPool hooks.
 bool ml_static_mfree_prepare(uintptr_t, size_t) { return false; }
+int iokit_physical_descriptor_close_notify(void *, void (*)(void *), void *) { return 5; } // KERN_FAILURE (NativeAdrenoPool unused on iOS 27)
 const void *sheng_touch_trace_freeze(uint32_t *total) { if (total) *total = 0; return nullptr; }
 
 // Optional LegacyDisplayProbe.cpp board probes.
