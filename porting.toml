@@ -24,6 +24,7 @@ findings = [
   "Added !scripts/policies/**/*.bin to .gitignore so root policy binary headers and trusted keys stay tracked in git.",
   "Updated sheng-startup-failure-log.patch context and hunk count (5,7) for iOS 27 so git apply accepts all 100 patches cleanly.",
   "Routed ShengUfs via [kernel.embedded_components] to build-sheng-source-storage.py --policy-dir scripts/policies/ios-27.0.1-24A446 to avoid ambiguous *24A446 lookup against UniXNU upstream policies.",
+  "Added patches/xnu-12377/aston-iouserserver-compact-dispatch.patch (-160 KiB __DATA_CONST) and prelink-inputs failure upload in package.yml for iPhone17,2 24A446 layout fit.",
 ]
 evidence = [
   { kind = "source", reference = "board.toml", result = "Format 2 board configuration for nuwa on ios-27.0.1-24A446" },
@@ -125,6 +126,7 @@ findings = [
   "Added all 41 arm64e weak_import link fallbacks in NuwaStage1Stubs.cpp (including D94AP native_legacy_request_layout, ml_static_mfree_prepare returning false, BootLog.c multi-line counters, and deferred probe/GPU/touch hooks).",
   "Removed duplicate boot_kthread_report_nth stub from NuwaStage1Stubs.cpp (already provided by BootUiTraceProbe.o in libShengSourceStorage.a).",
   "Dropped __attribute__((weak)) from NuwaStage1Stubs.cpp so Apple ld -fixup_chains does not emit DYLD_CHAINED_IMPORT entries rejected by XnuPrelink/kc_image.py.",
+  "Added aston-iouserserver-compact-dispatch.patch (-160 KiB __DATA_CONST) and 1-element strong native_wifi_* overrides in NuwaStage1Stubs.cpp (-72 KiB __DATA) to fit iPhone17,2 24A446 retained segment bounds.",
 ]
 evidence = []
 completion = ["SpringBoard Lock Screen renders via CPU GOP swap path on nuwa."]
@@ -145,6 +147,7 @@ findings = [
   "Added weak native_touch_set_sink and sheng_touch_trace_freeze fallbacks in NuwaStage1Stubs.cpp for arm64e static kernel linking.",
   "Removed duplicate boot_kthread_report_nth stub from NuwaStage1Stubs.cpp (already provided by BootUiTraceProbe.o).",
   "Made all stubs in NuwaStage1Stubs.cpp strong non-weak definitions so ld -fixup_chains emits zero chained fixup imports.",
+  "Added 1-element strong native_wifi_* overrides in NuwaStage1Stubs.cpp (-72 KiB __DATA) alongside aston-iouserserver-compact-dispatch.patch (-160 KiB __DATA_CONST) to fit iPhone17,2 prelink layout.",
 ]
 evidence = []
 completion = ["Physical buttons and ST FTM5 multitouch respond in iOS 27."]
@@ -195,6 +198,7 @@ findings = [
   "Expanded NuwaStage1Stubs.cpp with weak fallbacks for all 41 remaining optional/deferred arm64e symbols reported by kernel link.",
   "Removed duplicate boot_kthread_report_nth stub from NuwaStage1Stubs.cpp (already provided by BootUiTraceProbe.o).",
   "Made all stubs in NuwaStage1Stubs.cpp strong non-weak definitions so ld -fixup_chains emits zero chained fixup imports.",
+  "Added 1-element strong native_wifi_* overrides in NuwaStage1Stubs.cpp (-72 KiB __DATA) alongside aston-iouserserver-compact-dispatch.patch (-160 KiB __DATA_CONST) to fit iPhone17,2 prelink layout.",
 ]
 evidence = []
 completion = ["Audio output works through native AudioHAL."]
@@ -214,6 +218,7 @@ findings = [
   "Added weak cpufreq, thermal, sleep, and probe fallbacks in NuwaStage1Stubs.cpp for clean Stage 1 arm64e static linking.",
   "Removed duplicate boot_kthread_report_nth stub from NuwaStage1Stubs.cpp (already provided by BootUiTraceProbe.o).",
   "Made all stubs in NuwaStage1Stubs.cpp strong non-weak definitions so ld -fixup_chains emits zero chained fixup imports.",
+  "Added 1-element strong native_wifi_* overrides in NuwaStage1Stubs.cpp (-72 KiB __DATA) alongside aston-iouserserver-compact-dispatch.patch (-160 KiB __DATA_CONST) to fit iPhone17,2 prelink layout.",
 ]
 evidence = []
 completion = ["Battery telemetry, display backlight, and clean fastboot reset work under A-track."]
@@ -240,6 +245,7 @@ findings = [
   "Added all 41 arm64e weak_import link fallbacks in NuwaStage1Stubs.cpp (BootLog.c multi-line counters, ml_static_mfree_prepare, D94AP native_legacy_request_layout, and deferred probes).",
   "Removed duplicate boot_kthread_report_nth stub from NuwaStage1Stubs.cpp (already provided by BootUiTraceProbe.o in libShengSourceStorage.a).",
   "Dropped __attribute__((weak)) from NuwaStage1Stubs.cpp so Apple ld -fixup_chains does not emit DYLD_CHAINED_IMPORT entries rejected by XnuPrelink/kc_image.py.",
+  "Added aston-iouserserver-compact-dispatch.patch (-160 KiB __DATA_CONST) and 1-element strong native_wifi_* overrides in NuwaStage1Stubs.cpp (-72 KiB __DATA) to fit iPhone17,2 24A446 retained segment bounds.",
 ]
 evidence = [
   { kind = "source", reference = "scripts/build-nuwa-legacy-display-27.py", result = "Stage 1 legacy display + KeyStore + HID + button archive recipe for D94AP" },
@@ -263,6 +269,7 @@ findings = [
   "Added BootLog.c multi-line weak_import counters (vt_paravirt_*, vt_host_*, cs_native4k_*) and BootDiagExport weak fallbacks to NuwaStage1Stubs.cpp.",
   "Removed duplicate boot_kthread_report_nth stub from NuwaStage1Stubs.cpp (already provided by BootUiTraceProbe.o).",
   "Made all stubs in NuwaStage1Stubs.cpp strong non-weak definitions so ld -fixup_chains emits zero chained fixup imports.",
+  "Added 1-element strong native_wifi_* overrides in NuwaStage1Stubs.cpp (-72 KiB __DATA) alongside aston-iouserserver-compact-dispatch.patch (-160 KiB __DATA_CONST) to fit iPhone17,2 prelink layout.",
 ]
 evidence = []
 completion = ["Boot stages and any failure diagnostics are readable on nuwa."]

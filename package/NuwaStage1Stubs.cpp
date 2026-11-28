@@ -77,4 +77,13 @@ void sheng_thermal_probe(void) {}
 void sheng_usb_probe(void) {}
 void sheng_video_probe(void) {}
 
+// Single-element strong overrides for BootLog.c weak Wi-Fi rings (72 KiB in BootLogDefaults.o);
+// BootLog guards all reads on native_wifi_text_n / native_wifi_note_n / native_wifi_pmic[0] / native_wifi_stats[20].
+char native_wifi_text[1][112] = {{0}};
+volatile uint32_t native_wifi_text_n = 0;
+char native_wifi_note[1][112] = {{0}};
+volatile uint32_t native_wifi_note_n = 0;
+volatile uint32_t native_wifi_pmic[1] = {0};
+volatile uint32_t native_wifi_dump[1] = {0};
+
 }
