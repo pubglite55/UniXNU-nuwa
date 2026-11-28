@@ -74,6 +74,10 @@ jobs:
             git apply "$p"
           done
           cp ../device/scripts/fileset-24A446-d94ap-symbols.json kits/XnuPrelink/fixtures/
+          for p in ../device/patches/adrenometal/*.patch; do
+            echo "apply AdrenoMetal $p"
+            git -C drivers/AdrenoMetal apply "$PWD/$p"
+          done
       - uses: actions/checkout@v4
         with:
           repository: pubglite55/uefi-nuwa
