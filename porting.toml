@@ -25,6 +25,7 @@ findings = [
   "Updated sheng-startup-failure-log.patch context and hunk count (5,7) for iOS 27 so git apply accepts all 100 patches cleanly.",
   "Routed ShengUfs via [kernel.embedded_components] to build-sheng-source-storage.py --policy-dir scripts/policies/ios-27.0.1-24A446 to avoid ambiguous *24A446 lookup against UniXNU upstream policies.",
   "Added patches/xnu-12377/aston-iouserserver-compact-dispatch.patch (-160 KiB __DATA_CONST) and prelink-inputs failure upload in package.yml for iPhone17,2 24A446 layout fit.",
+  "Applied patches/shengufs/*.patch to device/drivers/ShengUfs in .github/workflows/package.yml while keeping upstream ShengUfs submodule pin intact (feeds.py skips clean update on locally patched submodules).",
 ]
 evidence = [
   { kind = "source", reference = "board.toml", result = "Format 2 board configuration for nuwa on ios-27.0.1-24A446" },
@@ -96,7 +97,7 @@ next_action = ["Boot Stage 1 image and inspect panic/console output if halted."]
 id = "storage"
 status = "planned"
 components = ["ShengUfs", "VerifiedRoot", "VirtioMmioBlock"]
-paths = ["configs/nuwa_ios27_defconfig", "scripts/policies/**"]
+paths = ["configs/nuwa_ios27_defconfig", "scripts/policies/**", "patches/shengufs/**"]
 inputs = ["SM8550 UFS LUN 0 userdata partition: first_lba=3110976, last_lba=61850618, lba_bytes=4096 (~224 GiB)."]
 configuration = ["CONFIG_XNU_SOURCE_STORAGE=y, CONFIG_XNU_SOURCE_STORAGE_TABLES=\"userdata\", CONFIG_XNU_OWNER_ROOT_AUDIT=y, CONFIG_XNU_OWNER_ROOT_TRUST=y."]
 procedure = ["Compile ShengUfs + SourceStorage with ios-27.0.1-24A446 policy bundle and mount verified OS/SystemOS windows."]
@@ -105,6 +106,8 @@ findings = [
   "Committed iPhone17,2 OS/SystemOS manifest.header.bin and trusted-key.bin under scripts/policies/ios-27.0.1-24A446.",
   "Removed leftover ipados/macos policy directories under scripts/policies/ so build-sheng-source-storage.py uniquely resolves *24A446 to ios-27.0.1-24A446.",
   "Bound ShengUfs via [kernel.embedded_components] to build-sheng-source-storage.py --policy-dir scripts/policies/ios-27.0.1-24A446 so UniXNU upstream ipados-27.0.1-24A446 policy fixtures cannot cause ambiguous *24A446 lookup.",
+  "2026-11-28 hardware test of 2f264fb on nuwa (boot_a + boot_b FAT32) booted full iOS 27.0.1 arm64e kernel through VM/IOKit (pages=0x1256ff free=0x1242b5) and panicked at NativeUfs.cpp:413: conflicting UFS stream mapping slot=2 smr=80000060 s2cr=2 (XBL hands over stream 0x60 mapped exclusively to TYPE=TRANS CBNDX=2).",
+  "Added patches/shengufs/nuwa-smmu-adopt-firmware-bank.patch so SmmuTakeover.h adopts firmware-assigned exclusive TYPE=TRANS context bank 2 and reprograms it to VA64 pass-through.",
 ]
 evidence = []
 completion = ["SourceStorage mounts OS, SystemOS, and persistent Data volumes cleanly on nuwa."]

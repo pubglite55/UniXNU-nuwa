@@ -40,6 +40,13 @@ jobs:
         with:
           path: device
           submodules: recursive
+      - name: apply device ShengUfs patches
+        working-directory: device/drivers/ShengUfs
+        run: |
+          for p in ../../patches/shengufs/*.patch; do
+            echo "apply $p"
+            git apply "$p"
+          done
       - uses: actions/checkout@v4
         with:
           repository: UniXNU/UniXNU
