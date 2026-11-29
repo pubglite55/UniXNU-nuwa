@@ -1,24 +1,101 @@
 diff --git a/GpuScanoutClient.h b/GpuScanoutClient.h
+index abfd69b..5832559 100644
 --- a/GpuScanoutClient.h
 +++ b/GpuScanoutClient.h
-@@ -99,7 +99,7 @@
+@@ -7,6 +7,7 @@
+ #pragma once
+ #import <Metal/Metal.h>
+ #include <mach/mach_time.h>
++#include <os/log.h>
+ #include <stdint.h>
+ #include <unistd.h>
+ #include "GpuScanoutPresenter.h"
+@@ -99,7 +100,7 @@ public:
              stats_->totalMs += stats_->lastMs;
          }
          stats_->lastResult = (int)r;
 -        if (r == gpupresent::kOk && swap.format == NGP_BGRX8888 && stats_->verified < 4) verify(swap);
-+        if (r == gpupresent::kOk && swap.format == NGP_BGRX8888 && swap.width == scanout_.width && swap.height == scanout_.height && stats_->verified < 4) verify(swap);
++        if (r == gpupresent::kOk && swap.format == NGP_BGRX8888 && shouldVerify(swap)) verify(swap);
          note(0x6731);   // the GPU copy returned
          const uint64_t copiedUs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1000;
          NGPComplete done = {swap.sequence, r == gpupresent::kOk ? 0u : 0xe00002bcu /* kIOReturnError */, 0};
-@@ -119,7 +119,7 @@
-         for (uint32_t y = 0; y < rows; ++y) {
-             const volatile uint32_t *a = shown + (size_t)y * (scanout_.stride / 4), *b = surface + (size_t)y * (swap.stride / 4);
-             for (uint32_t x = 0; x < words; ++x)
--                if (a[x] != b[x]) {++stats_->mismatchRows; break;}
-+                if ((a[x] | 0xff000000u) != (b[x] | 0xff000000u)) {++stats_->mismatchRows; break;}
-         }
-         ++stats_->verified;
+@@ -110,18 +111,61 @@ public:
+         return true;
      }
+ private:
+-    // Reads the scanout back with aligned 32-bit loads (the framebuffer is device memory; wider loads can fault) and compares the top rows with the
+-    // surface the GPU copied. The lower part of the panel is skipped: the diagnostic renderer paints there. Evidence only; nothing is written.
++    // Verify each source geometry independently: a mode change must not be hidden by four checks of the old canvas.
++    // Two readbacks per geometry bound the cost. The 256 destination rows are spread over the whole physical panel,
++    // and each source pixel is selected with exactly the scale shader's fixed-point coordinates.
++    bool shouldVerify(const NGPSwap &swap) {
++        for (unsigned i = 0; i < 4; ++i) {
++            Geometry &g = geometries_[i];
++            if (!g.width) {
++                if (i == 3) return false;  // keep one empty slot for a future third mode
++                g.width = swap.width; g.height = swap.height;
++            }
++            if (g.width == swap.width && g.height == swap.height) return g.readbacks++ < 2;
++        }
++        return false;
++    }
+     void verify(const NGPSwap &swap) {
+-        const uint32_t rows = swap.height < 400 ? swap.height : 400, words = swap.width;
++        const bool scaled = swap.width != scanout_.width || swap.height != scanout_.height;
++        const uint32_t dstRows = scanout_.height < 256 ? scanout_.height : 256;
++        const uint64_t stepX = ((uint64_t)swap.width << 16) / scanout_.width;
++        const uint64_t stepY = ((uint64_t)swap.height << 16) / scanout_.height;
+         const volatile uint32_t *shown = (const volatile uint32_t *)scanout_.base;
+         const volatile uint32_t *surface = (const volatile uint32_t *)(uintptr_t)swap.address;
+-        for (uint32_t y = 0; y < rows; ++y) {
+-            const volatile uint32_t *a = shown + (size_t)y * (scanout_.stride / 4), *b = surface + (size_t)y * (swap.stride / 4);
+-            for (uint32_t x = 0; x < words; ++x)
+-                if (a[x] != b[x]) {++stats_->mismatchRows; break;}
++        uint64_t sourceNonzero = 0, outputNonzero = 0, mismatchRows = 0, mismatches = 0;
++        uint32_t badX = 0, badY = 0, badActual = 0, badExpected = 0;
++        for (uint32_t row = 0; row < dstRows; ++row) {
++            const uint32_t y = dstRows == scanout_.height ? row : (uint32_t)((uint64_t)row * (scanout_.height - 1) / (dstRows - 1));
++            const uint32_t sy = scaled ? (uint32_t)(((uint64_t)y * stepY) >> 16) : y;
++            const volatile uint32_t *a = shown + (size_t)y * (scanout_.stride / 4);
++            const volatile uint32_t *b = surface + (size_t)sy * (swap.stride / 4);
++            bool differs = false;
++            for (uint32_t x = 0; x < scanout_.width; ++x) {
++                const uint32_t sx = scaled ? (uint32_t)(((uint64_t)x * stepX) >> 16) : x;
++                const uint32_t expected = b[sx], actual = a[x];
++                sourceNonzero += !!(expected & 0x00ffffffu);
++                outputNonzero += !!(actual & 0x00ffffffu);
++                if ((actual | 0xff000000u) != (expected | 0xff000000u)) {
++                    differs = true;
++                    if (!mismatches++) {badX = x; badY = y; badActual = actual; badExpected = expected;}
++                }
++            }
++            if (differs) ++mismatchRows;
+         }
++        const uint32_t cy = scanout_.height / 2, cx = scanout_.width / 2;
++        const uint32_t sy = scaled ? (uint32_t)(((uint64_t)cy * stepY) >> 16) : cy;
++        const uint32_t sx = scaled ? (uint32_t)(((uint64_t)cx * stepX) >> 16) : cx;
++        const uint32_t centerSource = surface[(size_t)sy * (swap.stride / 4) + sx];
++        const uint32_t centerOutput = shown[(size_t)cy * (scanout_.stride / 4) + cx];
+         ++stats_->verified;
++        stats_->mismatchRows += mismatchRows;
++        char text[320];
++        snprintf(text, sizeof text,
++                 "NuwaScanout VERIFY seq=%llu src=%ux%u/%u dst=%ux%u/%u rows=%u srcRGB=%llu dstRGB=%llu badRows=%llu bad=%u,%u:%08x/%08x center=%08x/%08x",
++                 (unsigned long long)swap.sequence, swap.width, swap.height, (unsigned)swap.stride, scanout_.width, scanout_.height,
++                 (unsigned)scanout_.stride, dstRows, (unsigned long long)sourceNonzero, (unsigned long long)outputNonzero,
++                 (unsigned long long)mismatchRows, badX, badY, badActual, badExpected, centerSource, centerOutput);
++        os_log(OS_LOG_DEFAULT, "NuwaScanout %{public}s", text);
+     }
+     void note(uint32_t value) {if (transport_.mark) transport_.mark(transport_.context, value);}
+     bool fail(int step, int error) {stats_->step = step; stats_->error = error; return false;}
+@@ -129,6 +173,7 @@ private:
+     gpupresent::Presenter *presenter_ = nullptr;
+     gpupresent::Scanout scanout_ = {};
+     Stats *stats_ = nullptr;
++    struct Geometry { uint32_t width = 0, height = 0; uint64_t readbacks = 0; } geometries_[4];
+ };
+ 
+ }  // namespace gpuscanout
 diff --git a/GpuScanoutPresenter.h b/GpuScanoutPresenter.h
 index 8c64a98..38e286e 100644
 --- a/GpuScanoutPresenter.h
