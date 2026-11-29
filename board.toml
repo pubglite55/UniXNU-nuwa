@@ -132,13 +132,20 @@
   "vsync=120",
   "vsync-fixed=1",
   "no-lc=1",
+  "fb-logical-w=1320",
+  "fb-logical-h=2868",
+  "armcpu-edge=1",
+  "cpufreq-boost-ms=80",
+  "cpufreq-frame-ms=0",
+  "gpu-dcvs-min=1",
+  "gpu-dcvs-boost-ms=300",
 ]
 
 ["payload"."install"]
 "title" = "Install and boot"
 "confirm" = "ERASE all iOS user data and install again?"
-"confirm_titles" = ["Erase Data, skip Hello, boot", "Erase Data, show Hello, boot"]
-"confirm_args" = ["data-reset=1", "data-reset=2"]
+"confirm_titles" = ["Erase Data, skip Hello, boot"]
+"confirm_args" = ["data-reset=1"]
 
 [payload.runtime]
 tool = "scripts/build-boot-runtime.py"

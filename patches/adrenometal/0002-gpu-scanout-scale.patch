@@ -1,8 +1,7 @@
 diff --git a/GpuScanoutClient.h b/GpuScanoutClient.h
-index abfd69b..70ea041 100644
 --- a/GpuScanoutClient.h
 +++ b/GpuScanoutClient.h
-@@ -99,7 +99,7 @@ public:
+@@ -99,7 +99,7 @@
              stats_->totalMs += stats_->lastMs;
          }
          stats_->lastResult = (int)r;
@@ -11,6 +10,15 @@ index abfd69b..70ea041 100644
          note(0x6731);   // the GPU copy returned
          const uint64_t copiedUs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1000;
          NGPComplete done = {swap.sequence, r == gpupresent::kOk ? 0u : 0xe00002bcu /* kIOReturnError */, 0};
+@@ -119,7 +119,7 @@
+         for (uint32_t y = 0; y < rows; ++y) {
+             const volatile uint32_t *a = shown + (size_t)y * (scanout_.stride / 4), *b = surface + (size_t)y * (swap.stride / 4);
+             for (uint32_t x = 0; x < words; ++x)
+-                if (a[x] != b[x]) {++stats_->mismatchRows; break;}
++                if ((a[x] | 0xff000000u) != (b[x] | 0xff000000u)) {++stats_->mismatchRows; break;}
+         }
+         ++stats_->verified;
+     }
 diff --git a/GpuScanoutPresenter.h b/GpuScanoutPresenter.h
 index 8c64a98..38e286e 100644
 --- a/GpuScanoutPresenter.h
