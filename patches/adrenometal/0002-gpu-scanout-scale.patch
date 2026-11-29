@@ -1,5 +1,5 @@
 diff --git a/GpuScanoutClient.h b/GpuScanoutClient.h
-index abfd69b..5832559 100644
+index abfd69b..21cc6d2 100644
 --- a/GpuScanoutClient.h
 +++ b/GpuScanoutClient.h
 @@ -7,6 +7,7 @@
@@ -10,7 +10,16 @@ index abfd69b..5832559 100644
  #include <stdint.h>
  #include <unistd.h>
  #include "GpuScanoutPresenter.h"
-@@ -99,7 +100,7 @@ public:
+@@ -35,6 +36,8 @@ struct Stats {
+     uint64_t mismatchRows;   // rows of those frames that differ (CPU reads only: nothing is rendered or copied by the CPU)
+     uint32_t lastMs;    // the GPU copy's time for the last frame
+     uint64_t totalMs;   // and for all frames (the mean is totalMs / (frames + failures))
++    uint64_t lastSrcRGB, lastDstRGB, lastMismatchPixels;   // pixel readback of the latest verified frame
++    uint32_t lastSrcW, lastSrcH, lastCenterSrc, lastCenterDst;
+ };
+ 
+ class Client {
+@@ -99,7 +102,7 @@ public:
              stats_->totalMs += stats_->lastMs;
          }
          stats_->lastResult = (int)r;
@@ -19,7 +28,7 @@ index abfd69b..5832559 100644
          note(0x6731);   // the GPU copy returned
          const uint64_t copiedUs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1000;
          NGPComplete done = {swap.sequence, r == gpupresent::kOk ? 0u : 0xe00002bcu /* kIOReturnError */, 0};
-@@ -110,18 +111,61 @@ public:
+@@ -110,18 +113,65 @@ public:
          return true;
      }
  private:
@@ -78,6 +87,10 @@ index abfd69b..5832559 100644
 +        const uint32_t centerOutput = shown[(size_t)cy * (scanout_.stride / 4) + cx];
          ++stats_->verified;
 +        stats_->mismatchRows += mismatchRows;
++        stats_->lastSrcW = swap.width; stats_->lastSrcH = swap.height;
++        stats_->lastSrcRGB = sourceNonzero; stats_->lastDstRGB = outputNonzero;
++        stats_->lastMismatchPixels = mismatches;
++        stats_->lastCenterSrc = centerSource; stats_->lastCenterDst = centerOutput;
 +        char text[320];
 +        snprintf(text, sizeof text,
 +                 "NuwaScanout VERIFY seq=%llu src=%ux%u/%u dst=%ux%u/%u rows=%u srcRGB=%llu dstRGB=%llu badRows=%llu bad=%u,%u:%08x/%08x center=%08x/%08x",
@@ -88,7 +101,7 @@ index abfd69b..5832559 100644
      }
      void note(uint32_t value) {if (transport_.mark) transport_.mark(transport_.context, value);}
      bool fail(int step, int error) {stats_->step = step; stats_->error = error; return false;}
-@@ -129,6 +173,7 @@ private:
+@@ -129,6 +179,7 @@ private:
      gpupresent::Presenter *presenter_ = nullptr;
      gpupresent::Scanout scanout_ = {};
      Stats *stats_ = nullptr;

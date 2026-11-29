@@ -1,0 +1,28 @@
+diff --git a/NativeMetalBridgePhase.h b/NativeMetalBridgePhase.h
+index 94b860a..d400cf4 100644
+--- a/NativeMetalBridgePhase.h
++++ b/NativeMetalBridgePhase.h
+@@ -122,7 +122,7 @@ static void serveScanout(Gpu &gpu, id device) {
+         snprintf(line, sizeof line, "P%d e%x", st.step, (unsigned)st.error);
+         streamText7(gpu, line);
+         if (opened) {
+-            uint64_t reportedFrames = 0, reportedFailures = 0;
++            uint64_t reportedFrames = 0, reportedFailures = 0, reportedVerified = 0;
+             while (client.serveOne(500)) {
+                 const bool frame = st.frames && (st.frames == 1 || st.frames - reportedFrames >= 5);
+                 if (frame || (st.failures && !reportedFailures)) {
+@@ -134,6 +134,14 @@ static void serveScanout(Gpu &gpu, id device) {
+                              (unsigned long long)(served ? st.totalMs / served : 0));
+                     streamText7(gpu, line);
+                 }
++                if (st.verified != reportedVerified) {
++                    reportedVerified = st.verified;
++                    char vline[160];
++                    snprintf(vline, sizeof vline, "VD %ux%u srcRGB=%llu dstRGB=%llu mm=%llu center=%08x/%08x",
++                             st.lastSrcW, st.lastSrcH, (unsigned long long)st.lastSrcRGB, (unsigned long long)st.lastDstRGB,
++                             (unsigned long long)st.lastMismatchPixels, st.lastCenterSrc, st.lastCenterDst);
++                    streamText7(gpu, vline);
++                }
+             }
+             snprintf(line, sizeof line, "PX %llu/%llu r%d e%x", (unsigned long long)st.frames, (unsigned long long)st.failures, st.lastResult,
+                      (unsigned)st.error);
