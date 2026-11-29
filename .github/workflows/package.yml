@@ -78,6 +78,10 @@ jobs:
             echo "apply AdrenoMetal $p"
             git -C drivers/AdrenoMetal apply "$PWD/$p"
           done
+          for p in ../device/patches/gopframebuffer/*.patch; do
+            echo "apply GopFramebuffer $p"
+            git -C drivers/GopFramebuffer apply "$PWD/$p"
+          done
       - uses: actions/checkout@v4
         with:
           repository: pubglite55/uefi-nuwa

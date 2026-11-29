@@ -28,6 +28,7 @@ findings = [
   "Applied patches/shengufs/*.patch to device/drivers/ShengUfs in .github/workflows/package.yml while keeping upstream ShengUfs submodule pin intact (feeds.py skips clean update on locally patched submodules).",
   "Phase 1: added touch=4, touch-hid=1, cpufreq=4, thermal=1, thermal-ms=100, lite=1, log-display/sys/input/power=1, and [payload.install] menu entry to board.toml.",
   "Phase 2: enabled CONFIG_XNU_NATIVE_ADRENO=y, Adreno740/AdrenoMetal components, gpu_addon=true, and GPU kernel args (gpu-power=9, gpu-metal=1, fb-gpu=1, fb-bgra=1, gpu-dcvs=1, gpu-addon=1, log-gpu=1); added Rust 1.98.0 (including /opt/homebrew/opt/rustup/bin PATH export), shader/bison toolchain dependencies, and patches/adrenometal/ios-barrier-scope-render-targets.patch in package.yml.",
+  "Phase 2 Run 2 fix: switched offline-legacy-unit-scale=3 (matching ios-27.0.1-24A446 3x profile), added gpu-owned-coherent=1, vsync=120, vsync-fixed=1, and no-lc=1 to kernel_args, set wallpapers = [] in [payload.runtime], and added AdrenoMetal QuartzCore UUID + GPU scanout scaling patches plus GopFramebuffer scaled full-frame swap patch in package.yml.",
 ]
 evidence = [
   { kind = "source", reference = "board.toml", result = "Format 2 board configuration for nuwa on ios-27.0.1-24A446" },
@@ -133,7 +134,7 @@ status = "device-verified"
 components = ["GopFramebuffer"]
 paths = ["dts/nuwa.dts", "scripts/build-nuwa-legacy-display-27.py", "scripts/legacy-display-24A446-d94ap.json", "package/LegacyDisplayProbe.cpp", "package/NuwaStage1Stubs.cpp"]
 inputs = ["UEFI GOP 1440x3200x32 continuous splash framebuffer at 0xb8000000 (size 0x2b00000)."]
-configuration = ["CONFIG_XNU_NATIVE_LEGACY_DISPLAY=y with scripts/build-nuwa-legacy-display-27.py (D94AP ABI fixture) and offline-legacy-* args; Phase 2 adds fb-gpu=1, fb-bgra=1."]
+configuration = ["CONFIG_XNU_NATIVE_LEGACY_DISPLAY=y with scripts/build-nuwa-legacy-display-27.py (D94AP ABI fixture) and offline-legacy-* args (scale=3); Phase 2 adds fb-gpu=1, fb-bgra=1, vsync=120, vsync-fixed=1, and scaled scanout patches."]
 procedure = ["Build libNativeLegacyDisplay.late.a against iPhone17,2 IOMobileFramebufferLegacy ABI without unported GPU/sensor firmware blobs and test GOP scanout."]
 findings = [
   "UEFI SimpleFb/DisplayDxe on nuwa runs at 1440x3200 BGRA with splash_region injected via bootimg.dtb_node.",
@@ -145,13 +146,15 @@ findings = [
   "Added aston-iouserserver-compact-dispatch.patch (-160 KiB __DATA_CONST) and 1-element strong native_wifi_* overrides in NuwaStage1Stubs.cpp (-72 KiB __DATA) to fit iPhone17,2 24A446 retained segment bounds.",
   "2026-11-28 hardware test of cea9aa7 with data-reset=1 completed 7621 GOP CPU swaps (0 failures, 11 ms copy) and rendered iOS 27.0.1 Apple boot progress bar + Lock Screen.",
   "Phase 2: removed GPU stubs, added 4 non-conflicting guarded 1-element BootLog weak-ring overrides (-13.8 KiB __DATA; removed duplicate vfs_lookup/sleh overrides), and added iokit_physical_descriptor_close_notify fallback in NuwaStage1Stubs.cpp so Adreno740 + GpuPowerProbe link cleanly within iPhone17,2 headroom; enabled fb-gpu=1 and fb-bgra=1.",
+  "Phase 2 Run 2 (boot_id=319158897, uptime=328s): Metal/Turnip rendered 35661 GPU jobs, but NativeLegacyDisplay::validateSwap rejected 34249 frames with r=3 (rect0=0,0,1125,2436 vs rect1=0,0,1440,3200) and QuartzCore writes hit iPad17,3 offsets (6e2b); added patches/gopframebuffer/0001-scaled-fullframe-swap.patch, patches/adrenometal/0002-gpu-scanout-scale.patch, patches/adrenometal/0001-quartzcore-sites-per-dyld-shared-cache.patch, offline-legacy-unit-scale=3, and vsync=120/vsync-fixed=1.",
 ]
 evidence = [
   { kind = "device", reference = "https://github.com/pubglite55/UniXNU-nuwa/actions/runs/46107285654", command = "Boot cea9aa7 with data-reset=1 and inspect SHLOG001 slot 142 on 3705933", revision = "cea9aa76d2b45778899328924c2f83a5857910c8", result = "Rendered iOS 27.0.1 Lock Screen at 1440x3200 via CPU GOP path (7621 validated/retired swaps, 0 failures)" },
+  { kind = "device", reference = "board.toml", command = "Boot 953aaf6 + payload-coherent.img on 3705933 and decode SHLOG001 slot 164", revision = "953aaf685d63509feea2b0283c71a7763ae7c2bd", result = "Confirmed black screen caused by validateSwap r=3 (REJ2 rect0=0,0,1125,2436 rect1=0,0,1440,3200, rej=34249) and iPad17,3 QuartzCore offsets (6e2b)" },
 ]
 completion = ["SpringBoard Lock Screen renders via CPU GOP swap path on nuwa."]
 limits = ["Panel brightness and DSI CMD-mode TE/VSync await Phase 3."]
-next_action = ["Verify fb-gpu=1 / fb-bgra=1 Metal-accelerated GOP presentation in Phase 2 boot."]
+next_action = ["Verify scaled fb-gpu=1 / fb-bgra=1 Metal-accelerated GOP presentation on 3705933 after CI build completes."]
 
 [[area]]
 id = "input"
@@ -187,7 +190,7 @@ status = "implemented"
 components = ["Adreno740", "AdrenoMetal", "AdrenoFirmware", "AdrenoPM4", "ArmSmmu4K", "Sm8550Platform"]
 paths = ["configs/nuwa_ios27_defconfig", "dts/nuwa.dts", "scripts/data/ioaccelerator-base-abi-24A446.json", "scripts/build-adreno740-kits.py", "package/GpuPowerProbe.cpp", "package/NuwaStage1Stubs.cpp"]
 inputs = ["SM8550 Adreno 740 (0x43050a01), GMU (gmu_gen70200.bin), SQE (a740_sqe.fw), ZAP (a740_zap.mbn @ 0x9b09a000), aop-cmd-db@81c60000, and D94AP IOAcceleratorES ABI."]
-configuration = ["CONFIG_XNU_NATIVE_ADRENO=y; Adreno740 + AdrenoMetal selected; gpu_addon=true; kernel args gpu-power=9 gpu-metal=1 fb-gpu=1 fb-bgra=1 gpu-dcvs=1 gpu-addon=1 log-gpu=1."]
+configuration = ["CONFIG_XNU_NATIVE_ADRENO=y; Adreno740 + AdrenoMetal selected; gpu_addon=true; kernel args gpu-power=9 gpu-metal=1 fb-gpu=1 fb-bgra=1 gpu-dcvs=1 gpu-addon=1 log-gpu=1 gpu-owned-coherent=1 vsync=120 vsync-fixed=1 no-lc=1."]
 procedure = ["Build Adreno740 + GpuPowerProbe against D94AP ioaccelerator-base-abi-24A446.json, build NativeAdrenoMetal.bundle + Turnip via build-boot-runtime.py, and verify Metal acceleration on nuwa."]
 findings = [
   "Derived exact D94AP (iPhone17,2 / 24A446, kernelcache_sha256 fa07057bf34f33af1ec26681ad0c87c13e5aaa548a300740eddb0e92876e5f95, slide 0x0) IOAcceleratorES ABI from IOGPUFamily: gMetaClass=0xfffffff00b952818, vtable=0xfffffff008298490 (+0x10), C2=0xfffffff00a04e610/0xfffffff00a04e648, D2=0xfffffff00a04e680, getMetaClass=0xfffffff00a04e6f0.",
@@ -195,13 +198,17 @@ findings = [
   "Linked GpuPowerProbe.cpp in build-nuwa-legacy-display-27.py and removed conflicting GPU stubs (sheng_gpu_power_probe, native_adreno_*, native_gpu_*) from NuwaStage1Stubs.cpp.",
   "Added patches/adrenometal/ios-barrier-scope-render-targets.patch to guard MTLBarrierScopeRenderTargets under TARGET_OS_OSX for Xcode 26.6 iPhoneOS26.5 SDK compatibility.",
   "Added strong non-weak iokit_physical_descriptor_close_notify stub (returning KERN_FAILURE=5) and dropped duplicate vfs_lookup/sleh symbol overrides in NuwaStage1Stubs.cpp for clean arm64e Adreno740 + XNU kernel link.",
+  "Phase 2 Run 1 (953aaf68) failed Turnip Vulkan device selection (W1 PUB no device) without gpu-owned-coherent=1.",
+  "Phase 2 Run 2 (953aaf68 + payload-coherent.img, boot_id=319158897, uptime=328s) proved Adreno 740 GMU/SMMU/SQE + IO-coherence + Turnip + metal2vulkan + NativeAdrenoMetal.bundle work end-to-end (W0 R P4 e0, X7 K21 6711..6720, 35661 timed GPU jobs at 475 MHz, 36% busy); remaining black screen came from NativeLegacyDisplay validateSwap r=3 (1125x2436 vs 1440x3200) and iPad17,3 QuartzCore write offsets (6e2b).",
+  "Added patches/adrenometal/0001-quartzcore-sites-per-dyld-shared-cache.patch (iPhone17,2 UUID 1892D244 QuartzCore offsets +0x4000) and patches/adrenometal/0002-gpu-scanout-scale.patch (scanout_convert_scale + scanout_opaque_scale AIR kernels) alongside board.toml coherent/vsync/scale=3 args.",
 ]
 evidence = [
   { kind = "source", reference = "scripts/data/ioaccelerator-base-abi-24A446.json", result = "Verified 168-slot D94AP IOAcceleratorES base class ABI (instance_bytes=136, metadata overrides [0, 1, 7] only)" },
+  { kind = "device", reference = "board.toml", command = "Boot 953aaf6 + payload-coherent.img with gpu-owned-coherent=1 vsync=120 vsync-fixed=1 no-lc=1 on 3705933 and inspect SHLOG001 slot 164", revision = "953aaf685d63509feea2b0283c71a7763ae7c2bd", result = "Adreno 740 + Turnip + metal2vulkan executed 35661 GPU jobs at 475 MHz (36% busy, IO-coherence on, W0 R P4 e0)" },
 ]
 completion = ["Adreno 740 GMU/SMMU/Metal addon initialize and accelerate UI rendering."]
 limits = ["Phase 2 initially embeds sheng a740_zap.mbn; if TZ PAS 13 rejects it on nuwa, nuwa stock a740_zap.mbn will be extracted."]
-next_action = ["Build Phase 2 in CI and verify Adreno 740 Metal acceleration on 3705933."]
+next_action = ["Build Phase 2 Run 3 in CI with QuartzCore iPhone17,2 sites + GPU/CPU scanout scaling patches and verify lit Metal UI on 3705933."]
 
 [[area]]
 id = "network"
@@ -291,6 +298,7 @@ findings = [
   "Updated .github/workflows/package.yml to apply patches/shengufs/*.patch to device/drivers/ShengUfs and verified hardware-bootable artifacts in CI run 46107285654.",
   "Phase 1: build-nuwa-legacy-display-27.py now links NuwaFtm5Touch.o, CpuFreqProbe.o, and ThermalProbe.o into libNativeLegacyDisplay.late.a.",
   "Phase 2: added glslang, shaderc, spirv-tools, bison, pkgconf, and rustup toolchain 1.98.0 (rust-src) to package.yml for AdrenoMetal/Turnip; linked GpuPowerProbe.o in build-nuwa-legacy-display-27.py; exported Homebrew rustup/bin alongside cargo/bison PATH and applied patches/adrenometal/*.patch in package.yml; cleaned NuwaStage1Stubs.cpp (iokit_physical_descriptor_close_notify stub, 4 BootLog weak-ring overrides, no duplicate vfs_lookup/sleh symbols) for final XNU link.",
+  "Phase 2 Run 2 fix: added patches/gopframebuffer/*.patch application loop in package.yml and set wallpapers = [] in board.toml [payload.runtime].",
 ]
 evidence = [
   { kind = "source", reference = "scripts/build-nuwa-legacy-display-27.py", result = "Legacy display + KeyStore + HID + button + FTM5 touch + CPUFreq + Thermal + GpuPowerProbe archive recipe for D94AP" },
@@ -298,7 +306,7 @@ evidence = [
 ]
 completion = ["GitHub Actions package workflow produces boot.img, payload.img, kernel.macho, and package.manifest.json."]
 limits = ["Requires UNIXNU_UNIQUE_CHIP_ID repository secret before running package.yml in CI."]
-next_action = ["Monitor Phase 1 package.yml CI build and flash resulting boot_a + boot_b."]
+next_action = ["Monitor Phase 2 Run 3 package.yml CI build and flash resulting boot_a + boot_b once phone is charged."]
 
 [[area]]
 id = "diagnostics"

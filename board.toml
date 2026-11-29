@@ -93,7 +93,7 @@
   "offline-mobile-graphics-client=1",
   "offline-legacy-register=1",
   "offline-legacy-gop=1",
-  "offline-legacy-unit-scale=2",
+  "offline-legacy-unit-scale=3",
   "offline-legacy-pm=1",
   "offline-legacy-validate=1",
   "offline-legacy-transfer=1",
@@ -128,6 +128,10 @@
   "gpu-dcvs=1",
   "gpu-addon=1",
   "log-gpu=1",
+  "gpu-owned-coherent=1",
+  "vsync=120",
+  "vsync-fixed=1",
+  "no-lc=1",
 ]
 
 ["payload"."install"]
@@ -142,6 +146,7 @@ target = "ios27"
 build = "24A446"
 data_gib = 180
 skip_setup = true
+wallpapers = []
 gpu_addon = true
 trust_components = ["StaticTrustCache", "Cryptex1,SystemTrustCache", "Cryptex1,AppTrustCache"]
 
