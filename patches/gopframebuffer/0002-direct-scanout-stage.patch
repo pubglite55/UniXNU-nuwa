@@ -1,0 +1,53 @@
+diff --git a/NativeLegacyDisplay.cpp b/NativeLegacyDisplay.cpp
+index 0c8b7df..00be1c9 100644
+--- a/NativeLegacyDisplay.cpp
++++ b/NativeLegacyDisplay.cpp
+@@ -58,7 +58,9 @@ extern "C" {volatile uint32_t native_legacy_surfaces[14];}
+ // [5] latch total (us, for the mean), [6] surfaces let go, [7] swaps that fell back to the copy, [8] flips back to the boot memory,
+ // [9] swaps held back until the GPU had written the frame (the compositor submits the swap when the command buffer is scheduled), [10] total
+ // and [11] longest wait (us), [12] waits that reached 250 ms, [13] waits of 8 ms or more (longer than a refresh at 120 Hz: the frame missed a flip).
+-extern "C" {volatile uint32_t native_legacy_direct[14];}
++// [14] startDirect() stage (1 mode, 2 state, 3 primary, 4 mdp map, 5 pages, 6 timers, 7 event sources, 8 on),
++// [15] the display dimensions startDirect() saw, width in the low 16 bits and height in the high 16.
++extern "C" {volatile uint32_t native_legacy_direct[16];}
+ extern "C" bool native_adreno_fences(uint32_t *submitted,uint32_t *retired) __attribute__((weak_import));
+ extern "C" bool native_adreno_fences_detail(uint32_t *,uint32_t *,uint32_t *) __attribute__((weak_import));
+ // The swap lifecycle: native_legacy_ring holds the newest native_legacy_ring_cap events (allocated at start: a static array of this size no longer fits the kernel's data segment), {[0] microseconds since boot (64 bit), [1] event << 56 | slot + 1 << 48 |
+@@ -352,7 +354,14 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
+     static constexpr uint32_t kVig[2]={0x4000,0x6000},kCtlFlush=0x15018,kBootIova=0xb8000000U,kBootStride=0x2fa0;
+     void startDirect() {
+         unsigned mode=0;PE_parse_boot_argn("dpu-scanout",&mode,sizeof(mode));
+-        if(mode<2 || !&native_ufs_dpu_map || !&native_ufs_dpu_state || !(native_ufs_dpu_state>>31) || !primary)return;
++        uint32_t sw=0,sh=0;getDisplayDimensions(&sw,&sh);
++        native_legacy_direct[15]=sw&0xffff|sh<<16;
++        native_legacy_direct[14]=1;
++        if(mode<2)return;
++        native_legacy_direct[14]=2;
++        if(!&native_ufs_dpu_map || !&native_ufs_dpu_state || !(native_ufs_dpu_state>>31))return;
++        native_legacy_direct[14]=3;
++        if(!primary)return;
+         IODeviceMemory *memory=IODeviceMemory::withRange(0xae01000,0x8f000);
+         mdpMap=memory?memory->map(kIOMapAnywhere|kIOMapInhibitCache):nullptr;
+         if(memory)memory->release();
+@@ -360,11 +369,17 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
+         IOWorkLoop *loop=getWorkLoop();
+         latchTimer=loop?IOTimerEventSource::timerEventSource(this,&NativeLegacyDisplay::latchFired):nullptr;
+         fenceTimer=loop?IOTimerEventSource::timerEventSource(this,&NativeLegacyDisplay::fenceFired):nullptr;
+-        if(!mdpMap || !directPages || !latchTimer || !fenceTimer || loop->addEventSource(fenceTimer)!=kIOReturnSuccess || loop->addEventSource(latchTimer)!=kIOReturnSuccess) {
+-            OSSafeReleaseNULL(mdpMap);OSSafeReleaseNULL(latchTimer);OSSafeReleaseNULL(fenceTimer);
+-            if(directPages){IOFreeData(directPages,8192*sizeof(uint64_t));directPages=nullptr;}
+-            return;
++        native_legacy_direct[14]=4;
++        if(!mdpMap)return;   // the MDP block (0xae01000) is not mappable on this board
++        native_legacy_direct[14]=5;
++        if(!directPages)return;
++        native_legacy_direct[14]=6;
++        if(!latchTimer || !fenceTimer)return;
++        native_legacy_direct[14]=7;
++        if(loop->addEventSource(fenceTimer)!=kIOReturnSuccess || loop->addEventSource(latchTimer)!=kIOReturnSuccess) {
++            OSSafeReleaseNULL(latchTimer);OSSafeReleaseNULL(fenceTimer);return;
+         }
++        native_legacy_direct[14]=8;
+         mdp=reinterpret_cast<volatile uint32_t *>(mdpMap->getVirtualAddress());
+         directOn=true;gDirectDisplay=this;
+     }

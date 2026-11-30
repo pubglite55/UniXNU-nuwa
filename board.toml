@@ -134,6 +134,7 @@
   "no-lc=1",
   "fb-logical-w=1320",
   "fb-logical-h=2868",
+  "dpu-scanout=2",
   "adsp=2",
   "charge-auth=0",
   "usb-sdp-ma=0",
