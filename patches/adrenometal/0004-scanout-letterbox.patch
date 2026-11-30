@@ -1,0 +1,73 @@
+diff --git a/GpuScanoutPresenter.h b/GpuScanoutPresenter.h
+index 38e286e..8d53e12 100644
+--- a/GpuScanoutPresenter.h
++++ b/GpuScanoutPresenter.h
+@@ -10,6 +10,7 @@
+ #pragma once
+ #import <Metal/Metal.h>
+ #include <unistd.h>
++#include <cstdlib>
+ #include <stdint.h>
+ #include <string.h>
+ #include <atomic>
+@@ -61,12 +62,43 @@ public:
+             !frame.width || !frame.height || frame.width > 16384 || frame.height > 16384 || frame.stride < row ||
+             (size_t)frame.height > frame.bytes / frame.stride || frame.stride * (frame.height - 1) + row > frame.bytes) return kBadFrame;
+         const bool scaled = frame.width != scanout_.width || frame.height != scanout_.height;
+-        if (scaled && ((frame.stride & 3) || (scanout_.stride & 3))) return kBadFrame;
+-        const uint32_t rows = gHalfRows.load(std::memory_order_relaxed)
++        // Centred 1:1 copy (boot-arg scanout-letterbox=1): a compositor canvas that is smaller than the panel is
++        // copied row for row into the middle of the scanout instead of being upscaled by a per-pixel shader. The
++        // upscale costs about 28 ms a frame on this GPU (measured), the copy a few; the borders stay black.
++        static const bool letterbox = getenv("NATIVE_SCANOUT_LETTERBOX") != nullptr;
++        const bool box = scaled && letterbox && !(frame.stride & 3) && !(scanout_.stride & 3);
++        if (scaled && !box && ((frame.stride & 3) || (scanout_.stride & 3))) return kBadFrame;
++        const uint32_t rows = box ? frame.height : gHalfRows.load(std::memory_order_relaxed)
+             ? (scaled ? scanout_.height / 2 : frame.height / 2)
+             : (scaled ? scanout_.height : frame.height);
+         id<MTLBuffer> source = sourceFor(frame);
+         if (!source) return kNoResource;
++        if (box) {
++            if (!pipeline(opaque_, opaqueFailed_, @"scanout_opaque")) return kNoResource;
++            id<MTLCommandBuffer> commands = [queue_ commandBuffer];
++            if (!commands) return kNoResource;
++            static bool cleared;
++            if (!cleared) {   // the borders keep whatever the panel showed before: paint the whole scanout black once
++                id<MTLBlitCommandEncoder> blit = [commands blitCommandEncoder];
++                if (!blit) return kNoResource;
++                [blit fillBuffer:target_ range:NSMakeRange(0, scanout_.bytes) value:0];
++                [blit endEncoding];
++                cleared = true;
++            }
++            id<MTLComputeCommandEncoder> encoder = [commands computeCommandEncoder];
++            if (!encoder) return kNoResource;
++            const uint32_t dx = (scanout_.width - frame.width) / 2, dy = (scanout_.height - frame.height) / 2;
++            const uint32_t params[4] = {frame.width, frame.height, (uint32_t)(frame.stride / 4), (uint32_t)(scanout_.stride / 4)};
++            [encoder setComputePipelineState:opaque_];
++            [encoder setBuffer:source offset:0 atIndex:0];
++            [encoder setBuffer:target_ offset:(NSUInteger)dy * scanout_.stride + (NSUInteger)dx * 4 atIndex:1];
++            [encoder setBytes:params length:sizeof params atIndex:3];
++            [encoder dispatchThreadgroups:MTLSizeMake((frame.width + 15) / 16, (frame.height + 7) / 8, 1) threadsPerThreadgroup:MTLSizeMake(16, 8, 1)];
++            [encoder endEncoding];
++            [commands commit];
++            [commands waitUntilCompleted];
++            return commands.status == MTLCommandBufferStatusCompleted ? kOk : kGpuFailed;
++        }
+         if (scaled) {
+             if (!pipeline(opaqueScale_, opaqueScaleFailed_, @"scanout_opaque_scale")) return kNoResource;
+             id<MTLCommandBuffer> commands = [queue_ commandBuffer];
+diff --git a/NativeAdrenoMetalPlugin.mm b/NativeAdrenoMetalPlugin.mm
+index 34f603a..a0d8031 100644
+--- a/NativeAdrenoMetalPlugin.mm
++++ b/NativeAdrenoMetalPlugin.mm
+@@ -443,6 +443,10 @@ static id deviceForPort(unsigned port) {
+             else unsetenv("NATIVE_METAL_FLOW");
+         }
+         if (bootArgSet("wallpaper-freeze=1")) setenv("NATIVE_METAL_FREEZE_WALLPAPER", "1", 1);
++        // scanout-letterbox=1: the display hand-off copies a compositor canvas smaller than the panel into the middle of the
++        // scanout instead of upscaling it (28 ms a frame measured at 1320x2868 -> 1440x3200 on this GPU). The borders are black.
++        if (bootArgSet("scanout-letterbox=1")) setenv("NATIVE_SCANOUT_LETTERBOX", "1", 1);
++        else unsetenv("NATIVE_SCANOUT_LETTERBOX");
+         // log-gpu=1: the GPU stack's log lines (NSLog, the pipeline journal); off without it.
+         if (bootArgSet("log-gpu=1")) setenv("SHENG_LOG_GPU", "1", 1);
+         else unsetenv("SHENG_LOG_GPU");
