@@ -1,0 +1,23 @@
+name: runner-probe
+
+# Answers one question: is a macOS runner available at all right now, and on which
+# label? Every job only prints sw_vers and xcodebuild -version, so it costs minutes
+# rather than a build. Delete once the build queue is understood.
+on:
+  workflow_dispatch:
+
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-26, macos-15, macos-14]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 8
+    steps:
+      - name: Runner facts
+        run: |
+          sw_vers
+          uname -m
+          xcodebuild -version || true
+          xcrun --sdk iphoneos --show-sdk-version || true
