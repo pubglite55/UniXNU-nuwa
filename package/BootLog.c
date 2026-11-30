@@ -249,7 +249,7 @@ extern volatile uint32_t native_adreno_tl_count __attribute__((weak_import));
 extern volatile uint32_t native_adreno_stall_log_count __attribute__((weak_import));
 extern volatile uint32_t native_gpu_dcvs_log_count __attribute__((weak_import));
 extern volatile uint32_t native_gop_wait_reasons[4] __attribute__((weak_import));
-extern volatile uint32_t native_legacy_direct[14] __attribute__((weak_import));
+extern volatile uint32_t native_legacy_direct[24] __attribute__((weak_import));
 extern volatile uint32_t native_ufs_dpu_state __attribute__((weak_import));
 extern volatile uint32_t native_ufs_dpu_check[8] __attribute__((weak_import));
 extern uint32_t native_ufs_dpu_live(unsigned reg) __attribute__((weak_import));
@@ -1976,6 +1976,14 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
                     d[14], d[15] & 0xffff, d[15] >> 16, d[0], d[1], d[2], d[3], d[4], d[0] ? d[5] / d[0] : 0, d[6], d[7], d[8], d[9], d[10], d[11], d[12], d[13]);
     }
     at = put(out, at, cap, row, sizeof row);
+    // What the boot loader left in the two pipes and their mixers (dpu-scale=1 only uses the scalers when this is two half-width
+    // pipes): source size, output size, scaler operation mode, mixer output size, each low half width and high half height.
+    if (&native_legacy_direct && native_legacy_direct[14]) {
+      const volatile uint32_t *d = native_legacy_direct;
+      snprintf(row, sizeof row, "[dpu pipes] v0 src=%08x out=%08x v1 src=%08x out=%08x scaler=%08x/%08x mixer=%08x/%08x",
+               d[16], d[17], d[18], d[19], d[20], d[21], d[22], d[23]);
+      at = put(out, at, cap, row, sizeof row);
+    }
   }
   // The centre pixel of the last sampled half-float frame, in thousandths (1000 = 1.0): a known grey shown there tells whether the compositor
   // writes linear or encoded values (sRGB 128 is 216 linear and 502 encoded).
