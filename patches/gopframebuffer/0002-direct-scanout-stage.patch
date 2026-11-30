@@ -1,5 +1,5 @@
 diff --git a/NativeLegacyDisplay.cpp b/NativeLegacyDisplay.cpp
-index 0c8b7df..00be1c9 100644
+index 0c8b7df..e5b6c75 100644
 --- a/NativeLegacyDisplay.cpp
 +++ b/NativeLegacyDisplay.cpp
 @@ -58,7 +58,9 @@ extern "C" {volatile uint32_t native_legacy_surfaces[14];}
@@ -19,7 +19,7 @@ index 0c8b7df..00be1c9 100644
          unsigned mode=0;PE_parse_boot_argn("dpu-scanout",&mode,sizeof(mode));
 -        if(mode<2 || !&native_ufs_dpu_map || !&native_ufs_dpu_state || !(native_ufs_dpu_state>>31) || !primary)return;
 +        uint32_t sw=0,sh=0;getDisplayDimensions(&sw,&sh);
-+        native_legacy_direct[15]=sw&0xffff|sh<<16;
++        native_legacy_direct[15]=(sw&0xffffu)|(sh<<16);
 +        native_legacy_direct[14]=1;
 +        if(mode<2)return;
 +        native_legacy_direct[14]=2;
