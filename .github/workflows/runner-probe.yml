@@ -5,6 +5,9 @@ name: runner-probe
 # rather than a build. Delete once the build queue is understood.
 on:
   workflow_dispatch:
+  push:
+    paths:
+      - .github/workflows/runner-probe.yml
 
 jobs:
   probe:
