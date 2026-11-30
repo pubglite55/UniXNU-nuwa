@@ -256,9 +256,14 @@ void sheng_battmgr_snapshot(const ShengBattmgr *b, ShengBatterySnapshot *s)
     const int gauges = HAS(BmGauge1Remaining) && HAS(BmGauge1Full) && HAS(BmGauge2Remaining) && HAS(BmGauge2Full);
     const int64_t remaining = gauges ? (int64_t)(uint32_t)V(BmGauge1Remaining) + (uint32_t)V(BmGauge2Remaining) : 0;
     const int64_t full = gauges ? (int64_t)(uint32_t)V(BmGauge1Full) + (uint32_t)V(BmGauge2Full) : 0;
-    int percent = full > 0 ? (int)((remaining * 100 + full / 2) / full) : HAS(BmCapacity) ? (V(BmCapacity) + 50) / 100 : 0;
+    /* The capacity property (hundredths of a percent) is the state of charge whenever the firmware answers it: Android
+     * shows exactly that number, and on nuwa the second fuel gauge reports an unused cell (0 mAh remaining of 1001 mAh)
+     * whose full charge inflated the gauge sum's denominator (17 % against the firmware's 23 %). The gauges answer for
+     * the property when a cycle could not read it. */
+    const int capacityKnown = HAS(BmCapacity) && V(BmCapacity) > 0 && V(BmCapacity) <= 10000;
+    int percent = capacityKnown ? (V(BmCapacity) + 50) / 100 : full > 0 ? (int)((remaining * 100 + full / 2) / full) : 0;
     s->percent = percent < 0 ? 0 : percent > 100 ? 100 : percent;
-    s->charge_known = full > 0 || HAS(BmCapacity);
+    s->charge_known = capacityKnown || full > 0;
     s->charging = s->external && status == 1;
     s->fully_charged = s->external && (status == 4 || s->percent == 100);
     s->critical = s->present && s->external_known && !s->external && s->percent <= 2;

@@ -145,30 +145,45 @@ int main(void)
     CHECK(!s.temperature_valid);
     battery[13] = 2950;
 
-    /* With the fuel gauges answering, the charge is their remaining over full: (1000 + 1000) / (5000 + 4800) = 20 %, whatever the
-     * capacity property says; a gauge that stops answering falls back to the property. */
+    /* The capacity property is the state of charge whenever the firmware answers it (hundredths of a percent), as Android
+     * reads it: on nuwa the second gauge reports an unused cell (0 mAh of 1001 mAh), whose full charge inflated the gauge
+     * sum's denominator (17 % against the firmware's 23 %). The gauges answer for it when a cycle could not read it. */
     board_answers = 1;
-    board[0x8a] = 1000; board[0x8b] = 5000; board[0xa6] = 1000; board[0xa7] = 4800;
-    battery[4] = 100;
+    board[0x8a] = 1000; board[0x8b] = 5000; board[0xa6] = 0; board[0xa7] = 1001;
+    battery[4] = 2300;
     sheng_battmgr_refresh(&b, 0);
     run_cycle(&b);
+    sheng_battmgr_snapshot(&b, &s);
+    CHECK(s.percent == 23 && s.charge_known && !s.critical);
+    /* Without the property the gauges answer: (1000 + 1000) / (5000 + 4800) = 20 %. */
+    board[0xa6] = 1000; board[0xa7] = 4800;
+    sheng_battmgr_refresh(&b, 0);
+    run_cycle(&b);
+    b.valid &= ~(1u << BmCapacity);
+    b.charge_known &= ~(1u << BmCapacity);
     sheng_battmgr_snapshot(&b, &s);
     CHECK(s.percent == 20 && s.charge_known && !s.critical);
     board[0xa6] = 4800;  /* rounds: 5800 * 100 / 9800 = 59.18 */
     sheng_battmgr_refresh(&b, 0);
     run_cycle(&b);
+    b.valid &= ~(1u << BmCapacity);
+    b.charge_known &= ~(1u << BmCapacity);
     sheng_battmgr_snapshot(&b, &s);
     CHECK(s.percent == 59);
     board[0x8a] = 5000; board[0xa6] = 4900;  /* more than full reads 100 */
     sheng_battmgr_refresh(&b, 0);
     run_cycle(&b);
+    b.valid &= ~(1u << BmCapacity);
+    b.charge_known &= ~(1u << BmCapacity);
     sheng_battmgr_snapshot(&b, &s);
     CHECK(s.percent == 100);
+    /* A cycle that cannot read the gauges keeps the property's answer. */
     board_answers = 0;
+    board[0x8a] = 0; board[0x8b] = 0; board[0xa6] = 0; board[0xa7] = 0;
     sheng_battmgr_refresh(&b, 0);
     run_cycle(&b);
     sheng_battmgr_snapshot(&b, &s);
-    CHECK(s.percent == 1 && s.charge_known && s.critical);
+    CHECK(s.percent == 23 && s.charge_known && !s.critical);
     battery[4] = 180;
 
     /* A timeout skips the field in flight. */
