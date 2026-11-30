@@ -134,6 +134,7 @@
   "no-lc=1",
   "fb-logical-w=1320",
   "fb-logical-h=2868",
+  "adsp=1",
   "armcpu-edge=1",
   "cpufreq-boost-ms=80",
   "cpufreq-frame-ms=0",
