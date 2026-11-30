@@ -391,6 +391,48 @@ gpu_includes = tuple(
     ) for x in ('-I', str(ROOT / d))
 )
 compile_cpp(KITS / 'GpuPowerProbe.cpp', OUT / 'GpuPowerProbe.o', gpu_includes)
+
+
+def compile_c(src, dst, recipe='osfmk/DEVELOPMENT/startup.o.json'):
+    """A C board core with the flags of one kernel C file (osfmk for the cores, bsd for the VFS readers)."""
+    rc = json.loads((ROOT / 'build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837' / recipe).read_text().strip().rstrip(','))
+    cmd, args, i = [], rc['arguments'], 0
+    while i < len(args):
+        value = args[i]
+        if value == rc['file']:
+            cmd.append(str(src))
+        elif value in ('-o', '-MF', '-MT', '-MJ'):
+            if value == '-o':
+                cmd += ['-o', str(dst)]
+            i += 1
+        elif value == '-Xclang' and args[i + 1].startswith('-W'):
+            i += 1
+        elif not value.startswith('-W'):
+            cmd.append(value)
+        i += 1
+    cmd += ['-Wall', '-Wextra', '-Werror', '-mgeneral-regs-only', '-I', str(ROOT / '.cache/xnu-work/osfmk'), '-I', str(KITS)]
+    run(cmd, cwd=rc['directory'])
+
+
+# The audio DSP and the battery manager on it: the sources the sheng port runs. AdspProbe boots the DSP
+# (PAS authentication, QMP load_state, RPMh rails) and serves GLINK; ShengBattery publishes the
+# IOPMPowerSource from the battery manager's properties; ShengBattmgr codes the messages and
+# ShengChargeAuth the charger handshake. BatteryProbe starts the battery when the DSP runs (adsp=2).
+adsp_cpp = ('AdspProbe', 'BatteryProbe', 'ShengBattery')
+adsp_c = ('AdspFirmware', 'FatVolume', 'QcomMdt', 'QcomQrtr', 'ShengQrtr', 'QcomSmem', 'QcomSmp2p',
+          'QcomGlink', 'QcomQmp', 'QcomRpmh', 'ShengBattmgr', 'ShengChargeAuth')
+for stem in adsp_cpp:
+    compile_cpp(KITS / (stem + '.cpp'), OUT / (stem + '.o'))
+for stem in adsp_c:
+    compile_c(KITS / (stem + '.c'), OUT / (stem + '.o'),
+              'bsd/DEVELOPMENT/kern_exec.o.json' if stem == 'AdspFirmware' else 'osfmk/DEVELOPMENT/startup.o.json')
+adsp_objects = [OUT / (stem + '.o') for stem in adsp_cpp + adsp_c]
+# ShengBattery's class is registered by BatteryProbe once the classes this file defines can be loaded:
+# the initializer leaves __mod_init_func and is called by name (as the sheng build does).
+battery_late = OUT / 'ShengBattery.late.o'
+run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func', '--globalize-symbol=__GLOBAL__sub_I_ShengBattery.cpp',
+     OUT / 'ShengBattery.o', battery_late])
+adsp_objects[adsp_cpp.index('ShengBattery')] = battery_late
 compile_cpp(KITS / 'NuwaStage1Stubs.cpp', OUT / 'NuwaStage1Stubs.o')
 
 hid_abi = json.loads(abi_fixture('hid-device').read_text())
@@ -449,7 +491,7 @@ run(['xcrun', 'ar', 'rcs', archive, late, OUT / 'original-bindings.o', OUT / 'or
      OUT / 'KeyStoreProbe.o', keyevents_late,
      hid_late, OUT / 'hid-bindings.o', OUT / 'hid-addresses.o', OUT / 'HidInputProbe.o',
      OUT / 'ButtonProbe.o', OUT / 'NuwaFtm5Touch.o', OUT / 'CpuFreqProbe.o',
-     OUT / 'ThermalProbe.o', OUT / 'GpuPowerProbe.o', OUT / 'NuwaStage1Stubs.o'])
+     OUT / 'ThermalProbe.o', OUT / 'GpuPowerProbe.o', OUT / 'NuwaStage1Stubs.o', *adsp_objects])
 
 sources = [
     ROOT / 'drivers/GopFramebuffer/NativeLegacyDisplay.cpp',
@@ -473,6 +515,23 @@ sources = [
     KITS / 'GpuPowerProbe.cpp',
     KITS / 'GpuPowerBoard.h',
     KITS / 'NuwaStage1Stubs.cpp',
+    KITS / 'AdspProbe.cpp',
+    KITS / 'AdspFirmware.c',
+    KITS / 'BatteryProbe.cpp',
+    KITS / 'ShengBattery.cpp',
+    KITS / 'ShengBattmgr.c',
+    KITS / 'ShengBattmgr.h',
+    KITS / 'ShengChargeAuth.c',
+    KITS / 'ShengChargeAuth.h',
+    KITS / 'FatVolume.c',
+    KITS / 'QcomMdt.c',
+    KITS / 'QcomQrtr.c',
+    KITS / 'ShengQrtr.c',
+    KITS / 'QcomSmem.c',
+    KITS / 'QcomSmp2p.c',
+    KITS / 'QcomGlink.c',
+    KITS / 'QcomQmp.c',
+    KITS / 'QcomRpmh.c',
     KITS / 'BootResetCore.h',
     KITS / 'ShengSleep.h',
 ]

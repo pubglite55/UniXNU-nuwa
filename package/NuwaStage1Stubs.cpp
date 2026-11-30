@@ -9,8 +9,9 @@
 extern "C" {
 
 void sheng_wifi_probe(void) {}
-void sheng_adsp_probe(void) {}
-void sheng_battery_probe(void) {}
+// sheng_adsp_probe and sheng_battery_probe are the real ADSP and battery sources (AdspProbe.cpp,
+// BatteryProbe.cpp) since the battery bring-up; the empty definitions here used to satisfy
+// LegacyDisplayProbe.cpp's calls and hid every adsp/battery boot argument.
 void sheng_audio_probe(void) {}
 void sheng_backlight_probe(void) {}
 void sheng_dpu_probe(void) {}
