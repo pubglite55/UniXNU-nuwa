@@ -24,7 +24,7 @@ on:
         description: "Required SHA-256 when data_seed_url is supplied"
         type: string
       runner:
-        description: "Runner image (macos-26, macos-15 or macos-14); empty uses macos-26"
+        description: "Runner image (macos-26, macos-15 or macos-15-intel); empty uses macos-26"
         type: string
         default: ""
 
@@ -96,15 +96,16 @@ jobs:
         run: git -C uefi-nuwa submodule update --init Binaries
       - name: tools
         run: |
+          BREW_PREFIX="$(brew --prefix)"
           brew install dtc llvm lld cmake mtools ninja glslang shaderc spirv-tools bison pkgconf rustup blacktop/tap/ipsw
           {
             echo "$HOME/.cargo/bin"
-            echo "/opt/homebrew/opt/rustup/bin"
-            echo "/opt/homebrew/opt/llvm/bin"
-            echo "/opt/homebrew/opt/lld/bin"
-            echo "/opt/homebrew/opt/bison/bin"
+            echo "$BREW_PREFIX/opt/rustup/bin"
+            echo "$BREW_PREFIX/opt/llvm/bin"
+            echo "$BREW_PREFIX/opt/lld/bin"
+            echo "$BREW_PREFIX/opt/bison/bin"
           } >> "$GITHUB_PATH"
-          export PATH="$HOME/.cargo/bin:/opt/homebrew/opt/rustup/bin:/opt/homebrew/opt/bison/bin:$PATH"
+          export PATH="$HOME/.cargo/bin:$BREW_PREFIX/opt/rustup/bin:$BREW_PREFIX/opt/bison/bin:$PATH"
           rustup toolchain install 1.98.0 --profile minimal --component rust-src
           ok=1
           for t in clang xcodebuild make git ninja cmake dtc fdtget fdtput aea compression_tool \
@@ -113,7 +114,7 @@ jobs:
           done
           rustup run 1.98.0 cargo --version >/dev/null || { echo "missing rust 1.98.0 cargo"; ok=0; }
           for t in lld-link llvm-lib llvm-rc llvm-nm llvm-objcopy; do
-            [ -f "/opt/homebrew/opt/llvm/bin/$t" ] || [ -f "/opt/homebrew/opt/lld/bin/$t" ] || { echo "missing tool: $t"; ok=0; }
+            [ -f "$BREW_PREFIX/opt/llvm/bin/$t" ] || [ -f "$BREW_PREFIX/opt/lld/bin/$t" ] || { echo "missing tool: $t"; ok=0; }
           done
           [ "$ok" = 1 ]
       - name: platform seed
