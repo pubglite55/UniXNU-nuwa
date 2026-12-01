@@ -1987,7 +1987,7 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
       // were submitted, latched, or fell back to the boot framebuffer on a latch timeout.
       snprintf(row, sizeof row, "[dpu scale] state=%u submits=%u latches=%u timeouts=%u out_xy=%u/%u boot=%08x stride=%08x fault=%u",
                d[24], d[25], d[26], d[27], d[28], d[29], d[30], d[31],
-               (d[24] == 1 || d[27]) ? 1u : 0u);
+               ((d[24] && d[24] != 2) || d[27]) ? 1u : 0u);
       at = put(out, at, cap, row, sizeof row);
     }
   }

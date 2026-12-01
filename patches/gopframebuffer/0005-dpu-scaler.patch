@@ -1,5 +1,5 @@
 diff --git a/NativeLegacyDisplay.cpp b/NativeLegacyDisplay.cpp
-index e5b6c75..dc33ee4 100644
+index e5b6c75..cf7d5b5 100644
 --- a/NativeLegacyDisplay.cpp
 +++ b/NativeLegacyDisplay.cpp
 @@ -60,7 +60,16 @@
@@ -15,7 +15,7 @@ index e5b6c75..dc33ee4 100644
 +extern "C" {volatile uint32_t native_legacy_direct[32];}
 +// The words the scaler path writes, and therefore restores on the way back to the boot loader's picture. Namespace scope so the
 +// array has one definition whatever standard the kext is built with.
-+static constexpr uint32_t kScaleWords[]={0x00,0x08,0x100,0x104,0x108,0x110,0x114,0x118,0x120,0x124,0x128,
++static constexpr uint32_t kScaleWords[]={0x00,0x08,0x38,0x100,0x104,0x108,0x110,0x114,0x118,0x120,0x124,0x128,
 +    0xa10,0xa14,0xa18,0xa1c,0xa20,0xa40,0xa44,0xa48,0xa90,0xa94,0xa98,0xa9c,0xa04};
  extern "C" bool native_adreno_fences(uint32_t *submitted,uint32_t *retired) __attribute__((weak_import));
  extern "C" bool native_adreno_fences_detail(uint32_t *,uint32_t *,uint32_t *) __attribute__((weak_import));
@@ -24,6 +24,7 @@ index e5b6c75..dc33ee4 100644
      bool fenceCaptured=false,fenceSlow=false;
      IOTimerEventSource *fenceTimer=nullptr;
      bool directOn=false,directBoot=true;
+-    static constexpr uint32_t kVig[2]={0x4000,0x6000},kCtlFlush=0x15018,kBootIova=0xb8000000U,kBootStride=0x2fa0;
 +    // The DPU's own scalers (qseed 3.2 in each VIG, block +0xa00): a compositor canvas smaller than the panel is upscaled by the
 +    // display pipe instead of by the GPU (dpu-scale=1). The panel is scanned by two half-width pipes, so each takes half of the
 +    // canvas and scales it to half of the panel.
@@ -32,15 +33,15 @@ index e5b6c75..dc33ee4 100644
 +    uint32_t dpuPanelW=0,dpuPanelH=0,scaledW=0,scaledH=0;
 +    // Every modified word, including the original address and complete stride word.
 +    uint32_t bootScaleWords[2][sizeof(kScaleWords)/sizeof(kScaleWords[0])]={};
-+    uint32_t bootAddr[2]={},bootStride[2]={};
++    uint32_t bootAddr[2]={},bootStride[2]={},bootOp[2]={};
 +    static constexpr uint32_t pipeSize(uint32_t w,uint32_t h) {return (h<<16)|w;}
 +    static constexpr uint32_t phaseStep(uint32_t src,uint32_t dst) {return uint32_t((uint64_t(src)<<21)/dst);}
 +    static bool dpuReady(uint32_t state) {return (state&0xffffff00u)==0x80000000u;}
 +    static bool linearRgb32(uint32_t format,uint32_t op,uint32_t decimation) {
 +        // Interleaved, linear 4-byte RGB; reject rotation, solid fill, compression, flips and decimation. The alpha field
-+        // may be 0 (XRGB) or 4 (ARGB), so only the three colour fields are required.
++        // may be 0 (XRGB) or 3 (8-bit ARGB), so only the three 8-bit colour fields (bits 0..5) are required.
 +        constexpr uint32_t unsupported=(3u<<30)|(3u<<23)|(1u<<22)|(3u<<19)|(1u<<18)|(1u<<11);
-+        return !(format&unsupported) && ((format>>9)&3u)==3u && (format&0x3cu)==0x3cu &&
++        return !(format&unsupported) && ((format>>9)&3u)==3u && (format&0x3fu)==0x3fu &&
 +               !(op&((1u<<22)|(1u<<14)|(1u<<13)|1u)) && !decimation;
 +    }
 +    bool scaledSurface(uint32_t w,uint32_t h,uint64_t stride,uint32_t dstW,uint32_t dstH) const {
@@ -48,7 +49,7 @@ index e5b6c75..dc33ee4 100644
 +        return dpuScale && w && h && !(w&1u) && h<=dpuPanelH && dstW==dpuPanelW && dstH==dpuPanelH &&
 +               stride>=uint64_t(w)*4 && stride<=0xffffu && !(stride&3u);
 +    }
-     static constexpr uint32_t kVig[2]={0x4000,0x6000},kCtlFlush=0x15018,kBootIova=0xb8000000U,kBootStride=0x2fa0;
++    static constexpr uint32_t kVig[2]={0x4000,0x6000},kCtlFlush=0x15018;
 +    void releaseDirectSetup(IOWorkLoop *loop,bool fenceAdded,bool latchAdded) {
 +        if(latchAdded)loop->removeEventSource(latchTimer);
 +        if(fenceAdded)loop->removeEventSource(fenceTimer);
@@ -59,7 +60,7 @@ index e5b6c75..dc33ee4 100644
      void startDirect() {
          unsigned mode=0;PE_parse_boot_argn("dpu-scanout",&mode,sizeof(mode));
          uint32_t sw=0,sh=0;getDisplayDimensions(&sw,&sh);
-@@ -359,35 +399,76 @@
+@@ -359,35 +399,92 @@
          native_legacy_direct[14]=1;
          if(mode<2)return;
          native_legacy_direct[14]=2;
@@ -97,7 +98,7 @@ index e5b6c75..dc33ee4 100644
          mdp=reinterpret_cast<volatile uint32_t *>(mdpMap->getVirtualAddress());
          directOn=true;gDirectDisplay=this;
 +        for(unsigned k=0;k<2;++k) {
-+            bootAddr[k]=mdp[(kVig[k]+0x14)/4];bootStride[k]=mdp[(kVig[k]+0x24)/4];
++            bootAddr[k]=mdp[(kVig[k]+0x14)/4];bootStride[k]=mdp[(kVig[k]+0x24)/4];bootOp[k]=mdp[(kVig[k]+0x38)/4];
 +        }
 +        native_legacy_direct[30]=bootAddr[0];native_legacy_direct[31]=bootStride[0];
 +        // What the boot loader's splash left in the two pipes and their mixers, so a boot says whether this panel is scanned as two
@@ -114,25 +115,41 @@ index e5b6c75..dc33ee4 100644
 +        native_legacy_direct[28]=outX0;native_legacy_direct[29]=outX1;
 +        if(scale!=0) {
 +            native_legacy_direct[24]=1;
-+            const uint32_t half=pipeSize(720,3200);
-+            const uint32_t fmt0=mdp[(kVig[0]+0x30)/4],pattern0=mdp[(kVig[0]+0x34)/4];
-+            // Two half-width pipes, one mixer each, both destinations at the start of their own mixer. Pipe 1 may carry the
-+            // half's first column or leave it to its address, so its source x is only logged, never required.
-+            bool layout=sw==1440 && sh==3200 && src0==half && src1==half && out0==half && out1==half &&
-+                (native_legacy_direct[22]&0x3fff3fffu)==half && (native_legacy_direct[23]&0x3fff3fffu)==half &&
-+                !outX0 && outX1<=720;
-+            for(unsigned k=0;k<2 && layout;++k) {
-+                const uint32_t vig=kVig[k];
-+                layout=bootAddr[k]==kBootIova && (bootStride[k]&0xffffu)==kBootStride &&
-+                    !(mdp[(vig+0xa04)/4]&1u) && !mdp[(vig+0x170)/4] &&
-+                    mdp[(vig+0x30)/4]==fmt0 && mdp[(vig+0x34)/4]==pattern0 &&
-+                    linearRgb32(fmt0,mdp[(vig+0x38)/4],mdp[(vig+0xb4)/4]);
++            uint32_t failBits=0;
++            PE_Video video={};
++            if(PE_current_console(&video) || !video.v_baseAddr || video.v_baseAddr>0xffffffffull ||
++               video.v_width!=1440 || video.v_height!=3200 || video.v_depth!=32 || video.v_rotate ||
++               video.v_rowBytes<uint64_t(video.v_width)*4 || video.v_rowBytes>0xffffu) {
++                failBits|=1u;
 +            }
-+            if(layout) {
++            const uint32_t panelW=failBits?0u:uint32_t(video.v_width);
++            const uint32_t panelH=failBits?0u:uint32_t(video.v_height);
++            const uint32_t panelBase=failBits?0u:uint32_t(video.v_baseAddr);
++            const uint32_t panelStride=failBits?0u:uint32_t(video.v_rowBytes);
++            const uint32_t half=pipeSize(panelW/2,panelH);
++            // Two half-width pipes and two mixers matching the physical panel (from PE_current_console, not fb-logical).
++            if(!failBits && (src0!=half || src1!=half || out0!=half || out1!=half ||
++               (native_legacy_direct[22]&0x3fff3fffu)!=half || (native_legacy_direct[23]&0x3fff3fffu)!=half ||
++               outX0 || outX1>panelW/2)) {
++                failBits|=2u;
++            }
++            const uint32_t fmt0=mdp[(kVig[0]+0x30)/4],pattern0=mdp[(kVig[0]+0x34)/4];
++            for(unsigned k=0;k<2 && !(failBits&1u);++k) {
++                const uint32_t vig=kVig[k];
++                const bool addrOk=(bootAddr[k]==panelBase) ||
++                    (k==1 && bootAddr[1]==panelBase+(panelW/2)*4 && mdp[(vig+0x08)/4]==0);
++                if(!addrOk)failBits|=4u;
++                if((bootStride[k]&0xffffu)!=panelStride)failBits|=8u;
++                if((mdp[(vig+0xa04)/4]&1u) || mdp[(vig+0x170)/4])failBits|=16u;
++                if(mdp[(vig+0x30)/4]!=fmt0 || mdp[(vig+0x34)/4]!=pattern0)failBits|=32u;
++                if(!linearRgb32(fmt0,bootOp[k],mdp[(vig+0xb4)/4]))failBits|=64u;
++            }
++            if(!failBits) {
 +                for(unsigned k=0;k<2;++k)for(unsigned j=0;j<sizeof(kScaleWords)/sizeof(kScaleWords[0]);++j)
 +                    bootScaleWords[k][j]=mdp[(kVig[k]+kScaleWords[j])/4];
-+                dpuScale=true;dpuPanelW=sw;dpuPanelH=sh;native_legacy_direct[24]=2;
++                dpuScale=true;dpuPanelW=panelW;dpuPanelH=panelH;native_legacy_direct[24]=2;
 +            } else {
++                native_legacy_direct[24]=0x100u|failBits;
 +                // An explicit scaler test with unknown firmware layout must remain on GOP.
 +                directFault=true;
 +            }
@@ -148,7 +165,7 @@ index e5b6c75..dc33ee4 100644
          IOMemoryDescriptor *source=directSlots[shownSlot].memory;
          PE_Video video={};
          if(!source || PE_current_console(&video) || video.v_baseAddr!=bootMapping->getPhysicalAddress() ||
-@@ -399,12 +480,56 @@
+@@ -399,12 +496,58 @@
          for(uint32_t y=0;y<dstH && uint64_t(y+1)*video.v_rowBytes<=bootMapping->getLength();++y)
              if(source->readBytes(uint64_t(y)*shownStride,out+uint64_t(y)*video.v_rowBytes,uint64_t(dstW)*4)!=uint64_t(dstW)*4)return;
      }
@@ -170,16 +187,18 @@ index e5b6c75..dc33ee4 100644
 +        shownStride=stride;
 +        restoreScale();
 +        for(unsigned k=0;k<2;++k) {
-+            mdp[(kVig[k]+0x14)/4]=iova;
++            mdp[(kVig[k]+0x14)/4]=iova+(bootAddr[k]-bootAddr[0]);
 +            mdp[(kVig[k]+0x24)/4]=(bootStride[k]&0xffff0000u)|stride;
 +        }
 +        flushPipes();
 +    }
 +    // Geometry changes only on entry to scaled mode, never on every frame.
-+    void scalePipe(uint32_t vig,uint32_t srcX,uint32_t srcW,uint32_t srcH,uint32_t dstW,uint32_t dstH) {
++    void scalePipe(uint32_t vig,uint32_t bootOpVal,uint32_t srcX,uint32_t srcW,uint32_t srcH,uint32_t dstW,uint32_t dstH) {
 +        const uint32_t size=pipeSize(srcW,srcH),out=pipeSize(dstW,dstH);
 +        mdp[(vig+0x08)/4]=srcX;
 +        mdp[(vig+0x00)/4]=size;
++        // Enable SW pixel extension override (MDSS_MDP_OP_PE_OVERRIDE) so SW_PIX_EXT registers take effect.
++        mdp[(vig+0x38)/4]=bootOpVal|(1u<<31);
 +        // OUT_XY / OUT_SIZE are the firmware's destination and remain untouched.
 +        for(uint32_t pe=0x100;pe<=0x120;pe+=0x10) {
 +            mdp[(vig+pe)/4]=0;mdp[(vig+pe+4)/4]=0;mdp[(vig+pe+8)/4]=size;
@@ -202,13 +221,13 @@ index e5b6c75..dc33ee4 100644
 +        for(unsigned k=0;k<2;++k) {
 +            const uint32_t vig=kVig[k];
 +            mdp[(vig+0x14)/4]=iova;mdp[(vig+0x24)/4]=(bootStride[k]&0xffff0000u)|stride;
-+            if(reprogram)scalePipe(vig,k?canvasW/2:0,canvasW/2,canvasH,dpuPanelW/2,dpuPanelH);
++            if(reprogram)scalePipe(vig,bootOp[k],k?canvasW/2:0,canvasW/2,canvasH,dpuPanelW/2,dpuPanelH);
 +        }
 +        programmedScale=true;flushPipes();
      }
      // The slot that holds this surface, mapping it into a free one (never the one on screen or the one waiting to latch) the first time.
      int directSlot(OSObject *surface,IOMemoryDescriptor *memory) {
-@@ -427,8 +552,14 @@
+@@ -427,8 +570,14 @@
              IOByteCount length=0;
              const addr64_t pa=memory->getPhysicalSegment(offset,&length,kIOMemoryMapperNone);
              if(!pa || (pa&0xfff) || !length){ok=false;break;}
@@ -225,7 +244,7 @@ index e5b6c75..dc33ee4 100644
          }
          const uint32_t iova=ok?native_ufs_dpu_map(unsigned(pick),directPages,count):0;
          if(!iova){memory->complete();native_legacy_direct[2]=native_legacy_direct[2]+1;return -1;}
-@@ -483,15 +614,35 @@
+@@ -483,15 +632,35 @@
      void fenceTick() {transferred=false;kickSwapQueue();}
      static void latchFired(OSObject *owner,IOTimerEventSource *) {static_cast<NativeLegacyDisplay *>(owner)->latchTick();}
      void latchTick() {
@@ -264,7 +283,7 @@ index e5b6c75..dc33ee4 100644
          stat(10);note(5,shownSlot,latchRequest);
          const OriginalLegacySwapRequest *request=latchRequest;latchRequest=nullptr;
          finishTransfer(request,true);
-@@ -499,7 +650,13 @@
+@@ -499,7 +668,13 @@
      // Back to the boot loader's memory (the blank frame and the copy are drawn there).
      void directToBoot() {
          if(!directOn || directBoot)return;
@@ -279,7 +298,7 @@ index e5b6c75..dc33ee4 100644
          native_legacy_direct[8]=native_legacy_direct[8]+1;
      }
      bool vsyncWanted() const {
-@@ -562,7 +719,8 @@
+@@ -562,7 +737,8 @@
          directToBoot();latchRequest=nullptr;pendingSlot=-1;
          if(fenceTimer){fenceTimer->cancelTimeout();if(IOWorkLoop *loop=getWorkLoop())loop->removeEventSource(fenceTimer);OSSafeReleaseNULL(fenceTimer);}
          if(latchTimer){latchTimer->cancelTimeout();if(IOWorkLoop *loop=getWorkLoop())loop->removeEventSource(latchTimer);OSSafeReleaseNULL(latchTimer);}
@@ -289,7 +308,7 @@ index e5b6c75..dc33ee4 100644
          if(logicalPM){PMstop();logicalPM=false;}
          primary=false;IOMobileFramebufferLegacy::stop(provider);OSSafeReleaseNULL(bootMapping);
      }
-@@ -671,7 +829,7 @@
+@@ -671,7 +847,7 @@
          unsigned enabled=0;PE_parse_boot_argn("offline-legacy-transfer",&enabled,sizeof(enabled));
          stat(1);
          if(enabled!=1 || !logicalPM || !bootMapping || !primary){stat(3);return;}
@@ -298,7 +317,7 @@ index e5b6c75..dc33ee4 100644
          const OriginalLegacySwapRequest *request=pendingSwapRequest();
          if(!request || !isValidated(request)){stat(4);return;}
          // This bounded first-frame transfer preserves the original queue's
-@@ -698,6 +856,7 @@
+@@ -698,6 +874,7 @@
              }
              if(!native_legacy_prepare_scanout()) {native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;}
              directToBoot();
@@ -306,7 +325,7 @@ index e5b6c75..dc33ee4 100644
              if(!native_legacy_fill_pixels(reinterpret_cast<volatile void *>(bootMapping->getVirtualAddress()),
                  bootMapping->getLength(),blank.v_rowBytes,bw,bh,0xff000000U)) {
                  native_legacy_transfer_observed(kIOReturnBadArgument,request,0);return;
-@@ -757,22 +916,29 @@
+@@ -757,22 +934,29 @@
                  }
              }
          }
