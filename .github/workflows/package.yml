@@ -23,17 +23,22 @@ on:
       data_seed_sha256:
         description: "Required SHA-256 when data_seed_url is supplied"
         type: string
+      runner:
+        description: "Runner image (macos-26, macos-15 or macos-14); empty uses macos-26"
+        type: string
+        default: ""
 
 permissions:
   contents: read
 
 concurrency:
-  group: package-${{ github.ref }}
+  # One build per branch and runner image: a dispatch on another image must not cancel the push build.
+  group: package-${{ github.ref }}-${{ github.event.inputs.runner || 'macos-26' }}
   cancel-in-progress: true
 
 jobs:
   package:
-    runs-on: macos-26
+    runs-on: ${{ github.event.inputs.runner || 'macos-26' }}
     timeout-minutes: 360
     steps:
       - uses: actions/checkout@v4
