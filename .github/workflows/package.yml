@@ -97,7 +97,9 @@ jobs:
       - name: tools
         run: |
           BREW_PREFIX="$(brew --prefix)"
-          brew install dtc llvm lld cmake mtools ninja glslang shaderc spirv-tools bison pkgconf rustup blacktop/tap/ipsw
+          brew tap blacktop/tap
+          brew trust blacktop/tap || true
+          brew install --formula dtc llvm lld cmake mtools ninja glslang shaderc spirv-tools bison pkgconf rustup blacktop/tap/ipsw
           {
             echo "$HOME/.cargo/bin"
             echo "$BREW_PREFIX/opt/rustup/bin"
