@@ -1,5 +1,5 @@
 diff --git a/NativeLegacyDisplay.cpp b/NativeLegacyDisplay.cpp
-index e5b6c75..569d5a6 100644
+index e5b6c75..dc33ee4 100644
 --- a/NativeLegacyDisplay.cpp
 +++ b/NativeLegacyDisplay.cpp
 @@ -60,7 +60,16 @@
@@ -59,7 +59,7 @@ index e5b6c75..569d5a6 100644
      void startDirect() {
          unsigned mode=0;PE_parse_boot_argn("dpu-scanout",&mode,sizeof(mode));
          uint32_t sw=0,sh=0;getDisplayDimensions(&sw,&sh);
-@@ -359,35 +399,75 @@
+@@ -359,35 +399,76 @@
          native_legacy_direct[14]=1;
          if(mode<2)return;
          native_legacy_direct[14]=2;
@@ -108,10 +108,11 @@ index e5b6c75..569d5a6 100644
 +        native_legacy_direct[18]=src1;native_legacy_direct[19]=out1;
 +        native_legacy_direct[20]=mdp[(kVig[0]+0xa04)/4];native_legacy_direct[21]=mdp[(kVig[1]+0xa04)/4];
 +        native_legacy_direct[22]=mdp[(0x44000+0x04)/4];native_legacy_direct[23]=mdp[(0x45000+0x04)/4];
-+        unsigned scale=0;PE_parse_boot_argn("dpu-scale",&scale,sizeof scale);
++        // The scaler is the default now; dpu-scale=0 keeps the GPU path for comparison.
++        unsigned scale=1;PE_parse_boot_argn("dpu-scale",&scale,sizeof scale);
 +        const uint32_t outX0=mdp[(kVig[0]+0x10)/4],outX1=mdp[(kVig[1]+0x10)/4];
 +        native_legacy_direct[28]=outX0;native_legacy_direct[29]=outX1;
-+        if(scale==1) {
++        if(scale!=0) {
 +            native_legacy_direct[24]=1;
 +            const uint32_t half=pipeSize(720,3200);
 +            const uint32_t fmt0=mdp[(kVig[0]+0x30)/4],pattern0=mdp[(kVig[0]+0x34)/4];
@@ -147,7 +148,7 @@ index e5b6c75..569d5a6 100644
          IOMemoryDescriptor *source=directSlots[shownSlot].memory;
          PE_Video video={};
          if(!source || PE_current_console(&video) || video.v_baseAddr!=bootMapping->getPhysicalAddress() ||
-@@ -399,12 +479,56 @@
+@@ -399,12 +480,56 @@
          for(uint32_t y=0;y<dstH && uint64_t(y+1)*video.v_rowBytes<=bootMapping->getLength();++y)
              if(source->readBytes(uint64_t(y)*shownStride,out+uint64_t(y)*video.v_rowBytes,uint64_t(dstW)*4)!=uint64_t(dstW)*4)return;
      }
@@ -207,7 +208,7 @@ index e5b6c75..569d5a6 100644
      }
      // The slot that holds this surface, mapping it into a free one (never the one on screen or the one waiting to latch) the first time.
      int directSlot(OSObject *surface,IOMemoryDescriptor *memory) {
-@@ -427,8 +551,14 @@
+@@ -427,8 +552,14 @@
              IOByteCount length=0;
              const addr64_t pa=memory->getPhysicalSegment(offset,&length,kIOMemoryMapperNone);
              if(!pa || (pa&0xfff) || !length){ok=false;break;}
@@ -224,7 +225,7 @@ index e5b6c75..569d5a6 100644
          }
          const uint32_t iova=ok?native_ufs_dpu_map(unsigned(pick),directPages,count):0;
          if(!iova){memory->complete();native_legacy_direct[2]=native_legacy_direct[2]+1;return -1;}
-@@ -483,15 +613,35 @@
+@@ -483,15 +614,35 @@
      void fenceTick() {transferred=false;kickSwapQueue();}
      static void latchFired(OSObject *owner,IOTimerEventSource *) {static_cast<NativeLegacyDisplay *>(owner)->latchTick();}
      void latchTick() {
@@ -263,7 +264,7 @@ index e5b6c75..569d5a6 100644
          stat(10);note(5,shownSlot,latchRequest);
          const OriginalLegacySwapRequest *request=latchRequest;latchRequest=nullptr;
          finishTransfer(request,true);
-@@ -499,7 +649,13 @@
+@@ -499,7 +650,13 @@
      // Back to the boot loader's memory (the blank frame and the copy are drawn there).
      void directToBoot() {
          if(!directOn || directBoot)return;
@@ -278,7 +279,7 @@ index e5b6c75..569d5a6 100644
          native_legacy_direct[8]=native_legacy_direct[8]+1;
      }
      bool vsyncWanted() const {
-@@ -562,7 +718,8 @@
+@@ -562,7 +719,8 @@
          directToBoot();latchRequest=nullptr;pendingSlot=-1;
          if(fenceTimer){fenceTimer->cancelTimeout();if(IOWorkLoop *loop=getWorkLoop())loop->removeEventSource(fenceTimer);OSSafeReleaseNULL(fenceTimer);}
          if(latchTimer){latchTimer->cancelTimeout();if(IOWorkLoop *loop=getWorkLoop())loop->removeEventSource(latchTimer);OSSafeReleaseNULL(latchTimer);}
@@ -288,7 +289,7 @@ index e5b6c75..569d5a6 100644
          if(logicalPM){PMstop();logicalPM=false;}
          primary=false;IOMobileFramebufferLegacy::stop(provider);OSSafeReleaseNULL(bootMapping);
      }
-@@ -671,7 +828,7 @@
+@@ -671,7 +829,7 @@
          unsigned enabled=0;PE_parse_boot_argn("offline-legacy-transfer",&enabled,sizeof(enabled));
          stat(1);
          if(enabled!=1 || !logicalPM || !bootMapping || !primary){stat(3);return;}
@@ -297,7 +298,7 @@ index e5b6c75..569d5a6 100644
          const OriginalLegacySwapRequest *request=pendingSwapRequest();
          if(!request || !isValidated(request)){stat(4);return;}
          // This bounded first-frame transfer preserves the original queue's
-@@ -698,6 +855,7 @@
+@@ -698,6 +856,7 @@
              }
              if(!native_legacy_prepare_scanout()) {native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;}
              directToBoot();
@@ -305,7 +306,7 @@ index e5b6c75..569d5a6 100644
              if(!native_legacy_fill_pixels(reinterpret_cast<volatile void *>(bootMapping->getVirtualAddress()),
                  bootMapping->getLength(),blank.v_rowBytes,bw,bh,0xff000000U)) {
                  native_legacy_transfer_observed(kIOReturnBadArgument,request,0);return;
-@@ -757,22 +915,29 @@
+@@ -757,22 +916,29 @@
                  }
              }
          }
