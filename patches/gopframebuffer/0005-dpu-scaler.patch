@@ -1,5 +1,5 @@
 diff --git a/NativeLegacyDisplay.cpp b/NativeLegacyDisplay.cpp
-index e5b6c75..c3a937e 100644
+index e5b6c75..569d5a6 100644
 --- a/NativeLegacyDisplay.cpp
 +++ b/NativeLegacyDisplay.cpp
 @@ -60,7 +60,16 @@
@@ -224,12 +224,16 @@ index e5b6c75..c3a937e 100644
          }
          const uint32_t iova=ok?native_ufs_dpu_map(unsigned(pick),directPages,count):0;
          if(!iova){memory->complete();native_legacy_direct[2]=native_legacy_direct[2]+1;return -1;}
-@@ -483,15 +613,31 @@
+@@ -483,15 +613,35 @@
      void fenceTick() {transferred=false;kickSwapQueue();}
      static void latchFired(OSObject *owner,IOTimerEventSource *) {static_cast<NativeLegacyDisplay *>(owner)->latchTick();}
      void latchTick() {
 +        if(bootFlushPending) {
-+            if(mdp[kCtlFlush/4]&0x3){latchTimer->setTimeoutUS(2000);return;}
++            if(mdp[kCtlFlush/4]&0x3) {
++                uint64_t wait=0;absolutetime_to_nanoseconds(mach_absolute_time()-latchStart,&wait);
++                // Waiting for the boot buffer's flush is bounded: a pipe that never clears must not stall every later swap.
++                if(wait<50000000ull){latchTimer->setTimeoutUS(2000);return;}
++            }
 +            bootFlushPending=false;shownSlot=-1;shownScaled=false;
 +            if(recoveringBoot) {
 +                // Both buffers remain pinned until the return-to-GOP flush has latched.
@@ -245,12 +249,12 @@ index e5b6c75..c3a937e 100644
 -        if(ns>=50000000ull)native_legacy_direct[3]=native_legacy_direct[3]+1;
 +        if(mdp[kCtlFlush/4]&0x3) {
 +            if(ns<50000000ull){latchTimer->setTimeoutUS(500);return;}
-+            ++native_legacy_direct[3];
-+            if(pendingScaled)++native_legacy_direct[27];
++            native_legacy_direct[3]=native_legacy_direct[3]+1;
++            if(pendingScaled)native_legacy_direct[27]=native_legacy_direct[27]+1;
 +            // A timeout is not completion; disable direct flips and retry this swap through GOP.
 +            directFault=true;recoveringBoot=true;directToBoot();return;
 +        }
-+        if(pendingScaled)++native_legacy_direct[26];
++        if(pendingScaled)native_legacy_direct[26]=native_legacy_direct[26]+1;
          const uint32_t us=uint32_t(ns/1000);
          if(us>native_legacy_direct[4])native_legacy_direct[4]=us;
          native_legacy_direct[5]=native_legacy_direct[5]+us;
@@ -259,7 +263,7 @@ index e5b6c75..c3a937e 100644
          stat(10);note(5,shownSlot,latchRequest);
          const OriginalLegacySwapRequest *request=latchRequest;latchRequest=nullptr;
          finishTransfer(request,true);
-@@ -499,7 +645,12 @@
+@@ -499,7 +649,13 @@
      // Back to the boot loader's memory (the blank frame and the copy are drawn there).
      void directToBoot() {
          if(!directOn || directBoot)return;
@@ -269,11 +273,12 @@ index e5b6c75..c3a937e 100644
 +            mdp[(kVig[k]+0x14)/4]=bootAddr[k];mdp[(kVig[k]+0x24)/4]=bootStride[k];
 +        }
 +        flushPipes();directBoot=true;bootFlushPending=true;
++        latchStart=mach_absolute_time();
 +        if(latchTimer)latchTimer->setTimeoutUS(500);
          native_legacy_direct[8]=native_legacy_direct[8]+1;
      }
      bool vsyncWanted() const {
-@@ -562,7 +713,8 @@
+@@ -562,7 +718,8 @@
          directToBoot();latchRequest=nullptr;pendingSlot=-1;
          if(fenceTimer){fenceTimer->cancelTimeout();if(IOWorkLoop *loop=getWorkLoop())loop->removeEventSource(fenceTimer);OSSafeReleaseNULL(fenceTimer);}
          if(latchTimer){latchTimer->cancelTimeout();if(IOWorkLoop *loop=getWorkLoop())loop->removeEventSource(latchTimer);OSSafeReleaseNULL(latchTimer);}
@@ -283,7 +288,7 @@ index e5b6c75..c3a937e 100644
          if(logicalPM){PMstop();logicalPM=false;}
          primary=false;IOMobileFramebufferLegacy::stop(provider);OSSafeReleaseNULL(bootMapping);
      }
-@@ -671,7 +823,7 @@
+@@ -671,7 +828,7 @@
          unsigned enabled=0;PE_parse_boot_argn("offline-legacy-transfer",&enabled,sizeof(enabled));
          stat(1);
          if(enabled!=1 || !logicalPM || !bootMapping || !primary){stat(3);return;}
@@ -292,7 +297,7 @@ index e5b6c75..c3a937e 100644
          const OriginalLegacySwapRequest *request=pendingSwapRequest();
          if(!request || !isValidated(request)){stat(4);return;}
          // This bounded first-frame transfer preserves the original queue's
-@@ -698,6 +850,7 @@
+@@ -698,6 +855,7 @@
              }
              if(!native_legacy_prepare_scanout()) {native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;}
              directToBoot();
@@ -300,7 +305,7 @@ index e5b6c75..c3a937e 100644
              if(!native_legacy_fill_pixels(reinterpret_cast<volatile void *>(bootMapping->getVirtualAddress()),
                  bootMapping->getLength(),blank.v_rowBytes,bw,bh,0xff000000U)) {
                  native_legacy_transfer_observed(kIOReturnBadArgument,request,0);return;
-@@ -757,22 +910,28 @@
+@@ -757,22 +915,29 @@
                  }
              }
          }
@@ -315,7 +320,8 @@ index e5b6c75..c3a937e 100644
                  native_legacy_swap_stage(1);
 -                flip(directSlots[slot].iova,uint32_t(sourceStride));directBoot=false;
 +                if(dpuScaled) {
-+                    flipScaled(directSlots[slot].iova,uint32_t(sourceStride),srcW,srcH);++native_legacy_direct[25];
++                    flipScaled(directSlots[slot].iova,uint32_t(sourceStride),srcW,srcH);
++                    native_legacy_direct[25]=native_legacy_direct[25]+1;
 +                }
 +                else flip(directSlots[slot].iova,uint32_t(sourceStride));
 +                directBoot=false;
