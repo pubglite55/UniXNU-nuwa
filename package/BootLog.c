@@ -249,7 +249,7 @@ extern volatile uint32_t native_adreno_tl_count __attribute__((weak_import));
 extern volatile uint32_t native_adreno_stall_log_count __attribute__((weak_import));
 extern volatile uint32_t native_gpu_dcvs_log_count __attribute__((weak_import));
 extern volatile uint32_t native_gop_wait_reasons[4] __attribute__((weak_import));
-extern volatile uint32_t native_legacy_direct[24] __attribute__((weak_import));
+extern volatile uint32_t native_legacy_direct[32] __attribute__((weak_import));
 extern volatile uint32_t native_ufs_dpu_state __attribute__((weak_import));
 extern volatile uint32_t native_ufs_dpu_check[8] __attribute__((weak_import));
 extern uint32_t native_ufs_dpu_live(unsigned reg) __attribute__((weak_import));
@@ -1982,6 +1982,12 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
       const volatile uint32_t *d = native_legacy_direct;
       snprintf(row, sizeof row, "[dpu pipes] v0 src=%08x out=%08x v1 src=%08x out=%08x scaler=%08x/%08x mixer=%08x/%08x",
                d[16], d[17], d[18], d[19], d[20], d[21], d[22], d[23]);
+      at = put(out, at, cap, row, sizeof row);
+      // dpu-scale=1: 0 not requested, 1 firmware topology rejected, 2 armed. The three counters then say whether scaled frames
+      // were submitted, latched, or fell back to the boot framebuffer on a latch timeout.
+      snprintf(row, sizeof row, "[dpu scale] state=%u submits=%u latches=%u timeouts=%u out_xy=%u/%u boot=%08x stride=%08x fault=%u",
+               d[24], d[25], d[26], d[27], d[28], d[29], d[30], d[31],
+               (d[24] == 1 || d[27]) ? 1u : 0u);
       at = put(out, at, cap, row, sizeof row);
     }
   }

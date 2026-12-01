@@ -294,6 +294,18 @@ type = "xnu"
 path = "Payloads/kernel.macho"
 {INITRD_LINE}args = "{INSTALL_ARGS}"
 '''
+    # A third entry asks for the display pipe's own scaler on the same kernel, so the default entry stays the known path
+    # and the scaler can be tried, then left, without another flash.
+    SCALED_ARGS = KERNEL_ARGS + ' dpu-scale=1'
+    if len(SCALED_ARGS.encode()) > 1016:
+        raise SystemExit(f'the scaler entry command line is {len(SCALED_ARGS.encode())} bytes, the limit is 1016')
+    SCALED_ENTRY = f'''[[entry]]
+id = "scaled"
+title = "Boot with the DPU scaler ({ENTRY_TITLE})"
+type = "xnu"
+path = "Payloads/kernel.macho"
+{INITRD_LINE}args = "{SCALED_ARGS}"
+'''
     (STAGE / 'EFI/UniXNU/unixnu.toml').write_text(f'''version = 1
 [boot]
 timeout = 3
@@ -307,7 +319,7 @@ title = "Boot ({ENTRY_TITLE})"
 type = "xnu"
 path = "Payloads/kernel.macho"
 {INITRD_LINE}args = "{KERNEL_ARGS}"
-{INSTALL_ENTRY}''')
+{SCALED_ENTRY}{INSTALL_ENTRY}''')
 
     make_fat_image(STAGE, FAT_IMAGE)
     kernel_stage_sha = digest(PAYLOADS / 'kernel.macho')
