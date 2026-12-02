@@ -298,20 +298,119 @@ def find_vtables(kc_bytes: bytes, img, kext_img, fixups: dict, text_ranges: list
 
 
 def trace_get_metaclass_body(img, va: int) -> int | None:
-    """Decode simple getMetaClass: adrp x0, page; add x0, x0, #off; ret -> metaClass VA."""
+    """Decode simple getMetaClass: optional bti c / pacibsp + adrp x0, page; add x0, x0, #off; ret/retab."""
     try:
-        insns = struct.unpack('<3I', img.read(va, 12))
+        words = list(struct.unpack('<6I', img.read(va, 24)))
     except Exception:
         return None
-    a, b, c = insns
-    if (a & 0x9f00001f) == 0x90000000 and (b & 0xffc003ff) == 0x91000000 and c == 0xd65f03c0:
+    idx = 0
+    pc = va
+    while idx < len(words) and words[idx] in (0xd503245f, 0xd503237f):  # bti c, pacibsp
+        idx += 1
+        pc += 4
+    if idx + 3 > len(words):
+        return None
+    a, b, c = words[idx:idx + 3]
+    if (a & 0x9f00001f) == 0x90000000 and (b & 0xffc003ff) == 0x91000000 and c in (0xd65f03c0, 0xd65f0fff):
         imm = (((a >> 5) & 0x7ffff) << 2) | ((a >> 29) & 3)
         if imm & (1 << 20):
             imm -= 1 << 21
-        page = (va & ~0xfff) + (imm << 12)
+        page = (pc & ~0xfff) + (imm << 12)
         off = ((b >> 10) & 0xfff) << (12 if ((b >> 22) & 1) else 0)
         return page + off
     return None
+
+
+def decode_insn_summary(va: int, w: int, last_adrp: dict, top) -> str:
+    """Lightweight ARM64 decoder for C2/D2/init ranges."""
+    if w == 0xd503245f:
+        return 'bti c'
+    if w == 0xd503237f:
+        return 'pacibsp'
+    if w == 0xd50323bf:
+        return 'autibsp'
+    if w == 0xd65f03c0:
+        last_adrp.clear()
+        return 'ret'
+    if w == 0xd65f0fff:
+        last_adrp.clear()
+        return 'retab'
+    if (w & 0xfc000000) == 0x94000000:
+        imm = w & 0x3ffffff
+        if imm & (1 << 25):
+            imm -= 1 << 26
+        return f'bl {va + imm * 4:#x}'
+    if (w & 0xfc000000) == 0x14000000:
+        imm = w & 0x3ffffff
+        if imm & (1 << 25):
+            imm -= 1 << 26
+        last_adrp.clear()
+        return f'b {va + imm * 4:#x}'
+    if (w & 0x9f000000) == 0x90000000:
+        rd = w & 0x1f
+        imm = (((w >> 5) & 0x7ffff) << 2) | ((w >> 29) & 3)
+        if imm & (1 << 20):
+            imm -= 1 << 21
+        page = (va & ~0xfff) + (imm << 12)
+        last_adrp[rd] = page
+        return f'adrp x{rd}, {page:#x}'
+    if (w & 0xff800000) == 0x91000000:
+        rd, rn = w & 0x1f, (w >> 5) & 0x1f
+        shift = (w >> 22) & 1
+        imm12 = ((w >> 10) & 0xfff) << (12 if shift else 0)
+        note = ''
+        if rn in last_adrp:
+            tgt = last_adrp[rn] + imm12
+            s = read_ascii_at(top, tgt)
+            note = f' ; -> {tgt:#x}' + (f' "{s}"' if s else '')
+        return f'add x{rd}, x{rn}, {imm12:#x}{note}'
+    return f'.word {w:#010x}'
+
+
+def dump_22g100_target_ranges(kc_path: Path, out_dir: Path, kc_image_mod) -> dict:
+    """Dump decoded instructions & resolved C2/D2/gMetaClass for verified 22G100 target classes."""
+    kc_bytes = kc_path.read_bytes()
+    top = kc_image_mod.Image(kc_bytes)
+    fix = top.fixups()
+    ranges = [
+        ('IOMobileFramebufferLegacy', 0xfffffff007dc6f50, 368, 0xfffffff009d1e300, 0xfffffff009d1e3e0),
+        ('IOHIDDevice', 0xfffffff007daefa8, 207, 0xfffffff009c6de60, 0xfffffff009c6df70),
+        ('IOAcceleratorES', 0xfffffff007d99e40, 168, 0xfffffff009c1b390, 0xfffffff009c1b510),
+    ]
+    lines = []
+    resolved = {}
+    for cname, vptr, nslots, lo, hi in ranges:
+        fp7 = fix.get(vptr + 7 * 8)
+        mc = trace_get_metaclass_body(top, fp7[0]) if fp7 else None
+        fp0 = fix.get(vptr)
+        lines.append(f'=== {cname} vptr={vptr:#x} slots={nslots} s0={hex(fp0[0]) if fp0 else None} s7={hex(fp7[0]) if fp7 else None} gMetaClass={hex(mc) if mc else None} ===')
+        last_adrp: dict = {}
+        c2_cands, d2_cands = [], []
+        for va in range(lo, hi, 4):
+            w = struct.unpack('<I', top.read(va, 4))[0]
+            txt = decode_insn_summary(va, w, last_adrp, top)
+            lines.append(f'  {va:#x}: {w:08x}  {txt}')
+            if f'-> {vptr:#x}' in txt:
+                c2_cands.append(hex(va))
+            if txt.startswith('b ') and fp0 and va < fp0[0]:
+                d2_cands.append(hex(va))
+        slots_out = []
+        for i in range(nslots):
+            fp = fix.get(vptr + 8 * i)
+            slots_out.append([hex(fp[0]), hex(fp[3])] if fp else ['0x0', '0x0'])
+        resolved[cname] = {
+            'vptr': hex(vptr),
+            'ztv': hex(vptr - 16),
+            'slot_count': nslots,
+            's0': hex(fp0[0]) if fp0 else None,
+            's7_getMetaClass': hex(fp7[0]) if fp7 else None,
+            'gMetaClass': hex(mc) if mc else None,
+            'vptr_store_pcs': c2_cands,
+            'slots': slots_out,
+        }
+    (out_dir / 'target-disass.txt').write_text('\n'.join(lines) + '\n')
+    (out_dir / 'target-classes-resolved.json').write_text(json.dumps(resolved, indent=2) + '\n')
+    return {k: {kk: vv for kk, vv in v.items() if kk != 'slots'} for k, v in resolved.items()}
 
 
 def inspect_kernelcache(kc_path: Path, out_dir: Path, kc_image_mod) -> dict:
@@ -658,6 +757,11 @@ def run_22h384_port(new_kc_path: Path, work_root: Path, out_dir: Path, ipsw_mod,
     legacy_slots = []
     if new_vt:
         nvp = int(new_vt, 16)
+        # If port landed on the 16-byte RTTI/offset-to-top header (__ZTV), advance to vptr (+0x10).
+        if not new_fix.get(nvp) and new_fs.word(nvp, 8) == 0 and new_fix.get(nvp + 16):
+            nvp += 16
+            new_vt = hex(nvp)
+            log(f'adjusted IOMFB vptr by +0x10 to {new_vt}')
         old_fix = kc_image_mod.Image(old_fs.data).fixups()
         for idx, (_t, div) in enumerate(ref_legacy['slots']):
             fp = new_fix.get(nvp + 8 * idx)
@@ -770,8 +874,33 @@ def inspect_quartzcore(mount_points: list[Path], out_dir: Path) -> dict:
                             fb_va = '0x' + m.group(1)
                             break
                 if fb_va:
-                    dis_proc = run_cmd([ipsw_bin, 'dyld', 'disass', str(dsc), '--vaddr', fb_va, '--count', '120'], check=False)
+                    dis_proc = run_cmd([ipsw_bin, 'dyld', 'disass', '--cache', str(qtmp_p / 'dsc.a2s'),
+                                        str(dsc), '--vaddr', fb_va, '--count', '120'], check=False)
                     outputs['disass_fb_pixel_format'] = {'rc': dis_proc.returncode, 'stdout': dis_proc.stdout[:16000], 'stderr': dis_proc.stderr[:2000]}
+                ot_proc = run_cmd(['otool', '-tV', str(qc_bin)], check=False)
+                if ot_proc.returncode == 0:
+                    ot_lines = ot_proc.stdout.splitlines()
+                    slices = []
+                    # Extract framebuffer_pixel_format, _CARenderServerStart, and any function referencing 1ed7c5a18 / 0x1847 / virtualized
+                    fn_start = 0
+                    cur_fn = ''
+                    for idx_l, ln in enumerate(ot_lines):
+                        if ln.endswith(':') and not ln.startswith((' ', '\t', '0')):
+                            cur_fn = ln
+                            fn_start = idx_l
+                        if any(tag in cur_fn for tag in ('framebuffer_pixel_format', '_CARenderServerStart')):
+                            if idx_l == fn_start:
+                                end_l = next((j for j in range(idx_l + 1, min(len(ot_lines), idx_l + 220))
+                                              if ot_lines[j].endswith(':') and not ot_lines[j].startswith((' ', '\t', '0'))),
+                                             min(len(ot_lines), idx_l + 180))
+                                slices.append(f'--- {cur_fn} ---\n' + '\n'.join(ot_lines[idx_l:end_l]))
+                        elif 'ca_debug_options' in ln or '1ed7c' in ln or 'kServerDetachReasonCodeVirtualizedDevice' in ln:
+                            ctx_lo = max(fn_start, idx_l - 8)
+                            ctx_hi = min(len(ot_lines), idx_l + 18)
+                            slices.append(f'--- ref in {cur_fn} @line {idx_l} ---\n' + '\n'.join(ot_lines[ctx_lo:ctx_hi]))
+                    outputs['otool_slices'] = {'rc': 0, 'stdout': '\n'.join(slices)[:120000], 'stderr': ''}
+                else:
+                    outputs['otool_slices'] = {'rc': ot_proc.returncode, 'stdout': '', 'stderr': ot_proc.stderr[:2000]}
 
         result['ipsw_dyld'] = outputs
         (out_dir / 'quartzcore-disass.txt').write_text(
@@ -843,12 +972,14 @@ def main() -> int:
         kc_path = ipsw_mod.kernelcache(ctx, src)
         kc_sum = inspect_kernelcache(kc_path, out_dir, kc_image_mod)
         port_sum = run_22h384_port(kc_path, work_root, out_dir, ipsw_mod, kc_image_mod, prof)
+        resolved_22g100 = dump_22g100_target_ranges(kc_path, out_dir, kc_image_mod) if prof['build'] == '22G100' else {}
         summary['gates']['kernelcache'] = {
             'ok': True,
             'sha256': kc_sum['kernelcache_sha256'],
             'entry_count': kc_sum['entry_count'],
             'missing_roots': kc_sum['missing_roots'],
             'port_summary': {k: port_sum[k] for k in ('ok', 'problems', 'amfi_early_security_init', 'ioaccelerator', 'iohid', 'iomfb_vtable')},
+            'resolved_22g100': resolved_22g100,
         }
 
         # Gate A: AEA Decryption + APFS Volume UUIDs + VerifiedRoot Policies (skipped in --fast-abi once verified)
