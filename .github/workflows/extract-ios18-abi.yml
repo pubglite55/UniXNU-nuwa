@@ -1,6 +1,11 @@
 name: extract-ios18-abi
 
 on:
+  push:
+    branches: [a-track-format2]
+    paths:
+      - ".github/workflows/extract-ios18-abi.yml"
+      - "scripts/extract-ios18-abi.py"
   workflow_dispatch:
     inputs:
       profile:
@@ -19,7 +24,7 @@ permissions:
 
 jobs:
   extract:
-    runs-on: ${{ inputs.runner }}
+    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
@@ -44,16 +49,17 @@ jobs:
           /usr/bin/aea --help >/dev/null 2>&1 || true
       - name: extract iOS 18 IPSW ABI and VerifiedRoot policies
         run: |
+          df -h
           mkdir -p "$PWD/extract-out"
           python3 device/scripts/extract-ios18-abi.py \
-            --profile "${{ inputs.profile }}" \
+            --profile "${{ inputs.profile || 'iPhone14,3-22G100' }}" \
             --unixnu "$PWD/UniXNU" \
             --out "$PWD/extract-out"
       - name: upload extracted metadata and policies
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: ios18-abi-${{ inputs.profile }}
+          name: ios18-abi-${{ inputs.profile || 'iPhone14,3-22G100' }}
           retention-days: 3
           if-no-files-found: warn
           path: extract-out
