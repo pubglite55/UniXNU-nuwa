@@ -1,0 +1,21 @@
+{
+  "kernelcache_sha256": "56e7a9225d005eeccdde24de07a692b288e51b85de5e9525e2dcd2b8aa8af74d",
+  "collection_slide": "0x0",
+  "metaclass": "0xfffffff00a82a668",
+  "instance_bytes": 136,
+  "virtual_entries": 168,
+  "operational_overrides": [],
+  "metadata_overrides": [
+    0,
+    1,
+    7
+  ],
+  "protected_compatible_constructor_aliases": [
+    "0xfffffff009c1b3f0",
+    "0xfffffff009c1b424"
+  ],
+  "nondeleting_destructor": "0xfffffff009c1b458",
+  "get_meta_class": "0xfffffff009c1b4c4",
+  "vptr": "0xfffffff007d99e40",
+  "evidence": "D64AP (iPhone14,3 / 22G100) IOGPUFamily IOAcceleratorES::gMetaClass (0xfffffff00a82a668) size 0x88, 168-entry vtable 0xfffffff007d99e40."
+}

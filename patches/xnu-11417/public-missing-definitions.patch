@@ -1,0 +1,34 @@
+diff --git a/osfmk/arm/machine_routines_common.c b/osfmk/arm/machine_routines_common.c
+index b279420..a692c8e 100644
+--- a/osfmk/arm/machine_routines_common.c
++++ b/osfmk/arm/machine_routines_common.c
+@@ -1482,3 +1482,12 @@ machine_init(void)
+ 	}
+ 	ml_lockdown_init();
+ }
++
++#if !defined(APPLE_ARM64_ARCH_FAMILY)
++/* Non-Apple SoCs have no Apple fuses; report production like x86. */
++boolean_t
++ml_device_is_prod_fused(void)
++{
++	return TRUE;
++}
++#endif /* !defined(APPLE_ARM64_ARCH_FAMILY) */
+diff --git a/osfmk/arm/pmap/pmap.c b/osfmk/arm/pmap/pmap.c
+index d197bcc..f968925 100644
+--- a/osfmk/arm/pmap/pmap.c
++++ b/osfmk/arm/pmap/pmap.c
+@@ -15113,3 +15113,12 @@ pmap_test_text_corruption_internal(pmap_paddr_t pa)
+ }
+ 
+ #endif /* DEVELOPMENT || DEBUG */
++
++#if SCHED_HYGIENE_DEBUG && (DEBUG || DEVELOPMENT)
++/* Public source omits the debug variant; check the urgent AST only. */
++bool
++pmap_pending_preemption(void)
++{
++	return _pmap_pending_preemption_real();
++}
++#endif /* SCHED_HYGIENE_DEBUG && (DEBUG || DEVELOPMENT) */

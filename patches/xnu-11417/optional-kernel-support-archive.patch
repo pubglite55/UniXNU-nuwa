@@ -1,0 +1,17 @@
+diff --git a/makedefs/MakeInc.def b/makedefs/MakeInc.def
+index 2009904..e01ad7c 100644
+--- a/makedefs/MakeInc.def
++++ b/makedefs/MakeInc.def
+@@ -1054,8 +1054,11 @@ LD_KERNEL_LIBS	   = -lcc_kext
+ LD_KERNEL_ARCHIVES = $(LDFLAGS_KERNEL_SDK) -lfirehose_kernel
+ 
+ # Link binary support library
++KERNEL_SUPPORT_ARCHIVE = $(KDKROOT)/System/Library/KernelSupport/lib$(CURRENT_MACHINE_CONFIG).os.$(CURRENT_KERNEL_CONFIG).a
+ ifneq ($(KDKROOT),)
+-        LDFLAGS_KERNEL_ONLY += -rdynamic -Wl,-force_load,$(KDKROOT)/System/Library/KernelSupport/lib$(CURRENT_MACHINE_CONFIG).os.$(CURRENT_KERNEL_CONFIG).a
++ifneq ($(wildcard $(KERNEL_SUPPORT_ARCHIVE)),)
++        LDFLAGS_KERNEL_ONLY += -rdynamic -Wl,-force_load,$(KERNEL_SUPPORT_ARCHIVE)
++endif
+ endif
+ 
+ #

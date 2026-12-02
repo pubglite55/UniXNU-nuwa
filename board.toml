@@ -1,4 +1,5 @@
-# Xiaomi 13 Pro (nuwa, SM8550) Format 2 device configuration for iOS 27.0.1 (24A446, iPhone17,2 / D94AP).
+# Xiaomi 13 Pro (nuwa, SM8550) Format 2 device configuration; defaults to iOS 18.6.2 (22G100, iPhone14,3 / D64AP)
+# while preserving iOS 27.0.1 (24A446, iPhone17,2 / D94AP) via [os_overrides."ios-27.0.1-24A446"].
 "schema_version" = 2
 
 ["board"]
@@ -7,7 +8,7 @@
 "description" = "Xiaomi 13 Pro"
 "kit" = "sheng"
 "soc_source" = "sm8550"
-"os_profile" = "ios-27.0.1-24A446"
+"os_profile" = "ios-18.6.2-22G100"
 
 ["userdata"]
 "first_lba" = 3110976
@@ -15,14 +16,14 @@
 "lba_bytes" = 4096
 
 ["kernel"]
-"defconfig" = "nuwa_ios27_defconfig"
+"defconfig" = "nuwa_ios18_defconfig"
 "archives" = [
   "build-corecrypto-14.py",
   "build-corecrypto-14.py --namespace",
   "component:ArmDTPlatform",
   "component:ArmCpu",
   "build-libpthread-kernel.py",
-  "build-sheng-source-storage.py --policy-dir scripts/policies/ios-27.0.1-24A446",
+  "build-sheng-source-storage.py --policy-dir scripts/policies/ios-18.6.2-22G100",
   "component:RamBlock",
   "component:Adreno740",
   "fetch-sheng-dts.py",
@@ -37,10 +38,10 @@
   "build-fileset-release-reference.py --tree . --lto",
 ]
 "config_fragments" = ["arch:configs/common.config", "os:configs/ios.config"]
-"patch_series" = ["arch:patches/xnu/series", "soc:patches/xnu-12377/series", "os:patches/xnu/series", "device:patches/xnu-12377/series"]
+"patch_series" = ["device:patches/xnu-11417/series"]
 
 ["kernel"."embedded_components"]
-"ShengUfs" = "build-sheng-source-storage.py --policy-dir scripts/policies/ios-27.0.1-24A446"
+"ShengUfs" = "build-sheng-source-storage.py --policy-dir scripts/policies/ios-18.6.2-22G100"
 
 ["firmware"]
 "config" = "nuwa"
@@ -132,8 +133,8 @@
   "vsync=60",
   "vsync-fixed=1",
   "no-lc=1",
-  "fb-logical-w=1320",
-  "fb-logical-h=2868",
+  "fb-logical-w=1284",
+  "fb-logical-h=2778",
   "dpu-scanout=2",
   "adsp=2",
   "charge-auth=0",
@@ -156,16 +157,16 @@
 
 [payload.runtime]
 tool = "scripts/build-boot-runtime.py"
-target = "ios27"
-build = "24A446"
+target = "ios18"
+build = "22G100"
 data_gib = 180
 skip_setup = true
 wallpapers = []
 gpu_addon = true
-trust_components = ["StaticTrustCache", "Cryptex1,SystemTrustCache", "Cryptex1,AppTrustCache"]
+trust_components = ["StaticTrustCache", "Cryptex1,SystemTrustCache"]
 
 ["payload"."adt"]
-"chip_id" = "8142"
+"chip_id" = "8110"
 "owned_memory_size" = "0x130000000"
 "packed_data_ramdisk" = true
 "persistent_data" = true
@@ -225,4 +226,118 @@ trust_components = ["StaticTrustCache", "Cryptex1,SystemTrustCache", "Cryptex1,A
 "boot_partition_bytes" = 201326592
 
 ["package"."defconfig"]
+"ios-18.6.2-22G100" = "nuwa_ios18_defconfig"
 "ios-27.0.1-24A446" = "nuwa_ios27_defconfig"
+
+# Explicit OS overrides so both --os ios-18.6.2-22G100 and --os ios-27.0.1-24A446 remain self-contained.
+["os_overrides"."ios-18.6.2-22G100"."kernel"]
+"defconfig" = "nuwa_ios18_defconfig"
+"patch_series" = ["device:patches/xnu-11417/series"]
+
+["os_overrides"."ios-27.0.1-24A446"."kernel"]
+"defconfig" = "nuwa_ios27_defconfig"
+"archives" = [
+  "build-corecrypto-14.py",
+  "build-corecrypto-14.py --namespace",
+  "component:ArmDTPlatform",
+  "component:ArmCpu",
+  "build-libpthread-kernel.py",
+  "build-sheng-source-storage.py --policy-dir scripts/policies/ios-27.0.1-24A446",
+  "component:RamBlock",
+  "component:Adreno740",
+  "fetch-sheng-dts.py",
+  "fetch-adreno-inputs.py",
+  "prepare-sheng-gmu.py",
+  "prepare-sheng-gpu-smmu.py",
+  "prepare-sheng-gmu-votes.py",
+  "build-adreno740-kits.py",
+  "build-adreno740-accelerator.py",
+  "component:AppleKeyStoreState",
+  "build-nuwa-legacy-display-27.py",
+  "build-fileset-release-reference.py --tree . --lto",
+]
+"patch_series" = ["arch:patches/xnu/series", "soc:patches/xnu-12377/series", "os:patches/xnu/series", "device:patches/xnu-12377/series"]
+
+["os_overrides"."ios-27.0.1-24A446"."kernel"."embedded_components"]
+"ShengUfs" = "build-sheng-source-storage.py --policy-dir scripts/policies/ios-27.0.1-24A446"
+
+["os_overrides"."ios-27.0.1-24A446"."payload"]
+"kernel_args" = [
+  "-v",
+  "debug=0x14e",
+  "kt_fixed_zones=120",
+  "-no_slto_panic",
+  "use_contiguous_hint=0",
+  "native-source-storage=1",
+  "native-ufs-root=1",
+  "offline-mobile-graphics-load=1",
+  "offline-mobile-graphics-client=1",
+  "offline-legacy-register=1",
+  "offline-legacy-gop=1",
+  "offline-legacy-unit-scale=3",
+  "offline-legacy-pm=1",
+  "offline-legacy-validate=1",
+  "offline-legacy-transfer=1",
+  "offline-legacy-cpu-present=1",
+  "offline-legacy-phase=4",
+  "offline-key-events=1",
+  "aks=1",
+  "aks-sls=3",
+  "offline-hid-input=1",
+  "offline-hid-home=1",
+  "touch=4",
+  "touch-hid=1",
+  "buttons=1",
+  "cpufreq=4",
+  "thermal=1",
+  "thermal-ms=100",
+  "lite=1",
+  "log=1",
+  "log-display=1",
+  "log-sys=1",
+  "log-input=1",
+  "log-power=1",
+  "smp=1",
+  "armcpu-spi-ipi=1",
+  "armcpu-self-ipi=1",
+  "data-persist=2",
+  "disable-watchdogd=1",
+  "gpu-power=9",
+  "gpu-metal=1",
+  "fb-gpu=1",
+  "fb-bgra=1",
+  "gpu-dcvs=1",
+  "gpu-addon=1",
+  "log-gpu=1",
+  "gpu-owned-coherent=1",
+  "vsync=60",
+  "vsync-fixed=1",
+  "no-lc=1",
+  "fb-logical-w=1320",
+  "fb-logical-h=2868",
+  "dpu-scanout=2",
+  "adsp=2",
+  "charge-auth=0",
+  "usb-sdp-ma=0",
+  "armcpu-edge=1",
+  "cpufreq-boost-ms=80",
+  "cpufreq-frame-ms=0",
+  "gpu-dcvs-min=8",
+  "gpu-preempt=1",
+  "tu-autotune=0",
+  "wallpaper-freeze=1",
+  "m2v-inline=0",
+]
+
+["os_overrides"."ios-27.0.1-24A446"."payload"."runtime"]
+tool = "scripts/build-boot-runtime.py"
+target = "ios27"
+build = "24A446"
+data_gib = 180
+skip_setup = true
+wallpapers = []
+gpu_addon = true
+trust_components = ["StaticTrustCache", "Cryptex1,SystemTrustCache", "Cryptex1,AppTrustCache"]
+
+["os_overrides"."ios-27.0.1-24A446"."payload"."adt"]
+"chip_id" = "8142"

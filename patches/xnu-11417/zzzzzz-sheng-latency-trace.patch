@@ -1,0 +1,20 @@
+diff --git a/osfmk/kern/exception.c b/osfmk/kern/exception.c
+index 016aadd..e56747f 100644
+--- a/osfmk/kern/exception.c
++++ b/osfmk/kern/exception.c
+@@ -927,6 +927,7 @@ maybe_unrecoverable_exception_triage(
+  *	Returns:
+  *		KERN_SUCCESS if exception is handled by any of the handlers.
+  */
++void (*sheng_user_fault_hook)(int, const int64_t *, unsigned);
+ int debug4k_panic_on_exception = 0;
+ kern_return_t
+ exception_triage(
+@@ -938,6 +939,7 @@ exception_triage(
+ 	task_t   task   = current_task();
+ 
+ 	assert(codeCnt > 0);
++	if (__improbable(sheng_user_fault_hook != NULL)) sheng_user_fault_hook(exception, code, codeCnt);
+ 
+ 	if (VM_MAP_PAGE_SIZE(task->map) < PAGE_SIZE) {
+ 		DEBUG4K_EXC("thread %p task %p map %p exception %d codes 0x%llx 0x%llx\n",

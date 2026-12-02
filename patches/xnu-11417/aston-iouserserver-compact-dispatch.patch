@@ -1,0 +1,35 @@
+diff --git a/iokit/Kernel/IOUserServer.cpp b/iokit/Kernel/IOUserServer.cpp
+index 86f51a1..b757b7c 100644
+--- a/iokit/Kernel/IOUserServer.cpp
++++ b/iokit/Kernel/IOUserServer.cpp
+@@ -4491,7 +4491,7 @@ IOReturn
+ IOUserServer::externalMethod(uint32_t selector, IOExternalMethodArgumentsOpaque * args)
+ {
+ 	static const IOExternalMethodDispatch2022 dispatchArray[] = {
+-		[kIOUserServerMethodRegisterClass] = {
++		[kIOUserServerMethodRegisterClass - kIOUserServerMethodRegisterClass] = {
+ 			.function                 = &IOUserServer::externalMethodRegisterClass,
+ 			.checkScalarInputCount    = 0,
+ 			.checkStructureInputSize  = kIOUCVariableStructureSize,
+@@ -4500,7 +4500,7 @@ IOUserServer::externalMethod(uint32_t selector, IOExternalMethodArgumentsOpaque
+ 			.allowAsync               = false,
+ 			.checkEntitlement         = NULL,
+ 		},
+-		[kIOUserServerMethodStart] = {
++		[kIOUserServerMethodStart - kIOUserServerMethodRegisterClass] = {
+ 			.function                 = &IOUserServer::externalMethodStart,
+ 			.checkScalarInputCount    = 1,
+ 			.checkStructureInputSize  = 0,
+@@ -4511,7 +4511,11 @@ IOUserServer::externalMethod(uint32_t selector, IOExternalMethodArgumentsOpaque
+ 		},
+ 	};
+ 
+-	return dispatchExternalMethod(selector, args, dispatchArray, sizeof(dispatchArray) / sizeof(dispatchArray[0]), this, NULL);
++	// aston: the selectors start at 0x1000, and a table indexed by them is 4098 entries, 160 KiB of __DATA_CONST holding two
++	// methods: more than the iPhone17,2 collection leaves between the kernel's constants and AppleARMPlatform's. Index from
++	// the first selector instead. One below it wraps past the end and is refused (it found an empty entry before).
++	return dispatchExternalMethod(selector - kIOUserServerMethodRegisterClass, args, dispatchArray,
++	           sizeof(dispatchArray) / sizeof(dispatchArray[0]), this, NULL);
+ }
+ 
+ IOReturn

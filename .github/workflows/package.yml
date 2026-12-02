@@ -1,6 +1,7 @@
 name: package
 
-# Stage 1 Format 2 CI build for Xiaomi 13 Pro (nuwa) on iOS 27.0.1 (24A446, iPhone17,2 / D94AP).
+# Stage 1 Format 2 CI build for Xiaomi 13 Pro (nuwa): defaults to iOS 18.6.2 (22G100, iPhone14,3 / D64AP)
+# while preserving iOS 27.0.1 (24A446, iPhone17,2 / D94AP) via workflow_dispatch os=ios-27.0.1-24A446.
 # Set the repository secret UNIXNU_UNIQUE_CHIP_ID (8 hex digits) before running.
 
 on:
@@ -11,8 +12,8 @@ on:
       os:
         description: "OS profile of the images"
         type: choice
-        options: ["ios-27.0.1-24A446"]
-        default: "ios-27.0.1-24A446"
+        options: ["ios-18.6.2-22G100", "ios-27.0.1-24A446"]
+        default: "ios-18.6.2-22G100"
       init_data:
         description: "Create a NEW installation seed if no saved seed exists"
         type: boolean
@@ -24,7 +25,7 @@ on:
         description: "Required SHA-256 when data_seed_url is supplied"
         type: string
       runner:
-        description: "Runner image (macos-26, macos-15 or macos-15-intel); empty uses macos-26"
+        description: "Runner image (macos-15-intel, macos-15 or macos-26); empty uses macos-15-intel"
         type: string
         default: ""
 
@@ -33,14 +34,30 @@ permissions:
 
 concurrency:
   # One build per branch and runner image: a dispatch on another image must not cancel the push build.
-  group: package-${{ github.ref }}-${{ github.event.inputs.runner || 'macos-26' }}
+  group: package-${{ github.ref }}-${{ github.event.inputs.runner || 'macos-15-intel' }}
   cancel-in-progress: true
 
 jobs:
   package:
-    runs-on: ${{ github.event.inputs.runner || 'macos-26' }}
+    runs-on: ${{ github.event.inputs.runner || 'macos-15-intel' }}
     timeout-minutes: 360
     steps:
+      - name: target variables
+        id: vars
+        run: |
+          OS_PROFILE="${{ inputs.os || 'ios-18.6.2-22G100' }}"
+          if [ "$OS_PROFILE" = "ios-27.0.1-24A446" ]; then
+            DEFCONFIG="nuwa_ios27"
+            SEED_PREFIX="nuwa-ios27-data-seed-v1"
+          else
+            DEFCONFIG="nuwa_ios18"
+            SEED_PREFIX="nuwa-ios18-data-seed-v1"
+          fi
+          {
+            echo "os_profile=$OS_PROFILE"
+            echo "defconfig=$DEFCONFIG"
+            echo "seed_prefix=$SEED_PREFIX"
+          } >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
         with:
           path: device
@@ -71,7 +88,7 @@ jobs:
             git update-index --cacheinfo 160000,58e5461ed3b751e4c91426b72d8686419abe9550,drivers/AppleKeyStoreState
             echo "::warning::AppleKeyStoreState pinned at 58e5461"
           fi
-      - name: apply iOS 27 profile patches
+      - name: apply device and OS profile patches
         working-directory: UniXNU
         run: |
           for p in ../device/unixnu-patches/*.patch; do
@@ -79,6 +96,7 @@ jobs:
             git apply "$p"
           done
           cp ../device/scripts/fileset-24A446-d94ap-symbols.json kits/XnuPrelink/fixtures/
+          cp ../device/scripts/data/ioaccelerator-base-abi-22G100.json scripts/data/
           for p in ../device/patches/adrenometal/*.patch; do
             echo "apply AdrenoMetal $p"
             git -C drivers/AdrenoMetal apply "$PWD/$p"
@@ -94,13 +112,17 @@ jobs:
           submodules: false
       - name: uefi-nuwa Binaries submodule
         run: git -C uefi-nuwa submodule update --init Binaries
-      - name: select Xcode 26
+      - name: select Xcode
         run: |
           ls -d /Applications/Xcode*.app || true
-          X26="$(python3 -c 'import glob,re; xs=glob.glob("/Applications/Xcode_26*.app"); print(max(xs, key=lambda p:[int(x) for x in re.findall(r"\d+", p)]) if xs else "")')"
-          if [ -n "$X26" ]; then
-            echo "Selecting $X26"
-            sudo xcode-select -s "$X26/Contents/Developer"
+          if [ "${{ steps.vars.outputs.os_profile }}" = "ios-27.0.1-24A446" ]; then
+            SEL="$(python3 -c 'import glob,re; xs=glob.glob("/Applications/Xcode_26*.app"); print(max(xs, key=lambda p:[int(x) for x in re.findall(r"\d+", p)]) if xs else "")')"
+          else
+            SEL="$(python3 -c 'import glob,re; xs=glob.glob("/Applications/Xcode_16*.app"); print(max(xs, key=lambda p:[int(x) for x in re.findall(r"\d+", p)]) if xs else "")')"
+          fi
+          if [ -n "$SEL" ]; then
+            echo "Selecting $SEL"
+            sudo xcode-select -s "$SEL/Contents/Developer"
           fi
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-path
@@ -141,28 +163,31 @@ jobs:
         id: seed-key
         env:
           SEED: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
+          SEED_PREFIX: ${{ steps.vars.outputs.seed_prefix }}
         run: |
           python3 - <<'PY'
           import hashlib, os
           with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
-              out.write('key=nuwa-ios27-data-seed-v1-' + hashlib.sha256(os.environ['SEED'].encode()).hexdigest()[:16] + '\n')
+              out.write('key=' + os.environ['SEED_PREFIX'] + '-' + hashlib.sha256(os.environ['SEED'].encode()).hexdigest()[:16] + '\n')
           PY
       - uses: actions/cache/restore@v4
         id: data-cache
         with:
           path: |
-            UniXNU/out/nuwa/ios-27.0.1-24A446/nuwa_ios27/runtime/data.dbr
-            UniXNU/out/nuwa/ios-27.0.1-24A446/nuwa_ios27/runtime/inputs.json
-          key: ${{ steps.seed-key.outputs.key }}-${{ inputs.os || 'ios-27.0.1-24A446' }}
+            UniXNU/out/nuwa/${{ steps.vars.outputs.os_profile }}/${{ steps.vars.outputs.defconfig }}/runtime/data.dbr
+            UniXNU/out/nuwa/${{ steps.vars.outputs.os_profile }}/${{ steps.vars.outputs.defconfig }}/runtime/inputs.json
+          key: ${{ steps.seed-key.outputs.key }}-${{ steps.vars.outputs.os_profile }}
       - name: prepare preserved Data seed
         env:
           INIT_DATA: ${{ inputs.init_data }}
           EVENT_NAME: ${{ github.event_name }}
+          OS_PROFILE: ${{ steps.vars.outputs.os_profile }}
+          DEFCONFIG_STEM: ${{ steps.vars.outputs.defconfig }}
         run: |
           python3 - <<'PY'
           import hashlib, json, os, pathlib, urllib.request
           inputs = json.loads(pathlib.Path(os.environ['GITHUB_EVENT_PATH']).read_text()).get('inputs') or {}
-          path = pathlib.Path('UniXNU/out/nuwa/ios-27.0.1-24A446/nuwa_ios27/runtime/data.dbr')
+          path = pathlib.Path(f"UniXNU/out/nuwa/{os.environ['OS_PROFILE']}/{os.environ['DEFCONFIG_STEM']}/runtime/data.dbr")
           url, digest = (inputs.get('data_seed_url') or ''), (inputs.get('data_seed_sha256') or '').lower()
           if url:
               print('::add-mask::' + url)
@@ -186,27 +211,28 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           INIT_DATA: ${{ inputs.init_data }}
           EVENT_NAME: ${{ github.event_name }}
-          OS_PROFILE: ${{ inputs.os || 'ios-27.0.1-24A446' }}
+          OS_PROFILE: ${{ steps.vars.outputs.os_profile }}
+          DEFCONFIG_STEM: ${{ steps.vars.outputs.defconfig }}
           UNIXNU_SEED_FIRST_BOOT_MIGRATION: "1"
         run: |
           args=(--os "$OS_PROFILE" --uefi ../uefi-nuwa)
-          seed="../UniXNU/out/nuwa/ios-27.0.1-24A446/nuwa_ios27/runtime/data.dbr"
+          seed="../UniXNU/out/nuwa/${OS_PROFILE}/${DEFCONFIG_STEM}/runtime/data.dbr"
           if [ "$INIT_DATA" = true ] || { [ "$EVENT_NAME" = push ] && [ ! -f "$seed" ]; }; then
             args+=(--init-data)
           fi
           scripts/package.sh "${args[@]}"
       - uses: actions/cache/save@v4
-        if: always() && steps.data-cache.outputs.cache-hit != 'true' && hashFiles('UniXNU/out/nuwa/ios-27.0.1-24A446/nuwa_ios27/runtime/data.dbr') != ''
+        if: always() && steps.data-cache.outputs.cache-hit != 'true' && hashFiles(format('UniXNU/out/nuwa/{0}/{1}/runtime/data.dbr', steps.vars.outputs.os_profile, steps.vars.outputs.defconfig)) != ''
         with:
           path: |
-            UniXNU/out/nuwa/ios-27.0.1-24A446/nuwa_ios27/runtime/data.dbr
-            UniXNU/out/nuwa/ios-27.0.1-24A446/nuwa_ios27/runtime/inputs.json
-          key: ${{ steps.seed-key.outputs.key }}-${{ inputs.os || 'ios-27.0.1-24A446' }}
+            UniXNU/out/nuwa/${{ steps.vars.outputs.os_profile }}/${{ steps.vars.outputs.defconfig }}/runtime/data.dbr
+            UniXNU/out/nuwa/${{ steps.vars.outputs.os_profile }}/${{ steps.vars.outputs.defconfig }}/runtime/inputs.json
+          key: ${{ steps.seed-key.outputs.key }}-${{ steps.vars.outputs.os_profile }}
       - name: installation seed backup
-        if: always() && hashFiles('UniXNU/out/nuwa/ios-27.0.1-24A446/nuwa_ios27/runtime/data.dbr') != ''
+        if: always() && hashFiles(format('UniXNU/out/nuwa/{0}/{1}/runtime/data.dbr', steps.vars.outputs.os_profile, steps.vars.outputs.defconfig)) != ''
         uses: actions/upload-artifact@v4
         with:
-          name: installation-seed-${{ inputs.os || 'ios-27.0.1-24A446' }}
+          name: installation-seed-${{ steps.vars.outputs.os_profile }}
           retention-days: 1
           path: |
             UniXNU/out/nuwa/*/*/runtime/data.dbr
@@ -215,7 +241,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: logs-${{ inputs.os || 'ios-27.0.1-24A446' }}
+          name: logs-${{ steps.vars.outputs.os_profile }}
           retention-days: 3
           path: |
             UniXNU/out/nuwa/*/*/logs/*.log
@@ -223,7 +249,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: prelink-inputs-${{ inputs.os || 'ios-27.0.1-24A446' }}
+          name: prelink-inputs-${{ steps.vars.outputs.os_profile }}
           retention-days: 3
           include-hidden-files: true
           if-no-files-found: ignore
@@ -234,7 +260,7 @@ jobs:
       - name: images
         uses: actions/upload-artifact@v4
         with:
-          name: images-${{ inputs.os || 'ios-27.0.1-24A446' }}
+          name: images-${{ steps.vars.outputs.os_profile }}
           retention-days: 1
           if-no-files-found: error
           path: |

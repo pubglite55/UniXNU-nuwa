@@ -1,8 +1,8 @@
 diff --git a/NativeAdrenoMetalPlugin.mm b/NativeAdrenoMetalPlugin.mm
-index ee72363..fcbfa51 100644
+index eb6395a..5149827 100644
 --- a/NativeAdrenoMetalPlugin.mm
 +++ b/NativeAdrenoMetalPlugin.mm
-@@ -100,9 +100,49 @@ static bool readTask(uintptr_t address, void *out, size_t size) {
+@@ -101,9 +101,54 @@ static bool readTask(uintptr_t address, void *out, size_t size) {
      vm_size_t got = 0;
      return vm_read_overwrite(mach_task_self(), address, size, (vm_address_t) out, &got) == KERN_SUCCESS && got == size;
  }
@@ -20,18 +20,23 @@ index ee72363..fcbfa51 100644
 +    uint8_t uuid[16];
 +    uintptr_t renderServerStart;   // _CARenderServerStart, for the slide
 +    uintptr_t framebufferBranch;   // the `tbnz w8, #0` of IOMFBDisplay::framebuffer_pixel_format on the virtualized byte
-+    uintptr_t debugValues;         // the float debug options; index 21 the EDR headroom override, 81 the FP16 threshold
-+    uintptr_t debugOptions;        // _ca_debug_options; +128 CA_FORCE_FP16_FRAMEBUFFER, +156 CA_ALLOW_EDR_MIRRORING
++    uintptr_t debugValues;         // the float debug options; index 21 the EDR headroom override, 81 the FP16 threshold (0 if unused)
++    uintptr_t debugOptions;        // _ca_debug_options (CA_FORCE_FP16_FRAMEBUFFER / CA_ALLOW_EDR_MIRRORING)
 +    uintptr_t virtualized;         // the device-is-virtualized byte
-+    uintptr_t virtualizedKey;      // the constant CFString naming it
++    uintptr_t virtualizedKey;      // the constant CFString naming it (0 if unused)
++    size_t debugOptionsForceOffset;
++    size_t debugOptionsMirroringOffset;
 +};
 +static const QuartzCoreSites kQuartzCoreSites[] = {
 +    // iPadOS 27.0.1 24A446 (iPad17,1-4) CE33B2BA-2EBB-3B58-A04E-1953E12112AE
 +    {{0xce, 0x33, 0xb2, 0xba, 0x2e, 0xbb, 0x3b, 0x58, 0xa0, 0x4e, 0x19, 0x53, 0xe1, 0x21, 0x12, 0xae},
-+     0x1846dce88, 0x184461928, 0x1e7020fc0, 0x1e702116c, 0x1e701bdd9, 0x1e9021680},
++     0x1846dce88, 0x184461928, 0x1e7020fc0, 0x1e702116c, 0x1e701bdd9, 0x1e9021680, 128, 156},
 +    // iOS 27.0.1 24A446 (iPhone17,2) 1892D244-891C-3C95-A09A-2810410FDCF8
 +    {{0x18, 0x92, 0xd2, 0x44, 0x89, 0x1c, 0x3c, 0x95, 0xa0, 0x9a, 0x28, 0x10, 0x41, 0x0f, 0xdc, 0xf8},
-+     0x1846dce88, 0x184461928, 0x1e7024fc0, 0x1e702516c, 0x1e701fdd9, 0x1e9025680},
++     0x1846dce88, 0x184461928, 0x1e7024fc0, 0x1e702516c, 0x1e701fdd9, 0x1e9025680, 128, 156},
++    // iOS 18.6.2 22G100 (iPhone14,3) E62E079C-8C25-35B0-96F8-05DDBFEE7E0E
++    {{0xe6, 0x2e, 0x07, 0x9c, 0x8c, 0x25, 0x35, 0xb0, 0x96, 0xf8, 0x05, 0xdd, 0xbf, 0xee, 0x7e, 0x0e},
++     0x184965f74, 0x18476ea7c, 0, 0x1ed7c5a18, 0x1ed7c1739, 0, 121, 146},
 +};
 +// The running cache's entry and its slide, or null: then nothing is read or written by address. A candidate's slide comes from
 +// CARenderServerStart; the cache header at the slid 0x180000000 must then carry dyld's magic and that entry's UUID.
@@ -53,39 +58,45 @@ index ee72363..fcbfa51 100644
  // EXPERIMENT (second report onward): this display path takes plain 8-bit BGRA only, so tell the render server's display that it has neither the deep
  // (10-bit) framebuffer nor universal buffer compression. Whether the state it reads those from is the whole story is what the markers show.
  // EXPERIMENT (boot-arg fb-bgra=1): the render server's framebuffer format with every other virtualized answer left as it is.
-@@ -518,36 +558,42 @@ static id deviceForPort(unsigned port) {
+@@ -638,43 +683,51 @@ static id deviceForPort(unsigned port) {
          setenv("CA_FP16_MIN_HEADROOM", "1e30", 1);
          setenv("CA_ALLOW_EDR_MIRRORING", "0", 1);
  #if !TARGET_OS_OSX
 -        // The stored option values and the framebuffer branch are addresses of iPadOS 27's QuartzCore (24A446).
 -        if (void *start = dlsym(RTLD_DEFAULT, "CARenderServerStart")) {
 -            const uintptr_t slide = (uintptr_t)ptrauth_strip(start, ptrauth_key_function_pointer) - 0x1846dce88;
+-            const float one = 1.0f, never = 1e30f;
+-            gpu->mark(writeTask(0x1e7021014 + slide, &one, sizeof one) ? 0x6E01 : 0x6EF1);
+-            gpu->mark(writeTask(0x1e7021104 + slide, &never, sizeof never) ? 0x6E02 : 0x6EF2);
+-            const uint8_t off = 0;
+-            gpu->mark(writeTask(0x1e702116c + 156 + slide, &off, sizeof off) ? 0x6E03 : 0x6EF3);
+-            if (!strcmp(getprogname(), "backboardd") && bootArgSet("fb-bgra=1")) gpu->mark(patchFramebufferBranch(0x184461928 + slide));
 +        // The stored option values and the framebuffer branch are addresses of the running cache's QuartzCore (kQuartzCoreSites); a
 +        // cache without an entry keeps only the environment (marker 0x6EF0).
 +        uintptr_t slide = 0;
 +        const QuartzCoreSites *sites = quartzCoreSites(&slide);
 +        if (!sites) gpu->mark(0x6EF0);
 +        if (sites) {
-             const float one = 1.0f, never = 1e30f;
--            gpu->mark(writeTask(0x1e7021014 + slide, &one, sizeof one) ? 0x6E01 : 0x6EF1);
--            gpu->mark(writeTask(0x1e7021104 + slide, &never, sizeof never) ? 0x6E02 : 0x6EF2);
-+            gpu->mark(writeTask(sites->debugValues + 21 * sizeof(float) + slide, &one, sizeof one) ? 0x6E01 : 0x6EF1);
-+            gpu->mark(writeTask(sites->debugValues + 81 * sizeof(float) + slide, &never, sizeof never) ? 0x6E02 : 0x6EF2);
-             const uint8_t off = 0;
--            gpu->mark(writeTask(0x1e702116c + 156 + slide, &off, sizeof off) ? 0x6E03 : 0x6EF3);
--            if (!strcmp(getprogname(), "backboardd") && bootArgSet("fb-bgra=1")) gpu->mark(patchFramebufferBranch(0x184461928 + slide));
-+            gpu->mark(writeTask(sites->debugOptions + 156 + slide, &off, sizeof off) ? 0x6E03 : 0x6EF3);
++            if (sites->debugValues) {
++                const float one = 1.0f, never = 1e30f;
++                gpu->mark(writeTask(sites->debugValues + 21 * sizeof(float) + slide, &one, sizeof one) ? 0x6E01 : 0x6EF1);
++                gpu->mark(writeTask(sites->debugValues + 81 * sizeof(float) + slide, &never, sizeof never) ? 0x6E02 : 0x6EF2);
++            }
++            if (sites->debugOptions) {
++                const uint8_t off = 0;
++                gpu->mark(writeTask(sites->debugOptions + sites->debugOptionsMirroringOffset + slide, &off, sizeof off) ? 0x6E03 : 0x6EF3);
++            }
 +            if (!strcmp(getprogname(), "backboardd") && bootArgSet("fb-bgra=1"))
 +                gpu->mark(patchFramebufferBranch(sites->framebufferBranch + slide));
              // What framebuffer_pixel_format reads in the render server, once the desktop has started (other processes draw no
-             // framebuffer): 0x6E20 | 1 headroom override 1, 2 threshold above 1, 4 CA_FORCE_FP16_FRAMEBUFFER (_ca_debug_options
+-            // framebuffer): 0x6E20 | 1 headroom override 1, 2 threshold above 1, 4 CA_FORCE_FP16_FRAMEBUFFER (_ca_debug_options
 -            // 0x1e702116c + 128), 8 CA_ALLOW_EDR_MIRRORING (+ 156), 0x10 the device-is-virtualized byte (0x1e701bdd9).
-+            // + 128), 8 CA_ALLOW_EDR_MIRRORING (+ 156), 0x10 the device-is-virtualized byte.
-             // i35abaf83 read 0x6E23 and the framebuffer stayed RGhA (48388K swap surfaces, 8 bytes a pixel). The function has two more
-             // ways to RGhA: the display's own flag (+0x6840 of the display) and, when no compression format was picked, the virtualized
+-            // i35abaf83 read 0x6E23 and the framebuffer stayed RGhA (48388K swap surfaces, 8 bytes a pixel). The function has two more
+-            // ways to RGhA: the display's own flag (+0x6840 of the display) and, when no compression format was picked, the virtualized
 -            // byte, which sub_184541f10 stores once from a call with the constant CFString at 0x1e9021680; the string's text is noted
-+            // byte, which sub_184541f10 stores once from a call with the constant CFString (virtualizedKey); the string's text is noted
-             // ("ca virtualized key ...") so the answer behind it can be found.
+-            // ("ca virtualized key ...") so the answer behind it can be found.
++            // framebuffer): 0x6E20 | 1 headroom override 1, 2 threshold above 1, 4 CA_FORCE_FP16_FRAMEBUFFER,
++            // 8 CA_ALLOW_EDR_MIRRORING, 0x10 the device-is-virtualized byte.
              static uintptr_t gSlide;
 +            static const QuartzCoreSites *gSites;
              gSlide = slide;
@@ -98,16 +109,33 @@ index ee72363..fcbfa51 100644
 -                const uint8_t force = *reinterpret_cast<volatile const uint8_t *>(0x1e702116c + 128 + gSlide);
 -                const uint8_t mirroring = *reinterpret_cast<volatile const uint8_t *>(0x1e702116c + 156 + gSlide);
 -                const uint8_t virtualized = *reinterpret_cast<volatile const uint8_t *>(0x1e701bdd9 + gSlide);
-+                const float headroom = *reinterpret_cast<volatile const float *>(gSites->debugValues + 21 * sizeof(float) + gSlide);
-+                const float threshold = *reinterpret_cast<volatile const float *>(gSites->debugValues + 81 * sizeof(float) + gSlide);
-+                const uint8_t force = *reinterpret_cast<volatile const uint8_t *>(gSites->debugOptions + 128 + gSlide);
-+                const uint8_t mirroring = *reinterpret_cast<volatile const uint8_t *>(gSites->debugOptions + 156 + gSlide);
-+                const uint8_t virtualized = *reinterpret_cast<volatile const uint8_t *>(gSites->virtualized + gSlide);
++                const float headroom = gSites->debugValues ? *reinterpret_cast<volatile const float *>(gSites->debugValues + 21 * sizeof(float) + gSlide) : 1.0f;
++                const float threshold = gSites->debugValues ? *reinterpret_cast<volatile const float *>(gSites->debugValues + 81 * sizeof(float) + gSlide) : 1e30f;
++                const uint8_t force = gSites->debugOptions ? *reinterpret_cast<volatile const uint8_t *>(gSites->debugOptions + gSites->debugOptionsForceOffset + gSlide) : 0;
++                const uint8_t mirroring = gSites->debugOptions ? *reinterpret_cast<volatile const uint8_t *>(gSites->debugOptions + gSites->debugOptionsMirroringOffset + gSlide) : 0;
++                const uint8_t virtualized = gSites->virtualized ? *reinterpret_cast<volatile const uint8_t *>(gSites->virtualized + gSlide) : 0;
                  static_cast<Gpu *>(arg)->mark(0x6E20 | (headroom == 1.0f ? 1 : 0) | (threshold > 1.0f ? 2 : 0) | (force ? 4 : 0) | (mirroring ? 8 : 0) |
                                                (virtualized ? 0x10 : 0));
-                 // A constant CFString: isa, flags, bytes, length. Only an 8-bit constant (flags 0x7c8) with a short length is read.
+-                // A constant CFString: isa, flags, bytes, length. Only an 8-bit constant (flags 0x7c8) with a short length is read.
 -                const uint64_t *cf = reinterpret_cast<const uint64_t *>(0x1e9021680 + gSlide);
-+                const uint64_t *cf = reinterpret_cast<const uint64_t *>(gSites->virtualizedKey + gSlide);
-                 char note[96];
-                 if ((uint32_t)cf[1] == 0x7c8 && cf[3] > 0 && cf[3] < 64) {
-                     const char *text = reinterpret_cast<const char *>(ptrauth_strip(reinterpret_cast<void *>(cf[2]), ptrauth_key_process_independent_data));
+-                char note[96];
+-                if ((uint32_t)cf[1] == 0x7c8 && cf[3] > 0 && cf[3] < 64) {
+-                    const char *text = reinterpret_cast<const char *>(ptrauth_strip(reinterpret_cast<void *>(cf[2]), ptrauth_key_process_independent_data));
+-                    snprintf(note, sizeof note, "ca virtualized key %.*s = %u", (int)cf[3], text, virtualized);
+-                } else
+-                    snprintf(note, sizeof note, "ca virtualized key ? flags %llx = %u", (unsigned long long)cf[1], virtualized);
+-                native_bridge_metal_note(note);
++                if (gSites->virtualizedKey) {
++                    // A constant CFString: isa, flags, bytes, length. Only an 8-bit constant (flags 0x7c8) with a short length is read.
++                    const uint64_t *cf = reinterpret_cast<const uint64_t *>(gSites->virtualizedKey + gSlide);
++                    char note[96];
++                    if ((uint32_t)cf[1] == 0x7c8 && cf[3] > 0 && cf[3] < 64) {
++                        const char *text = reinterpret_cast<const char *>(ptrauth_strip(reinterpret_cast<void *>(cf[2]), ptrauth_key_process_independent_data));
++                        snprintf(note, sizeof note, "ca virtualized key %.*s = %u", (int)cf[3], text, virtualized);
++                    } else
++                        snprintf(note, sizeof note, "ca virtualized key ? flags %llx = %u", (unsigned long long)cf[1], virtualized);
++                    native_bridge_metal_note(note);
++                }
+                 return nullptr;
+             }, gpu) == 0)
+                 pthread_detach(reader);

@@ -1,0 +1,83 @@
+diff --git a/osfmk/kern/sched_clutch.c b/osfmk/kern/sched_clutch.c
+index 727ebf3..880dc5e 100644
+--- a/osfmk/kern/sched_clutch.c
++++ b/osfmk/kern/sched_clutch.c
+@@ -1357,6 +1357,16 @@ sched_clutch_bucket_init(
+ }
+ 
+ #if CONFIG_SCHED_EDGE
++/*
++ * sheng: what the two cluster types do for each other, index 0 for an E pset and 1 for a P pset.
++ * Exported with exact layout expected by package/BootLog.c.
++ */
++#define SHENG_EDGE_QUEUED_NONE TH_BUCKET_SCHED_MAX
++#define SHENG_EDGE_QUEUED_OWN  (TH_BUCKET_SCHED_MAX + 1)
++_Atomic uint32_t sheng_edge_cross_type_steals[2];
++_Atomic uint32_t sheng_edge_idle_beside_excess[2];
++_Atomic uint32_t sheng_edge_idle_beside_queued[2][TH_BUCKET_SCHED_MAX + 2];
++
+ /*
+  * sheng: no performance controller recommends clusters here, so a thread group starts with its fixed priority
+  * to default buckets on the first P cluster and its utility and background buckets on the boot cluster.
+@@ -4330,6 +4340,9 @@ sched_edge_steal_thread(processor_set_t pset, uint64_t candidate_pset_bitmap)
+ 
+ 			sched_update_pset_load_average(steal_from_pset, current_timestamp);
+ 		}
++		if (stolen_thread != THREAD_NULL && steal_from_pset->pset_type != pset->pset_type) {
++			os_atomic_inc(&sheng_edge_cross_type_steals[pset->pset_type == CLUSTER_TYPE_P], relaxed);
++		}
+ 		pset_unlock(steal_from_pset);
+ 		if (stolen_thread != THREAD_NULL) {
+ 			break;
+@@ -4376,6 +4389,31 @@ sched_edge_processor_idle(processor_set_t pset)
+ 
+ 	/* No foreign threads found; find a thread to steal from all clusters based on weights/loads etc. */
+ 	thread = sched_edge_steal_thread(pset, pset->native_psets[0] | pset->foreign_psets[0]);
++	if (thread == THREAD_NULL) {
++		int type_index = (pset->pset_type == CLUSTER_TYPE_P);
++		for (int other_id = 0; other_id < sched_edge_max_clusters; other_id++) {
++			processor_set_t other = os_atomic_load(&pset_array[other_id], relaxed);
++			if (other == PROCESSOR_SET_NULL || other->pset_type == pset->pset_type) {
++				continue;
++			}
++			int other_cpus = pset_available_cpu_count(other);
++			if (other_cpus > 0 &&
++			    os_atomic_load(&other->pset_runnable_depth[TH_BUCKET_SHARE_BG], relaxed) > (uint32_t)other_cpus) {
++				os_atomic_inc(&sheng_edge_idle_beside_excess[type_index], relaxed);
++				bitmap_t queued = os_atomic_load(&other->pset_clutch_root.scr_unbound_runnable_bitmap[0], relaxed);
++				if (queued == 0) {
++					os_atomic_inc(&sheng_edge_idle_beside_queued[type_index][SHENG_EDGE_QUEUED_NONE], relaxed);
++				} else {
++					for (int bucket = 0; bucket < TH_BUCKET_SCHED_MAX; bucket++) {
++						if (queued & (1ULL << bucket)) {
++							os_atomic_inc(&sheng_edge_idle_beside_queued[type_index][bucket], relaxed);
++						}
++					}
++				}
++				break;
++			}
++		}
++	}
+ 	return thread;
+ }
+ 
+@@ -5255,15 +5293,15 @@ sched_edge_cpu_init_completed(void)
+ 				bitmap_set(src_pset->native_psets, dst_cluster_id);
+ 				sched_edge_config_set(src_cluster_id, dst_cluster_id, (sched_clutch_edge){.sce_migration_weight = 0, .sce_migration_allowed = 1, .sce_steal_allowed = 1});
+ 			} else if ((src_pset->pset_type == CLUSTER_TYPE_P) && (dst_pset->pset_type == CLUSTER_TYPE_E)) {
+-				/* P->E edge config */
++				/* P->E edge config; sheng: closed so P-preferred threads do not spill or get stolen onto slow E cores */
+ 				bitmap_set(src_pset->foreign_psets, dst_cluster_id);
+ 				bitmap_clear(src_pset->native_psets, dst_cluster_id);
+-				sched_edge_config_set(src_cluster_id, dst_cluster_id, (sched_clutch_edge){.sce_migration_weight = 64, .sce_migration_allowed = 1, .sce_steal_allowed = 1});
++				sched_edge_config_set(src_cluster_id, dst_cluster_id, (sched_clutch_edge){.sce_migration_weight = 0, .sce_migration_allowed = 0, .sce_steal_allowed = 0});
+ 			} else {
+-				/* E->P edge config; sheng: an idle P core may steal E work, as no controller moves thread groups */
++				/* E->P edge config; sheng: weighted steal onto idle P cores without migration */
+ 				bitmap_set(src_pset->foreign_psets, dst_cluster_id);
+ 				bitmap_clear(src_pset->native_psets, dst_cluster_id);
+-				sched_edge_config_set(src_cluster_id, dst_cluster_id, (sched_clutch_edge){.sce_migration_weight = 0, .sce_migration_allowed = 0, .sce_steal_allowed = 1});
++				sched_edge_config_set(src_cluster_id, dst_cluster_id, (sched_clutch_edge){.sce_migration_weight = 64, .sce_migration_allowed = 0, .sce_steal_allowed = 1});
+ 			}
+ 			bool clusters_local = (ml_get_die_id(src_cluster_id) == ml_get_die_id(dst_cluster_id));
+ 			if (clusters_local) {

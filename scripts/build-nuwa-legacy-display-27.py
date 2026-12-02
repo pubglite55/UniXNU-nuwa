@@ -16,8 +16,14 @@ import tomllib
 from kernel_target import ARCH, IOS_VERSION, TRIPLE
 
 BUILD = os.environ.get('UNIXNU_IPSW_BUILD') or '24A446'
-if ARCH != 'arm64e' or IOS_VERSION.split('.')[0] != '27' or BUILD != '24A446':
-    raise SystemExit('build-nuwa-legacy-display-27.py supports arm64e iOS 27 (24A446) only.')
+_SUPPORTED_TARGETS = {
+    ('27', '24A446'): ('d94ap', 'ios-27.0.1-24A446'),
+    ('18', '22G100'): ('d64ap', 'ios-18.6.2-22G100'),
+}
+_TARGET_KEY = (IOS_VERSION.split('.')[0], BUILD)
+if ARCH != 'arm64e' or _TARGET_KEY not in _SUPPORTED_TARGETS:
+    raise SystemExit(f'build-nuwa-legacy-display-27.py supports arm64e iOS 27 (24A446) or iOS 18 (22G100), got {ARCH} {IOS_VERSION} {BUILD}.')
+_DEVICE_CLASS, _DEFAULT_PROFILE = _SUPPORTED_TARGETS[_TARGET_KEY]
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / 'build/native-legacy-display'
@@ -30,8 +36,8 @@ _spec.loader.exec_module(prepare_storage_headers)
 
 
 def abi_fixture(stem):
-    d94 = Path(__file__).resolve().with_name(f'{stem}-{BUILD}-d94ap.json')
-    return d94 if d94.is_file() else Path(__file__).resolve().with_name(f'{stem}-{BUILD}.json')
+    cls = Path(__file__).resolve().with_name(f'{stem}-{BUILD}-{_DEVICE_CLASS}.json')
+    return cls if cls.is_file() else Path(__file__).resolve().with_name(f'{stem}-{BUILD}.json')
 
 
 ABI_PATH = abi_fixture('legacy-display')
@@ -361,7 +367,7 @@ run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func', '--global
 
 # Compile NativeHidInput against pinned IOHIDFamily headers without triggering ShengNovatekTouch.
 DEVICE = Path(os.environ.get('UNIXNU_DEVICE') or KITS.resolve().parents[1])
-profile_path = Path(os.environ['UNIXNU_OS_PROFILE']) if os.environ.get('UNIXNU_OS_PROFILE') else ROOT / 'profiles/os/ios-27.0.1-24A446/profile.toml'
+profile_path = Path(os.environ['UNIXNU_OS_PROFILE']) if os.environ.get('UNIXNU_OS_PROFILE') else ROOT / f'profiles/os/{_DEFAULT_PROFILE}/profile.toml'
 profile = tomllib.loads(profile_path.read_text())
 pins = {e['name']: e for e in profile.get('source', [])}
 hid_src = (ROOT / 'refer/IOHIDFamily').resolve()

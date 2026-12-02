@@ -1,0 +1,417 @@
+diff --git a/profiles/os/ios-18.6.2-22G100/abi/original-classes.json b/profiles/os/ios-18.6.2-22G100/abi/original-classes.json
+new file mode 100644
+index 0000000..d6af743
+--- /dev/null
++++ b/profiles/os/ios-18.6.2-22G100/abi/original-classes.json
+@@ -0,0 +1,70 @@
++{
++ "kernelcache_sha256": "56e7a9225d005eeccdde24de07a692b288e51b85de5e9525e2dcd2b8aa8af74d",
++ "addresses": "original kernelcache VAs; add the prelink collection slide for the linked kernel",
++ "classes": {
++  "IOMobileFramebufferLegacy": {
++   "bundle": "com.apple.iokit.IOMobileGraphicsFamily",
++   "size": "0x19c0",
++   "vtable": "0xfffffff007dc6f50",
++   "slots": 368,
++   "base_slots": 168,
++   "meta_class": "0xfffffff00a836b68",
++   "constructor": "0xfffffff009d1e354",
++   "destructor": "0xfffffff009d1e388",
++   "pure_virtual": "0xfffffff00852a3e4",
++   "slot": {
++    "isMainDisplay": 184,
++    "getDotPitch": 188,
++    "supportedFrameInfo": 214,
++    "getDisplayDimensions": 251,
++    "startHardware": 296,
++    "kickSwapQueue": 298,
++    "completeCurrentSwap": 303,
++    "validateSwap": 304,
++    "create_default_fb_surface": 307,
++    "getRefreshAttributes": 309,
++    "collectCompletionReports": 347,
++    "cancelSwapsAfterTimeout": 355,
++    "applyStateRequest": 364
++   },
++   "pure_slots": [
++    212,
++    247,
++    248,
++    314,
++    315,
++    348
++   ],
++   "field": {
++    "current": "0x1668",
++    "head": "0x1670",
++    "tail": "0x1678",
++    "vsync_clients": "0x16e0",
++    "width": "0x17c8",
++    "height": "0x17cc"
++   }
++  },
++  "IOMFBSwapIORequest": {
++   "field": {
++    "rect0": "0x11",
++    "rect1": "0x51",
++    "masks": "0x318",
++    "options": "0x324",
++    "dims": "0x330",
++    "surfaces": "0xa48",
++    "next": "0xc00",
++    "prev": "0xc08"
++   }
++  },
++  "IOHIDDevice": {
++   "bundle": "com.apple.iokit.IOHIDFamily",
++   "size": "0xd0",
++   "vtable": "0xfffffff007daefa8",
++   "slots": 207,
++   "base_slots": 168,
++   "meta_class": "0xfffffff00a82c250",
++   "constructor": "0xfffffff009c6dee8",
++   "destructor": "0xfffffff009c6df1c"
++  }
++ }
++}
+diff --git a/profiles/os/ios-18.6.2-22G100/configs/ios.config b/profiles/os/ios-18.6.2-22G100/configs/ios.config
+new file mode 100644
+index 0000000..4ee9042
+--- /dev/null
++++ b/profiles/os/ios-18.6.2-22G100/configs/ios.config
+@@ -0,0 +1,2 @@
++CONFIG_XNU_CRYPTO_BOOTSTRAP="prelinked"
++CONFIG_XNU_NATIVE_CS_HASH_CACHE=y
+diff --git a/profiles/os/ios-18.6.2-22G100/patches/xnu/series b/profiles/os/ios-18.6.2-22G100/patches/xnu/series
+new file mode 100644
+index 0000000..e2f42fd
+--- /dev/null
++++ b/profiles/os/ios-18.6.2-22G100/patches/xnu/series
+@@ -0,0 +1 @@
++# xnu-11417.140.69 unified patches are provided by device:patches/xnu-11417/series in board.toml.
+diff --git a/profiles/os/ios-18.6.2-22G100/profile.toml b/profiles/os/ios-18.6.2-22G100/profile.toml
+new file mode 100644
+index 0000000..1b355ff
+--- /dev/null
++++ b/profiles/os/ios-18.6.2-22G100/profile.toml
+@@ -0,0 +1,152 @@
++["os"]
++"name" = "ios-18.6.2-22G100"
++"arch" = "arm64e"
++"darwin" = "24.6.0"
++"xnu_version" = "11417.140.69"
++"xnu_revision" = "43a90889846e00bfb5cf1d255cdc0a701a1e05a4"
++"driverkit_tag" = "xnu-11417.140.69"
++"trustcache_tag" = "xnu-8796.101.5"
++"ios_version" = "18.6"
++"abi" = []
++
++
++["ipsw"]
++# iPhone 13 Pro Max (D64AP), 1284x2778 @3x, native 120Hz ProMotion, no Dynamic Island, no Exclaves.
++"url" = "https://updates.cdn-apple.com/2025SummerFCS/fullrestores/093-21153/ED308811-5B2F-4A08-A50A-CCA10C7C9A8C/iPhone14,3_18.6.2_22G100_Restore.ipsw"
++"product" = "iPhone14,3"
++"version" = "18.6.2"
++"build" = "22G100"
++"device_class" = "d64ap"
++"chip_id" = 33040
++"board_id" = 14
++"fetch" = ["KernelCache", "DeviceTree", "StaticTrustCache", "Cryptex1,SystemTrustCache"]
++
++
++["kernel"]
++
++["kernel"."prelink"]
++"tool" = "kits/XnuPrelink/emit_prelink.py"
++"kernel" = "build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/mach.development.bcm2837.unstripped.noctf"
++# sha256 of the decompressed arm64e Mach-O (kernelcache.release.iphone14, MH_FILESET, 244 entries).
++"kernelcache_sha256" = "56e7a9225d005eeccdde24de07a692b288e51b85de5e9525e2dcd2b8aa8af74d"
++"slide" = "-0x1000000"
++"early_security_init" = "com.apple.driver.AppleMobileFileIntegrity=0xfffffff0091eabdc"
++"extra_args" = ["--fileset-reference", "build/xnu/fileset-reference/mach.release.bcm2837.unstripped.noctf", "--allow-missing"]
++"roots" = ["com.apple.AppleFSCompression.AppleFSCompressionTypeZlib", "com.apple.driver.AppleARMPlatform", "com.apple.driver.AppleARMWatchdogTimer", "com.apple.driver.AppleAudioClockLibs", "com.apple.driver.AppleEffaceableStorage", "com.apple.driver.AppleIISController", "com.apple.driver.AppleM2ScalerCSCDriver", "com.apple.driver.AppleMobileFileIntegrity", "com.apple.driver.ApplePMGR", "com.apple.driver.IODARTFamily", "com.apple.filesystems.apfs", "com.apple.iokit.CoreAnalyticsFamily", "com.apple.iokit.IOAVFamily", "com.apple.iokit.IOAudio2Family", "com.apple.iokit.IOCECFamily", "com.apple.iokit.IOCryptoAcceleratorFamily", "com.apple.iokit.IOGPUFamily", "com.apple.iokit.IOHDCPFamily", "com.apple.iokit.IOMobileGraphicsFamily", "com.apple.iokit.IOReportFamily", "com.apple.iokit.IOSlowAdaptiveClockingFamily", "com.apple.iokit.IOStorageFamily", "com.apple.iokit.IOSurface", "com.apple.kec.Libm", "com.apple.kec.corecrypto", "com.apple.kext.AppleMatch", "com.apple.kext.CoreTrust", "com.apple.security.AppleImage4", "com.apple.security.sandbox", "com.apple.iokit.IOHIDFamily"]
++
++
++["adt"]
++
++["adt"."root"]
++
++["adt"."root"."string"]
++"model" = "iPhone14,3"
++"target-type" = "D64"
++"target-sub-type" = "D64AP"
++"compatible" = "D64AP"
++
++
++["adt"."chosen"]
++
++["adt"."chosen"."string"]
++"osenvironment" = "main"
++"crypto-hash-method" = "sha2-384"
++
++
++["adt"."chosen"."u32"]
++"board-id" = 14
++"security-domain" = 1
++"certificate-production-status" = 0
++"effective-production-status-ap" = 0
++"certificate-security-mode" = 1
++"effective-security-mode-sep" = 1
++"amfi-only-platform-code" = 1
++
++
++["adt"."product"]
++
++["adt"."product"."string"]
++"product-name" = "iPhone 13 Pro Max"
++"product-description" = "iPhone 13 Pro Max"
++"unique-model" = "D64AP"
++"sub-product-type" = "iPhone14,3"
++"fdr-product-type" = "iPhone14,3"
++"compatible-device-fallback" = "iPhone13,4"
++"partition-style" = "iOS"
++"app-macho-architecture" = "arm64e"
++"artwork-device-idiom" = "phone"
++"artwork-dynamic-displaymode" = "0"
++"chrome-identifier" = "com.apple.dt.devicekit.chrome.phone5"
++"graphics-featureset-class" = "APPLE8"
++"graphics-featureset-fallbacks" = "APPLE7:APPLE6:APPLE5:APPLE4:APPLE3:APPLE3v1:APPLE2:APPLE1:GLES2,0"
++
++
++["adt"."product"."u32"]
++# 1284x2778 pixels, 428x926 points at @3x (no Dynamic Island).
++"artwork-device-subtype" = 2778
++"artwork-scale-factor" = 3
++"oled-display" = 1
++"thin-bezel" = 1
++"large-format-phone" = 1
++"ui-reachability" = 1
++
++
++["adt"."product"."bytes"]
++"display-corner-radius" = "a000000003000000"
++"product-id" = "e187b2b2dfa8f91c42089c199b6af4f1c633ae9e"
++
++
++# Apple sources of the macOS 15.6 release that pairs with xnu-11417.140.69.
++[[source]]
++name = "IOStorageFamily"
++kind = "refer"
++git = "https://github.com/apple-oss-distributions/IOStorageFamily.git"
++ref = "IOStorageFamily-323"
++commit = "1b96f8f04b9dff4dc0277ac43625bf694e62c5aa"
++
++[[source]]
++name = "IOHIDFamily"
++kind = "refer"
++git = "https://github.com/apple-oss-distributions/IOHIDFamily.git"
++ref = "IOHIDFamily-2115.140.4"
++commit = "b454d0f15744b4aa28f5f4edbd51b18bb2e4aa21"
++
++[[source]]
++name = "libplatform"
++kind = "refer"
++git = "https://github.com/apple-oss-distributions/libplatform.git"
++ref = "libplatform-349.140.6"
++commit = "8b02fc711d41a40477bfe857dd39755f250d1d7e"
++
++[[source]]
++name = "libdispatch"
++kind = "refer"
++git = "https://github.com/apple-oss-distributions/libdispatch.git"
++ref = "libdispatch-1521.140.2"
++commit = "934ff27e48ab7a6ee799442c5f19ebbb990567e8"
++
++[[source]]
++name = "AvailabilityVersions"
++kind = "refer"
++git = "https://github.com/apple-oss-distributions/AvailabilityVersions.git"
++ref = "AvailabilityVersions-151"
++commit = "80d3cf03b6e9a9eebe90be15bea964dfa10c476e"
++
++[[source]]
++name = "libpthread"
++kind = "refer"
++git = "https://github.com/apple-oss-distributions/libpthread.git"
++ref = "libpthread-536"
++commit = "1ebf56b3a702df53213c2996e5e128a535d2577e"
++
++[userdata]
++windows = [{ name = "OS", component = "OS" }, { name = "SystemOS", component = "Cryptex1,SystemOS", optional = true }]
++
++[root]
++os_volume_uuid = "3AD4A2B9-F93B-466B-BDF1-F8E2A146872B"
++os_image_sha256 = "7e2255175610bda5971a8b99945565289844cc6feb28057df076b006d65f826f"
++systemos_volume_uuid = "FDB3455B-C83F-40BC-9457-EA84D76983CC"
++systemos_image_sha256 = "aae754f0e985ce733b588abeede9504c56a27a969e424f5024ddc39764a59061"
++
++[payload.adt]
++root_match_volume_uuid = "3AD4A2B9-F93B-466B-BDF1-F8E2A146872B"
+diff --git a/scripts/build-adreno-metal-bridge.py b/scripts/build-adreno-metal-bridge.py
+index d74095b..bd230c2 100644
+--- a/scripts/build-adreno-metal-bridge.py
++++ b/scripts/build-adreno-metal-bridge.py
+@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
+ PIN = json.loads((ROOT / 'scripts/data/gpu-metal-vulkan-inputs.json').read_text())['translator']['commit']
+ SOURCE = ROOT / '.cache/gpu-reference/metal2vulkan'
+ parser = argparse.ArgumentParser(description=__doc__)
+-parser.add_argument('--target', choices=['ios', 'ios27', 'macos27', 'host'], default='ios')
++parser.add_argument('--target', choices=['ios', 'ios18', 'ios27', 'macos27', 'host'], default='ios')
+ parser.add_argument('--source', type=Path, default=SOURCE, help='Use an exact pinned translator checkout and reuse its Cargo cache')
+ parser.add_argument('--manifest-only', action='store_true',
+                     help='write build/adreno-metal-bridge/Cargo.toml (patched source, fixtures) and stop before cargo, for `cargo fetch`')
+@@ -118,8 +118,8 @@ manifest.write_text('\n'.join([
+ if args.manifest_only:
+     print(manifest)
+     raise SystemExit(0)
+-triple = {'ios': 'aarch64-apple-ios', 'ios27': 'arm64e-apple-ios', 'macos27': 'arm64e-apple-darwin', 'host': 'aarch64-apple-darwin'}[args.target]
+-ARM64E = args.target in ('ios27', 'macos27')
++triple = {'ios': 'aarch64-apple-ios', 'ios18': 'arm64e-apple-ios', 'ios27': 'arm64e-apple-ios', 'macos27': 'arm64e-apple-darwin', 'host': 'aarch64-apple-darwin'}[args.target]
++ARM64E = args.target in ('ios18', 'ios27', 'macos27')
+ # arm64e has no prebuilt std: it is built from rust-src (RUSTC_BOOTSTRAP for -Z); the iPadOS 27 processes that load the plugin are arm64e.
+ cargo_path = shutil.which('cargo') or str(Path(os.environ.get('CARGO_HOME', Path.home() / '.cargo')) / 'bin/cargo')
+ if not Path(cargo_path).is_file():
+@@ -141,7 +141,7 @@ identity = dict(target=args.target, translator=PIN, source_tree=states[-1], comp
+                     'ycbcr': ROOT / 'drivers/AdrenoMetal/shaders/ycbcr_convert.ll'}.items()})
+ final = out / args.target / 'libadreno_metal_bridge.a'
+ final.parent.mkdir(exist_ok=True)
+-env = dict(os.environ, NMB_COMPONENT_ID=component_id, NMB_RUNTIME_ID=runtime_id, NMB_FIXTURE_AIR=str(air), NMB_FC_AIR=str(fc_air), NMB_SCANOUT_AIR=str(scanout_air), NMB_YCBCR_AIR=str(ycbcr_air), IPHONEOS_DEPLOYMENT_TARGET='27.0' if args.target == 'ios27' else '17.0', MACOSX_DEPLOYMENT_TARGET='27.0' if args.target == 'macos27' else '14.0')
++env = dict(os.environ, NMB_COMPONENT_ID=component_id, NMB_RUNTIME_ID=runtime_id, NMB_FIXTURE_AIR=str(air), NMB_FC_AIR=str(fc_air), NMB_SCANOUT_AIR=str(scanout_air), NMB_YCBCR_AIR=str(ycbcr_air), IPHONEOS_DEPLOYMENT_TARGET={'ios18': '18.0', 'ios27': '27.0'}.get(args.target, '17.0'), MACOSX_DEPLOYMENT_TARGET='27.0' if args.target == 'macos27' else '14.0')
+ if ARM64E:
+     env['RUSTC_BOOTSTRAP'] = '1'
+ if args.check_only:
+diff --git a/scripts/build-adreno-metal-plugin.py b/scripts/build-adreno-metal-plugin.py
+index 0443894..5f04c77 100644
+--- a/scripts/build-adreno-metal-plugin.py
++++ b/scripts/build-adreno-metal-plugin.py
+@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
+ # --target ios27: the arm64e build for iPadOS 27 (24A446), whose render server is an arm64e process.
+ # --target macos27: the arm64e build for macOS 27 (26C5035r), in the macOS bundle layout (Contents/MacOS).
+ parser = argparse.ArgumentParser(description=__doc__)
+-parser.add_argument('--target', choices=('ios', 'ios27', 'macos27'), default='ios')
++parser.add_argument('--target', choices=('ios', 'ios18', 'ios27', 'macos27'), default='ios')
+ parser.add_argument('--no-replay', action='store_true', help='omit the optional host simulation capture used by diagnostic probes')
+ parser.add_argument('--translator-source', type=Path, help='use an existing pinned and patched translator checkout')
+ parser.add_argument('--reuse-bridge', action='store_true', help='reuse the matching Rust archive for a frontend relink')
+@@ -27,8 +27,8 @@ parser.add_argument('--check-runtime-draws', action='store_true', help='enable r
+ args = parser.parse_args()
+ MACOS = args.target == 'macos27'
+ # IOS27 marks the arm64e builds (iPadOS 27 and macOS 27): pointer authentication, the PAC bridge and the arm64e checks.
+-IOS27 = args.target in ('ios27', 'macos27')
+-OUT = ROOT / 'build' / {'ios': 'adreno-metal-plugin', 'ios27': 'adreno-metal-plugin27', 'macos27': 'adreno-metal-plugin-macos27'}[args.target]
++IOS27 = args.target in ('ios18', 'ios27', 'macos27')
++OUT = ROOT / 'build' / {'ios': 'adreno-metal-plugin', 'ios18': 'adreno-metal-plugin18', 'ios27': 'adreno-metal-plugin27', 'macos27': 'adreno-metal-plugin-macos27'}[args.target]
+ bundle = OUT / 'NativeAdrenoMetal.bundle'
+ # macOS bundles keep the executable in Contents/MacOS; Turnip stays beside it (turnip::libraryPath).
+ contents = bundle / 'Contents' if MACOS else bundle
+@@ -40,7 +40,7 @@ if OUT.exists():
+ code_dir.mkdir(parents=True)
+ resources.mkdir(parents=True, exist_ok=True)
+ sdk = subprocess.check_output(['xcrun', '--sdk', 'macosx' if MACOS else 'iphoneos', '--show-sdk-path'], text=True).strip()
+-base = ['xcrun', 'clang', '-target', {'ios': 'arm64-apple-ios17.0', 'ios27': 'arm64e-apple-ios27.0', 'macos27': 'arm64e-apple-macos27.0'}[args.target], '-isysroot', sdk, '-O2', '-g', '-Wall', '-Wextra', '-Werror',
++base = ['xcrun', 'clang', '-target', {'ios': 'arm64-apple-ios17.0', 'ios18': 'arm64e-apple-ios18.0', 'ios27': 'arm64e-apple-ios27.0', 'macos27': 'arm64e-apple-macos27.0'}[args.target], '-isysroot', sdk, '-O2', '-g', '-Wall', '-Wextra', '-Werror',
+         '-fstack-protector-strong']
+ source_hash = hashlib.sha256()
+ for path in sorted((ROOT / 'drivers/AdrenoMetal').rglob('*')):
+@@ -144,7 +144,7 @@ assert re.search(r'^Page size=4096$', turnip_detail, re.M)
+ (contents / 'Info.plist').write_bytes(plistlib.dumps(dict(
+     CFBundleIdentifier='org.blu-sharky.NativeAdrenoMetal', CFBundleExecutable='NativeAdrenoMetal', CFBundlePackageType='BNDL',
+     CFBundleVersion='1', CFBundleShortVersionString='1', NSPrincipalClass='NativeAdrenoMetalDevice',
+-    **({'LSMinimumSystemVersion': '27.0'} if MACOS else {'MinimumOSVersion': '27.0' if IOS27 else '17.0'})), fmt=plistlib.FMT_XML))
++    **({'LSMinimumSystemVersion': '27.0'} if MACOS else {'MinimumOSVersion': {'ios18': '18.0', 'ios27': '27.0'}.get(args.target, '17.0')})), fmt=plistlib.FMT_XML))
+ subprocess.run(['codesign', '--force', '--sign', '-', '--pagesize', '4096', '--identifier', 'org.blu-sharky.NativeAdrenoMetal',
+                 bundle], check=True)
+ subprocess.run(['codesign', '--verify', '--strict', bundle], check=True)
+diff --git a/scripts/build-adreno740-accelerator.py b/scripts/build-adreno740-accelerator.py
+index 8ce0e6b..05077eb 100644
+--- a/scripts/build-adreno740-accelerator.py
++++ b/scripts/build-adreno740-accelerator.py
+@@ -37,10 +37,8 @@ def sha(path):
+ 
+ # iPadOS 27 and macOS 27.3 (arm64e filesets): the plan of the build, original addresses before the collection slide. The macOS
+ # base is IOGraphicsFamily's IOAccelerator, read from the symbols of its collection.
+-FILESET = ARCH == 'arm64e' and IOS_VERSION.split('.')[0] == '27'
++FILESET = ARCH == 'arm64e' and int(IOS_VERSION.split('.')[0]) >= 18
+ BUILD = os.environ.get('UNIXNU_IPSW_BUILD') or '24A446'
+-if os.environ.get('UNIXNU_XNU_TARGET') != 'macosx':
+-    BUILD = '24A446'
+ BASE = 'IOAccelerator' if BUILD == '26C5035r' else 'IOAcceleratorES'
+ plan_path = ROOT / (f'build/gpu-analysis/ioaccelerator-base-abi-{BUILD}.json' if FILESET else 'build/gpu-analysis/ioaccelerator-base-abi.json')
+ # The audit of the original base class needs the hardware-observed parent evidence of the audited kernel; its recorded result
+diff --git a/scripts/build-boot-runtime.py b/scripts/build-boot-runtime.py
+index 2afe6f0..9212e5a 100644
+--- a/scripts/build-boot-runtime.py
++++ b/scripts/build-boot-runtime.py
+@@ -118,7 +118,7 @@ def build_plugin(target):
+     # Replay is a diagnostic capture from a host GPU simulation, not a runtime
+     # dependency. Do not require unrelated test fixtures in a release build.
+     script('build-adreno-metal-plugin.py', '--target', target, '--no-replay', '--reuse-bridge')
+-    return ROOT / 'build' / {'ios27': 'adreno-metal-plugin27', 'macos27': 'adreno-metal-plugin-macos27'}.get(target, 'adreno-metal-plugin')
++    return ROOT / 'build' / {'ios18': 'adreno-metal-plugin18', 'ios27': 'adreno-metal-plugin27', 'macos27': 'adreno-metal-plugin-macos27'}.get(target, 'adreno-metal-plugin')
+ 
+ 
+ def build_boot_shims(work, base=None):
+diff --git a/scripts/build-sheng-source-storage.py b/scripts/build-sheng-source-storage.py
+index 41f2c4a..fcf939e 100644
+--- a/scripts/build-sheng-source-storage.py
++++ b/scripts/build-sheng-source-storage.py
+@@ -104,14 +104,14 @@ def main():
+     if os.environ.get('UNIXNU_XNU_ARCH', 'arm64e') != 'arm64e':
+         parser.error('This adapter requires an arm64e iPadOS profile')
+     os.environ['UNIXNU_XNU_ARCH'] = 'arm64e'
+-    if int(os.environ.get('UNIXNU_IOS_VERSION', '0').split('.')[0]) < 26:
+-        parser.error('This adapter requires iPadOS 26 or later')
++    if int(os.environ.get('UNIXNU_IOS_VERSION', '0').split('.')[0]) < 18:
++        parser.error('This adapter requires iOS/iPadOS 18 or later')
+     build = helper('source_compile', ROOT / 'scripts/build-sheng-source-drivers.py')
+     headers = helper('source_headers', ROOT / 'scripts/prepare-storage-headers.py')
+     target = helper('source_target', ROOT / 'scripts/kernel_target.py')
+     out = tree / 'build/sheng-source-storage'
+     out.mkdir(parents=True, exist_ok=True)
+-    header_report = headers.prepare(storage, '7edb88fbae296fb7c8ce2f64e115e116e566d51c', out / 'headers')
++    header_report = headers.prepare(storage, os.environ.get('UNIXNU_IOSTORAGEFAMILY_COMMIT', '7edb88fbae296fb7c8ce2f64e115e116e566d51c'), out / 'headers')
+     # A bring-up image can carry one policy: the boot image must stay under the
+     # 192 MiB fastboot limit, and the second table does not fit yet.
+     tables_in_userdata = os.environ.get('XNU_SOURCE_STORAGE_TABLES', '') == 'userdata'
+@@ -206,7 +206,7 @@ OSDefineOperatorMethods(IOBlockStorageDevice)
+                device_source('SourceRootBinding.cpp'), device_source('BootLog.c'), boot_log_defaults, device_source('BootReset.c'),
+                ROOT / 'kits/VerifiedRoot/src/verified_root.c',
+                ROOT / 'kits/VerifiedRoot/adapters/xnu_crypto.c', anchor]
+-    if int(os.environ['UNIXNU_IOS_VERSION'].split('.')[0]) >= 27:
++    if int(os.environ['UNIXNU_IOS_VERSION'].split('.')[0]) >= 18:
+         # The source path does not run BootProgress's process worker. Reuse its
+         # native capture code in a separate worker owned by the UFS log.
+         flags.append('-DNATIVE_BOOT_PROCESS_CAPTURE=1')
+diff --git a/scripts/build-turnip-darwin.py b/scripts/build-turnip-darwin.py
+index 62e2e0b..f74d850 100644
+--- a/scripts/build-turnip-darwin.py
++++ b/scripts/build-turnip-darwin.py
+@@ -17,12 +17,12 @@ from mesa_patch_identity import validate_recorded_patches
+ 
+ ROOT = Path(__file__).resolve().parents[1]
+ parser = argparse.ArgumentParser(description=__doc__)
+-parser.add_argument('--target', choices=('host', 'ios', 'ios27', 'macos27'), default='host')
++parser.add_argument('--target', choices=('host', 'ios', 'ios18', 'ios27', 'macos27'), default='host')
+ parser.add_argument('--configure-only', action='store_true')
+ parser.add_argument('--builtin-pack', type=Path, help='Embed an exact-source/profile/GPU-bound own builtin pack; no runtime compiler fallback')
+ args = parser.parse_args()
+ SOURCE = ROOT / '.cache/mesa-work'
+-OUT = ROOT / {'host': 'build/mesa-tu', 'ios': 'build/mesa-tu-ios', 'ios27': 'build/mesa-tu-ios27', 'macos27': 'build/mesa-tu-macos27'}[args.target]
++OUT = ROOT / {'host': 'build/mesa-tu', 'ios': 'build/mesa-tu-ios', 'ios18': 'build/mesa-tu-ios18', 'ios27': 'build/mesa-tu-ios27', 'macos27': 'build/mesa-tu-macos27'}[args.target]
+ LOGS = ROOT / '.cache'
+ 
+ 
+@@ -60,11 +60,11 @@ options = ['-Dgallium-drivers=', '-Dvulkan-drivers=freedreno', '-Dfreedreno-kmds
+            '-Dllvm=disabled', '-Dshared-glapi=disabled', '-Dxmlconfig=disabled', '-Dshader-cache=enabled',
+            '-Dtools=', '-Dbuild-tests=false', '-Dvideo-codecs=', '-Dvulkan-layers=']
+ setup = [ROOT / '.cache/mesa-venv/bin/meson', 'setup', OUT, SOURCE, '--wrap-mode=nodownload']
+-if args.target in ('ios', 'ios27', 'macos27'):
++if args.target in ('ios', 'ios18', 'ios27', 'macos27'):
+     sdk_name = 'macosx' if args.target == 'macos27' else 'iphoneos'
+     sdk = read(['xcrun', '--sdk', sdk_name, '--show-sdk-path'])
+     find = lambda tool: read(['xcrun', '--sdk', sdk_name, '--find', tool])
+-    triple = {'ios': 'arm64-apple-ios17.0', 'ios27': 'arm64e-apple-ios27.0', 'macos27': 'arm64e-apple-macos27.0'}[args.target]
++    triple = {'ios': 'arm64-apple-ios17.0', 'ios18': 'arm64e-apple-ios18.0', 'ios27': 'arm64e-apple-ios27.0', 'macos27': 'arm64e-apple-macos27.0'}[args.target]
+     flags = ['-target', triple, '-isysroot', sdk, '-fstack-protector-strong']
+     cross = ROOT / ('build/mesa-tu-%s.cross' % args.target)
+     cross.parent.mkdir(exist_ok=True)
