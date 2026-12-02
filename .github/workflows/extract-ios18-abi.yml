@@ -1,0 +1,59 @@
+name: extract-ios18-abi
+
+on:
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: "Target iOS 18 IPSW profile to inspect"
+        type: choice
+        options: ["iPhone14,3-22G100", "iPhone11,6-22H384"]
+        default: "iPhone14,3-22G100"
+      runner:
+        description: "Runner image (macos-15-intel avoids arm64 queue timeouts)"
+        type: choice
+        options: ["macos-15-intel", "macos-15", "macos-26"]
+        default: "macos-15-intel"
+
+permissions:
+  contents: read
+
+jobs:
+  extract:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: device
+      - uses: actions/checkout@v4
+        with:
+          repository: UniXNU/UniXNU
+          ref: 137740473de6ce9026484f69eb3c5d1703cf77ee
+          path: UniXNU
+          submodules: false
+      - name: init Prelink and VerifiedRoot submodules
+        working-directory: UniXNU
+        run: |
+          git submodule update --init --recursive -- kits/XnuPrelink kits/VerifiedRoot
+      - name: tools
+        run: |
+          brew tap blacktop/tap
+          brew trust blacktop/tap || true
+          brew install openssl@3 blacktop/tap/ipsw
+          command -v ipsw
+          /usr/bin/aea --help >/dev/null 2>&1 || true
+      - name: extract iOS 18 IPSW ABI and VerifiedRoot policies
+        run: |
+          mkdir -p "$PWD/extract-out"
+          python3 device/scripts/extract-ios18-abi.py \
+            --profile "${{ inputs.profile }}" \
+            --unixnu "$PWD/UniXNU" \
+            --out "$PWD/extract-out"
+      - name: upload extracted metadata and policies
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios18-abi-${{ inputs.profile }}
+          retention-days: 3
+          if-no-files-found: warn
+          path: extract-out
