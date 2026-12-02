@@ -1,5 +1,5 @@
 diff --git a/NativeLegacyDisplay.cpp b/NativeLegacyDisplay.cpp
-index d35395a..78ded5e 100644
+index d35395a..d26c92e 100644
 --- a/NativeLegacyDisplay.cpp
 +++ b/NativeLegacyDisplay.cpp
 @@ -415,6 +415,55 @@ static bool convertHalfRows(volatile void *dst,uint64_t dstLength,uint64_t dstSt
@@ -72,7 +72,7 @@ index d35395a..78ded5e 100644
              if(!d->snapshotPin.begin(d->shownSlot,source))return kIOReturnSuccess;
              source->retain();
              d->bootMapping->retain();
-@@ -1084,14 +1135,22 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
+@@ -1084,14 +1135,21 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
          memcpy(&surface,reinterpret_cast<const unsigned char *>(next)+kRequestSurfaces,sizeof(surface));
          if(!surface || !surface->metaCast("IOSurface"))return;
          IOMemoryDescriptor *memory=native_legacy_surface_descriptor(surface);
@@ -82,7 +82,6 @@ index d35395a..78ded5e 100644
 +        uint32_t rect0[4]={};memcpy(rect0,reinterpret_cast<const unsigned char *>(next)+kRequestRect0,sizeof(rect0));
 +        const uint32_t srcW=(rect0[0]==0 && rect0[1]==0 && rect0[2]>0 && rect0[2]<=16384)?rect0[2]:dispW;
 +        const uint32_t srcH=(rect0[0]==0 && rect0[1]==0 && rect0[3]>0 && rect0[3]<=16384)?rect0[3]:dispH;
-+        const uint32_t width=srcW,height=srcH;
          const uint64_t sourceStride=native_legacy_surface_stride(surface);
          const uint64_t allocation=native_legacy_surface_allocation(surface);
          const uint32_t format=native_legacy_surface_format(surface),planes=native_legacy_surface_planes(surface);
@@ -100,7 +99,7 @@ index d35395a..78ded5e 100644
          const int slot=directSlot(surface,memory);
          if(slot<0 || slot==shownSlot || slot==pendingSlot)return;
          noteSurface(surface,memory);
-@@ -1473,7 +1532,7 @@ public:
+@@ -1473,7 +1531,7 @@ public:
          // Nothing in the family publishes IOMFBDisplayRefresh (its platform subclass does), and without it the render server keeps its own
          // 1/60 s heartbeat (int-210: refresh=0). Publish it before any client can find the display, only when vsync asks for more.
          unsigned hz=native_legacy_refresh_hz();
@@ -109,7 +108,7 @@ index d35395a..78ded5e 100644
          IOService::registerService(options);native_legacy_registration_observed(this);
      }
      bool isMainDisplay() override {return primary;}
-@@ -1485,7 +1544,7 @@ public:
+@@ -1485,7 +1543,7 @@ public:
      bool getRefreshAttributes(uint64_t *words,bool fixed) override {
          if(!IOMobileFramebufferLegacy::getRefreshAttributes(words,fixed) || !words)return false;
          unsigned hz=native_legacy_refresh_hz();
@@ -118,7 +117,7 @@ index d35395a..78ded5e 100644
          unsigned locked=0;PE_parse_boot_argn("vsync-fixed",&locked,sizeof(locked));
          const uint64_t interval=(1ull<<32)/hz;
          uint64_t machTime=0;nanoseconds_to_absolutetime(interval*1000000000ull>>32,&machTime);
-@@ -1535,11 +1594,14 @@ public:
+@@ -1535,11 +1593,14 @@ public:
          if(!surface) {
              // Validated blank swap (all layers disabled over black): solid-fill the actual GOP.
              PE_Video blank={};
@@ -137,7 +136,7 @@ index d35395a..78ded5e 100644
                  native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;
              }
              if(snapshotPin.deferFallbackKickIfActive())return;
-@@ -1563,26 +1625,34 @@ public:
+@@ -1563,26 +1624,34 @@ public:
          if(!surface->metaCast("IOSurface"))return;
          IOMemoryDescriptor *memory=native_legacy_surface_descriptor(surface);
          PE_Video video={};
@@ -181,7 +180,7 @@ index d35395a..78ded5e 100644
          if(half) {
              // Every 32nd half-float frame: the centre pixel's four raw components and the sample count, for the boot log. They tell
              // whether a compositor writes linear or encoded values (a mid grey is 0.214 linear and 0.5 encoded).
-@@ -1590,14 +1660,14 @@ public:
+@@ -1590,14 +1659,14 @@ public:
              if((tick++&31)==0) {
                  uint16_t pixel[4]={};
                  IOMemoryDescriptor *descriptor=OSDynamicCast(IOMemoryDescriptor,memory);
@@ -198,7 +197,7 @@ index d35395a..78ded5e 100644
          if(phase1) {
              Phase1Write update;
              if(obsGet(5)!=sourceStride) {
-@@ -1606,13 +1676,13 @@ public:
+@@ -1606,13 +1675,13 @@ public:
              }
              obsSet(6,format);obsSet(7,planes);
          }
@@ -214,7 +213,7 @@ index d35395a..78ded5e 100644
                                          &pendingContentHash, &pendingObs5FrameId, &obs5Valid, &readErr);
                      pendingDigestFlags = (uint8_t)((readErr ? (1u << 4) : 0u) | (obs5Valid ? (1u << 5) : 0u));
                      pendingFlipSubmitUs = nowUs();
-@@ -1640,7 +1710,7 @@ public:
+@@ -1640,7 +1709,7 @@ public:
          directToBoot();
          noteScanTaken(request,&scanBlank);
          stat(7);note(7,-1,request);
@@ -223,7 +222,7 @@ index d35395a..78ded5e 100644
              // The GPU writes the scanout memory behind the CPU's back: the differential copy's picture of it is stale from now on.
              native_legacy_swap_stage(1);countFormat(half?7:6);
              obsPath(half?3:2);
-@@ -1665,8 +1735,12 @@ public:
+@@ -1665,8 +1734,12 @@ public:
          if(half) {
              if(!native_legacy_prepare_scanout()) {OSSafeReleaseNULL(source);native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;}
              uint64_t copyStart;__asm__ volatile("isb\n\tmrs %0, cntpct_el0":"=r"(copyStart));
@@ -238,7 +237,7 @@ index d35395a..78ded5e 100644
                  OSSafeReleaseNULL(source);native_legacy_transfer_observed(kIOReturnBadArgument,request,0);return;
              }
              __asm__ volatile("dsb sy" ::: "memory");
-@@ -1677,9 +1751,23 @@ public:
+@@ -1677,9 +1750,23 @@ public:
              finishTransfer(request,false,mach_absolute_time());
              return;
          }
@@ -263,7 +262,7 @@ index d35395a..78ded5e 100644
              OSSafeReleaseNULL(source);native_legacy_transfer_observed(kIOReturnBadArgument,request,0);return;
          }
          if(!native_legacy_prepare_scanout()) {
-@@ -1689,7 +1777,7 @@ public:
+@@ -1689,7 +1776,7 @@ public:
          uint64_t stored=UINT64_MAX;
          {
              // Store only what changed since the previous frame (the scanout memory is slow device memory).
@@ -272,7 +271,7 @@ index d35395a..78ded5e 100644
              // Differential copy is opt-in (fb-diff=1): on hardware it reads the whole source every frame and was not faster
              // than the plain copy (143-285 ms per swap either way), and the first boots with it were followed by an unresponsive
              // lock screen that disappeared with the plain copy (int-005).
-@@ -1699,14 +1787,14 @@ public:
+@@ -1699,14 +1786,14 @@ public:
              if(!diffOff && shadow && shadowBytes>=need)
                  stored=native_legacy_copy_diff(reinterpret_cast<volatile void *>(bootMapping->getVirtualAddress()),
                      bootMapping->getLength(),video.v_rowBytes,reinterpret_cast<const void *>(source->getVirtualAddress()),
@@ -289,7 +288,7 @@ index d35395a..78ded5e 100644
                  OSSafeReleaseNULL(source);native_legacy_transfer_observed(kIOReturnBadArgument,request,0);return;
              }
              stored=length;
-@@ -1948,23 +2036,25 @@ public:
+@@ -1948,23 +2035,25 @@ public:
              uint32_t width=0,height=0;getDisplayDimensions(&width,&height);
              if(surface && surface->metaCast("IOSurface") && !surfaces[1] && !surfaces[2] && !surfaces[3] &&
                 native_legacy_single_layer_state(word(kRequestMasks),word(kRequestMasks+4),word(kRequestMasks+8))) {
@@ -325,7 +324,7 @@ index d35395a..78ded5e 100644
                             native_legacy_surface_allocation(surface),memory->getLength())) {
                          reason=0;accepted=true;
                          countFormat(nativeHalf(format,planes)?2:format==0x26424741?1:0);
-@@ -2048,12 +2138,17 @@ public:
+@@ -2048,12 +2137,17 @@ public:
          bool valid=mapping->getVirtualAddress() && mapping->getPhysicalAddress()==video.v_baseAddr &&
                     mapping->getLength()==video.v_rowBytes*video.v_height;
          if(valid) {

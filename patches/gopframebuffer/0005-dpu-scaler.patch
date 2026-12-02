@@ -1,5 +1,5 @@
 diff --git a/NativeLegacyDisplay.cpp b/NativeLegacyDisplay.cpp
-index 41d79e0..7770d85 100644
+index 96d9f17..766bf06 100644
 --- a/NativeLegacyDisplay.cpp
 +++ b/NativeLegacyDisplay.cpp
 @@ -68,7 +68,16 @@ extern "C" {volatile uint32_t native_legacy_surfaces[14];}
@@ -319,7 +319,7 @@ index 41d79e0..7770d85 100644
          if(!logicalPM || !bootMapping || !primary)return;
          const OriginalLegacySwapRequest *next=firstUntaken();
          if(!next || !isValidated(next))return;
-@@ -1167,13 +1325,16 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
+@@ -1166,13 +1324,16 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
             !nativeBgra(format,planes) || PE_current_console(&video) || !video.v_width || !video.v_height)return;
          const uint32_t dstW=(uint32_t)video.v_width,dstH=(uint32_t)video.v_height;
          const bool scaled=(srcW!=dstW || srcH!=dstH);
@@ -337,7 +337,7 @@ index 41d79e0..7770d85 100644
          stagedReady=false;
          stagedE1={};
          noteScanTaken(next,directSlots[slot].memory);
-@@ -1213,6 +1374,20 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
+@@ -1212,6 +1373,20 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
      }
      static void latchFired(OSObject *owner,IOTimerEventSource *) {static_cast<NativeLegacyDisplay *>(owner)->latchTick();}
      void latchTick() {
@@ -358,7 +358,7 @@ index 41d79e0..7770d85 100644
          if(!latchRequest)return;
          const uint64_t latchNow=mach_absolute_time();
          uint64_t ns=0;absolutetime_to_nanoseconds(latchNow-latchStart,&ns);
-@@ -1220,11 +1395,18 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
+@@ -1219,11 +1394,18 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
          gpuTraceEvent(GpuTraceDisplayLatch,0,traceId(latchRequest),flush,ns,shownSlot,pendingSlot);
          const bool pending=(flush&0x3)!=0, late=ns>=50000000ull;
          if(pending && !late){armLatchTimer(false);return;}
@@ -377,7 +377,7 @@ index 41d79e0..7770d85 100644
  #if defined(NATIVE_LEGACY_MACOS) && NATIVE_LEGACY_MACOS
          if(!pending) {
              uint64_t requested=0;
-@@ -1316,7 +1498,7 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
+@@ -1315,7 +1497,7 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
          if(us>native_legacy_direct[4])native_legacy_direct[4]=us;
          native_legacy_direct[5]=native_legacy_direct[5]+us;
          const int prevShown=shownSlot;
@@ -386,7 +386,7 @@ index 41d79e0..7770d85 100644
          stat(10);note(5,shownSlot,latchRequest);
          const OriginalLegacySwapRequest *request=latchRequest;latchRequest=nullptr;
          const uint64_t confirmedTime=pending?0:latchNow;
-@@ -1345,7 +1527,13 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
+@@ -1344,7 +1526,13 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
          if(latchTimer)latchTimer->cancelTimeout();
          vsyncPllAnchor=0;
          if(phase1)lastConfirmedLatchUs=0;
@@ -401,7 +401,7 @@ index 41d79e0..7770d85 100644
          native_legacy_direct[8]=native_legacy_direct[8]+1;
      }
      bool vsyncWanted() const {
-@@ -1437,7 +1625,8 @@ public:
+@@ -1436,7 +1624,8 @@ public:
              d->disarmFenceWatch();
              d->directToBoot();
              if(d->latchRequest && d->phase1){Phase1Write update;obsInc(4);}
@@ -411,7 +411,7 @@ index 41d79e0..7770d85 100644
              d->vsyncPllAnchor=0;d->latchCoarseWake=false;
              d->clearStaged();
              for(auto &tk:d->takenSwaps)tk={};
-@@ -1463,6 +1652,8 @@ public:
+@@ -1462,6 +1651,8 @@ public:
          if(latchTimer){latchTimer->cancelTimeout();if(IOWorkLoop *loop=getWorkLoop())loop->removeEventSource(latchTimer);OSSafeReleaseNULL(latchTimer);}
          vsyncPllAnchor=0;latchCoarseWake=false;
          directOn=false;
@@ -420,7 +420,7 @@ index 41d79e0..7770d85 100644
          if(logicalPM){PMstop();logicalPM=false;}
          primary=false;IOMobileFramebufferLegacy::stop(provider);OSSafeReleaseNULL(bootMapping);
      }
-@@ -1589,6 +1780,7 @@ public:
+@@ -1588,6 +1779,7 @@ public:
          unsigned enabled=0;PE_parse_boot_argn("offline-legacy-transfer",&enabled,sizeof(enabled));
          stat(1);
          if(enabled!=1 || !logicalPM || !bootMapping || !primary){stat(3);return;}
@@ -428,7 +428,7 @@ index 41d79e0..7770d85 100644
          if(transferred) {
              if(gopDirectPipeline && directOn && latchRequest && !stagedRequest) {
                  tryStageNext();
-@@ -1596,6 +1788,7 @@ public:
+@@ -1595,6 +1787,7 @@ public:
              }
              stat(2);return;
          }
@@ -436,7 +436,7 @@ index 41d79e0..7770d85 100644
          const OriginalLegacySwapRequest *request=pendingSwapRequest();
          if(!request || !isValidated(request)){stat(4);return;}
          if(presentNotDue(request))return;
-@@ -1624,6 +1817,7 @@ public:
+@@ -1623,6 +1816,7 @@ public:
              if(snapshotPin.deferFallbackKickIfActive())return;
              if(!native_legacy_prepare_scanout()) {native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;}
              directToBoot();
@@ -444,7 +444,7 @@ index 41d79e0..7770d85 100644
              noteScanTaken(request,&scanBlank);
              if(!native_legacy_fill_pixels(reinterpret_cast<volatile void *>(bootMapping->getVirtualAddress()),
                  bootMapping->getLength(),blank.v_rowBytes,bw,bh,0xff000000U)) {
-@@ -1684,7 +1878,8 @@ public:
+@@ -1683,7 +1877,8 @@ public:
                  }
              }
          }
@@ -454,7 +454,7 @@ index 41d79e0..7770d85 100644
          if(phase1) {
              Phase1Write update;
              if(obsGet(5)!=sourceStride) {
-@@ -1693,7 +1888,8 @@ public:
+@@ -1692,7 +1887,8 @@ public:
              }
              obsSet(6,format);obsSet(7,planes);
          }
@@ -464,7 +464,7 @@ index 41d79e0..7770d85 100644
              const int slot=directSlot(surface,memory);
              if(!gpuWrote(request,slot>=0?&directSlots[slot]:nullptr,&pendingE1)) {transferred=true;return;}
              if(slot>=0) {
-@@ -1707,7 +1903,13 @@ public:
+@@ -1706,7 +1902,13 @@ public:
                  }
                  noteScanTaken(request,directSlots[slot].memory);
                  native_legacy_swap_stage(1);
@@ -479,7 +479,7 @@ index 41d79e0..7770d85 100644
                  native_legacy_direct[0]=native_legacy_direct[0]+1;countFormat(5);
                  if(phase1) {
                      Phase1Write update;
-@@ -1716,7 +1918,7 @@ public:
+@@ -1715,7 +1917,7 @@ public:
                          if(validated[i]==request){obsValidatedUs=validatedAt[i];break;}
                  }
                  stat(9);note(4,slot,request);noteFlipDelay(request);
@@ -488,7 +488,7 @@ index 41d79e0..7770d85 100644
                  latchStart=mach_absolute_time();armLatchTimer(true);
                  if(gopDirectPipeline)tryStageNext();
                  return;
-@@ -1725,6 +1927,7 @@ public:
+@@ -1724,6 +1926,7 @@ public:
          }
          if(snapshotPin.deferFallbackKickIfActive())return;
          directToBoot();
