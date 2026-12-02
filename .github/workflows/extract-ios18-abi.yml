@@ -18,6 +18,10 @@ on:
         type: choice
         options: ["macos-15-intel", "macos-15", "macos-26"]
         default: "macos-15-intel"
+      fast_abi:
+        description: "Skip 8 GB OS download/policy generation (extract & port KernelCache + SystemOS only)"
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -51,10 +55,11 @@ jobs:
         run: |
           df -h
           mkdir -p "$PWD/extract-out"
-          python3 device/scripts/extract-ios18-abi.py \
-            --profile "${{ inputs.profile || 'iPhone14,3-22G100' }}" \
-            --unixnu "$PWD/UniXNU" \
-            --out "$PWD/extract-out"
+          args=(--profile "${{ inputs.profile || 'iPhone14,3-22G100' }}" --unixnu "$PWD/UniXNU" --out "$PWD/extract-out")
+          if [ "${{ inputs.fast_abi }}" != "false" ]; then
+            args+=(--fast-abi)
+          fi
+          python3 device/scripts/extract-ios18-abi.py "${args[@]}"
       - name: upload extracted metadata and policies
         if: always()
         uses: actions/upload-artifact@v4

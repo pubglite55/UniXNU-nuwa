@@ -14,6 +14,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import urllib.request
 import uuid
 from pathlib import Path
 
@@ -208,15 +209,27 @@ def inspect_apfs_image(dmg_path: Path, work: Path, window_name: str, ud_mod) -> 
     return info
 
 
+def read_ascii_at(img, va: int, maxlen: int = 160) -> str | None:
+    try:
+        off = img.offset(va, 1)
+    except Exception:
+        return None
+    end = img.data.find(b'\0', off, off + maxlen)
+    if end <= off:
+        return None
+    raw = img.data[off:end]
+    if all(32 <= b < 127 for b in raw):
+        return raw.decode('ascii')
+    return None
+
+
 def decode_adrp_add_targets(img, seg_va: int, seg_bytes: bytes) -> dict[int, list[tuple[int, str]]]:
-    """Find `adrp xD, page; add xD, xD, #off` (where D==base or any reg pair) pointing to ASCII cstrings."""
-    # Track last adrp per register in straight-line windows.
+    """Find `adrp xD, page; add xD, xD, #off` pointing to ASCII cstrings."""
     last_adrp: dict[int, tuple[int, int]] = {}
     hits: dict[int, list[tuple[int, str]]] = {}
     for off in range(0, len(seg_bytes), 4):
         insn = struct.unpack_from('<I', seg_bytes, off)[0]
         pc = seg_va + off
-        # ADRP: op=1 (bit31), 10000 at bits[28:24]
         if (insn & 0x9f000000) == 0x90000000:
             rd = insn & 0x1f
             imm = (((insn >> 5) & 0x7ffff) << 2) | ((insn >> 29) & 3)
@@ -224,7 +237,6 @@ def decode_adrp_add_targets(img, seg_va: int, seg_bytes: bytes) -> dict[int, lis
                 imm -= 1 << 21
             last_adrp[rd] = (pc, (pc & ~0xfff) + (imm << 12))
             continue
-        # ADD (immediate 64-bit): 0x91000000 mask 0xffc00000 (shift 0 or 12)
         if (insn & 0xff800000) == 0x91000000:
             rd = insn & 0x1f
             rn = (insn >> 5) & 0x1f
@@ -232,16 +244,12 @@ def decode_adrp_add_targets(img, seg_va: int, seg_bytes: bytes) -> dict[int, lis
             imm12 = ((insn >> 10) & 0xfff) << (12 if shift else 0)
             if rn in last_adrp and pc - last_adrp[rn][0] <= 64:
                 target = last_adrp[rn][1] + imm12
-                try:
-                    s = img.cstring(target)
-                except Exception:
-                    s = None
+                s = read_ascii_at(img, target)
                 if s:
                     hits.setdefault(pc, []).append((target, s))
                 if rd == rn:
                     last_adrp.pop(rn, None)
             continue
-        # Clear clobbered register if branch or non-matching write
         if (insn & 0x7c000000) == 0x14000000 or insn == 0xd65f03c0:
             last_adrp.clear()
     return hits
@@ -326,6 +334,14 @@ def inspect_kernelcache(kc_path: Path, out_dir: Path, kc_image_mod) -> dict:
     kexts_info = {}
     classes_report = {}
 
+    top_exec_ranges = [
+        (s['va'], s['va'] + s['filesize'])
+        for bid_any in top.entries
+        for kany in [kc_image_mod.Image(kc_bytes, top.entries[bid_any][1])]
+        for s in kany.segments
+        if s['name'] in ('__TEXT_EXEC', '__TEXT_BOOT_EXEC', '__TEXT') and s['filesize'] > 0
+    ]
+
     for bid in interesting:
         if bid not in top.entries:
             kexts_info[bid] = {'present': False}
@@ -339,8 +355,6 @@ def inspect_kernelcache(kc_path: Path, out_dir: Path, kc_image_mod) -> dict:
         if bid == 'com.apple.kernel':
             continue
 
-        exec_ranges = [(s['va'], s['va'] + s['filesize']) for s in kimg.segments
-                       if s['name'] in ('__TEXT_EXEC', '__TEXT') and s['filesize'] > 0]
         # Scan cstring references to target class names
         target_strings = ('IOMobileFramebufferLegacy', 'IOMFBDisplay', 'IOHIDDevice',
                           'IOAcceleratorES', 'IOSurface', 'AMFI', 'initializeAppleMobileFileIntegrity')
@@ -362,7 +376,7 @@ def inspect_kernelcache(kc_path: Path, out_dir: Path, kc_image_mod) -> dict:
                     fp = fixups.get(sec['va'] + off)
                     mod_inits.append(hex(fp[0]) if fp else hex(struct.unpack('<Q', kimg.read(sec['va'] + off, 8))[0]))
 
-        vtables = find_vtables(kc_bytes, top, kimg, fixups, exec_ranges)
+        vtables = find_vtables(kc_bytes, top, kimg, fixups, top_exec_ranges)
         compact_vtables = []
         for vt in vtables:
             gmc_va = int(vt['slot7_getMetaClass'][0], 16)
@@ -400,6 +414,300 @@ def inspect_kernelcache(kc_path: Path, out_dir: Path, kc_image_mod) -> dict:
     return kc_summary
 
 
+REF_22H384_URL = 'https://updates.cdn-apple.com/2026WinterFCS/226d78bb-5511-4c5e-acb2-afd14875b940/iPhone11,8_18.7.11_22H384_Restore.ipsw'
+REF_22H384_LEGACY_URL = 'https://raw.githubusercontent.com/FoXLinne/UniXNU_marble/main/profiles/legacy-display-22H384.json'
+ADDR_RE = re.compile(r'^0xfffffff0[0-9a-f]{8}$')
+
+
+class PortFileset:
+    def __init__(self, path: Path):
+        self.data = path.read_bytes()
+        self.sha256 = hashlib.sha256(self.data).hexdigest()
+        self.segments = []
+        self.entries = {}
+        for cmd, at in self._cmds(0):
+            if cmd == 0x19:
+                name, vm, vs, fo = self._seg(at)
+                self.segments.append((name, vm, vs, fo))
+            elif cmd == 0x80000035:
+                _, fo, name_at = struct.unpack_from('<QQI', self.data, at + 8)
+                ident = self.data[at + name_at:self.data.index(b'\0', at + name_at)].decode()
+                self.entries[ident] = {
+                    n: (vm, vs)
+                    for c, a in self._cmds(fo) if c == 0x19
+                    for n, vm, vs, _ in [self._seg(a)]
+                }
+        self.base = self.segments[0][1]
+
+    def _cmds(self, hdr: int):
+        count, = struct.unpack_from('<I', self.data, hdr + 16)
+        at = hdr + 32
+        for _ in range(count):
+            cmd, size = struct.unpack_from('<II', self.data, at)
+            yield cmd, at
+            at += size
+
+    def _seg(self, at: int):
+        name = self.data[at + 8:at + 24].rstrip(b'\0').decode()
+        vm, vs, fo, _ = struct.unpack_from('<4Q', self.data, at + 24)
+        return name, vm, vs, fo
+
+    def offset(self, va: int) -> int:
+        for _, vm, vs, fo in self.segments:
+            if vm <= va < vm + vs:
+                return fo + va - vm
+        raise ValueError(f'{va:#x} outside fileset')
+
+    def word(self, va: int, size: int = 4) -> int:
+        off = self.offset(va)
+        return int.from_bytes(self.data[off:off + size], 'little')
+
+    def locate(self, va: int):
+        hits = [
+            (ident, seg, va - vm)
+            for ident, segs in self.entries.items()
+            for seg, (vm, vs) in segs.items()
+            if vm <= va < vm + vs and seg != '__LINKEDIT'
+        ]
+        if len(hits) != 1:
+            raise ValueError(f'{va:#x} in {len(hits)} entry segments')
+        return hits[0]
+
+    def chained(self, va: int):
+        raw = self.word(va, 8)
+        if not (raw >> 63):
+            return None
+        return self.base + (raw & 0x3fffffff), (raw >> 32) & 0xffff, (raw >> 48) & 1, (raw >> 49) & 3
+
+
+def mask_words(fs: PortFileset, va: int, count: int) -> list[int]:
+    words, pages = [], set()
+    for i in range(count):
+        ins = fs.word(va + 4 * i)
+        mask = 0xffffffff
+        if ins & 0x7c000000 == 0x14000000:
+            mask = 0xfc000000
+        elif ins & 0xff000010 == 0x54000000 or ins & 0x7e000000 == 0x34000000 or ins & 0x3b000000 == 0x18000000:
+            mask = ~0x00ffffe0 & 0xffffffff
+        elif ins & 0x7e000000 == 0x36000000:
+            mask = ~0x0007ffe0 & 0xffffffff
+        elif ins & 0x1f000000 == 0x10000000:
+            mask = ~0x60ffffe0 & 0xffffffff
+            pages.add(ins & 31)
+        elif (ins & 0x7f800000 == 0x11000000 or ins & 0x3b000000 == 0x39000000) and (ins >> 5) & 31 in pages:
+            mask = ~0x003ffc00 & 0xffffffff
+        words.append(ins & mask)
+    return words
+
+
+def port_va(old: PortFileset, new: PortFileset, va: int, memo: dict) -> tuple[int, str]:
+    if va in memo:
+        return memo[va]
+    ident, seg, delta = old.locate(va)
+    if ident not in new.entries or seg not in new.entries[ident]:
+        raise ValueError(f'{va:#x}: {ident} {seg} missing')
+    start, size = new.entries[ident][seg]
+    guess = start + delta
+    memo[va] = (guess, 'offset')
+    try:
+        if 'TEXT_EXEC' in seg:
+            avail = min(16, (old.entries[ident][seg][1] - delta) // 4)
+            for win in (w for w in (16, 12, 8) if w <= avail):
+                want = mask_words(old, va, win)
+                if guess + 4 * win <= start + size and mask_words(new, guess, win) == want:
+                    memo[va] = (guess, f'offset@{win}')
+                    return memo[va]
+                hits = [
+                    start + o for o in range(0, size - 4 * win, 4)
+                    if (new.word(start + o) & 0xffff) == (want[0] & 0xffff) and mask_words(new, start + o, win) == want
+                ]
+                if len(hits) == 1:
+                    memo[va] = (hits[0], f'search@{win}')
+                    return memo[va]
+            raise ValueError(f'{va:#x}: {ident} {seg}+{delta:#x} no unique masked match')
+        else:
+            for i in range(0, min(64, size - delta), 8):
+                a, b = old.chained(va + i), new.chained(guess + i)
+                if (a is None) != (b is None) or (a is None and old.word(va + i, 8) != new.word(guess + i, 8)):
+                    raise ValueError(f'{va:#x}: data differs at +{i:#x}')
+                if a is None:
+                    continue
+                if a[1:] != b[1:]:
+                    raise ValueError(f'{va:#x}: auth/div differs at +{i:#x}')
+                if old.locate(a[0])[0] == 'com.apple.kernel':
+                    if new.locate(b[0])[0] != 'com.apple.kernel':
+                        raise ValueError(f'{va:#x}: kernel ptr left kernel')
+                elif port_va(old, new, a[0], memo)[0] != b[0]:
+                    raise ValueError(f'{va:#x}: ptr target differs at +{i:#x}')
+    except ValueError:
+        del memo[va]
+        raise
+    return memo[va]
+
+
+def run_22h384_port(new_kc_path: Path, work_root: Path, out_dir: Path, ipsw_mod, kc_image_mod, prof: dict) -> dict:
+    """Fetch 22H384 KernelCache + legacy-display-22H384.json and port all iOS 18 ABI fixtures to 22G100."""
+    ref_board = {
+        'ipsw': {
+            'url': REF_22H384_URL,
+            'product': 'iPhone11,8',
+            'version': '18.7.11',
+            'build': '22H384',
+            'device_class': 'n841ap',
+            'chip_id': 0x8020,
+            'board_id': 12,
+        },
+        'kernel': {'prelink': {}},
+    }
+    ref_ctx = MiniCtx(ref_board, work_root)
+    ref_src = ipsw_mod.Ipsw(ref_ctx)
+    old_kc_path = ipsw_mod.kernelcache(ref_ctx, ref_src)
+    old_fs = PortFileset(old_kc_path)
+    new_fs = PortFileset(new_kc_path)
+    new_top = kc_image_mod.Image(new_fs.data)
+    new_fix = new_top.fixups()
+    memo: dict = {}
+    problems: list[str] = []
+
+    def try_port(va_int: int, label: str) -> str | None:
+        try:
+            res, how = port_va(old_fs, new_fs, va_int, memo)
+            log(f'port {label}: {va_int:#x} -> {res:#x} ({how})')
+            return hex(res)
+        except Exception as exc:
+            msg = f'{label} ({va_int:#x}): {exc}'
+            problems.append(msg)
+            log(f'WARNING: port {msg}')
+            return None
+
+    # 1) AMFI early_security_init
+    amfi_init = try_port(0xfffffff009083bcc, 'AMFI.early_security_init')
+
+    # 2) IOAcceleratorES (22H384: vptr 0xfffffff007d22210, metaclass 0xfffffff00a50f280, C2 0xfffffff00998be18, D2 0xfffffff00998be88)
+    accel_c2 = try_port(0xfffffff00998be18, 'IOAcceleratorES.C2')
+    accel_d2 = try_port(0xfffffff00998be88, 'IOAcceleratorES.D2')
+    accel_vptr = try_port(0xfffffff007d22210, 'IOAcceleratorES.vptr')
+    accel_meta = try_port(0xfffffff00a50f280, 'IOAcceleratorES.gMetaClass')
+    # Also derive gMetaClass & getMetaClass from ported vptr slot 7 if direct data match differs
+    accel_gmc = None
+    if accel_vptr:
+        vp = int(accel_vptr, 16)
+        fp0 = new_fix.get(vp)
+        fp7 = new_fix.get(vp + 7 * 8)
+        if fp0 and fp7:
+            accel_gmc = hex(fp7[0])
+            mc_cand = trace_get_metaclass_body(new_top, fp7[0])
+            if mc_cand:
+                accel_meta = hex(mc_cand)
+            if not accel_d2:
+                # D2 typically precedes or equals non-deleting destructor stub
+                accel_d2 = hex(fp0[0])
+    accel_report = {
+        'kernelcache_sha256': new_fs.sha256,
+        'collection_slide': '0x0',
+        'metaclass': accel_meta,
+        'instance_bytes': 136,
+        'virtual_entries': 168,
+        'operational_overrides': [],
+        'metadata_overrides': [0, 1, 7],
+        'protected_compatible_constructor_aliases': [accel_c2] if accel_c2 else [],
+        'nondeleting_destructor': accel_d2,
+        'get_meta_class': accel_gmc,
+        'vptr': accel_vptr,
+        'evidence': f'Ported from 22H384 (iPhone11,8) into {prof["build"]} ({prof["device_class"]}).',
+    }
+    (out_dir / f'ioaccelerator-base-abi-{prof["build"]}.json').write_text(json.dumps(accel_report, indent=2) + '\n')
+
+    # 3) IOHIDDevice (22H384: vptr 0xfffffff007d37378, 207 slots, C2 0xfffffff0099de950, D2 0xfffffff0099de984)
+    hid_c2 = try_port(0xfffffff0099de950, 'IOHIDDevice.C2')
+    hid_d2 = try_port(0xfffffff0099de984, 'IOHIDDevice.D2')
+    hid_vptr = try_port(0xfffffff007d37378, 'IOHIDDevice.vptr')
+    hid_slots = []
+    hid_meta = None
+    if hid_vptr:
+        hvp = int(hid_vptr, 16)
+        for i in range(207):
+            fp = new_fix.get(hvp + 8 * i)
+            if fp:
+                hid_slots.append([hex(fp[0]), hex(fp[3])])
+        fp7 = new_fix.get(hvp + 7 * 8)
+        if fp7:
+            mc = trace_get_metaclass_body(new_top, fp7[0])
+            if mc:
+                hid_meta = hex(mc)
+    hid_report = {
+        'kernelcache_sha256': new_fs.sha256,
+        'collection_slide': '0x0',
+        'vtable': hid_vptr,
+        'instance_size': '0xd0',
+        'slots': hid_slots,
+        'bindings': {
+            '__ZN11IOHIDDeviceC2EPK11OSMetaClass': hid_c2,
+            '__ZN11IOHIDDeviceD2Ev': hid_d2,
+            '__ZN11IOHIDDevice10gMetaClassE': hid_meta,
+            '__ZTV11IOHIDDevice': hex(int(hid_vptr, 16) - 16) if hid_vptr else None,
+        },
+    }
+    (out_dir / f'hid-device-{prof["build"]}-{prof["device_class"]}.json').write_text(json.dumps(hid_report, indent=1) + '\n')
+
+    # 4) IOMobileFramebufferLegacy + IOSurface from legacy-display-22H384.json
+    legacy_raw = urllib.request.urlopen(REF_22H384_LEGACY_URL, timeout=30).read().decode()
+    ref_legacy = json.loads(legacy_raw)
+    old_vt = int(ref_legacy['vtable'], 16)
+    new_vt = try_port(old_vt, 'IOMobileFramebufferLegacy.vtable')
+    legacy_slots = []
+    if new_vt:
+        nvp = int(new_vt, 16)
+        old_fix = kc_image_mod.Image(old_fs.data).fixups()
+        for idx, (_t, div) in enumerate(ref_legacy['slots']):
+            fp = new_fix.get(nvp + 8 * idx)
+            ofp = old_fix.get(old_vt + 8 * idx)
+            if not fp:
+                problems.append(f'IOMFB slot {idx} missing fixup')
+                legacy_slots.append(['0x0', div])
+                continue
+            if ofp and fp[3] != ofp[3]:
+                problems.append(f'IOMFB slot {idx} div changed: {ofp[3]:#x} -> {fp[3]:#x}')
+            legacy_slots.append([hex(fp[0]), div])
+    new_bindings = {}
+    for bname, bva in ref_legacy['bindings'].items():
+        new_bindings[bname] = try_port(int(bva), f'IOMFB.{bname}')
+    if new_vt:
+        nvp = int(new_vt, 16)
+        new_bindings['__ZTV25IOMobileFramebufferLegacy'] = hex(nvp - 16)
+        fp7 = new_fix.get(nvp + 7 * 8)
+        if fp7:
+            mc = trace_get_metaclass_body(new_top, fp7[0])
+            if mc:
+                new_bindings['__ZN25IOMobileFramebufferLegacy10gMetaClassE'] = hex(mc)
+
+    legacy_out = {
+        'kernelcache_sha256': new_fs.sha256,
+        'collection_slide': '0x0',
+        'vtable': new_vt,
+        'instance_size': hex(ref_legacy['instance_size']) if isinstance(ref_legacy['instance_size'], int) else ref_legacy['instance_size'],
+        'slots': legacy_slots,
+        'methods': ref_legacy['methods'],
+        'leaves': ref_legacy['leaves'],
+        'bindings': new_bindings,
+        'display': ref_legacy['display'],
+        'request': ref_legacy['request'],
+        'names': ref_legacy['names'],
+        'caller_diversity': ref_legacy.get('caller_diversity', {}),
+    }
+    (out_dir / f'legacy-display-{prof["build"]}-{prof["device_class"]}.json').write_text(json.dumps(legacy_out, indent=1) + '\n')
+
+    return {
+        'ok': len(problems) == 0,
+        'problems': problems,
+        'amfi_early_security_init': amfi_init,
+        'ioaccelerator': {k: accel_report[k] for k in ('vptr', 'metaclass', 'protected_compatible_constructor_aliases', 'nondeleting_destructor', 'get_meta_class')},
+        'iohid': hid_report['bindings'],
+        'iomfb_vtable': new_vt,
+        'iomfb_bindings': new_bindings,
+    }
+
+
 def inspect_quartzcore(mount_points: list[Path], out_dir: Path) -> dict:
     dsc_candidates = []
     for mp in mount_points:
@@ -426,23 +734,45 @@ def inspect_quartzcore(mount_points: list[Path], out_dir: Path) -> dict:
 
     ipsw_bin = shutil.which('ipsw')
     if ipsw_bin:
+        outputs = {}
         cmds = {
-            'CARenderServerStart': [ipsw_bin, 'dyld', 'symaddr', str(dsc), 'CARenderServerStart'],
+            'CARenderServerStart': [ipsw_bin, 'dyld', 'symaddr', str(dsc), '_CARenderServerStart'],
             'ca_debug_options': [ipsw_bin, 'dyld', 'symaddr', str(dsc), '_ca_debug_options'],
             'QuartzCore_macho': [ipsw_bin, 'dyld', 'macho', str(dsc), 'QuartzCore'],
-            'QuartzCore_str_virtualized': [ipsw_bin, 'dyld', 'str', str(dsc), '--image', 'QuartzCore', 'virtualized'],
-            'QuartzCore_disass_fb_fmt': [ipsw_bin, 'dyld', 'disass', str(dsc), '--image', 'QuartzCore',
-                                         '--symbol', 'IOMFBDisplay::framebuffer_pixel_format'],
         }
-        outputs = {}
         for key, cmd in cmds.items():
             proc = run_cmd(cmd, check=False)
             outputs[key] = {'rc': proc.returncode, 'stdout': proc.stdout[:16000], 'stderr': proc.stderr[:2000]}
-        if all(outputs[k]['rc'] != 0 for k in ('QuartzCore_macho', 'CARenderServerStart')):
-            for help_key, help_cmd in (('dyld_info_help', [ipsw_bin, 'dyld', 'info', '--help']),
-                                       ('dyld_macho_help', [ipsw_bin, 'dyld', 'macho', '--help'])):
-                proc = run_cmd(help_cmd, check=False)
-                outputs[help_key] = {'rc': proc.returncode, 'stdout': proc.stdout[:4000], 'stderr': proc.stderr[:1000]}
+
+        with tempfile.TemporaryDirectory(prefix='qc-ext-') as qtmp:
+            qtmp_p = Path(qtmp)
+            ext_proc = run_cmd([ipsw_bin, 'dyld', 'extract', str(dsc), 'QuartzCore', '-o', str(qtmp_p)], check=False)
+            outputs['QuartzCore_extract'] = {'rc': ext_proc.returncode, 'stdout': ext_proc.stdout[:2000], 'stderr': ext_proc.stderr[:2000]}
+            qc_files = [p for p in qtmp_p.rglob('*') if p.is_file() and 'QuartzCore' in p.name]
+            if qc_files:
+                qc_bin = qc_files[0]
+                nm_proc = run_cmd(['nm', '-n', str(qc_bin)], check=False)
+                interesting_syms = [
+                    l for l in nm_proc.stdout.splitlines()
+                    if any(k in l for k in ('CARenderServerStart', 'ca_debug_options', 'framebuffer_pixel_format',
+                                            'IOMFBDisplay', 'virtualized', 'debug_values', 'debugValues'))
+                ]
+                outputs['nm_interesting'] = {'rc': nm_proc.returncode, 'stdout': '\n'.join(interesting_syms[:120]), 'stderr': nm_proc.stderr[:1000]}
+                str_proc = run_cmd(['strings', '-t', 'x', str(qc_bin)], check=False)
+                str_hits = [l for l in str_proc.stdout.splitlines() if 'virtualized' in l.lower() or 'CA_FP16' in l or 'CA_ALLOW_EDR' in l]
+                outputs['strings_hits'] = {'rc': str_proc.returncode, 'stdout': '\n'.join(str_hits[:80]), 'stderr': str_proc.stderr[:1000]}
+                # Find framebuffer_pixel_format symbol VA and disassemble 120 instructions from DSC
+                fb_va = None
+                for l in interesting_syms:
+                    if 'framebuffer_pixel_format' in l:
+                        m = re.match(r'^\s*([0-9a-fA-F]+)\s+', l)
+                        if m:
+                            fb_va = '0x' + m.group(1)
+                            break
+                if fb_va:
+                    dis_proc = run_cmd([ipsw_bin, 'dyld', 'disass', str(dsc), '--vaddr', fb_va, '--count', '120'], check=False)
+                    outputs['disass_fb_pixel_format'] = {'rc': dis_proc.returncode, 'stdout': dis_proc.stdout[:16000], 'stderr': dis_proc.stderr[:2000]}
+
         result['ipsw_dyld'] = outputs
         (out_dir / 'quartzcore-disass.txt').write_text(
             '\n'.join(f'=== {k} (rc={v["rc"]}) ===\n{v["stdout"]}\n{v["stderr"]}' for k, v in outputs.items())
@@ -456,6 +786,7 @@ def main() -> int:
     parser.add_argument('--profile', choices=sorted(PROFILES.keys()), default='iPhone14,3-22G100')
     parser.add_argument('--unixnu', type=Path, required=True, help='Path to checked-out UniXNU tree')
     parser.add_argument('--out', type=Path, required=True, help='Output directory for extracted metadata/policies')
+    parser.add_argument('--fast-abi', action='store_true', help='Skip 8 GB OS image/policies; extract & port kernelcache + Cryptex1,SystemOS only')
     args = parser.parse_args()
 
     prof = PROFILES[args.profile]
@@ -478,7 +809,7 @@ def main() -> int:
     }
     work_root = unixnu / 'out'
     ctx = MiniCtx(board, work_root)
-    summary: dict = {'profile': args.profile, 'os_profile': prof['os_profile'], 'gates': {}}
+    summary: dict = {'profile': args.profile, 'os_profile': prof['os_profile'], 'fast_abi': args.fast_abi, 'gates': {}}
 
     src = ipsw_mod.Ipsw(ctx)
 
@@ -508,60 +839,69 @@ def main() -> int:
                 tc_info[comp] = {'error': str(exc)}
         summary['trustcaches'] = tc_info
 
-        # Gate B: KernelCache MH_FILESET
+        # Gate B: KernelCache MH_FILESET + 22H384 ABI Port
         kc_path = ipsw_mod.kernelcache(ctx, src)
         kc_sum = inspect_kernelcache(kc_path, out_dir, kc_image_mod)
+        port_sum = run_22h384_port(kc_path, work_root, out_dir, ipsw_mod, kc_image_mod, prof)
         summary['gates']['kernelcache'] = {
             'ok': True,
             'sha256': kc_sum['kernelcache_sha256'],
             'entry_count': kc_sum['entry_count'],
             'missing_roots': kc_sum['missing_roots'],
+            'port_summary': {k: port_sum[k] for k in ('ok', 'problems', 'amfi_early_security_init', 'ioaccelerator', 'iohid', 'iomfb_vtable')},
         }
 
-        # Gate A: AEA Decryption + APFS Volume UUIDs + VerifiedRoot Policies
+        # Gate A: AEA Decryption + APFS Volume UUIDs + VerifiedRoot Policies (skipped in --fast-abi once verified)
         raw_dir = work_root / 'raw-images'
         raw_dir.mkdir(parents=True, exist_ok=True)
-        os_dmg = src.disk_image('OS')
-        for aea_f in src.cache.glob('*.aea'):
-            log(f'Removing decrypted AEA archive {aea_f.name} to free disk space')
-            aea_f.unlink(missing_ok=True)
+        os_dmg = None
+        if not args.fast_abi:
+            os_dmg = src.disk_image('OS')
+            for aea_f in src.cache.glob('*.aea'):
+                log(f'Removing decrypted AEA archive {aea_f.name} to free disk space')
+                aea_f.unlink(missing_ok=True)
         sysos_dmg = src.disk_image('Cryptex1,SystemOS')
         for aea_f in src.cache.glob('*.aea'):
             log(f'Removing decrypted AEA archive {aea_f.name} to free disk space')
             aea_f.unlink(missing_ok=True)
-        os_info = inspect_apfs_image(os_dmg, raw_dir, 'OS', ud_mod)
-        sysos_info = inspect_apfs_image(sysos_dmg, raw_dir, 'SystemOS', ud_mod)
 
-        os_uuid = next((v['uuid'] for v in os_info['volumes'] if v.get('uuid')), None)
-        sysos_uuid = next((v['uuid'] for v in sysos_info['volumes'] if v.get('uuid')), None)
-        if not os_uuid or not sysos_uuid:
-            raise RuntimeError(f'Missing APFS Volume UUID: OS={os_info["volumes"]} SystemOS={sysos_info["volumes"]}')
+        if not args.fast_abi:
+            os_info = inspect_apfs_image(os_dmg, raw_dir, 'OS', ud_mod)
+            sysos_info = inspect_apfs_image(sysos_dmg, raw_dir, 'SystemOS', ud_mod)
 
-        pol_dir = out_dir / 'policies' / prof['os_profile']
-        run_cmd([
-            sys.executable, str(unixnu / 'scripts/make-root-policies.py'),
-            '--tree', str(unixnu),
-            '--output', str(pol_dir),
-            '--window', f'OS={os_info["raw_path"]}:{os_uuid}',
-            '--window', f'SystemOS={sysos_info["raw_path"]}:{sysos_uuid}',
-        ])
-        summary['gates']['aea_and_policies'] = {
-            'ok': True,
-            'os_volume_uuid': os_uuid,
-            'os_image_sha256': os_info['raw_sha256'],
-            'os_info': os_info,
-            'systemos_volume_uuid': sysos_uuid,
-            'systemos_image_sha256': sysos_info['raw_sha256'],
-            'systemos_info': sysos_info,
-        }
+            os_uuid = next((v['uuid'] for v in os_info['volumes'] if v.get('uuid')), None)
+            sysos_uuid = next((v['uuid'] for v in sysos_info['volumes'] if v.get('uuid')), None)
+            if not os_uuid or not sysos_uuid:
+                raise RuntimeError(f'Missing APFS Volume UUID: OS={os_info["volumes"]} SystemOS={sysos_info["volumes"]}')
 
-        # Gate D: Mount SystemOS & OS read-only to locate dyld_shared_cache_arm64e and inspect QuartzCore (non-fatal)
+            pol_dir = out_dir / 'policies' / prof['os_profile']
+            run_cmd([
+                sys.executable, str(unixnu / 'scripts/make-root-policies.py'),
+                '--tree', str(unixnu),
+                '--output', str(pol_dir),
+                '--window', f'OS={os_info["raw_path"]}:{os_uuid}',
+                '--window', f'SystemOS={sysos_info["raw_path"]}:{sysos_uuid}',
+            ])
+            summary['gates']['aea_and_policies'] = {
+                'ok': True,
+                'os_volume_uuid': os_uuid,
+                'os_image_sha256': os_info['raw_sha256'],
+                'os_info': os_info,
+                'systemos_volume_uuid': sysos_uuid,
+                'systemos_image_sha256': sysos_info['raw_sha256'],
+                'systemos_info': sysos_info,
+            }
+        else:
+            summary['gates']['aea_and_policies'] = {'skipped': 'fast-abi'}
+
+        # Gate D: Mount SystemOS (and OS if present) read-only to locate dyld_shared_cache_arm64e and inspect QuartzCore (non-fatal)
         try:
             with tempfile.TemporaryDirectory(prefix='ios18-mnt-') as tmp:
                 tmp_p = Path(tmp)
                 mounts = []
                 try:
-                    for tag, dmg in (('sysos', sysos_dmg), ('os', os_dmg)):
+                    dmg_pairs = [('sysos', sysos_dmg)] + ([('os', os_dmg)] if os_dmg else [])
+                    for tag, dmg in dmg_pairs:
                         mp = tmp_p / tag
                         mp.mkdir()
                         res = subprocess.run(['hdiutil', 'attach', '-readonly', '-nobrowse', '-noverify', '-mountpoint', str(mp), str(dmg)],
