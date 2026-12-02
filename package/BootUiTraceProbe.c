@@ -544,7 +544,8 @@ struct bt_stuck {int pid;char name[20];uint64_t tid,event,kernel[BT_STUCK_FRAMES
                  uint64_t object,vnode,offset;uint32_t activity,resident;uint16_t paging,oflags,page;uint8_t have,depth;char file[36];};
 static struct bt_stuck *stuck_draft,*stuck_published;   // allocated at the first scan: the kernel's __DATA has no room for them
 static unsigned stuck_draft_count,stuck_published_count,stuck_clock,stuck_total;
-static struct {uint64_t tid,event;uint32_t switches;uint16_t since,seen;} stuck_seen[BT_STUCK_SEEN];
+struct bt_stuck_seen {uint64_t tid,event;uint32_t switches;uint16_t since,seen;};
+static struct bt_stuck_seen *stuck_seen;   // allocated at the first scan: keep __DATA inside D94AP's 0x1d4000 budget
 #if BT_STUCK_VM
 static bool stuck_vm_hint(unsigned hint) {return hint==kThreadWaitPageBusy || (hint>=kThreadWaitPLReqInProgress && hint<=kThreadWaitPageInThrottle);}
 #else
@@ -553,10 +554,11 @@ static bool stuck_vm_hint(unsigned hint) {(void)hint;return false;}
 // The seconds a thread has been seen in this wait with no context switch. Thread ids hash with linear probing, and an entry no scan
 // has refreshed for 15 s is free again (its thread left the wait or ended), so two waiting threads with the same hash each keep one.
 static unsigned stuck_age(uint64_t tid,uint64_t event,uint32_t switches) {
+ if(!stuck_seen)return 0;
  const uint16_t now=(uint16_t)stuck_clock;
- __typeof__(stuck_seen[0]) *seen=NULL,*spare=NULL;
+ struct bt_stuck_seen *seen=NULL,*spare=NULL;
  for(unsigned probe=0;probe<BT_STUCK_PROBE;++probe) {
-  __typeof__(stuck_seen[0]) *slot=&stuck_seen[(tid+probe)&(BT_STUCK_SEEN-1)];
+  struct bt_stuck_seen *slot=&stuck_seen[(tid+probe)&(BT_STUCK_SEEN-1)];
   if(slot->tid==tid) {seen=slot;break;}
   if(!spare && (!slot->tid || (uint16_t)(now-slot->seen)>=15))spare=slot;
  }
@@ -659,6 +661,11 @@ void boot_stuck_scan(unsigned seconds) {
   if(!both)return;
   memset(both,0,2*BT_STUCK*sizeof(struct bt_stuck));stuck_published=both+BT_STUCK;stuck_draft=both;
  }
+ if(!stuck_seen) {
+  struct bt_stuck_seen *table=(struct bt_stuck_seen *)IOMallocAligned(BT_STUCK_SEEN*sizeof(struct bt_stuck_seen),4096);
+  if(!table)return;
+  memset(table,0,BT_STUCK_SEEN*sizeof(struct bt_stuck_seen));stuck_seen=table;
+ }
  last=seconds;stuck_clock=seconds;stuck_draft_count=0;stuck_total=0;
  proc_iterate((1U<<0)|(1U<<2),stuck_one,NULL,NULL,NULL);
  stuck_task(kernel_task,0,"kernel_task",1);
@@ -737,10 +744,16 @@ static unsigned kcpu_published_count,kcpu_interval,kcpu_total_ms;
 // The time each thread had at the last scan, hashed by thread id with linear probing. An entry no scan has refreshed since the one
 // before the current is free again (its thread ended), so two live threads with the same hash each keep a slot.
 #define BT_KCPU_PROBE 16
-static struct {uint64_t tid,time;uint32_t scan;} kcpu_seen[BT_KCPU_SEEN];
+struct bt_kcpu_seen {uint64_t tid,time;uint32_t scan;};
+static struct bt_kcpu_seen *kcpu_seen;   // allocated at the first scan: keep __DATA inside D94AP's 0x1d4000 budget
 void boot_kcpu_scan(unsigned seconds) {
  static unsigned last;
  if(seconds<last+10)return;
+ if(!kcpu_seen) {
+  struct bt_kcpu_seen *table=(struct bt_kcpu_seen *)IOMallocAligned(BT_KCPU_SEEN*sizeof(struct bt_kcpu_seen),4096);
+  if(!table)return;
+  memset(table,0,BT_KCPU_SEEN*sizeof(struct bt_kcpu_seen));kcpu_seen=table;
+ }
  const unsigned interval=seconds-last;
  if(!task_lock_try(kernel_task))return;
  static uint32_t scan;
@@ -749,9 +762,9 @@ void boot_kcpu_scan(unsigned seconds) {
  queue_iterate(&kernel_task->threads,thread,thread_t,task_threads) {
   if(++visited>2000)break;
   const uint64_t tid=thread->thread_id,now=recount_thread_time_mach(thread);
-  __typeof__(kcpu_seen[0]) *seen=NULL,*spare=NULL;
+  struct bt_kcpu_seen *seen=NULL,*spare=NULL;
   for(unsigned probe=0;probe<BT_KCPU_PROBE;++probe) {
-   __typeof__(kcpu_seen[0]) *slot=&kcpu_seen[(tid+probe)&(BT_KCPU_SEEN-1)];
+   struct bt_kcpu_seen *slot=&kcpu_seen[(tid+probe)&(BT_KCPU_SEEN-1)];
    if(slot->tid==tid) {seen=slot;break;}
    if(!spare && (!slot->tid || (uint32_t)(scan-slot->scan)>1))spare=slot;
   }
