@@ -1,7 +1,8 @@
 diff --git a/NativeLegacyDisplay.cpp b/NativeLegacyDisplay.cpp
+index d35395a..78ded5e 100644
 --- a/NativeLegacyDisplay.cpp
 +++ b/NativeLegacyDisplay.cpp
-@@ -162,6 +162,55 @@
+@@ -415,6 +415,55 @@ static bool convertHalfRows(volatile void *dst,uint64_t dstLength,uint64_t dstSt
      }
      return true;
  }
@@ -57,27 +58,49 @@ diff --git a/NativeLegacyDisplay.cpp b/NativeLegacyDisplay.cpp
  #if defined(NATIVE_LEGACY_MACOS) && NATIVE_LEGACY_MACOS
  // macOS: the family's swap-info sender (swap_info_notify_dispatch_gated, bound by the build) and this kernel's own async result
  // sender (protected in IOUserClient.h).
-@@ -325,11 +374,15 @@
-     void snapshot() {
-         if(!directOn || directBoot || shownSlot<0 || !bootMapping || !shownStride)return;
-         IOMemoryDescriptor *source=directSlots[shownSlot].memory;
--        PE_Video video={};uint32_t width=0,height=0;getDisplayDimensions(&width,&height);
--        if(!source || PE_current_console(&video) || video.v_baseAddr!=bootMapping->getPhysicalAddress() || video.v_width!=width || video.v_height!=height)return;
+@@ -782,9 +831,11 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
+             NativeLegacyDisplay *d=a->display;
+             if(!d->directOn || d->directBoot || d->shownSlot<0 || !d->bootMapping || !d->shownStride)return kIOReturnSuccess;
+             IOMemoryDescriptor *source=d->directSlots[d->shownSlot].memory;
+-            PE_Video video={};uint32_t width=0,height=0;d->getDisplayDimensions(&width,&height);
++            PE_Video video={};
+             if(!source || PE_current_console(&video) || video.v_baseAddr!=d->bootMapping->getPhysicalAddress() ||
+-               video.v_width!=width || video.v_height!=height || video.v_rowBytes<uint64_t(width)*4)return kIOReturnSuccess;
++               !video.v_width || !video.v_height || video.v_width>16384 || video.v_height>16384 || video.v_depth!=32 || video.v_rotate)return kIOReturnSuccess;
++            uint32_t width=0,height=0;d->getDisplayDimensions(&width,&height);
++            if(width!=video.v_width || height!=video.v_height || video.v_rowBytes<uint64_t(width)*4)return kIOReturnSuccess;
+             if(!d->snapshotPin.begin(d->shownSlot,source))return kIOReturnSuccess;
+             source->retain();
+             d->bootMapping->retain();
+@@ -1084,14 +1135,22 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
+         memcpy(&surface,reinterpret_cast<const unsigned char *>(next)+kRequestSurfaces,sizeof(surface));
+         if(!surface || !surface->metaCast("IOSurface"))return;
+         IOMemoryDescriptor *memory=native_legacy_surface_descriptor(surface);
+-        uint32_t width=0,height=0;getDisplayDimensions(&width,&height);
 +        PE_Video video={};
-+        if(!source || PE_current_console(&video) || video.v_baseAddr!=bootMapping->getPhysicalAddress() ||
-+           !video.v_width || !video.v_height || video.v_width>16384 || video.v_height>16384 || video.v_depth!=32 || video.v_rotate)return;
-+        uint32_t width=0,height=0;getDisplayDimensions(&width,&height);
-+        if(width!=video.v_width || height!=video.v_height)return;
++        uint32_t dispW=0,dispH=0;getDisplayDimensions(&dispW,&dispH);
++        uint32_t rect0[4]={};memcpy(rect0,reinterpret_cast<const unsigned char *>(next)+kRequestRect0,sizeof(rect0));
++        const uint32_t srcW=(rect0[0]==0 && rect0[1]==0 && rect0[2]>0 && rect0[2]<=16384)?rect0[2]:dispW;
++        const uint32_t srcH=(rect0[0]==0 && rect0[1]==0 && rect0[3]>0 && rect0[3]<=16384)?rect0[3]:dispH;
++        const uint32_t width=srcW,height=srcH;
+         const uint64_t sourceStride=native_legacy_surface_stride(surface);
+         const uint64_t allocation=native_legacy_surface_allocation(surface);
+         const uint32_t format=native_legacy_surface_format(surface),planes=native_legacy_surface_planes(surface);
+-        if(!memory || !memory->metaCast("IOMemoryDescriptor") ||
+-           !native_legacy_surface_bounds(width,height,sourceStride,allocation,memory->getLength()) ||
+-           native_legacy_surface_width(surface)<width || native_legacy_surface_height(surface)<height ||
+-           !nativeBgra(format,planes))return;
++        if(!dispW || !dispH || !memory || !memory->metaCast("IOMemoryDescriptor") ||
++           !native_legacy_surface_bounds(srcW,srcH,sourceStride,allocation,memory->getLength()) ||
++           native_legacy_surface_width(surface)<srcW || native_legacy_surface_height(surface)<srcH ||
++           !nativeBgra(format,planes) || PE_current_console(&video) || !video.v_width || !video.v_height)return;
 +        const uint32_t dstW=(uint32_t)video.v_width,dstH=(uint32_t)video.v_height;
-         uint8_t *out=reinterpret_cast<uint8_t *>(bootMapping->getVirtualAddress());
--        for(uint32_t y=0;y<height && uint64_t(y+1)*video.v_rowBytes<=bootMapping->getLength();++y)
--            if(source->readBytes(uint64_t(y)*shownStride,out+uint64_t(y)*video.v_rowBytes,uint64_t(width)*4)!=uint64_t(width)*4)return;
-+        for(uint32_t y=0;y<dstH && uint64_t(y+1)*video.v_rowBytes<=bootMapping->getLength();++y)
-+            if(source->readBytes(uint64_t(y)*shownStride,out+uint64_t(y)*video.v_rowBytes,uint64_t(dstW)*4)!=uint64_t(dstW)*4)return;
-     }
-     void flip(uint32_t iova,uint32_t stride) {
-         shownStride=stride;
-@@ -563,7 +616,7 @@
++        const bool scaled=(srcW!=dstW || srcH!=dstH);
++        if(scaled)return;
+         const int slot=directSlot(surface,memory);
+         if(slot<0 || slot==shownSlot || slot==pendingSlot)return;
+         noteSurface(surface,memory);
+@@ -1473,7 +1532,7 @@ public:
          // Nothing in the family publishes IOMFBDisplayRefresh (its platform subclass does), and without it the render server keeps its own
          // 1/60 s heartbeat (int-210: refresh=0). Publish it before any client can find the display, only when vsync asks for more.
          unsigned hz=native_legacy_refresh_hz();
@@ -86,7 +109,7 @@ diff --git a/NativeLegacyDisplay.cpp b/NativeLegacyDisplay.cpp
          IOService::registerService(options);native_legacy_registration_observed(this);
      }
      bool isMainDisplay() override {return primary;}
-@@ -575,7 +628,7 @@
+@@ -1485,7 +1544,7 @@ public:
      bool getRefreshAttributes(uint64_t *words,bool fixed) override {
          if(!IOMobileFramebufferLegacy::getRefreshAttributes(words,fixed) || !words)return false;
          unsigned hz=native_legacy_refresh_hz();
@@ -95,7 +118,7 @@ diff --git a/NativeLegacyDisplay.cpp b/NativeLegacyDisplay.cpp
          unsigned locked=0;PE_parse_boot_argn("vsync-fixed",&locked,sizeof(locked));
          const uint64_t interval=(1ull<<32)/hz;
          uint64_t machTime=0;nanoseconds_to_absolutetime(interval*1000000000ull>>32,&machTime);
-@@ -618,11 +671,14 @@
+@@ -1535,11 +1594,14 @@ public:
          if(!surface) {
              // Validated blank swap (all layers disabled over black): solid-fill the actual GOP.
              PE_Video blank={};
@@ -113,8 +136,8 @@ diff --git a/NativeLegacyDisplay.cpp b/NativeLegacyDisplay.cpp
 +            if(!native_legacy_surface_bounds(bw,bh,blank.v_rowBytes,bootMapping->getLength(),bootMapping->getLength())) {
                  native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;
              }
-             if(!native_legacy_prepare_scanout()) {native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;}
-@@ -644,25 +700,34 @@
+             if(snapshotPin.deferFallbackKickIfActive())return;
+@@ -1563,26 +1625,34 @@ public:
          if(!surface->metaCast("IOSurface"))return;
          IOMemoryDescriptor *memory=native_legacy_surface_descriptor(surface);
          PE_Video video={};
@@ -124,8 +147,8 @@ diff --git a/NativeLegacyDisplay.cpp b/NativeLegacyDisplay.cpp
 +        uint32_t rect0[4]={};memcpy(rect0,reinterpret_cast<const unsigned char *>(request)+kRequestRect0,sizeof(rect0));
 +        const uint32_t srcW=(rect0[0]==0 && rect0[1]==0 && rect0[2]>0 && rect0[2]<=16384)?rect0[2]:dispW;
 +        const uint32_t srcH=(rect0[0]==0 && rect0[1]==0 && rect0[3]>0 && rect0[3]<=16384)?rect0[3]:dispH;
-+        const uint32_t fmt=native_legacy_surface_format(surface),planes=native_legacy_surface_planes(surface);
-+        const bool half=nativeHalf(fmt,planes);
++        const uint32_t format=native_legacy_surface_format(surface),planes=native_legacy_surface_planes(surface);
++        const bool half=nativeHalf(format,planes);
          uint64_t sourceStride=native_legacy_surface_stride(surface);
          uint64_t allocation=native_legacy_surface_allocation(surface);
 -        if(!memory || !memory->metaCast("IOMemoryDescriptor") || !native_legacy_surface_bounds(width,height,sourceStride,allocation,memory->getLength()) ||
@@ -135,7 +158,7 @@ diff --git a/NativeLegacyDisplay.cpp b/NativeLegacyDisplay.cpp
 +           !native_legacy_surface_bounds(srcW,srcH,sourceStride,allocation,memory->getLength()) ||
 +           (half && sourceStride<(uint64_t)srcW*8) ||
 +           native_legacy_surface_width(surface)<srcW || native_legacy_surface_height(surface)<srcH ||
-+           !nativeScanoutFormat(fmt,planes) ||
++           !nativeScanoutFormat(format,planes) ||
             PE_current_console(&video) || video.v_baseAddr!=bootMapping->getPhysicalAddress() ||
 -           video.v_width!=width || video.v_height!=height || video.v_depth!=32 || video.v_rotate ||
 -           !native_legacy_surface_bounds(width,height,video.v_rowBytes,bootMapping->getLength(),bootMapping->getLength())) {
@@ -153,11 +176,12 @@ diff --git a/NativeLegacyDisplay.cpp b/NativeLegacyDisplay.cpp
              if(!native_legacy_prepare_scanout()) {native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;}
          }
          noteSurface(surface,memory);
--        const bool half=nativeHalf(native_legacy_surface_format(surface),native_legacy_surface_planes(surface));
+-        const uint32_t format=native_legacy_surface_format(surface),planes=native_legacy_surface_planes(surface);
+-        const bool half=nativeHalf(format,planes);
          if(half) {
              // Every 32nd half-float frame: the centre pixel's four raw components and the sample count, for the boot log. They tell
              // whether a compositor writes linear or encoded values (a mid grey is 0.214 linear and 0.5 encoded).
-@@ -670,15 +735,15 @@
+@@ -1590,14 +1660,14 @@ public:
              if((tick++&31)==0) {
                  uint16_t pixel[4]={};
                  IOMemoryDescriptor *descriptor=OSDynamicCast(IOMemoryDescriptor,memory);
@@ -170,22 +194,36 @@ diff --git a/NativeLegacyDisplay.cpp b/NativeLegacyDisplay.cpp
              }
          }
 -        if(directOn && !half && !gpuBypass && latchRequest)stat(5);
--        if(directOn && !half && !gpuBypass && !latchRequest) {
 +        if(directOn && !half && !scaled && !gpuBypass && latchRequest)stat(5);
-+        if(directOn && !half && !scaled && !gpuBypass && !latchRequest) {
-             if(!gpuWrote(request)) {transferred=true;return;}
-             const int slot=directSlot(surface,memory);
-             if(slot>=0) {
-@@ -694,7 +759,7 @@
+         if(phase1) {
+             Phase1Write update;
+             if(obsGet(5)!=sourceStride) {
+@@ -1606,13 +1676,13 @@ public:
+             }
+             obsSet(6,format);obsSet(7,planes);
          }
+-        if(directOn && !half && !gpuBypass && !latchRequest) {
++        if(directOn && !half && !scaled && !gpuBypass && !latchRequest) {
+             const int slot=directSlot(surface,memory);
+             if(!gpuWrote(request,slot>=0?&directSlots[slot]:nullptr,&pendingE1)) {transferred=true;return;}
+             if(slot>=0) {
+                 if(phase1) {
+                     bool obs5Valid=false, readErr=false;
+-                    sampleSurfaceDigest(directSlots[slot].memory, sourceStride, width, height,
++                    sampleSurfaceDigest(directSlots[slot].memory, sourceStride, srcW, srcH,
+                                         &pendingContentHash, &pendingObs5FrameId, &obs5Valid, &readErr);
+                     pendingDigestFlags = (uint8_t)((readErr ? (1u << 4) : 0u) | (obs5Valid ? (1u << 5) : 0u));
+                     pendingFlipSubmitUs = nowUs();
+@@ -1640,7 +1710,7 @@ public:
          directToBoot();
+         noteScanTaken(request,&scanBlank);
          stat(7);note(7,-1,request);
 -        if(!gpuBypass && native_legacy_gpu_offer(this,memory,sourceStride,width,height,half?halfOfferFormat():NGP_BGRX8888)) {
 +        if(!gpuBypass && native_legacy_gpu_offer(this,memory,sourceStride,srcW,srcH,half?halfOfferFormat():NGP_BGRX8888)) {
              // The GPU writes the scanout memory behind the CPU's back: the differential copy's picture of it is stale from now on.
              native_legacy_swap_stage(1);countFormat(half?7:6);
-             shadowValid=false;gpuRequest=request;gpuTraceRequest=traceId(request);gpuLength=length;transferred=true;
-@@ -718,8 +783,12 @@
+             obsPath(half?3:2);
+@@ -1665,8 +1735,12 @@ public:
          if(half) {
              if(!native_legacy_prepare_scanout()) {OSSafeReleaseNULL(source);native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;}
              uint64_t copyStart;__asm__ volatile("isb\n\tmrs %0, cntpct_el0":"=r"(copyStart));
@@ -200,8 +238,8 @@ diff --git a/NativeLegacyDisplay.cpp b/NativeLegacyDisplay.cpp
                  OSSafeReleaseNULL(source);native_legacy_transfer_observed(kIOReturnBadArgument,request,0);return;
              }
              __asm__ volatile("dsb sy" ::: "memory");
-@@ -729,9 +798,23 @@
-             finishTransfer(request);
+@@ -1677,9 +1751,23 @@ public:
+             finishTransfer(request,false,mach_absolute_time());
              return;
          }
 +        if(scaled) {
@@ -213,9 +251,9 @@ diff --git a/NativeLegacyDisplay.cpp b/NativeLegacyDisplay.cpp
 +            }
 +            __asm__ volatile("dsb sy" ::: "memory");
 +            {uint64_t copyEnd;__asm__ volatile("isb\n\tmrs %0, cntpct_el0":"=r"(copyEnd));native_legacy_copy_timing_observed(copyEnd-copyStart,length);}
-+            shadowValid=false;OSSafeReleaseNULL(source);transferred=true;countFormat(8);
++            shadowValid=false;OSSafeReleaseNULL(source);transferred=true;countFormat(8);obsPath(4);
 +            native_legacy_transfer_observed(kIOReturnSuccess,request,length);
-+            finishTransfer(request);
++            finishTransfer(request,false,mach_absolute_time());
 +            return;
 +        }
          if(!native_legacy_copy_layout(reinterpret_cast<volatile void *>(bootMapping->getVirtualAddress()),
@@ -225,7 +263,7 @@ diff --git a/NativeLegacyDisplay.cpp b/NativeLegacyDisplay.cpp
              OSSafeReleaseNULL(source);native_legacy_transfer_observed(kIOReturnBadArgument,request,0);return;
          }
          if(!native_legacy_prepare_scanout()) {
-@@ -741,7 +824,7 @@
+@@ -1689,7 +1777,7 @@ public:
          uint64_t stored=UINT64_MAX;
          {
              // Store only what changed since the previous frame (the scanout memory is slow device memory).
@@ -234,7 +272,7 @@ diff --git a/NativeLegacyDisplay.cpp b/NativeLegacyDisplay.cpp
              // Differential copy is opt-in (fb-diff=1): on hardware it reads the whole source every frame and was not faster
              // than the plain copy (143-285 ms per swap either way), and the first boots with it were followed by an unresponsive
              // lock screen that disappeared with the plain copy (int-005).
-@@ -751,14 +834,14 @@
+@@ -1699,14 +1787,14 @@ public:
              if(!diffOff && shadow && shadowBytes>=need)
                  stored=native_legacy_copy_diff(reinterpret_cast<volatile void *>(bootMapping->getVirtualAddress()),
                      bootMapping->getLength(),video.v_rowBytes,reinterpret_cast<const void *>(source->getVirtualAddress()),
@@ -251,7 +289,7 @@ diff --git a/NativeLegacyDisplay.cpp b/NativeLegacyDisplay.cpp
                  OSSafeReleaseNULL(source);native_legacy_transfer_observed(kIOReturnBadArgument,request,0);return;
              }
              stored=length;
-@@ -915,23 +998,25 @@
+@@ -1948,23 +2036,25 @@ public:
              uint32_t width=0,height=0;getDisplayDimensions(&width,&height);
              if(surface && surface->metaCast("IOSurface") && !surfaces[1] && !surfaces[2] && !surfaces[3] &&
                 native_legacy_single_layer_state(word(kRequestMasks),word(kRequestMasks+4),word(kRequestMasks+8))) {
@@ -287,7 +325,7 @@ diff --git a/NativeLegacyDisplay.cpp b/NativeLegacyDisplay.cpp
                             native_legacy_surface_allocation(surface),memory->getLength())) {
                          reason=0;accepted=true;
                          countFormat(nativeHalf(format,planes)?2:format==0x26424741?1:0);
-@@ -1002,12 +1087,17 @@
+@@ -2048,12 +2138,17 @@ public:
          bool valid=mapping->getVirtualAddress() && mapping->getPhysicalAddress()==video.v_baseAddr &&
                     mapping->getLength()==video.v_rowBytes*video.v_height;
          if(valid) {

@@ -113,7 +113,7 @@ extern "C" OSObject *native_legacy_default_surface_create(OSObject *,uint32_t,ui
 struct OriginalLegacySwapRequest;
 struct OriginalLegacyStateRequest {{uint32_t skipRequested,requested,skipPowered,powered;uint8_t changed;uint8_t pad[11];}};
 static constexpr unsigned kLegacyVsyncClients={D['vsync_clients']};
-static constexpr unsigned kRequestRect0={R['rect0']},kRequestRect1={R['rect1']},kRequestMasks={R['masks']},kRequestOptions={R['options']},kRequestDims={R['dims']},kRequestSurfaces={R['surfaces']};
+static constexpr unsigned kRequestRect0={R['rect0']},kRequestRect1={R['rect1']},kRequestMasks={R['masks']},kRequestOptions={R['options']},kRequestDims={R['dims']},kRequestSurfaces={R['surfaces']},kRequestNext={R['next']};
 #define NATIVE_LEGACY_LEAVES(LEAF) {leaves}
 #define NATIVE_LEGACY_DEFAULT_SURFACE 1
 #define NATIVE_LEGACY_CANCEL_SWAPS 1
@@ -140,6 +140,11 @@ public:
  const OriginalLegacySwapRequest *pendingSwapRequest() const {{
   const OriginalLegacySwapRequest *request=nullptr;
   memcpy(&request,reinterpret_cast<const unsigned char *>(this)+{D['head']},sizeof(request));return request;
+ }}
+ const OriginalLegacySwapRequest *queuedAfter(const OriginalLegacySwapRequest *request) const {{
+  if(!request)return nullptr;
+  const OriginalLegacySwapRequest *next=nullptr;
+  memcpy(&next,reinterpret_cast<const unsigned char *>(request)+kRequestNext,sizeof(next));return next;
  }}
  bool activateOnlyPendingSwap(const OriginalLegacySwapRequest *request) {{
   auto self=reinterpret_cast<unsigned char *>(this);
@@ -499,6 +504,10 @@ sources = [
     ROOT / 'drivers/GopFramebuffer/NativeGOPPresenter.cpp',
     ROOT / 'drivers/GopFramebuffer/NativeGOPWire.h',
     ROOT / 'drivers/GopFramebuffer/NativeHalfCodes.h',
+    ROOT / 'drivers/GopFramebuffer/NativeLatchSchedule.h',
+    ROOT / 'drivers/GopFramebuffer/NativeScanReturn.h',
+    ROOT / 'drivers/GopFramebuffer/NativeSnapshotPin.h',
+    ROOT / 'drivers/GopFramebuffer/NativeTimedPresent.h',
     KITS / 'LegacyDisplayProbe.cpp',
     ABI_PATH,
     KITS / 'KeyStoreProbe.cpp',
