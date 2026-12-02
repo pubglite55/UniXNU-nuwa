@@ -14,7 +14,7 @@ void sheng_wifi_probe(void) {}
 // LegacyDisplayProbe.cpp's calls and hid every adsp/battery boot argument.
 void sheng_audio_probe(void) {}
 void sheng_backlight_probe(void) {}
-void sheng_dpu_probe(void) {}
+// sheng_dpu_probe is provided by NuwaPanelProbe.cpp (no-op unless nuwa-panel-hz != 0).
 
 // The USB-C port manager (UCSI) and the DWC3 controller are not part of the Stage 1 image: the
 // battery manager asks these weak imports what is on the cable, and a Stage 1 board has no answer.

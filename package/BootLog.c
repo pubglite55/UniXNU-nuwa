@@ -250,6 +250,7 @@ extern volatile uint32_t native_adreno_stall_log_count __attribute__((weak_impor
 extern volatile uint32_t native_gpu_dcvs_log_count __attribute__((weak_import));
 extern volatile uint32_t native_gop_wait_reasons[4] __attribute__((weak_import));
 extern volatile uint32_t native_legacy_direct[32] __attribute__((weak_import));
+extern volatile uint32_t nuwa_panel_stats[28] __attribute__((weak_import));
 extern volatile uint32_t native_ufs_dpu_state __attribute__((weak_import));
 extern volatile uint32_t native_ufs_dpu_check[8] __attribute__((weak_import));
 extern uint32_t native_ufs_dpu_live(unsigned reg) __attribute__((weak_import));
@@ -1990,6 +1991,16 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
                ((d[24] && d[24] != 2) || d[27]) ? 1u : 0u);
       at = put(out, at, cap, row, sizeof row);
     }
+  }
+  if (log_display_on && &nuwa_panel_stats && nuwa_panel_stats[0]) {
+    char row[320];
+    const volatile uint32_t *p = nuwa_panel_stats;
+    snprintf(row, sizeof row, "[nuwa panel] st=%d req=%u sync=%u hw=%x ctrl=%x dma=%x trig=%x int=%x sent=%u tmo=%u maxus=%u te_us=%u->%u",
+             (int32_t)p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7], p[8], p[9], p[10], p[11], p[12]);
+    at = put(out, at, cap, row, sizeof row);
+    snprintf(row, sizeof row, "[nuwa te] vsel=%x en=%x vsync=%x->%x h=%x thr=%x pos=%x line=%x auto=%x icnt=%x->%x",
+             p[13], p[14], p[15], p[21], p[16], p[17], p[18], p[19], p[20], p[22], p[23]);
+    at = put(out, at, cap, row, sizeof row);
   }
   // The centre pixel of the last sampled half-float frame, in thousandths (1000 = 1.0): a known grey shown there tells whether the compositor
   // writes linear or encoded values (sRGB 128 is 216 linear and 502 encoded).

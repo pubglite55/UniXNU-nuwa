@@ -1,0 +1,246 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+// Xiaomi 13 Pro (nuwa, SM8550) Samsung E6 panel (m2_38_0c_0a_dsc_cmd) probe & 120Hz switcher.
+// Boot args (disabled when omitted / =0):
+//   nuwa-panel-hz=1   : read-only survey of DSI0 (0xae94000) & INTF_1_TE (0xae36000) registers + TE period.
+//   nuwa-panel-hz=120 : send FIX TE ON + Manual 120Hz DCS sequence over DSI0 TPG FIFO.
+//   nuwa-panel-hz=121 : send FIX TE ON + Auto 120-60Hz DCS sequence over DSI0 TPG FIFO.
+//   nuwa-te-sync=1    : if DCS succeeds, also halve INTF_TEAR_SYNC_CONFIG_VSYNC low 19-bit VSYNC_COUNT.
+#include <IOKit/IODeviceMemory.h>
+#include <IOKit/IOLib.h>
+#include <IOKit/IOMemoryDescriptor.h>
+#include <kern/clock.h>
+#include <mach/mach_time.h>
+#include <pexpert/pexpert.h>
+#include <stdint.h>
+#include "NuwaPanelCore.h"
+
+// Layout:
+//   [0] stage (0 off, 1 surveyed, 2 DCS sent, 3 TE sync adjusted; negative: -1 map fail, -2 DSI0 off, -3 timeout)
+//   [1] requested mode (nuwa-panel-hz), [2] nuwa-te-sync
+//   [3..7] DSI0 HW_VERSION, CTRL, COMMAND_MODE_DMA_CTRL, TRIG_CTRL, INT_CTRL
+//   [8] packets sent, [9] packet timeouts, [10] longest packet (us)
+//   [11] TE period before (us), [12] TE period after (us)
+//   [13..20] INTF_1_TE before: MDP_VSYNC_SEL, TEAR_CHECK_EN, SYNC_CONFIG_VSYNC, SYNC_CONFIG_HEIGHT,
+//                              SYNC_THRESH, START_POS, LINE_COUNT, AUTOREFRESH_CONFIG
+//   [21] SYNC_CONFIG_VSYNC after, [22] INT_COUNT_VAL before, [23] INT_COUNT_VAL after
+extern "C" { volatile uint32_t nuwa_panel_stats[28] = {}; }
+
+namespace {
+
+constexpr uint32_t kTimeoutUs = 50000u;
+
+inline uint32_t mmioRd(volatile uint32_t *base, uint32_t off) {
+    return base[off / 4u];
+}
+
+inline void mmioWr(volatile uint32_t *base, uint32_t off, uint32_t value) {
+    base[off / 4u] = value;
+    __asm__ volatile("dsb sy" ::: "memory");
+}
+
+uint32_t measureTePeriodUs(volatile uint32_t *intf) {
+    const uint64_t began = mach_absolute_time();
+    uint64_t lastWrap = 0;
+    uint32_t best = 0;
+    uint32_t prev = mmioRd(intf, nuwa_panel::kTearLineCount) & 0xffffu;
+    for (;;) {
+        const uint32_t line = mmioRd(intf, nuwa_panel::kTearLineCount) & 0xffffu;
+        const uint64_t now = mach_absolute_time();
+        uint64_t ns = 0;
+        absolutetime_to_nanoseconds(now - began, &ns);
+        if (ns > 100000000ull) break;
+        if (prev > 16u && line < prev / 2u) {
+            if (lastWrap) {
+                uint64_t gap = 0;
+                absolutetime_to_nanoseconds(now - lastWrap, &gap);
+                const uint32_t us = uint32_t(gap / 1000ull);
+                if (us > 1000u && (!best || us < best)) best = us;
+            }
+            lastWrap = now;
+        }
+        prev = line;
+        IODelay(10);
+    }
+    return best;
+}
+
+int sendPacket(volatile uint32_t *dsi, const uint32_t *words, unsigned count) {
+    const uint64_t began = mach_absolute_time();
+    mmioWr(dsi, nuwa_panel::kDsiTrigCtrl,
+           (mmioRd(dsi, nuwa_panel::kDsiTrigCtrl) & ~((1u << 16) | 0xfu)) | 0x4u);
+    const bool video = (mmioRd(dsi, nuwa_panel::kDsiCtrl) & nuwa_panel::kDsiCtrlVideo) != 0;
+    if (video) {
+        const uint32_t activeV = (mmioRd(dsi, nuwa_panel::kDsiActiveV) >> 16) & 0xffffu;
+        mmioWr(dsi, nuwa_panel::kDsiScheduleCtrl, (1u << 28) | (activeV + 1u));
+    }
+    mmioWr(dsi, nuwa_panel::kDsiCtrl, mmioRd(dsi, nuwa_panel::kDsiCtrl) | nuwa_panel::kDsiCtrlCommand);
+    mmioWr(dsi, nuwa_panel::kDsiIntCtrl,
+           (mmioRd(dsi, nuwa_panel::kDsiIntCtrl) & ~((1u << 24) | (1u << 28))) | 1u);
+    mmioWr(dsi, nuwa_panel::kDsiTpgCtrl, (1u << 1) | (1u << 2) | (3u << 16));
+    for (unsigned i = 0; i < count; ++i) {
+        mmioWr(dsi, nuwa_panel::kDsiTpgInit, words[i]);
+    }
+    if (count & 1u) {
+        mmioWr(dsi, nuwa_panel::kDsiTpgInit, 0u);
+    }
+    const uint32_t dma = mmioRd(dsi, nuwa_panel::kDsiDmaCtrl) & ~((1u << 31) | (1u << 30) | (1u << 26));
+    mmioWr(dsi, nuwa_panel::kDsiDmaCtrl, dma | (1u << 28));
+    mmioWr(dsi, nuwa_panel::kDsiDmaLength, count * 4u);
+    mmioWr(dsi, nuwa_panel::kDsiSwTrigger, 1u);
+
+    int rc = -1;
+    for (uint32_t waited = 0; waited < kTimeoutUs; waited += 20u) {
+        if (mmioRd(dsi, nuwa_panel::kDsiIntCtrl) & 1u) {
+            rc = 0;
+            break;
+        }
+        IODelay(20);
+    }
+
+    mmioWr(dsi, nuwa_panel::kDsiIntCtrl,
+           (mmioRd(dsi, nuwa_panel::kDsiIntCtrl) & ~((1u << 24) | (1u << 28))) | 1u);
+    mmioWr(dsi, nuwa_panel::kDsiTpgCtrl, 0u);
+    mmioWr(dsi, nuwa_panel::kDsiTpgFifoReset, 1u);
+    IODelay(1);
+    mmioWr(dsi, nuwa_panel::kDsiTpgFifoReset, 0u);
+    mmioWr(dsi, nuwa_panel::kDsiTrigCtrl,
+           (mmioRd(dsi, nuwa_panel::kDsiTrigCtrl) & ~((1u << 16) | 0xfu)) | 0x4u);
+    if (video) {
+        mmioWr(dsi, nuwa_panel::kDsiScheduleCtrl2, 0u);
+        mmioWr(dsi, nuwa_panel::kDsiScheduleCtrl, 0u);
+    }
+
+    uint64_t ns = 0;
+    absolutetime_to_nanoseconds(mach_absolute_time() - began, &ns);
+    const uint32_t us = uint32_t(ns / 1000ull);
+    if (us > nuwa_panel_stats[10]) nuwa_panel_stats[10] = us;
+    const uint32_t sent = nuwa_panel_stats[8] + 1u;
+    nuwa_panel_stats[8] = sent;
+    if (rc != 0) {
+        const uint32_t tmo = nuwa_panel_stats[9] + 1u;
+        nuwa_panel_stats[9] = tmo;
+    }
+    return rc;
+}
+
+int sendSequence(volatile uint32_t *dsi, const nuwa_panel::DcsCmd *cmds, size_t count) {
+    uint32_t words[8] = {};
+    for (size_t i = 0; i < count; ++i) {
+        const unsigned wc = nuwa_panel::packDcsWords(cmds[i], words, sizeof(words) / sizeof(words[0]));
+        if (!wc) return -1;
+        if (sendPacket(dsi, words, wc) != 0) return -1;
+    }
+    return 0;
+}
+
+IOMemoryMap *mapMmio(uint64_t addr, uint32_t bytes) {
+    IODeviceMemory *mem = IODeviceMemory::withRange(addr, bytes);
+    IOMemoryMap *map = mem ? mem->map(kIOMapAnywhere | kIOMapInhibitCache) : nullptr;
+    if (mem) mem->release();
+    return map;
+}
+
+}  // namespace
+
+extern "C" void sheng_dpu_probe(void) {
+    unsigned mode = 0;
+    PE_parse_boot_argn("nuwa-panel-hz", &mode, sizeof(mode));
+    if (mode == 0u) return;
+
+    unsigned teSync = 0;
+    PE_parse_boot_argn("nuwa-te-sync", &teSync, sizeof(teSync));
+    nuwa_panel_stats[1] = mode;
+    nuwa_panel_stats[2] = teSync;
+
+    IOMemoryMap *dsiMap = mapMmio(nuwa_panel::kDsi0Base, nuwa_panel::kDsi0Bytes);
+    IOMemoryMap *intfMap = mapMmio(nuwa_panel::kIntf1Base, nuwa_panel::kIntf1Bytes);
+    volatile uint32_t *dsi = dsiMap ? reinterpret_cast<volatile uint32_t *>(dsiMap->getVirtualAddress()) : nullptr;
+    volatile uint32_t *intf = intfMap ? reinterpret_cast<volatile uint32_t *>(intfMap->getVirtualAddress()) : nullptr;
+    if (!dsi || !intf) {
+        nuwa_panel_stats[0] = uint32_t(int32_t(-1));
+        if (intfMap) intfMap->release();
+        if (dsiMap) dsiMap->release();
+        IOLog("nuwa-panel: mmio map failed (dsi=%p intf=%p)\n", dsi, intf);
+        return;
+    }
+
+    nuwa_panel_stats[3] = mmioRd(dsi, nuwa_panel::kDsiHwVersion);
+    nuwa_panel_stats[4] = mmioRd(dsi, nuwa_panel::kDsiCtrl);
+    nuwa_panel_stats[5] = mmioRd(dsi, nuwa_panel::kDsiDmaCtrl);
+    nuwa_panel_stats[6] = mmioRd(dsi, nuwa_panel::kDsiTrigCtrl);
+    nuwa_panel_stats[7] = mmioRd(dsi, nuwa_panel::kDsiIntCtrl);
+
+    nuwa_panel_stats[13] = mmioRd(intf, nuwa_panel::kTearVsyncSel);
+    nuwa_panel_stats[14] = mmioRd(intf, nuwa_panel::kTearCheckEn);
+    nuwa_panel_stats[15] = mmioRd(intf, nuwa_panel::kTearSyncCfgVsync);
+    nuwa_panel_stats[16] = mmioRd(intf, nuwa_panel::kTearSyncCfgHeight);
+    nuwa_panel_stats[17] = mmioRd(intf, nuwa_panel::kTearSyncThresh);
+    nuwa_panel_stats[18] = mmioRd(intf, nuwa_panel::kTearStartPos);
+    nuwa_panel_stats[19] = mmioRd(intf, nuwa_panel::kTearLineCount);
+    nuwa_panel_stats[20] = mmioRd(intf, nuwa_panel::kTearAutorefresh);
+    nuwa_panel_stats[21] = nuwa_panel_stats[15];
+    nuwa_panel_stats[22] = mmioRd(intf, nuwa_panel::kTearIntCountVal);
+
+    if (!(nuwa_panel_stats[4] & nuwa_panel::kDsiCtrlEnable)) {
+        nuwa_panel_stats[0] = uint32_t(int32_t(-2));
+        intfMap->release();
+        dsiMap->release();
+        IOLog("nuwa-panel: DSI0 disabled (ctrl=%#x)\n", nuwa_panel_stats[4]);
+        return;
+    }
+
+    nuwa_panel_stats[11] = measureTePeriodUs(intf);
+
+    if (mode == 1u) {
+        nuwa_panel_stats[0] = 1u;
+        IOLog("nuwa-panel: survey hw=%#x ctrl=%#x dma=%#x trig=%#x te_en=%#x vsync=%#x auto=%#x period=%uus\n",
+              nuwa_panel_stats[3], nuwa_panel_stats[4], nuwa_panel_stats[5], nuwa_panel_stats[6],
+              nuwa_panel_stats[14], nuwa_panel_stats[15], nuwa_panel_stats[20], nuwa_panel_stats[11]);
+        intfMap->release();
+        dsiMap->release();
+        return;
+    }
+
+    if (mode == 120u || mode == 121u) {
+        int rc = sendSequence(dsi, nuwa_panel::kFixTe120,
+                              sizeof(nuwa_panel::kFixTe120) / sizeof(nuwa_panel::kFixTe120[0]));
+        if (rc == 0) {
+            if (mode == 121u) {
+                rc = sendSequence(dsi, nuwa_panel::kAuto120,
+                                  sizeof(nuwa_panel::kAuto120) / sizeof(nuwa_panel::kAuto120[0]));
+            } else {
+                rc = sendSequence(dsi, nuwa_panel::kManual120,
+                                  sizeof(nuwa_panel::kManual120) / sizeof(nuwa_panel::kManual120[0]));
+            }
+        }
+        if (rc != 0) {
+            nuwa_panel_stats[0] = uint32_t(int32_t(-3));
+            intfMap->release();
+            dsiMap->release();
+            IOLog("nuwa-panel: DCS switch mode=%u failed (sent=%u tmo=%u)\n",
+                  mode, nuwa_panel_stats[8], nuwa_panel_stats[9]);
+            return;
+        }
+        uint32_t stage = 2u;
+        if (teSync == 1u) {
+            const uint32_t updated = nuwa_panel::halveVsyncCount(nuwa_panel_stats[15]);
+            if (updated != nuwa_panel_stats[15]) {
+                mmioWr(intf, nuwa_panel::kTearSyncCfgVsync, updated);
+                nuwa_panel_stats[21] = mmioRd(intf, nuwa_panel::kTearSyncCfgVsync);
+                stage = 3u;
+            }
+        }
+        IOSleep(50);
+        nuwa_panel_stats[12] = measureTePeriodUs(intf);
+        nuwa_panel_stats[23] = mmioRd(intf, nuwa_panel::kTearIntCountVal);
+        nuwa_panel_stats[0] = stage;
+        IOLog("nuwa-panel: mode=%u st=%u sent=%u te_before=%uus te_after=%uus vsync=%#x->%#x\n",
+              mode, stage, nuwa_panel_stats[8], nuwa_panel_stats[11], nuwa_panel_stats[12],
+              nuwa_panel_stats[15], nuwa_panel_stats[21]);
+    } else {
+        nuwa_panel_stats[0] = 1u;
+    }
+
+    intfMap->release();
+    dsiMap->release();
+}
