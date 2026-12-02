@@ -94,6 +94,16 @@ jobs:
           submodules: false
       - name: uefi-nuwa Binaries submodule
         run: git -C uefi-nuwa submodule update --init Binaries
+      - name: select Xcode 26
+        run: |
+          ls -d /Applications/Xcode*.app || true
+          X26="$(python3 -c 'import glob,re; xs=glob.glob("/Applications/Xcode_26*.app"); print(max(xs, key=lambda p:[int(x) for x in re.findall(r"\d+", p)]) if xs else "")')"
+          if [ -n "$X26" ]; then
+            echo "Selecting $X26"
+            sudo xcode-select -s "$X26/Contents/Developer"
+          fi
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-path
       - name: tools
         run: |
           BREW_PREFIX="$(brew --prefix)"
