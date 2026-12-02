@@ -111,6 +111,7 @@ def parse_adt(data: bytes, offset: int = 0) -> tuple[dict, int]:
     for _ in range(n_props):
         raw_name, size = struct.unpack_from('<32sI', data, pos)
         pos += 36
+        size &= 0x7fffffff
         name = raw_name.split(b'\0', 1)[0].decode('utf-8', 'replace')
         val = data[pos:pos + size]
         pos += (size + 3) & ~3
@@ -119,6 +120,18 @@ def parse_adt(data: bytes, offset: int = 0) -> tuple[dict, int]:
         child, pos = parse_adt(data, pos)
         children.append(child)
     return {'props': props, 'children': children}, pos
+
+
+def decode_adt_payload(payload: bytes) -> bytes:
+    if payload[:3] != b'bvx':
+        return payload
+    with tempfile.TemporaryDirectory(prefix='adt-lzfse-') as tmp:
+        src_p = Path(tmp) / 'dt.lzfse'
+        dst_p = Path(tmp) / 'dt.raw'
+        src_p.write_bytes(payload)
+        subprocess.run(['/usr/bin/compression_tool', '-decode', '-a', 'lzfse', '-i', str(src_p), '-o', str(dst_p)],
+                       check=True, capture_output=True, text=True)
+        return dst_p.read_bytes()
 
 
 def decode_adt_value(name: str, raw: bytes) -> dict:
@@ -416,6 +429,7 @@ def inspect_quartzcore(mount_points: list[Path], out_dir: Path) -> dict:
         cmds = {
             'CARenderServerStart': [ipsw_bin, 'dyld', 'symaddr', str(dsc), 'CARenderServerStart'],
             'ca_debug_options': [ipsw_bin, 'dyld', 'symaddr', str(dsc), '_ca_debug_options'],
+            'QuartzCore_macho': [ipsw_bin, 'dyld', 'macho', str(dsc), 'QuartzCore'],
             'QuartzCore_str_virtualized': [ipsw_bin, 'dyld', 'str', str(dsc), '--image', 'QuartzCore', 'virtualized'],
             'QuartzCore_disass_fb_fmt': [ipsw_bin, 'dyld', 'disass', str(dsc), '--image', 'QuartzCore',
                                          '--symbol', 'IOMFBDisplay::framebuffer_pixel_format'],
@@ -424,6 +438,11 @@ def inspect_quartzcore(mount_points: list[Path], out_dir: Path) -> dict:
         for key, cmd in cmds.items():
             proc = run_cmd(cmd, check=False)
             outputs[key] = {'rc': proc.returncode, 'stdout': proc.stdout[:16000], 'stderr': proc.stderr[:2000]}
+        if all(outputs[k]['rc'] != 0 for k in ('QuartzCore_macho', 'CARenderServerStart')):
+            for help_key, help_cmd in (('dyld_info_help', [ipsw_bin, 'dyld', 'info', '--help']),
+                                       ('dyld_macho_help', [ipsw_bin, 'dyld', 'macho', '--help'])):
+                proc = run_cmd(help_cmd, check=False)
+                outputs[help_key] = {'rc': proc.returncode, 'stdout': proc.stdout[:4000], 'stderr': proc.stderr[:1000]}
         result['ipsw_dyld'] = outputs
         (out_dir / 'quartzcore-disass.txt').write_text(
             '\n'.join(f'=== {k} (rc={v["rc"]}) ===\n{v["stdout"]}\n{v["stderr"]}' for k, v in outputs.items())
@@ -464,16 +483,20 @@ def main() -> int:
     src = ipsw_mod.Ipsw(ctx)
 
     try:
-        # Gate C: DeviceTree ADT (fast & small)
-        dt_path = src.extract('DeviceTree')
-        dt_payload = ipsw_mod.im4p_payload(dt_path.read_bytes())
-        adt_tree, _ = parse_adt(dt_payload)
-        adt_dump = {}
-        for label, node_path in (('root', []), ('chosen', ['chosen']), ('product', ['product'])):
-            node = adt_node_by_path(adt_tree, node_path)
-            adt_dump[label] = {k: decode_adt_value(k, v) for k, v in sorted(node['props'].items())} if node else None
-        (out_dir / 'devicetree-adt.json').write_text(json.dumps(adt_dump, indent=2) + '\n')
-        summary['gates']['devicetree'] = {'ok': adt_dump['product'] is not None, 'dt_sha256': sha256_file(dt_path)}
+        # Gate C: DeviceTree ADT (non-fatal)
+        try:
+            dt_path = src.extract('DeviceTree')
+            dt_payload = decode_adt_payload(ipsw_mod.im4p_payload(dt_path.read_bytes()))
+            adt_tree, _ = parse_adt(dt_payload)
+            adt_dump = {}
+            for label, node_path in (('root', []), ('chosen', ['chosen']), ('product', ['product'])):
+                node = adt_node_by_path(adt_tree, node_path)
+                adt_dump[label] = {k: decode_adt_value(k, v) for k, v in sorted(node['props'].items())} if node else None
+            (out_dir / 'devicetree-adt.json').write_text(json.dumps(adt_dump, indent=2) + '\n')
+            summary['gates']['devicetree'] = {'ok': adt_dump['product'] is not None, 'dt_sha256': sha256_file(dt_path)}
+        except Exception as exc:
+            summary['gates']['devicetree'] = {'ok': False, 'error': str(exc)}
+            log(f'WARNING: Gate C devicetree failed: {exc}')
 
         # TrustCaches
         tc_info = {}
@@ -532,23 +555,27 @@ def main() -> int:
             'systemos_info': sysos_info,
         }
 
-        # Gate D: Mount SystemOS & OS read-only to locate dyld_shared_cache_arm64e and inspect QuartzCore
-        with tempfile.TemporaryDirectory(prefix='ios18-mnt-') as tmp:
-            tmp_p = Path(tmp)
-            mounts = []
-            try:
-                for tag, dmg in (('sysos', sysos_dmg), ('os', os_dmg)):
-                    mp = tmp_p / tag
-                    mp.mkdir()
-                    res = subprocess.run(['hdiutil', 'attach', '-readonly', '-nobrowse', '-noverify', '-mountpoint', str(mp), str(dmg)],
-                                         capture_output=True, text=True)
-                    if res.returncode == 0:
-                        mounts.append(mp)
-                qc_res = inspect_quartzcore(mounts, out_dir)
-                summary['gates']['quartzcore'] = {'ok': bool(qc_res.get('primary_dsc')), 'uuid': qc_res.get('uuid_str')}
-            finally:
-                for mp in mounts:
-                    subprocess.run(['hdiutil', 'detach', str(mp)], capture_output=True)
+        # Gate D: Mount SystemOS & OS read-only to locate dyld_shared_cache_arm64e and inspect QuartzCore (non-fatal)
+        try:
+            with tempfile.TemporaryDirectory(prefix='ios18-mnt-') as tmp:
+                tmp_p = Path(tmp)
+                mounts = []
+                try:
+                    for tag, dmg in (('sysos', sysos_dmg), ('os', os_dmg)):
+                        mp = tmp_p / tag
+                        mp.mkdir()
+                        res = subprocess.run(['hdiutil', 'attach', '-readonly', '-nobrowse', '-noverify', '-mountpoint', str(mp), str(dmg)],
+                                             capture_output=True, text=True)
+                        if res.returncode == 0:
+                            mounts.append(mp)
+                    qc_res = inspect_quartzcore(mounts, out_dir)
+                    summary['gates']['quartzcore'] = {'ok': bool(qc_res.get('primary_dsc')), 'uuid': qc_res.get('uuid_str')}
+                finally:
+                    for mp in mounts:
+                        subprocess.run(['hdiutil', 'detach', str(mp)], capture_output=True)
+        except Exception as exc:
+            summary['gates']['quartzcore'] = {'ok': False, 'error': str(exc)}
+            log(f'WARNING: Gate D quartzcore failed: {exc}')
     except Exception as exc:
         summary['error'] = str(exc)
         (out_dir / 'summary.json').write_text(json.dumps(summary, indent=2) + '\n')
