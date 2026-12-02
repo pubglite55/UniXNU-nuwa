@@ -129,7 +129,7 @@
   "gpu-addon=1",
   "log-gpu=1",
   "gpu-owned-coherent=1",
-  "vsync=120",
+  "vsync=60",
   "vsync-fixed=1",
   "no-lc=1",
   "fb-logical-w=1320",
@@ -141,8 +141,11 @@
   "armcpu-edge=1",
   "cpufreq-boost-ms=80",
   "cpufreq-frame-ms=0",
-  "gpu-dcvs-min=1",
-  "gpu-dcvs-boost-ms=300",
+  "gpu-dcvs-min=8",
+  "gpu-preempt=1",
+  "tu-autotune=0",
+  "wallpaper-freeze=1",
+  "m2v-inline=0",
 ]
 
 ["payload"."install"]

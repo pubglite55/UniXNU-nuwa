@@ -1,0 +1,44 @@
+diff --git a/bsd/kern/kern_memorystatus.c b/bsd/kern/kern_memorystatus.c
+index 6f8a417..2626f5f 100644
+--- a/bsd/kern/kern_memorystatus.c
++++ b/bsd/kern/kern_memorystatus.c
+@@ -1987,6 +1987,13 @@ initialize_entitled_max_task_limit()
+ 
+ #endif /* CONFIG_JETSAM */
+ 
++/*
++ * nuwa: NativeAdrenoMetal + Turnip runtime raises baseline widget/daemon
++ * footprint to ~47-68 MB; floor positive per-process memlimits to avoid
++ * 30 MB ActiveHard / 15 MB InactiveHard jetsam crash-loops on 12 GB RAM.
++ * Override or disable (=0) via boot-arg jetsam-min-mb=<MB>.
++ */
++static int32_t memorystatus_min_memlimit_mb = 128;
+ 
+ __private_extern__ void
+ memorystatus_init(void)
+@@ -2052,6 +2059,9 @@ memorystatus_init(void)
+ 		PE_get_default("kern.jetsam_idle_snapshot", &memorystatus_idle_snapshot, sizeof(memorystatus_idle_snapshot));
+ 	}
+ 
++	PE_parse_boot_argn("jetsam-min-mb", &memorystatus_min_memlimit_mb,
++	    sizeof(memorystatus_min_memlimit_mb));
++
+ 	memorystatus_sysproc_aging_aggr_pages = (unsigned int)MEMSTAT_PERCENT_TOTAL_PAGES(MEMORYSTATUS_AGGR_SYSPROC_AGING_PERCENTAGE);
+ 
+ 	if (max_mem <= MEMORYSTATUS_SMALL_MEMORY_THRESHOLD) {
+@@ -3249,6 +3259,15 @@ memstat_set_memlimits_locked(proc_t p, int32_t active_limit,
+ 		inactive_limit = default_inactive_limit;
+ 	}
+ 
++	if (memorystatus_min_memlimit_mb > 0) {
++		if (active_limit > 0 && active_limit < memorystatus_min_memlimit_mb) {
++			active_limit = memorystatus_min_memlimit_mb;
++		}
++		if (inactive_limit > 0 && inactive_limit < memorystatus_min_memlimit_mb) {
++			inactive_limit = memorystatus_min_memlimit_mb;
++		}
++	}
++
+ #if DEVELOPMENT || DEBUG
+ 	if (p->p_memlimit_increase) {
+ 		/* Apply memlimit increase (for testing with overlay roots) */
