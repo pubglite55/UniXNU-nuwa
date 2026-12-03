@@ -1278,13 +1278,14 @@ index 7b3c26a..016aadd 100644
  
  #include <os/log.h>
  #include <os/system_event_log.h>
-@@ -101,6 +104,14 @@
+@@ -101,6 +104,15 @@
  #include <libkern/coreanalytics/coreanalytics.h>
  
  #include <sys/code_signing.h> /* for developer mode state */
-+#include <vm/vm_protos.h> /* proc_best_name; proc_pid is declared there only for DEVELOPMENT, so the same declaration follows */
++#include <vm/vm_protos.h> /* proc_best_name and proc_pid are declared there only for DEVELOPMENT in xnu-11417 */
 +#ifdef MACH_BSD
 +extern int proc_pid(struct proc *);
++extern const char *proc_best_name(struct proc *);
 +#endif
 +/* The last four user exceptions of the processes exc-name lists, for the board's boot log (the message buffer wraps). */
 +struct sheng_exc_record {char name[20]; uint32_t pid, type, esr, frames; uint64_t pc, lr, far, ret[12];};
@@ -1293,7 +1294,7 @@ index 7b3c26a..016aadd 100644
  
  bool panic_on_exception_triage = false;
  
-@@ -962,9 +973,115 @@ exception_triage(
+@@ -962,9 +974,115 @@ exception_triage(
  		/* Note this may consume control flow if it decides the exception is unrecoverable. */
  		maybe_unrecoverable_exception_triage(exception, code);
  	}
