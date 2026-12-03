@@ -110,25 +110,17 @@ for base, (name, suffix) in abi['names'].items():
     require(discriminator(mangled) == slots[slot][1], f'Reviewed name {name} has the diversity of slot {slot}')
     renames.append(f'#define {base} {name}\n')
 leaves = ' '.join(f'LEAF({i})' for i in abi['leaves'])
-
-header = f'''// SPDX-License-Identifier: BSD-2-Clause-Patent
-#pragma once
-#include <IOKit/IOService.h>
-#include <libkern/libkern.h>
-extern "C" OSObject *native_legacy_default_surface_create(OSObject *,uint32_t,uint32_t);
-struct OriginalLegacySwapRequest;
-struct OriginalLegacyStateRequest {{uint32_t skipRequested,requested,skipPowered,powered;uint8_t changed;uint8_t pad[11];}};
-static constexpr unsigned kLegacyVsyncClients={D['vsync_clients']};
-static constexpr unsigned kRequestRect0={R['rect0']},kRequestRect1={R['rect1']},kRequestMasks={R['masks']},kRequestOptions={R['options']},kRequestDims={R['dims']},kRequestSurfaces={R['surfaces']},kRequestNext={R['next']};
-#define NATIVE_LEGACY_LEAVES(LEAF) {leaves}
-#define NATIVE_LEGACY_DEFAULT_SURFACE 1
-#define NATIVE_LEGACY_CANCEL_SWAPS 1
-static constexpr unsigned kLegacyDefaultSurface={D['default_surface']};
-{''.join(renames)}class IOMobileFramebufferLegacy : public IOService {{
- OSDeclareAbstractStructors(IOMobileFramebufferLegacy)
- unsigned char originalPrivate[{abi['instance_size']}-sizeof(IOService)];
-public:
- bool installDefaultSurface(uint32_t width,uint32_t height) {{
+HAS_DEFAULT_SURFACE = 'default_surface' in D and 'surface_root' in D
+HAS_ALLOCATION_BINDING = '_native_legacy_surface_allocation' in abi['bindings']
+default_surface_decl = ('extern "C" OSObject *native_legacy_default_surface_create(OSObject *,uint32_t,uint32_t);\n'
+                        if HAS_DEFAULT_SURFACE else '')
+default_surface_consts = (
+    '#define NATIVE_LEGACY_DEFAULT_SURFACE 1\n'
+    f"static constexpr unsigned kLegacyDefaultSurface={D['default_surface']};\n"
+    if HAS_DEFAULT_SURFACE else '#define NATIVE_LEGACY_DEFAULT_SURFACE 0\n'
+)
+install_default_surface_method = (
+    f''' bool installDefaultSurface(uint32_t width,uint32_t height) {{
   auto self=reinterpret_cast<unsigned char *>(this);
   OSObject *root=nullptr,*surface=nullptr;
   memcpy(&surface,self+kLegacyDefaultSurface,sizeof(surface));
@@ -140,7 +132,24 @@ public:
   memcpy(self+kLegacyDefaultSurface,&surface,sizeof(surface));
   return true;
  }}
- void installBootDimensions(uint32_t width,uint32_t height) {{
+''' if HAS_DEFAULT_SURFACE else ''
+)
+
+header = f'''// SPDX-License-Identifier: BSD-2-Clause-Patent
+#pragma once
+#include <IOKit/IOService.h>
+#include <libkern/libkern.h>
+{default_surface_decl}struct OriginalLegacySwapRequest;
+struct OriginalLegacyStateRequest {{uint32_t skipRequested,requested,skipPowered,powered;uint8_t changed;uint8_t pad[11];}};
+static constexpr unsigned kLegacyVsyncClients={D['vsync_clients']};
+static constexpr unsigned kRequestRect0={R['rect0']},kRequestRect1={R['rect1']},kRequestMasks={R['masks']},kRequestOptions={R['options']},kRequestDims={R['dims']},kRequestSurfaces={R['surfaces']},kRequestNext={R['next']};
+#define NATIVE_LEGACY_LEAVES(LEAF) {leaves}
+{default_surface_consts}#define NATIVE_LEGACY_CANCEL_SWAPS 1
+{''.join(renames)}class IOMobileFramebufferLegacy : public IOService {{
+ OSDeclareAbstractStructors(IOMobileFramebufferLegacy)
+ unsigned char originalPrivate[{abi['instance_size']}-sizeof(IOService)];
+public:
+{install_default_surface_method} void installBootDimensions(uint32_t width,uint32_t height) {{
   memcpy(reinterpret_cast<unsigned char *>(this)+{D['width']},&width,4);memcpy(reinterpret_cast<unsigned char *>(this)+{D['height']},&height,4);
  }}
  const OriginalLegacySwapRequest *pendingSwapRequest() const {{
@@ -307,31 +316,35 @@ def compile_cpp(src, dst, extra=(), includes=()):
 
 compile_cpp(KITS / 'LegacyDisplayProbe.cpp', OUT / 'LegacyDisplayProbe.o')
 support = OUT / 'LegacyDisplaySupport27.cpp'
-support.write_text('''// SPDX-License-Identifier: BSD-2-Clause-Patent
-#include <IOKit/IOMemoryDescriptor.h>
-#include <libkern/c++/OSDictionary.h>
+support_parts = ['// SPDX-License-Identifier: BSD-2-Clause-Patent\n#include <stdint.h>\n']
+if HAS_DEFAULT_SURFACE or not HAS_ALLOCATION_BINDING:
+    support_parts.append(
+        '#include <IOKit/IOMemoryDescriptor.h>\n'
+        'extern "C" IOMemoryDescriptor *native_legacy_surface_descriptor(OSObject *);\n'
+    )
+if HAS_DEFAULT_SURFACE:
+    support_parts.append(f'''#include <libkern/c++/OSDictionary.h>
 #include <libkern/c++/OSNumber.h>
-extern "C" IOMemoryDescriptor *native_legacy_surface_descriptor(OSObject *);
 extern "C" OSObject *native_legacy_surface_create(OSObject *,void *,OSDictionary *);
 extern "C" IOReturn native_legacy_surface_allocate(OSObject *);
 extern "C" uint64_t native_legacy_surface_width(OSObject *),native_legacy_surface_height(OSObject *);
 extern "C" uint64_t native_legacy_surface_stride(OSObject *);
 extern "C" uint32_t native_legacy_surface_format(OSObject *),native_legacy_surface_planes(OSObject *);
-extern "C" OSObject *native_legacy_default_surface_create(OSObject *root,uint32_t width,uint32_t height) {
+extern "C" OSObject *native_legacy_default_surface_create(OSObject *root,uint32_t width,uint32_t height) {{
     if(!root || !width || !height || width>16384 || height>16384)return nullptr;
     const uint64_t stride=(uint64_t(width)*4+127)&~uint64_t(127);
     const uint64_t bytes=(stride*height+4095)&~uint64_t(4095);
     OSDictionary *properties=OSDictionary::withCapacity(6);
     if(!properties)return nullptr;
-    const char *keys[]={"IOSurfaceWidth","IOSurfaceHeight","IOSurfaceBytesPerRow",
-                        "IOSurfaceBytesPerElement","IOSurfacePixelFormat","IOSurfaceAllocSize"};
-    const uint64_t values[]={width,height,stride,4,0x42475241,bytes};
+    const char *keys[]={{"IOSurfaceWidth","IOSurfaceHeight","IOSurfaceBytesPerRow",
+                        "IOSurfaceBytesPerElement","IOSurfacePixelFormat","IOSurfaceAllocSize"}};
+    const uint64_t values[]={{width,height,stride,4,0x42475241,bytes}};
     bool valid=true;
-    for(unsigned i=0;i<6 && valid;++i) {
+    for(unsigned i=0;i<6 && valid;++i) {{
         OSNumber *number=OSNumber::withNumber(values[i],64);
         valid=number && properties->setObject(keys[i],number);
         if(number)number->release();
-    }
+    }}
     OSObject *surface=valid?native_legacy_surface_create(root,nullptr,properties):nullptr;
     properties->release();
     if(!surface)return nullptr;
@@ -341,18 +354,24 @@ extern "C" OSObject *native_legacy_default_surface_create(OSObject *root,uint32_
           native_legacy_surface_width(surface)==width && native_legacy_surface_height(surface)==height &&
           native_legacy_surface_stride(surface)==stride && native_legacy_surface_format(surface)==0x42475241 &&
           native_legacy_surface_planes(surface)==0;
-    if(!valid){surface->release();return nullptr;}
+    if(!valid){{surface->release();return nullptr;}}
     return surface;
-}
-extern "C" uint64_t native_legacy_surface_allocation(OSObject *surface) {
+}}
+''')
+if not HAS_ALLOCATION_BINDING:
+    support_parts.append('''extern "C" uint64_t native_legacy_surface_allocation(OSObject *surface) {
     IOMemoryDescriptor *memory=native_legacy_surface_descriptor(surface);return memory?memory->getLength():0;
 }
-extern "C" {char boot_progress_ext[8][48];}
+''')
+support_parts.append(
+    f"extern \"C\" const unsigned native_legacy_request_layout[6]={{{R['rect0']},{R['rect1']},{R['masks']},{R['options']},{R['dims']},{R['surfaces']}}};\n"
+    '''extern "C" {char boot_progress_ext[8][48];}
 extern "C" int boot_progress_prepare_scanout(void) {return 1;}
 extern "C" void boot_progress_cancel_scanout(void) {}
 extern "C" void boot_progress_stage(const char *) {}
 extern "C" int boot_progress_pulse_anchor(uintptr_t,uint64_t,unsigned,unsigned,unsigned) {return 0;}
 ''')
+support.write_text(''.join(support_parts))
 compile_cpp(support, OUT / 'LegacyDisplaySupport27.o')
 
 compile_cpp(KITS / 'KeyStoreProbe.cpp', OUT / 'KeyStoreProbe.o')

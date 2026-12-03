@@ -17,9 +17,7 @@ void sheng_backlight_probe(void) {}
 // sheng_dpu_probe is provided by NuwaPanelProbe.cpp (no-op unless nuwa-panel-hz != 0).
 
 // qcom_dwc3_* / qcom_ucsi_* and sheng_usb_probe are provided by drivers/QcomDwc3/QcomDwc3.cpp and package/UsbProbe.cpp.
-
-// D94AP (iPhone17,2 / 24A446) IOMFBSwapIORequest field layout for LegacyDisplayProbe.cpp.
-extern const unsigned native_legacy_request_layout[6] = {17, 81, 984, 996, 1008, 2944};
+// native_legacy_request_layout is emitted per-build from legacy-display-*.json in LegacyDisplaySupport27.cpp.
 
 // Multi-line weak_import counters in BootLog.c skipped by build-sheng-source-storage.py weak_defaults().
 volatile uint32_t vt_paravirt_stage = 0;
