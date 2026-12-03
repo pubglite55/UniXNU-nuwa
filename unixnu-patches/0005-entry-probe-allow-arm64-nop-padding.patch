@@ -1,0 +1,51 @@
+diff --git a/scripts/patch-xnu-entry-probe.py b/scripts/patch-xnu-entry-probe.py
+index ca4dc4e..14697fd 100644
+--- a/scripts/patch-xnu-entry-probe.py
++++ b/scripts/patch-xnu-entry-probe.py
+@@ -369,6 +369,11 @@ def assemble(source, va, symbols, workdir):
+     return binary.read_bytes()
+ 
+ 
++def is_empty_padding(buf):
++    """Zero or ARM64 NOP (0xD503201F) alignment fill in executable padding."""
++    return len(buf) % 4 == 0 and all(w in (0, 0xD503201F) for w, in struct.iter_unpack('<I', buf))
++
++
+ def main():
+     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+     parser.add_argument('kernel', type=Path, help='the COPY of the kernel to patch in place')
+@@ -419,7 +424,7 @@ _start:
+             code = assemble(source, cave, {}, Path(tmp))
+         if len(code) > 0x100:
+             raise SystemExit('Watchdog probe exceeds the entry padding')
+-        if len(data[offset:offset + len(code)]) != len(code) or any(data[offset:offset + len(code)]):
++        if len(data[offset:offset + len(code)]) != len(code) or not is_empty_padding(data[offset:offset + len(code)]):
+             raise SystemExit('Kernel entry padding must be empty across the watchdog probe')
+         data[offset:offset + len(code)] = code
+         struct.pack_into('<I', data, file_offset(entry), branch(entry, cave))
+@@ -436,7 +441,7 @@ _start:
+         if word(va) != value:
+             raise SystemExit(f'{va:#x} holds {word(va):#010x}, expected {value:#010x}: not the kernel these probes are for')
+     for va in CAVES.values():
+-        if any(data[file_offset(va):file_offset(va) + CAVE_SIZE]):
++        if not is_empty_padding(data[file_offset(va):file_offset(va) + CAVE_SIZE]):
+             raise SystemExit(f'Padding at {va:#x} is not empty')
+ 
+     # (site, cave stage, symbols the cave is linked with)
+@@ -465,14 +470,14 @@ _start:
+     if args.panic_screen:
+         # Right after the last probe cave in use, so the padding is shared as tightly as possible.
+         PANIC_CAVE = max(CAVES[stage] for _, stage, _ in sites) + CAVE_SIZE
+-        if word(PANIC_VA) in (0, 0xFFFFFFFF) or any(data[file_offset(PANIC_CAVE):file_offset(PANIC_CAVE_END)]):
++        if word(PANIC_VA) in (0, 0xFFFFFFFF) or not is_empty_padding(data[file_offset(PANIC_CAVE):file_offset(PANIC_CAVE_END)]):
+             raise SystemExit('panic() or the panic screen padding is not as expected')
+         with tempfile.TemporaryDirectory() as tmp:
+             code, load, entry = assemble_c(ROOT / 'scripts/xnu-panic-screen.c', PANIC_CAVE, Path(tmp), kernel_names)
+             common_entry = panic_common_entry(Path(tmp), code, load)
+         if load + len(code) > PANIC_CAVE_END:
+             raise SystemExit(f'panic screen is {len(code):#x} bytes at {load:#x}, the padding ends at {PANIC_CAVE_END:#x}')
+-        if any(data[file_offset(load):file_offset(load) + len(code)]):
++        if not is_empty_padding(data[file_offset(load):file_offset(load) + len(code)]):
+             raise SystemExit(f'Padding at {load:#x} is not empty')
+         data[file_offset(load):file_offset(load) + len(code)] = code
+         struct.pack_into('<I', data, file_offset(PANIC_VA), branch(PANIC_VA, entry))
