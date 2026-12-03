@@ -788,7 +788,7 @@ diff --git a/osfmk/arm/pmap/pmap.c b/osfmk/arm/pmap/pmap.c
 index 8ed9457..782a3ab 100644
 --- a/osfmk/arm/pmap/pmap.c
 +++ b/osfmk/arm/pmap/pmap.c
-@@ -329,6 +329,50 @@ const struct page_table_attr * const native_pt_attr = &pmap_pt_attr_16k;
+@@ -329,6 +329,49 @@ const struct page_table_attr * const native_pt_attr = &pmap_pt_attr_16k;
  const struct page_table_attr * const native_pt_attr = &pmap_pt_attr_4k;
  #endif /* !__ARM_16K_PG__ */
  
@@ -809,10 +809,9 @@ index 8ed9457..782a3ab 100644
 +	.pta_page_size  = 4096,
 +	.pta_pagezero_size = 4096,
 +	.pta_page_shift = 12,
-+	.pta_va_valid_mask = ARM_PTE_REGION_MASK(T0SZ_USER),
 +};
 +const struct page_table_attr * const native_user_pt_attr = &pmap_pt_attr_4k_user;
-+_Static_assert((ARM_PTE_REGION_MASK(T0SZ_USER) >> ARM_4K_TT_L0_SHIFT) + 1 == PMAP_ROOT_ALLOC_SIZE / sizeof(tt_entry_t),
++_Static_assert((((-1ULL >> (T0SZ_USER)) >> ARM_4K_TT_L0_SHIFT) + 1) == PMAP_ROOT_ALLOC_SIZE / sizeof(tt_entry_t),
 +    "the user L0 root must fit the root allocation size");
 +
 +static inline uint64_t
@@ -839,7 +838,7 @@ index 8ed9457..782a3ab 100644
  
  #if DEVELOPMENT || DEBUG
  int vm_footprint_suspend_allowed = 1;
-@@ -2254,6 +2298,8 @@ pmap_bootstrap(
+@@ -2254,6 +2297,8 @@ pmap_bootstrap(
  	/*
  	 *	Initialize the kernel pmap.
  	 */
@@ -848,7 +847,7 @@ index 8ed9457..782a3ab 100644
  #if ARM_PARAMETERIZED_PMAP
  	kernel_pmap->pmap_pt_attr = native_pt_attr;
  #endif /* ARM_PARAMETERIZED_PMAP */
-@@ -2295,6 +2341,10 @@ pmap_bootstrap(
+@@ -2295,6 +2340,10 @@ pmap_bootstrap(
  
  	pmap_max_asids = pmap_compute_max_asids();
  #if HAS_16BIT_ASID
@@ -859,7 +858,7 @@ index 8ed9457..782a3ab 100644
  	asid_chunk_size = MAX_HW_ASIDS;
  #else
  	pmap_asid_plru = (pmap_max_asids > MAX_HW_ASIDS);
-@@ -7883,6 +7933,12 @@ pmap_switch_user_ttb(pmap_t pmap, pmap_cpu_data_t *cpu_data_ptr)
+@@ -7883,6 +7932,12 @@ pmap_switch_user_ttb(pmap_t pmap, pmap_cpu_data_t *cpu_data_ptr)
  
  
  	if (pmap != kernel_pmap) {
@@ -872,7 +871,7 @@ index 8ed9457..782a3ab 100644
  		set_mmu_ttb((pmap->ttep & TTBR_BADDR_MASK) | (((uint64_t)pmap->hw_asid) << TTBR_ASID_SHIFT));
  	} else if (!pmap_user_ttb_is_clear()) {
  		pmap_clear_user_ttb_internal();
-@@ -7893,6 +7949,9 @@ MARK_AS_PMAP_TEXT void
+@@ -7893,6 +7948,9 @@ MARK_AS_PMAP_TEXT void
  pmap_clear_user_ttb_internal(void)
  {
  	set_mmu_ttb(invalid_ttep & TTBR_BADDR_MASK);
@@ -882,7 +881,7 @@ index 8ed9457..782a3ab 100644
  }
  
  void
-@@ -10914,6 +10973,14 @@ pmap_batch_set_cache_attributes_internal(
+@@ -10914,6 +10972,14 @@ pmap_batch_set_cache_attributes_internal(
  
  			pvh_unlock(pai);
  
@@ -897,7 +896,7 @@ index 8ed9457..782a3ab 100644
  			page_index++;
  
  #if XNU_MONITOR
-@@ -12914,7 +12981,7 @@ pmap_user_va_bits(pmap_t pmap __unused)
+@@ -12914,7 +12980,7 @@ pmap_user_va_bits(pmap_t pmap __unused)
  	uint64_t tcr_value = pmap_get_pt_attr(pmap)->pta_tcr_value;
  	return 64 - ((tcr_value >> TCR_T0SZ_SHIFT) & TCR_TSZ_MASK);
  #else
@@ -906,7 +905,7 @@ index 8ed9457..782a3ab 100644
  #endif
  }
  
-@@ -15129,3 +15196,76 @@ pmap_pending_preemption(void)
+@@ -15129,3 +15195,76 @@ pmap_pending_preemption(void)
  	return _pmap_pending_preemption_real();
  }
  #endif /* SCHED_HYGIENE_DEBUG && (DEBUG || DEVELOPMENT) */

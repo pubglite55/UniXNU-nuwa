@@ -2,7 +2,7 @@ diff --git a/osfmk/arm/pmap/pmap.c b/osfmk/arm/pmap/pmap.c
 index 5b0c6a6..79e207d 100644
 --- a/osfmk/arm/pmap/pmap.c
 +++ b/osfmk/arm/pmap/pmap.c
-@@ -84,8 +84,16 @@
+@@ -84,8 +84,20 @@
  
  #include <arm64/proc_reg.h>
  #include <pexpert/arm64/boot.h>
@@ -13,6 +13,10 @@ index 5b0c6a6..79e207d 100644
 +/* Public source omits the SART DMA filter; non-Apple SoCs have none. */
 +static inline void
 +sart_bootstrap(void)
++{
++}
++static inline void
++uat_bootstrap(void)
 +{
 +}
 +#endif
