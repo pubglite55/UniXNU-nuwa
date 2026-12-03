@@ -1250,7 +1250,7 @@ index 7e94031..e890828 100644
 +boolean_t
 +native_kobj_map_grant(ipc_port_t port, mach_msg_id_t msgh_id)
 +{
-+	if ((msgh_id != 2863 && msgh_id != 2864) || !IP_VALID(port) || ip_type(port) != IKOT_IOKIT_CONNECT) {
++	if ((msgh_id != 2863 && msgh_id != 2864) || !IP_VALID(port) || ip_kotype(port) != IKOT_IOKIT_CONNECT) {
 +		return FALSE;
 +	}
 +	io_object_t obj = iokit_lookup_connect_port(port);
