@@ -1,0 +1,185 @@
+{
+  "inputs": {
+    "kernelcache_sha256": "56e7a9225d005eeccdde24de07a692b288e51b85de5e9525e2dcd2b8aa8af74d",
+    "entry": "com.apple.kernel"
+  },
+  "functions": [
+    {
+      "original": "0xfffffff0086762ac",
+      "original_size": 40,
+      "original_sha256": "930f00149188032d7e3c5bc46367ff25c54474279289ea887d5cd9f5366c1561",
+      "native_symbol": "_PE_parse_boot_argn",
+      "evidence": "Tail-calls _PE_parse_boot_argn_internal with boot-arg state; resolves 434 kext callsites including all AppleUSBXDCI/AppleUSBXHCI/IOUSB* and apfs boot-arg reads."
+    },
+    {
+      "original": "0xfffffff008064fdc",
+      "original_size": 52,
+      "original_sha256": "4be0fd334d34a2a31957782ec75a186c6bd8bc2524ec31d7c53cd3a6b8797670",
+      "native_symbol": "_ml_at_interrupt_context",
+      "evidence": "Checks DAIF.I and current cpu_data cpu_interrupt_level != 0 (opcode-for-opcode match with 22G100 reference _ml_at_interrupt_context); resolves 305 callsites including AppleUSBXHCI."
+    },
+    {
+      "original": "0xfffffff0080dc1d0",
+      "original_size": 44,
+      "original_sha256": "3de2a270f449471fb5c30ee95f7701fdcd445ba56ed58feb16596aeb90139c75",
+      "native_symbol": "_vnode_mount",
+      "evidence": "Loads and autda-authenticates vnode->v_mount at +0xd8 with discriminator 0x1eef, matching native _vnode_mount; resolves 130 VFS/apfs/AMFI callsites."
+    },
+    {
+      "original": "0xfffffff008678420",
+      "original_size": 44,
+      "original_sha256": "43a0c44b8692ddc98708b26d56c46cdd2326b6fb720e40ce0fb6e9ef99f3ad8d",
+      "native_symbol": "_PE_i_can_has_debugger",
+      "evidence": "44-byte release body reading PE_debug_boot_arg and updating optional int *out; matches 22G100 reference _PE_i_can_has_debugger (44B) and resolves 68 callsites."
+    },
+    {
+      "original": "0xfffffff007f0664c",
+      "original_size": 12,
+      "original_sha256": "d81a6809f44fa6dc4b5926986d74ff6c7aeec7cd278ab31bae93d2b5b4d2a2da",
+      "native_symbol": "_cpu_number",
+      "evidence": "12-byte Apple Silicon SPR read (bti jc; mrs x0, s3_4_c15_c10_6; ret) called by _firehose_buffer_stream_chunk_install; resolves 48 callsites."
+    },
+    {
+      "original": "0xfffffff0080dc2f8",
+      "original_size": 32,
+      "original_sha256": "54bec542aa77910375fd80ae79707bf09b2fe51f33fb3f37d83016b0f45eeef3",
+      "native_symbol": "_vnode_specrdev",
+      "evidence": "32-byte helper authenticating v_specinfo at vnode+0x78 with discriminator 0x9b8 and returning *(uint32_t *)(v_specinfo+0x18), matching native _vnode_specrdev; resolves 24 apfs/VFS callsites."
+    },
+    {
+      "original": "0xfffffff007f67ce8",
+      "original_size": 16,
+      "original_sha256": "6fec54eeb09e5faf8eb7ea9dc5da4cc4cc6a2262bfec1b380a0675ca6b192899",
+      "native_symbol": "_thread_tid",
+      "evidence": "16-byte accessor (cbz x0; ldr x0, [x0, #0x448]; ret) called by _firehose_buffer_stream_chunk_install and ___firehose_buffer_tracepoint_reserve; resolves 19 callsites."
+    },
+    {
+      "original": "0xfffffff007f88000",
+      "original_size": 80,
+      "original_sha256": "03fff6c0447be0c22bcec60a4eb15631e5990022bd32b8abee47e8aabe526043",
+      "native_symbol": "_zfree",
+      "evidence": "80-byte body clearing element via _bzero and tail-calling _zfree_ext (opcode-for-opcode match with 22G100 reference _zfree); resolves 14 apfs callsites."
+    },
+    {
+      "original": "0xfffffff007f064e8",
+      "original_size": 140,
+      "original_sha256": "81276e4c8f4802375d717101aa9dfc0186e539aaf5f5d22aac5d458639d73cc2",
+      "native_symbol": "_clock_interval_to_deadline",
+      "evidence": "140-byte inlined timebase conversion multiplying interval by scale factor, adding clock_uptime, overflow-clamping with csinc, and storing deadline to *result ([x2]); resolves 80+ USB/GPU/HID/ARMPlatform callsites."
+    },
+    {
+      "original": "0xfffffff007f06574",
+      "original_size": 132,
+      "original_sha256": "350a0211703873acee2491a3d07f78e1a348d58a185ef3e00d5edcf264a87978",
+      "native_symbol": "_nanoseconds_to_deadline",
+      "evidence": "132-byte inlined nanoseconds conversion multiplying interval, adding clock_uptime, overflow-clamping with csinc, and storing deadline to *result ([x1])."
+    },
+    {
+      "original": "0xfffffff007f065f8",
+      "original_size": 60,
+      "original_sha256": "40ec4673fbeb7daa3daa376432ee7e7910689ad32c49b89b152b33558b23c950",
+      "native_symbol": "_clock_absolutetime_interval_to_deadline",
+      "evidence": "60-byte function reading current uptime, overflow-clamping adds+csinv with interval, and storing deadline to *result ([x1]); resolves AppleARMPlatform/apfs callsites."
+    },
+    {
+      "original": "0xfffffff007f06658",
+      "original_size": 52,
+      "original_sha256": "a7260ef930aca7c068dcced2c4276411ab196be6252153a22e90c712db9c081e",
+      "native_symbol": "_clock_get_uptime",
+      "evidence": "52-byte function reading stabilized uptime and storing 64-bit result to *result ([x0]); resolves AppleUSBXDCI/IOUSBHostFamily/IOUSBDeviceFamily/IOGPUFamily/IOHIDFamily callsites."
+    }
+  ],
+  "data": [
+    {
+      "original": "0xfffffff007042760",
+      "native_symbol": "_PE_arm_debug_panic_hook",
+      "addend": 0,
+      "evidence": "In RELEASE 22G100 const-qualified _PE_arm_debug_panic_hook sits in __TEXT,__const at -0x9e before _version (matching mach.release.bcm2837 at -0x96 before _version); referenced by AppleARMWatchdogTimer after propertyExists('function-panic_notify')."
+    },
+    {
+      "original": "0xfffffff00a61c700",
+      "native_symbol": "_vfs_smr",
+      "addend": 0,
+      "evidence": "Global SMR domain loaded by _cache_lookup_path, _cache_lookup_ext, _nchinit, _vntblinit, _vfs_mountroot, and apfs."
+    },
+    {
+      "original": "0xfffffff00a61d130",
+      "native_symbol": "_vnop_getnamedstream_desc",
+      "addend": 0,
+      "evidence": "vnodeop_desc struct whose +0x8 name fixup points to string 'vnop_getnamedstream'; used by apfs."
+    },
+    {
+      "original": "0xfffffff00a61d170",
+      "native_symbol": "_vnop_makenamedstream_desc",
+      "addend": 0,
+      "evidence": "vnodeop_desc struct whose +0x8 name fixup points to string 'vnop_makenamedstream'; used by apfs."
+    },
+    {
+      "original": "0xfffffff00a61d1b0",
+      "native_symbol": "_vnop_removenamedstream_desc",
+      "addend": 0,
+      "evidence": "vnodeop_desc struct whose +0x8 name fixup points to string 'vnop_removenamedstream'; used by apfs."
+    },
+    {
+      "original": "0xfffffff00a62b92c",
+      "native_symbol": "_gPESerialBaud",
+      "addend": 0,
+      "evidence": "SInt32 serial baud global read by IOSerialFamily and defaulted to 9600 (0x2580) when cmn w8, #1; bracketed between _gIOKitDebug and ___llvm_profile_raw_version."
+    },
+    {
+      "original": "0xfffffff00a63b680",
+      "native_symbol": "_kext_assertions_enable",
+      "addend": 0,
+      "evidence": "Located at exactly +0x34 after _debugger_current_op (0xa63b64c), identical to mach.release.bcm2837 _kext_assertions_enable (+0x34 after _debugger_current_op); checked by IOHIDFamily."
+    },
+    {
+      "original": "0xfffffff00a68eb58",
+      "native_symbol": "_tk_rawcc",
+      "addend": 0,
+      "evidence": "In _ttyinput after tst w24, #0x100 (ICANON), csel x9, x10, x9, eq selects 0xa68eb58 on EQ (non-canonical raw input); referenced by IOSerialFamily."
+    },
+    {
+      "original": "0xfffffff00a68eb60",
+      "native_symbol": "_tk_nin",
+      "addend": 0,
+      "evidence": "Incremented unconditionally in _ttyinput (+0x160) right after the ICANON tk_cancc/tk_rawcc update; referenced by IOSerialFamily."
+    },
+    {
+      "original": "0xfffffff00a690d40",
+      "native_symbol": "_gIOPropertyMatchKey",
+      "addend": 0,
+      "evidence": "Stored by IOService::initialize (+0x74) from OSSymbol('IOPropertyMatch') between 'IONameMatched' and 'IOPropertyExistsMatch'; referenced by IOAccessoryManager."
+    },
+    {
+      "original": "0xfffffff00a690d58",
+      "native_symbol": "_gIOParentMatchKey",
+      "addend": 0,
+      "evidence": "Stored by IOService::initialize (+0xd8) from OSSymbol('IOParentMatch') immediately after 0xa690d50 (_gIOLocationMatchKey); referenced by IOAVFamily and IOHDCPFamily."
+    },
+    {
+      "original": "0xfffffff00a690db8",
+      "native_symbol": "_gIOKitDebugKey",
+      "addend": 0,
+      "evidence": "Stored by IOService::initialize (+0x3b8) from OSSymbol('IOKitDebug') before 'IOCommandPoolSize'; referenced by IOSerialFamily and IOService::probeCandidates."
+    },
+    {
+      "original": "0xfffffff00a692c90",
+      "native_symbol": "_gIOAllCPUInitializedKey",
+      "addend": 0,
+      "evidence": "Stored by IOService::initialize (+2212) from OSSymbol('IOAllCPUInitialized'); referenced by AppleARMPlatform near ml_cpu_init_completed and AppleARMWatchdogTimer."
+    },
+    {
+      "original": "0xfffffff00a692f60",
+      "native_symbol": "_gPEClockFrequencyInfo",
+      "addend": 0,
+      "evidence": "Global clock_frequency_info_t read by _arm_init, _wfe_timeout_configure, _sysctl_tbfrequency, _pe_identify_machine, IOPlatformExpert::start, and AppleARMPlatform."
+    }
+  ],
+  "sites": [
+    {
+      "site": "0xfffffff007c30878",
+      "native_symbol": "_unixnu_kernel_stack_shift",
+      "evidence": "AppleMobileFileIntegrity GOT slot referencing PAGE_SHIFT_CONST for amfi kernel-stack sizing (amfi_stack_check/kalloc fallback); rebound to _unixnu_kernel_stack_shift per UniXNU D64AP/D94AP contract."
+    }
+  ]
+}

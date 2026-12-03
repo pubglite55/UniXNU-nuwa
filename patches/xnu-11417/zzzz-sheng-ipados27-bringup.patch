@@ -785,10 +785,10 @@ index 6b4ff68..d0ae5c9 100644
  				if (current_proc == target_proc) {
  					panic("cpu_signal of self while signals are disabled");
 diff --git a/osfmk/arm/pmap/pmap.c b/osfmk/arm/pmap/pmap.c
-index 8ed9457..782a3ab 100644
+index 91e7f32..6db3914 100644
 --- a/osfmk/arm/pmap/pmap.c
 +++ b/osfmk/arm/pmap/pmap.c
-@@ -329,6 +329,49 @@ const struct page_table_attr * const native_pt_attr = &pmap_pt_attr_16k;
+@@ -333,6 +333,49 @@ const struct page_table_attr * const native_pt_attr = &pmap_pt_attr_16k;
  const struct page_table_attr * const native_pt_attr = &pmap_pt_attr_4k;
  #endif /* !__ARM_16K_PG__ */
  
@@ -838,7 +838,7 @@ index 8ed9457..782a3ab 100644
  
  #if DEVELOPMENT || DEBUG
  int vm_footprint_suspend_allowed = 1;
-@@ -2254,6 +2297,8 @@ pmap_bootstrap(
+@@ -2258,6 +2301,8 @@ pmap_bootstrap(
  	/*
  	 *	Initialize the kernel pmap.
  	 */
@@ -847,7 +847,7 @@ index 8ed9457..782a3ab 100644
  #if ARM_PARAMETERIZED_PMAP
  	kernel_pmap->pmap_pt_attr = native_pt_attr;
  #endif /* ARM_PARAMETERIZED_PMAP */
-@@ -2295,6 +2340,10 @@ pmap_bootstrap(
+@@ -2299,6 +2344,10 @@ pmap_bootstrap(
  
  	pmap_max_asids = pmap_compute_max_asids();
  #if HAS_16BIT_ASID
@@ -858,7 +858,7 @@ index 8ed9457..782a3ab 100644
  	asid_chunk_size = MAX_HW_ASIDS;
  #else
  	pmap_asid_plru = (pmap_max_asids > MAX_HW_ASIDS);
-@@ -7883,6 +7932,12 @@ pmap_switch_user_ttb(pmap_t pmap, pmap_cpu_data_t *cpu_data_ptr)
+@@ -7887,6 +7936,12 @@ pmap_switch_user_ttb(pmap_t pmap, pmap_cpu_data_t *cpu_data_ptr)
  
  
  	if (pmap != kernel_pmap) {
@@ -871,7 +871,7 @@ index 8ed9457..782a3ab 100644
  		set_mmu_ttb((pmap->ttep & TTBR_BADDR_MASK) | (((uint64_t)pmap->hw_asid) << TTBR_ASID_SHIFT));
  	} else if (!pmap_user_ttb_is_clear()) {
  		pmap_clear_user_ttb_internal();
-@@ -7893,6 +7948,9 @@ MARK_AS_PMAP_TEXT void
+@@ -7897,6 +7952,9 @@ MARK_AS_PMAP_TEXT void
  pmap_clear_user_ttb_internal(void)
  {
  	set_mmu_ttb(invalid_ttep & TTBR_BADDR_MASK);
@@ -881,7 +881,7 @@ index 8ed9457..782a3ab 100644
  }
  
  void
-@@ -10914,6 +10972,14 @@ pmap_batch_set_cache_attributes_internal(
+@@ -10918,6 +10976,14 @@ pmap_batch_set_cache_attributes_internal(
  
  			pvh_unlock(pai);
  
@@ -896,7 +896,7 @@ index 8ed9457..782a3ab 100644
  			page_index++;
  
  #if XNU_MONITOR
-@@ -12914,7 +12980,7 @@ pmap_user_va_bits(pmap_t pmap __unused)
+@@ -12918,7 +12984,7 @@ pmap_user_va_bits(pmap_t pmap __unused)
  	uint64_t tcr_value = pmap_get_pt_attr(pmap)->pta_tcr_value;
  	return 64 - ((tcr_value >> TCR_T0SZ_SHIFT) & TCR_TSZ_MASK);
  #else
@@ -905,7 +905,7 @@ index 8ed9457..782a3ab 100644
  #endif
  }
  
-@@ -15129,3 +15195,76 @@ pmap_pending_preemption(void)
+@@ -15133,3 +15199,76 @@ pmap_pending_preemption(void)
  	return _pmap_pending_preemption_real();
  }
  #endif /* SCHED_HYGIENE_DEBUG && (DEBUG || DEVELOPMENT) */
@@ -1016,10 +1016,29 @@ index 5d44e72..1ff48ad 100644
  
  #endif /* ARM_PARAMETERIZED_PMAP */
 diff --git a/osfmk/arm64/arm_vm_init.c b/osfmk/arm64/arm_vm_init.c
-index 52feebb..8838194 100644
+index 52feebb..1890ebc 100644
 --- a/osfmk/arm64/arm_vm_init.c
 +++ b/osfmk/arm64/arm_vm_init.c
-@@ -2195,6 +2195,9 @@ arm_vm_init(uint64_t memory_size, boot_args * args)
+@@ -2078,10 +2078,14 @@ arm_vm_init(uint64_t memory_size, boot_args * args)
+ 		assert(segLASTB);                                                      // kernel LAST can be empty, but it must have
+ 		                                                                       // a valid address for computations below.
+ 
+-		assert(segKCTEXTEXECB <= segLASTB);                                    // KC TEXT_EXEC must contain kernel LAST
+-		assert(segKCTEXTEXECB + segSizeKCTEXTEXEC >= segLASTB + segSizeLAST);
+-		segPLKTEXTEXECB = segLASTB + segSizeLAST;
+-		segSizePLKTEXTEXEC = segSizeKCTEXTEXEC - (segPLKTEXTEXECB - segKCTEXTEXECB);
++		if (segKCTEXTEXECB <= segLASTB && segLASTB + segSizeLAST <= segKCTEXTEXECB + segSizeKCTEXTEXEC) {
++			segPLKTEXTEXECB = segLASTB + segSizeLAST;
++			segSizePLKTEXTEXEC = segSizeKCTEXTEXEC - (segPLKTEXTEXECB - segKCTEXTEXECB);
++		} else {
++			/* Deferred kernel __TEXT_EXEC sits outside KC __TEXT_EXEC; kext code spans all of KC __TEXT_EXEC. */
++			segPLKTEXTEXECB = segKCTEXTEXECB;
++			segSizePLKTEXTEXEC = segSizeKCTEXTEXEC;
++		}
+ 
+ 		// fileset has kext PLK_DATA_CONST under kernel collection DATA_CONST following kernel's LASTDATA_CONST
+ 		segKCDATACONSTB = (vm_offset_t) getsegdatafromheader(kc_mh,            "__DATA_CONST", &segSizeKCDATACONST);
+@@ -2195,6 +2199,9 @@ arm_vm_init(uint64_t memory_size, boot_args * args)
  #endif
  
  	set_mmu_ttb(invalid_ttep & TTBR_BADDR_MASK);
@@ -1029,6 +1048,19 @@ index 52feebb..8838194 100644
  
  	flush_mmu_tlb();
  	kva_active = TRUE;
+@@ -2258,6 +2265,12 @@ arm_vm_init(uint64_t memory_size, boot_args * args)
+ 	if (kernel_mach_header_is_in_fileset(&_mh_execute_header)) {
+ 		vm_kernel_etext = segTEXTEXECB + segSizeTEXTEXEC;
+ 		vm_kernel_slid_top = vm_slinkedit;
++		if (vm_kernel_etext > vm_kernel_slid_top) {
++			vm_kernel_slid_top = vm_kernel_etext;
++		}
++		if (edata > vm_kernel_slid_top) {
++			vm_kernel_slid_top = edata;
++		}
+ 	} else {
+ 		assert(segDATACONSTB == segTEXTB + segSizeTEXT);
+ 		assert(segTEXTEXECB == segDATACONSTB + segSizeDATACONST);
 diff --git a/osfmk/arm64/cpu.c b/osfmk/arm64/cpu.c
 index 8d2cad3..d6f0398 100644
 --- a/osfmk/arm64/cpu.c
@@ -1235,7 +1267,7 @@ index e17a8af..e81b877 100644
  	// Convert CPU data PA to VA and set as first argument
  	mov		x0, x21
 diff --git a/osfmk/device/iokit_rpc.c b/osfmk/device/iokit_rpc.c
-index 7e94031..e890828 100644
+index 7e94031..ef76ea4 100644
 --- a/osfmk/device/iokit_rpc.c
 +++ b/osfmk/device/iokit_rpc.c
 @@ -130,6 +130,25 @@ iokit_lookup_connect_port(
@@ -1265,7 +1297,7 @@ index 7e94031..e890828 100644
  iokit_lookup_ident_port(
  	ipc_port_t      port)
 diff --git a/osfmk/kern/exception.c b/osfmk/kern/exception.c
-index 7b3c26a..016aadd 100644
+index 7b3c26a..43bf0b1 100644
 --- a/osfmk/kern/exception.c
 +++ b/osfmk/kern/exception.c
 @@ -94,6 +94,9 @@

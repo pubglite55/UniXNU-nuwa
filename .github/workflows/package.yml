@@ -103,6 +103,11 @@ jobs:
             git apply "$p"
           done
           cp ../device/scripts/fileset-24A446-d94ap-symbols.json kits/XnuPrelink/fixtures/
+          cp ../device/scripts/fileset-22G100-d64ap-symbols.json kits/XnuPrelink/fixtures/
+          for p in ../device/patches/xnuprelink/*.patch; do
+            echo "apply XnuPrelink $p"
+            git -C kits/XnuPrelink apply "$PWD/$p"
+          done
           cp ../device/scripts/data/ioaccelerator-base-abi-22G100.json scripts/data/
           for p in ../device/patches/adrenometal/*.patch; do
             echo "apply AdrenoMetal $p"

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Add the GMU kit and firmware planner objects to the NativeAdreno archive."""
-import hashlib, json, subprocess, sys
+import hashlib, json, os, subprocess, sys
 from pathlib import Path
-from kernel_target import TRIPLE
+from kernel_target import IOS_VERSION, TRIPLE
 ROOT = Path(__file__).resolve().parents[1]
 c_recipe = json.loads((ROOT / 'build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/bsd/DEVELOPMENT/bsd_init.o.json').read_text().strip().rstrip(','))
 cxx_recipe = json.loads((ROOT / 'build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/iokit/DEVELOPMENT/IOPlatformExpert.cpo.json').read_text().strip().rstrip(','))
@@ -64,7 +64,12 @@ local = ROOT / '.cache/firmware/sheng-gpu'
 embedded = [('_native_adreno_firmware_image', 'qcom/gmu_gen70200.bin'),
             ('_native_adreno_sqe_firmware_image', 'qcom/a740_sqe.fw'),
             ('_native_adreno_zap_image', 'qcom/sm8550/sheng/a740_zap.mbn')]
-assembly = ['.section __TEXT,__const']
+fw_section = (
+    '.section __DATA,__data'
+    if IOS_VERSION.split('.')[0] == '18' or os.environ.get('UNIXNU_IPSW_BUILD') == '22G100'
+    else '.section __TEXT,__const'
+)
+assembly = [fw_section]
 for label, key in embedded:
     path = local / key
     blob = path.read_bytes() if path.is_file() else b''

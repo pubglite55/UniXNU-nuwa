@@ -1,0 +1,91 @@
+diff --git a/fileset_layout.py b/fileset_layout.py
+index 384818e..9b9e47a 100644
+--- a/fileset_layout.py
++++ b/fileset_layout.py
+@@ -100,22 +100,26 @@ class Layout:
+         const = self.roots['__DATA_CONST']
+         self.reserve('__DATA_CONST', const['va'])
+         self.reserve('__LASTDATA_CONST', align(self.end('__DATA_CONST')))
+-        # All native code follows selected kext code; XNU derives the kext-code
+-        # range from the start of native __TEXT_EXEC.
++        # Native code follows selected kext code when space before __DATA allows;
++        # otherwise allocate dedicated root segments after __PRELINK_INFO.
+         code = self.roots['__TEXT_EXEC']
+         end_kept = max([code['va']] + [end for begin, end in self.occupied
+                                       if code['va'] <= begin < code['va'] + code['size']])
+-        self.reserve('__TEXT_EXEC', align(end_kept))
+-        self.reserve('__KLD', align(self.end('__TEXT_EXEC')))
+-        self.reserve('__LAST', self.end('__KLD'))
+-        code_end = self.end('__KLD')
+-        # The old kernel boot segment and prelink XML are replaceable, provided
+-        # no retained kext uses them. Move XML into its own mapping below.
+-        if code_end > self.roots['__DATA']['va']:
+-            raise ValueError('Native code would collide with collection data')
++        te_start = align(end_kept)
++        kld_start = align(te_start + self.segment('__TEXT_EXEC')['size'])
++        code_end = kld_start + self.segment('__KLD')['size']
++        deferred_code = code_end > self.roots['__DATA']['va']
+         self.roots.pop('__TEXT_BOOT_EXEC', None)
+-        code['size'] = code['filesize'] = code_end - code['va']
+-        self.reserve('__DATA', self.roots['__DATA']['va'])
++        if not deferred_code:
++            self.reserve('__TEXT_EXEC', te_start)
++            self.reserve('__KLD', kld_start)
++            self.reserve('__LAST', code_end)
++            code['size'] = code['filesize'] = code_end - code['va']
++        data_va = self.roots['__DATA']['va']
++        data_size = self.segment('__DATA')['size']
++        deferred_data = any(data_va < e and b < data_va + data_size for b, e in self.occupied)
++        if not deferred_data:
++            self.reserve('__DATA', data_va)
+         link = self.roots['__LINKEDIT']
+         for name in ('__LINKINFO', '__LINKEDIT'):
+             self.reserve(name, self.allocate(self.segment(name)['size']))
+@@ -130,6 +134,22 @@ class Layout:
+         info = self.roots['__PRELINK_INFO']
+         info['va'] = self.allocate(info['size'])
+         info['fileoff'] = info['va'] - cache.base
++        if deferred_code:
++            for native_name, root_name in (('__TEXT_EXEC', '__KERN_TEXT_EXEC'), ('__KLD', '__KERN_KLD')):
++                segment = self.segment(native_name)
++                address = self.allocate(segment['size'])
++                self.reserve(native_name, address)
++                self.roots[root_name] = dict(
++                    segment, name=root_name, source_name=native_name,
++                    va=address, fileoff=address - cache.base, filesize=segment['size'])
++            self.reserve('__LAST', self.end('__KLD'))
++        if deferred_data:
++            segment = self.segment('__DATA')
++            address = self.allocate(segment['size'])
++            self.reserve('__DATA', address)
++            self.roots['__KERN_DATA'] = dict(
++                segment, name='__KERN_DATA', source_name='__DATA',
++                va=address, fileoff=address - cache.base, filesize=segment['size'])
+         for name in ('__KLDDATA', '__BOOTDATA'):
+             segment = self.segment(name)
+             address = self.allocate(segment['size'])
+@@ -143,7 +163,10 @@ class Layout:
+                 continue
+             if segment['size']:
+                 raise ValueError(f'Unclassified native segment {segment["name"]}')
+-            address = self.end('__DATA') if segment['name'] == '__PRELINK_DATA' else self.end('__KLD')
++            if segment['name'] == '__PRELINK_DATA':
++                address = self.roots['__DATA']['va'] if deferred_data else self.end('__DATA')
++            else:
++                address = self.end('__KLD')
+             self.reserve(segment['name'], address)
+         self.size = self.cursor
+         self.validate()
+diff --git a/fileset_segmented.py b/fileset_segmented.py
+index 00ae54b..647d9ce 100644
+--- a/fileset_segmented.py
++++ b/fileset_segmented.py
+@@ -368,7 +368,7 @@ class SegmentedEmit(Emit):
+         for name, segment in self.layout.roots.items():
+             if name in original_names:
+                 continue
+-            source = self.layout.segment(name)
++            source = self.layout.segment(segment.get('source_name', name))
+             maxprot, initprot = struct.unpack_from('<II', self.native.data, source['command_offset']+56)
+             rebuilt.append(struct.pack('<II16sQQQQIIII', LC_SEGMENT_64, 72, name.encode().ljust(16,b'\0'),
+                                        segment['va'], segment['size'], segment['fileoff'], segment['filesize'],

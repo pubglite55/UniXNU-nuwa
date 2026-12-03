@@ -520,11 +520,19 @@ run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func', '--global
 compile_c(ROOT / 'kits/Sm8550Platform/Sm8550Gcc.c', OUT / 'Sm8550Gcc.o',
           extra=('-I', str(ROOT / 'kits/Sm8550Platform')))
 usb_abi = json.loads(Path(__file__).resolve().with_name(f'usb-xdci-{BUILD}.json').read_text())
+xhci_abi_early = json.loads(Path(__file__).resolve().with_name(f'usb-xhci-{BUILD}.json').read_text())
+usb_kernel_text = (
+    range(*(int(x, 16) for x in xhci_abi_early['kernel_text']))
+    if 'kernel_text' in xhci_abi_early
+    else range(0xfffffe000b000000, 1 << 64)
+)
 usb_slide = int(usb_abi['collection_slide'], 16)
 usb_slots = [(int(t, 16), int(d, 16)) for t, d in usb_abi['slots']]
 usb_methods = {int(k): v for k, v in usb_abi['methods'].items()}
 usb_pure_target = int(usb_abi['pure_virtual_target'], 16) if 'pure_virtual_target' in usb_abi else PURE_TARGET
 usb_pure = {i for i, (t, _) in enumerate(usb_slots) if t == usb_pure_target}
+usb_base_slots = usb_abi.get('base_slots', 168)
+usb_slot_by_div = {d: t for t, d in usb_slots[:usb_base_slots]}
 USB = DEVICE / 'drivers/QcomDwc3'
 require((USB / 'QcomDwc3.cpp').exists(), 'QcomDwc3 module directory')
 USB_OUT = OUT / 'qcom-dwc3'
@@ -542,25 +550,31 @@ for off_key, macro_name in (('map', 'XDCI_OFF_MAP'), ('va', 'XDCI_OFF_VA'), ('pe
         usb_header += f'#define {macro_name} {usb_abi["private_offsets"][off_key]}\n'
 for slot, macro in usb_names.items():
     usb_header += f'#define {macro} {usb_methods[slot]["name"]}\n'
+xdci_base_overrides = [
+    (None, ' void free() override;'),
+    (None, ' bool init(OSDictionary *properties=nullptr) override;'),
+    (None, ' IOReturn setProperties(OSObject *) override;'),
+    (None, ' bool willTerminate(IOService *,IOOptionBits) override;'),
+    (None, ' bool start(IOService *) override;'),
+    (None, ' void stop(IOService *) override;'),
+    (0x5ec5, ' bool terminate(IOOptionBits options=0) override;'),
+    (None, ' IOWorkLoop *getWorkLoop() const override;'),
+    (None, ' IOReturn callPlatformFunction(const OSSymbol *,bool,void *,void *,void *,void *) override;'),
+    (0x699e, ' IOReturn setPowerState(unsigned long,IOService *) override;'),
+    (0x2b52, ' unsigned long maxCapabilityForDomainState(IOPMPowerFlags) override;'),
+    (0xf40e, ' unsigned long initialPowerStateForDomainState(IOPMPowerFlags) override;'),
+    (0x0f88, ' IOReturn powerStateWillChangeTo(IOPMPowerFlags,unsigned long,IOService *) override;'),
+    (0x8700, ' IOReturn powerStateDidChangeTo(IOPMPowerFlags,unsigned long,IOService *) override;'),
+]
 usb_header += f'''class AppleUSBXDCI : public IOService {{
  OSDeclareAbstractStructors(AppleUSBXDCI)
  unsigned char originalPrivate[{usb_abi['instance_size']}-sizeof(IOService)];
 public:
- void free() override;
- bool init(OSDictionary *properties=nullptr) override;
- IOReturn setProperties(OSObject *) override;
- bool willTerminate(IOService *,IOOptionBits) override;
- bool start(IOService *) override;
- void stop(IOService *) override;
- bool terminate(IOOptionBits options=0) override;
- IOWorkLoop *getWorkLoop() const override;
- IOReturn callPlatformFunction(const OSSymbol *,bool,void *,void *,void *,void *) override;
- IOReturn setPowerState(unsigned long,IOService *) override;
- unsigned long maxCapabilityForDomainState(IOPMPowerFlags) override;
- unsigned long initialPowerStateForDomainState(IOPMPowerFlags) override;
- IOReturn powerStateWillChangeTo(IOPMPowerFlags,unsigned long,IOService *) override;
- IOReturn powerStateDidChangeTo(IOPMPowerFlags,unsigned long,IOService *) override;
 '''
+for div, decl in xdci_base_overrides:
+    if div is not None and usb_slot_by_div.get(div) in usb_kernel_text:
+        continue
+    usb_header += decl + '\n'
 for i in range(usb_abi.get('base_slots', 168), len(usb_slots)):
     m = usb_methods[i]
     suffix = '=0' if i in usb_pure else ''
@@ -599,8 +613,11 @@ public:
  bool handleIsOpen(const IOService *) const override;
  bool terminate(IOOptionBits options=0) override;
  bool matchPropertyTable(OSDictionary *,SInt32 *) override;
- bool attach(IOService *) override;
- IOWorkLoop *getWorkLoop() const override;
+'''
+xhci_attach_target = next((int(t, 16) for t, d in xhci_abi_early['slots'][:xhci_abi_early.get('base_slots', 168)] if int(d, 16) == 0x9be9), None)
+if xhci_attach_target not in usb_kernel_text:
+    xhci_header += ' bool attach(IOService *) override;\n'
+xhci_header += f''' IOWorkLoop *getWorkLoop() const override;
  IOReturn message(UInt32,IOService *,void *arg=nullptr) override;
  IOReturn messageClients(UInt32,void * =nullptr,vm_size_t=0) override;
  void PMstop() override;
@@ -651,7 +668,10 @@ for i, (name, word) in enumerate(xhci_entries):
     elif not name.startswith(('__ZN12QcomDwc3Xhci', '__ZNK12QcomDwc3Xhci')):
         require(i < xhci_abi.get('base_slots', 168), f'{xhci_vt} slot {i} ({name}) is inherited from IOService')
 XHCI_BASE = xhci_abi.get('base_slots', 168)
-kernel_text = range(*(int(x, 16) for x in xhci_abi['kernel_text'])) if 'kernel_text' in xhci_abi else range(0xfffffe000b000000, 1 << 64)
+kernel_text = usb_kernel_text
+xdci_io = {i for i, (t, _) in enumerate(usb_slots[:usb_base_slots]) if t not in kernel_text and i not in (0, 1, 7)}
+for i in sorted(xdci_io):
+    require('12AppleUSBXDCI' in usb_entries[i][0] or 'QcomDwc3Xdci' in usb_entries[i][0], f'{usb_vt} slot {i} ({usb_entries[i][0]}) reaches the original override')
 xhci_io = {i for i, (t, _) in enumerate(xhci_slots[:XHCI_BASE]) if t not in kernel_text and i not in (0, 1, 7)}
 for i in sorted(xhci_io):
     require('12AppleUSBXHCI' in xhci_entries[i][0] or 'QcomDwc3Xhci' in xhci_entries[i][0], f'{xhci_vt} slot {i} ({xhci_entries[i][0]}) reaches the original override')
@@ -662,6 +682,10 @@ for name in sorted({n for n, _, k in usb_found if k == 1 and '12AppleUSBXHCI' in
     xhci_bindings[name] = xhci_slots[slot][0] + xhci_slide
 usb_bindings.update(xhci_bindings)
 USB_DATA = {'__ZN12AppleUSBXDCI10gMetaClassE', '__ZTV12AppleUSBXDCI', '__ZN12AppleUSBXHCI10gMetaClassE', '__ZTV12AppleUSBXHCI'}
+for name, va in sorted(usb_bindings.items()):
+    if name not in USB_DATA:
+        unslid = va - (xhci_slide if '12AppleUSBXHCI' in name else usb_slide)
+        require(unslid not in usb_kernel_text, f'{name} targets com.apple.kernel ({unslid:#x})')
 usb_text, usb_addresses = '.text\n.p2align 2\n', ''
 for name, va in sorted(usb_bindings.items()):
     if name in USB_DATA:
