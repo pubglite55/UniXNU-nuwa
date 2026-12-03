@@ -76,7 +76,7 @@ index 2e87000..a6368a8 100644
 +        for line in lines:
 +            stripped = line.strip()
 +            if stripped.startswith('_'):
-+                sym = stripped.split(':', 1)[0].strip()
++                sym = stripped.split(':', 1)[-1].strip()
 +                if not any(fnmatch.fnmatchcase(n, sym) for n in names):
 +                    removed.append(stripped)
 +                    continue
