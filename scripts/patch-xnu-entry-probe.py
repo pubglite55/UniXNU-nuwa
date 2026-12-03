@@ -354,9 +354,16 @@ def assemble(source, va, symbols, workdir):
     return binary.read_bytes()
 
 
-def is_empty_padding(buf):
-    """Zero or ARM64 NOP (0xD503201F) alignment fill in executable padding."""
-    return len(buf) % 4 == 0 and all(w in (0, 0xD503201F) for w, in struct.iter_unpack('<I', buf))
+def is_empty_padding(buf, start=0, length=None):
+    """Zero or ARM64 NOP (0xD503201F) alignment fill covering [start, start+length)."""
+    if length is None:
+        length = len(buf) - start
+    if start % 4:
+        return False
+    end = start + ((length + 3) & ~3)
+    if end > len(buf):
+        return False
+    return all(w in (0, 0xD503201F) for w, in struct.iter_unpack('<I', buf[start:end]))
 
 
 def main():
@@ -384,7 +391,7 @@ def main():
         if word(va) != value:
             raise SystemExit(f'{va:#x} holds {word(va):#010x}, expected {value:#010x}: not the kernel these probes are for')
     for va in CAVES.values():
-        if not is_empty_padding(data[file_offset(va):file_offset(va) + CAVE_SIZE]):
+        if not is_empty_padding(data, file_offset(va), CAVE_SIZE):
             raise SystemExit(f'Padding at {va:#x} is not empty')
 
     # (site, cave stage, symbols the cave is linked with)
@@ -417,16 +424,16 @@ def main():
         # up to the end of the zero padding, where the next page of kernel text starts.
         PANIC_CAVE = (max(stage_end.values()) + 15) & ~15
         cave_end = PANIC_CAVE_END
-        while cave_end & 0xFFF and is_empty_padding(data[file_offset(cave_end):file_offset(cave_end) + 4]):
+        while cave_end & 0xFFF and is_empty_padding(data, file_offset(cave_end), 4):
             cave_end += 4
-        if word(PANIC_VA) in (0, 0xFFFFFFFF) or not is_empty_padding(data[file_offset(PANIC_CAVE):file_offset(cave_end)]):
+        if word(PANIC_VA) in (0, 0xFFFFFFFF) or not is_empty_padding(data, file_offset(PANIC_CAVE), cave_end - PANIC_CAVE):
             raise SystemExit('panic() or the panic screen padding is not as expected')
         with tempfile.TemporaryDirectory() as tmp:
             code, load, entry = assemble_c(ROOT / 'scripts/xnu-panic-screen.c', PANIC_CAVE, Path(tmp), kernel_names)
             common_entry = panic_common_entry(Path(tmp), code, load)
         if load + len(code) > cave_end:
             raise SystemExit(f'panic screen is {len(code):#x} bytes at {load:#x}, the padding ends at {cave_end:#x}')
-        if not is_empty_padding(data[file_offset(load):file_offset(load) + len(code)]):
+        if not is_empty_padding(data, file_offset(load), len(code)):
             raise SystemExit(f'Padding at {load:#x} is not empty')
         data[file_offset(load):file_offset(load) + len(code)] = code
         struct.pack_into('<I', data, file_offset(PANIC_VA), branch(PANIC_VA, entry))
