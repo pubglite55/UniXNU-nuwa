@@ -1,0 +1,121 @@
+diff --git a/QcomDwc3.cpp b/QcomDwc3.cpp
+index f97cacf..43cecfa 100644
+--- a/QcomDwc3.cpp
++++ b/QcomDwc3.cpp
+@@ -6,8 +6,10 @@
+ #include "OriginalUsbXdciABI.h"
+ #include "OriginalUsbXhciABI.h"
+ #include "QcomEusb2Phy.h"
++#if !defined(NUWA_USB2_ONLY)
+ #include "QcomQmpUsb3.h"
+ #include "GeniI2c.h"
++#endif
+ #include "QcomUcsi.h"
+ #include "QcomRpmh.h"
+ #include "AppsSmmuLock.h"
+@@ -226,6 +228,7 @@ void vbusOverride(bool on) {
+     barrier();
+     native_usb_stats[10] = *hs;
+ }
++#if !defined(NUWA_USB2_ONLY)
+ // PS5169 retimer on i2c@a80000 (wrap 1 engine 0), address 0x28, reset GPIO 7 active low: the sequence of Linux ps5169.c for USB only.
+ uint32_t i2cRead(void *ctx, uint32_t reg) {return static_cast<volatile uint32_t *>(ctx)[reg / 4];}
+ void i2cWrite(void *ctx, uint32_t reg, uint32_t value) {static_cast<volatile uint32_t *>(ctx)[reg / 4] = value; barrier();}
+@@ -341,6 +344,9 @@ bool superSpeedInit() {
+     tlmm.map->release();
+     return retimerInit(reverse) && qmpInit(reverse);
+ }
++#else
++bool superSpeedInit() {return false;}
++#endif
+ Region gSmmu;
+ // Apple's controller driver does no cache maintenance: Apple's fabric is coherent. Here coherence comes from the SMMU's output
+ // attributes, as in Linux (dma-coherent, IOMMU_CACHE page tables): a stage 1 context with an identity map of DRAM in 1 GiB blocks,
+@@ -481,18 +487,30 @@ public:
+ OSDefineMetaClassAndStructors(QcomDwc3Nub, IOService)
+ 
+ // Whether the device stack may have the core: false while the core is in the host role or going there.
+-static volatile bool gDeviceStackAllowed = true;
++[[maybe_unused]] static volatile bool gDeviceStackAllowed = true;
++#ifndef XDCI_OFF_MAP
++#define XDCI_OFF_MAP 0x448
++#endif
++#ifndef XDCI_OFF_VA
++#define XDCI_OFF_VA 0x450
++#endif
++#ifndef XDCI_OFF_PERIODIC
++#define XDCI_OFF_PERIODIC 0x58c
++#endif
++#ifndef XDCI_OFF_PARAMS
++#define XDCI_OFF_PARAMS 0x2628
++#endif
+ class QcomDwc3Xdci : public AppleUSBXDCI {
+     OSDeclareDefaultStructors(QcomDwc3Xdci)
+-    uint32_t read(uint32_t offset) {return (*reinterpret_cast<volatile uint32_t **>(reinterpret_cast<uint8_t *>(this) + 0x450))[offset / 4];}
+-    void write(uint32_t offset, uint32_t value) {(*reinterpret_cast<volatile uint32_t **>(reinterpret_cast<uint8_t *>(this) + 0x450))[offset / 4] = value; barrier();}
++    uint32_t read(uint32_t offset) {return (*reinterpret_cast<volatile uint32_t **>(reinterpret_cast<uint8_t *>(this) + XDCI_OFF_VA))[offset / 4];}
++    void write(uint32_t offset, uint32_t value) {(*reinterpret_cast<volatile uint32_t **>(reinterpret_cast<uint8_t *>(this) + XDCI_OFF_VA))[offset / 4] = value; barrier();}
+ public:
+     bool start(IOService *provider) override {
+         uint8_t *self = reinterpret_cast<uint8_t *>(this);
+         IOMemoryMap *map = provider->mapDeviceMemoryWithIndex(0, kIOMapInhibitCache);
+         if (!map) return false;
+-        *reinterpret_cast<IOMemoryMap **>(self + 0x448) = map;
+-        *reinterpret_cast<uint64_t *>(self + 0x450) = map->getVirtualAddress();
++        *reinterpret_cast<IOMemoryMap **>(self + XDCI_OFF_MAP) = map;
++        *reinterpret_cast<uint64_t *>(self + XDCI_OFF_VA) = map->getVirtualAddress();
+         return AppleUSBXDCI::start(provider);
+     }
+     // True keeps the family's already selected configuration list (IOUSBDeviceController builds it when this is false): Apple's SoC
+@@ -500,7 +518,9 @@ public:
+     bool XDCI_KEEP_CONFIGURATIONS() override {return false;}
+     bool XDCI_TRANSPORT_ACTIVE() override {return true;}
+     // The power the family asks for at each change, including when configd's description starts the stack: off while the host role has the core.
++#ifdef XDCI_DESIRED_POWER
+     uint32_t XDCI_DESIRED_POWER() override {return gDeviceStackAllowed ? AppleUSBXDCI::XDCI_DESIRED_POWER() : 0;}
++#endif
+     IOReturn XDCI_POWER_ON() override {
+         native_usb_stats[12] = native_usb_stats[12] + 1;
+         vbusOverride(true);
+@@ -514,14 +534,14 @@ public:
+     }
+     // One event buffer and interrupter; the Linux driver has one as well. The scale and the periodic count are read in the reset.
+     void XDCI_PARAMETERS() override {
+-        uint32_t *fields = reinterpret_cast<uint32_t *>(reinterpret_cast<uint8_t *>(this) + 0x2628);
++        uint32_t *fields = reinterpret_cast<uint32_t *>(reinterpret_cast<uint8_t *>(this) + XDCI_OFF_PARAMS);
+         fields[0] = 1; fields[1] = 0; fields[2] = 4; fields[3] = 4;
+     }
+     IOReturn XDCI_CONTROLLER_RESET() override {
+         const IOReturn result = AppleUSBXDCI::XDCI_CONTROLLER_RESET();
+         native_usb_stats[14] = (uint32_t)result;
+         if (result != kIOReturnSuccess) return result;
+-        uint32_t *fields = reinterpret_cast<uint32_t *>(reinterpret_cast<uint8_t *>(this) + 0x2628);
++        uint32_t *fields = reinterpret_cast<uint32_t *>(reinterpret_cast<uint8_t *>(this) + XDCI_OFF_PARAMS);
+         // dwc3_core_setup_global_control keeps the power down scale the hardware resets to when there is no suspend clock.
+         const uint32_t gctl = read(0x110);
+         fields[1] = gctl >> 19;
+@@ -543,7 +563,7 @@ public:
+     // Bandwidth accounting of Apple's fabric: nothing to vote for on this SoC, the SN2 vote covers the peak.
+     // The family's power states: 4 starts the bus (the cable-connected path of Apple's SoC classes), 0 takes it off.
+     IOReturn cable(bool connected) {return changePowerStateTo(connected ? 4 : 0);}
+-    uint32_t XDCI_PERIODIC_USAGE() override {return *reinterpret_cast<uint32_t *>(reinterpret_cast<uint8_t *>(this) + 0x58c) != 0;}
++    uint32_t XDCI_PERIODIC_USAGE() override {return *reinterpret_cast<uint32_t *>(reinterpret_cast<uint8_t *>(this) + XDCI_OFF_PERIODIC) != 0;}
+     void XDCI_PERIODIC_SET(uint32_t) override {}
+ };
+ OSDefineMetaClassAndStructors(QcomDwc3Xdci, AppleUSBXDCI)
+@@ -684,6 +704,7 @@ void setCoreRole(int role) {
+ }
+ // qmp_combo_typec_switch_set and ps5169: the lanes follow the plug. The GPIO means something once a cable is in.
+ void followOrientation() {
++#if !defined(NUWA_USB2_ONLY)
+     Region tlmm = {};
+     if (!mapRegion(tlmm, 0xf100000, 0x10000)) return;
+     const uint32_t reverse = tlmm.va[(11 * 0x1000 + 4) / 4] & 1u;
+@@ -692,6 +713,7 @@ void followOrientation() {
+         gSuperSpeed = superSpeedInit();
+         if (!gSuperSpeed) selectUtmiClock();
+     }
++#endif
+ }
+ void enterHost() {
+     QcomDwc3Nub *nub = OSTypeAlloc(QcomDwc3Nub);

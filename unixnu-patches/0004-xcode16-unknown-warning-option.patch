@@ -1,8 +1,8 @@
 diff --git a/scripts/build-adreno740-accelerator.py b/scripts/build-adreno740-accelerator.py
-index 05077eb..0cccb4c 100644
+index 8ce0e6b..df847f7 100644
 --- a/scripts/build-adreno740-accelerator.py
 +++ b/scripts/build-adreno740-accelerator.py
-@@ -73,7 +73,7 @@ while i < len(args):
+@@ -75,7 +75,7 @@ while i < len(args):
      i += 1
      if v in ('-MF', '-MJ'):
          i += 1
@@ -25,7 +25,7 @@ index b027a9b..c4a9158 100644
                  '-Wno-unnecessary-virtual-specifier', '-I', str(ROOT / '.cache/xnu-work/osfmk')])
  if component in ('NativeVirtioBlock', 'NativeRamBlock', 'NativeUfs'):
 diff --git a/scripts/build-fileset-release-reference.py b/scripts/build-fileset-release-reference.py
-index 2e87000..dafeb05 100644
+index 2e87000..d4ab668 100644
 --- a/scripts/build-fileset-release-reference.py
 +++ b/scripts/build-fileset-release-reference.py
 @@ -124,7 +124,7 @@ def main():
@@ -37,6 +37,15 @@ index 2e87000..dafeb05 100644
      args = ['make','-C',str(source),'build','SDKROOT=iphoneos',
          'ARCH_CONFIGS=ARM64','MACHINE_CONFIGS=BCM2837','KERNEL_CONFIGS=RELEASE',
          'ARCH_STRING_FOR_CURRENT_MACHINE_CONFIG=arm64e','LARGE_MEMORY_DEFINE=-UARM_LARGE_MEMORY',
+@@ -151,7 +151,7 @@ def main():
+     build_log = (output / f'{mode}-build.log').read_text()
+     require_link_phase(output / f'{mode}-obj/RELEASE_ARM64_BCM2837', options.lto,
+                        result.returncode, build_log, output / f'{mode}-build.log')
+-    stub_names = sorted(set(re.findall(r'^\s+"(_(?:native_[a-z0-9_]+|boot_log_[a-z0-9_]+|boot_cache_input_capture))"', build_log, re.M)))
++    stub_names = sorted(set(re.findall(r'^\s+"(_(?:native_[a-z0-9_]+|boot_log_[a-z0-9_]+|boot_cache_input_capture|sheng_[a-z0-9_]+))"', build_log, re.M)))
+     if stub_names:
+         (output / 'native-stubs.c').write_text(''.join(f'long {name[1:]};\n' for name in stub_names))   # the linker names carry the leading underscore
+         iphoneos = subprocess.check_output(['xcrun', '--sdk', 'iphoneos', '--show-sdk-path'], text=True).strip()
 diff --git a/scripts/build-sheng-source-drivers.py b/scripts/build-sheng-source-drivers.py
 index f0cb6f8..b7a4ada 100644
 --- a/scripts/build-sheng-source-drivers.py

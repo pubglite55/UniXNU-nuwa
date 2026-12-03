@@ -32,3 +32,49 @@ index d197bcc..f968925 100644
 +	return _pmap_pending_preemption_real();
 +}
 +#endif /* SCHED_HYGIENE_DEBUG && (DEBUG || DEVELOPMENT) */
+diff --git a/bsd/sys/resource_private.h b/bsd/sys/resource_private.h
+index 6288f14..e47edc9 100644
+--- a/bsd/sys/resource_private.h
++++ b/bsd/sys/resource_private.h
+@@ -124,6 +124,8 @@ __END_DECLS
+ 
+ #define PRIO_DARWIN_GPU_ALLOW   0x1
+ #define PRIO_DARWIN_GPU_DENY    0x2
++#define PRIO_DARWIN_GPU_BACKGROUND      0x3
++#define PRIO_DARWIN_GPU_UTILITY         0x4
+ 
+ #define PRIO_DARWIN_ROLE        6               /* Second argument is a PID */
+ 
+diff --git a/osfmk/kern/task.c b/osfmk/kern/task.c
+index eb46334..8e4ce30 100644
+--- a/osfmk/kern/task.c
++++ b/osfmk/kern/task.c
+@@ -8742,6 +8742,16 @@ task_is_gpu_denied(task_t task)
+ 	return (task->t_flags & TF_GPU_DENIED) ? TRUE : FALSE;
+ }
+ 
++int
++task_get_gpu_role(task_t task)
++{
++	if (task == TASK_NULL) {
++		return 0;
++	}
++	/* Match PRIO_DARWIN_GPU_DENY (0x2) / PRIO_DARWIN_GPU_ALLOW (0x1). */
++	return task_is_gpu_denied(task) ? 0x2 : 0x1;
++}
++
+ /*
+  * Task policy termination uses this path to clear the bit the final time
+  * during the termination flow, and the TASK_POLICY_TERMINATED bit guarantees
+diff --git a/osfmk/kern/task.h b/osfmk/kern/task.h
+index 5f1e195..25bd2c2 100644
+--- a/osfmk/kern/task.h
++++ b/osfmk/kern/task.h
+@@ -1338,6 +1338,7 @@ extern boolean_t task_has_assertions(task_t task);
+ 
+ extern void      task_set_gpu_denied(task_t task, boolean_t denied);
+ extern boolean_t task_is_gpu_denied(task_t task);
++extern int       task_get_gpu_role(task_t task);
+ 
+ extern void task_set_game_mode(task_t task, bool enabled);
+ /* returns true if update must be pushed to coalition (Automatically handled by task_set_game_mode) */

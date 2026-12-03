@@ -16,18 +16,7 @@ void sheng_audio_probe(void) {}
 void sheng_backlight_probe(void) {}
 // sheng_dpu_probe is provided by NuwaPanelProbe.cpp (no-op unless nuwa-panel-hz != 0).
 
-// The USB-C port manager (UCSI) and the DWC3 controller are not part of the Stage 1 image: the
-// battery manager asks these weak imports what is on the cable, and a Stage 1 board has no answer.
-// A wall charger is reported by the battery manager's own USB-online property; the port's PD role
-// stays unknown, so charger authentication (charge-auth=0 by default here) is never started.
-void qcom_dwc3_vbus(int) {}
-uint32_t qcom_ucsi_start(uint8_t *) {return 0;}
-uint32_t qcom_ucsi_receive(const uint8_t *, uint32_t, uint8_t *) {return 0;}
-uint32_t qcom_ucsi_tick(uint8_t *) {return 0;}
-bool qcom_ucsi_polling(void) {return false;}
-uint32_t qcom_ucsi_request_data_host(uint8_t *) {return 0;}
-int qcom_ucsi_data_host(void) {return -95;}   // kIOReturnUnsupported
-bool qcom_ucsi_connection(uint32_t *, uint32_t *) {return false;}
+// qcom_dwc3_* / qcom_ucsi_* and sheng_usb_probe are provided by drivers/QcomDwc3/QcomDwc3.cpp and package/UsbProbe.cpp.
 
 // D94AP (iPhone17,2 / 24A446) IOMFBSwapIORequest field layout for LegacyDisplayProbe.cpp.
 extern const unsigned native_legacy_request_layout[6] = {17, 81, 984, 996, 1008, 2944};
@@ -64,7 +53,6 @@ void sheng_keyboard_probe(void) {}
 void sheng_sleep_probe(void) {}
 void sheng_software_aes_probe(void) {}
 void sheng_thermal_level_probe(void) {}
-void sheng_usb_probe(void) {}
 void sheng_video_probe(void) {}
 
 // Single-element strong overrides for BootLog.c weak Wi-Fi rings (72 KiB in BootLogDefaults.o);
