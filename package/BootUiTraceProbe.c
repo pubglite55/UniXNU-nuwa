@@ -547,7 +547,14 @@ static unsigned stuck_draft_count,stuck_published_count,stuck_clock,stuck_total;
 struct bt_stuck_seen {uint64_t tid,event;uint32_t switches;uint16_t since,seen;};
 static struct bt_stuck_seen *stuck_seen;   // allocated at the first scan: keep __DATA inside D94AP's 0x1d4000 budget
 #if BT_STUCK_VM
-static bool stuck_vm_hint(unsigned hint) {return hint==kThreadWaitPageBusy || (hint>=kThreadWaitPLReqInProgress && hint<=kThreadWaitPageInThrottle);}
+#if defined(__IPHONE_OS_VERSION_MIN_REQUIRED) && __IPHONE_OS_VERSION_MIN_REQUIRED < 260000
+#define BT_STUCK_VM_FIRST kThreadWaitPagerInit
+#define BT_STUCK_VM_PL_REQ(obj) (0U)
+#else
+#define BT_STUCK_VM_FIRST kThreadWaitPLReqInProgress
+#define BT_STUCK_VM_PL_REQ(obj) ((obj).vmo_pl_req_in_progress ? 0x80U : 0U)
+#endif
+static bool stuck_vm_hint(unsigned hint) {return hint==kThreadWaitPageBusy || (hint>=BT_STUCK_VM_FIRST && hint<=kThreadWaitPageInThrottle);}
 #else
 static bool stuck_vm_hint(unsigned hint) {(void)hint;return false;}
 #endif
@@ -586,13 +593,13 @@ static void stuck_vm_object(struct bt_stuck *r) {
   object=(vm_offset_t)VM_PAGE_OBJECT(&page);r->offset=page.vmp_offset;r->have|=2;
   r->page=(uint16_t)((page.vmp_busy?1U:0)|(page.vmp_absent?2U:0)|(page.vmp_cleaning?4U:0)|(page.vmp_laundry?8U:0)|(page.vmp_free_when_done?0x10U:0)|
                      (page.vmp_wanted?0x20U:0)|(page.vmp_overwriting?0x40U:0)|(page.vmp_dirty?0x80U:0)|(page.vmp_error?0x100U:0)|(((unsigned)page.vmp_q_state&15U)<<12));
- } else object=(vm_offset_t)r->event-(r->hint-kThreadWaitPLReqInProgress);
+ } else object=(vm_offset_t)r->event-(r->hint-BT_STUCK_VM_FIRST);
  struct vm_object copy;
  if(!object || ml_nofault_copy(object,(vm_offset_t)&copy,sizeof(copy))!=sizeof(copy))return;
  r->object=object;r->have|=1;
  r->paging=copy.paging_in_progress;r->activity=copy.activity_in_progress;r->resident=copy.resident_page_count;
  r->oflags=(uint16_t)((copy.internal?1U:0)|(copy.pager_ready?2U:0)|(copy.pager_created?4U:0)|(copy.true_share?8U:0)|(copy.alive?0x10U:0)|
-                      (copy.code_signed?0x20U:0)|(copy.wired_page_count?0x40U:0)|(copy.vmo_pl_req_in_progress?0x80U:0)|(copy.shadow?0x100U:0)|
+                      (copy.code_signed?0x20U:0)|(copy.wired_page_count?0x40U:0)|BT_STUCK_VM_PL_REQ(copy)|(copy.shadow?0x100U:0)|
                       (copy.vo_copy?0x200U:0)|(copy.terminating?0x400U:0)|(copy.object_is_shared_cache?0x800U:0)|(((unsigned)copy.copy_strategy&15U)<<12));
  for(unsigned depth=0;depth<4;++depth) {
   if(!copy.internal) {
