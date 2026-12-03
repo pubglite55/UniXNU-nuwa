@@ -25,7 +25,7 @@ index b027a9b..c4a9158 100644
                  '-Wno-unnecessary-virtual-specifier', '-I', str(ROOT / '.cache/xnu-work/osfmk')])
  if component in ('NativeVirtioBlock', 'NativeRamBlock', 'NativeUfs'):
 diff --git a/scripts/build-fileset-release-reference.py b/scripts/build-fileset-release-reference.py
-index 2e87000..a6368a8 100644
+index 2e87000..756c34c 100644
 --- a/scripts/build-fileset-release-reference.py
 +++ b/scripts/build-fileset-release-reference.py
 @@ -124,7 +124,7 @@ def main():
@@ -107,3 +107,31 @@ index f0cb6f8..b7a4ada 100644
      if source.suffix != '.c':
          command += ['-Wno-c99-designator', '-Wno-reorder-init-list',
                      '-Wno-deprecated-enum-enum-conversion', '-Wno-unnecessary-virtual-specifier']
+diff --git a/scripts/seal-source-crypto-kernel.py b/scripts/seal-source-crypto-kernel.py
+index 811a497..437f644 100755
+--- a/scripts/seal-source-crypto-kernel.py
++++ b/scripts/seal-source-crypto-kernel.py
+@@ -98,15 +98,19 @@ def symbols(names):
+ 
+ 
+ # osfmk/tests/kernel_tests.c static_if_tests_setup: unconditional, one disable and one enable.
+-flips = [b'_static_if_test_key_true_to_false_jump_key', b'_static_if_test_key_false_to_true_jump_key']
+-present = symbols({b'_static_if_tests_setup', *flips})
++flip_pairs = (
++    (b'_static_if_test_key_true_to_false_jump_key', b'_static_if_test_key_false_to_true_jump_key'),
++    (b'_key_true_to_false_jump_key', b'_key_false_to_true_jump_key'),
++)
++present = symbols({b'_static_if_tests_setup', *(name for pair in flip_pairs for name in pair)})
+ patched = 0
+ if b'_static_if_tests_setup' in present and not header:
+     # Threaded rebases keep the key's low address bits; chained kernel-cache pointers keep a 30-bit offset.
+     target_mask = 0x3fffffff if chained else 0x7ffffffffff
+-    keys = {(present[name] - (base if chained else 0)) & target_mask for name in flips if name in present}
+-    if len(keys) != len(flips):
++    flips = next((pair for pair in flip_pairs if all(name in present for name in pair)), ())
++    if not flips:
+         raise SystemExit('static_if test initializer present without its keys')
++    keys = {(present[name] - (base if chained else 0)) & target_mask for name in flips}
+     entries = sections.get((b'__DATA_CONST', b'__static_if')) or sections.get((b'__BOOTDATA', b'__static_if'))
+     if entries is None:
+         raise SystemExit('static_if test initializer present without the entry section')
