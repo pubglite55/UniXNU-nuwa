@@ -125,7 +125,7 @@ index 8f6dcf6..0a06e4a 100644
  #endif /* MACH_KERNEL_PRIVATE */
  
 diff --git a/osfmk/vm/vm_shared_region_pager.c b/osfmk/vm/vm_shared_region_pager.c
-index 09e7cc7..7c32fa1 100644
+index 09e7cc7..fab16bc 100644
 --- a/osfmk/vm/vm_shared_region_pager.c
 +++ b/osfmk/vm/vm_shared_region_pager.c
 @@ -323,6 +323,10 @@ typedef struct shared_region_pager {
@@ -139,7 +139,7 @@ index 09e7cc7..7c32fa1 100644
  } *shared_region_pager_t;
  #define SHARED_REGION_PAGER_NULL        ((shared_region_pager_t) NULL)
  
-@@ -477,6 +481,196 @@ shared_region_pager_data_initialize(
+@@ -477,6 +481,195 @@ shared_region_pager_data_initialize(
  	return KERN_FAILURE;
  }
  
@@ -161,14 +161,13 @@ index 09e7cc7..7c32fa1 100644
 +	vm_fault_return_t vmfr;
 +
 +retry:
-+	vm_page_grab_prime();
 +	vm_object_lock(object);
 +	vm_object_paging_begin(object);
 +	error_code = 0;
 +	prot = VM_PROT_READ;
 +	page = VM_PAGE_NULL;
 +	vmfr = vm_fault_page(object, backing_offset, VM_PROT_READ, FALSE, FALSE, &prot, &page, &top_page, NULL,
-+	    &error_code, FALSE, fault_info, NULL);
++	    &error_code, FALSE, fault_info);
 +	switch (vmfr) {
 +	case VM_FAULT_SUCCESS:
 +		break;
@@ -336,7 +335,7 @@ index 09e7cc7..7c32fa1 100644
  /*
   * shared_region_pager_data_request()
   *
-@@ -708,6 +902,49 @@ retry_src_fault:
+@@ -708,6 +901,49 @@ retry_src_fault:
  		 * Process the original contents of the source page
  		 * into the destination page.
  		 */
@@ -386,7 +385,7 @@ index 09e7cc7..7c32fa1 100644
  		for (offset_in_page = 0;
  		    offset_in_page < PAGE_SIZE;
  		    offset_in_page += slide_info_page_size) {
-@@ -790,6 +1027,9 @@ retry_src_fault:
+@@ -790,6 +1026,9 @@ retry_src_fault:
  			shared_region_pager_slid++;
  		}
  
@@ -396,7 +395,7 @@ index 09e7cc7..7c32fa1 100644
  		assert(VM_PAGE_OBJECT(src_page) == src_page_object);
  		assert(src_page->vmp_busy);
  		assert(src_page_object->paging_in_progress > 0);
-@@ -990,6 +1230,12 @@ shared_region_pager_deallocate_internal(
+@@ -990,6 +1229,12 @@ shared_region_pager_deallocate_internal(
  			pager->srp_slide_info = NULL;
  		}
  
@@ -409,7 +408,7 @@ index 09e7cc7..7c32fa1 100644
  		if (pager->srp_header.mo_control != MEMORY_OBJECT_CONTROL_NULL) {
  			memory_object_control_deallocate(pager->srp_header.mo_control);
  			pager->srp_header.mo_control = MEMORY_OBJECT_CONTROL_NULL;
-@@ -1180,6 +1426,10 @@ shared_region_pager_create(
+@@ -1180,6 +1425,10 @@ shared_region_pager_create(
  	pager->srp_header.mo_pager_ops = &shared_region_pager_ops;
  	pager->srp_header.mo_control = MEMORY_OBJECT_CONTROL_NULL;
  

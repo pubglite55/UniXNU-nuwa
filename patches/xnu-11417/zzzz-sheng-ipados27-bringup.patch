@@ -1487,7 +1487,7 @@ index 1815816..15d4c9c 100644
  #else /* XNU_KERNEL_PRIVATE */
  
 diff --git a/osfmk/vm/vm_dyld_pager.c b/osfmk/vm/vm_dyld_pager.c
-index 856fcbf..bdba5cd 100644
+index 856fcbf..561e498 100644
 --- a/osfmk/vm/vm_dyld_pager.c
 +++ b/osfmk/vm/vm_dyld_pager.c
 @@ -335,7 +335,7 @@ fixupPage64(
@@ -1567,7 +1567,7 @@ index 856fcbf..bdba5cd 100644
  	/*
  	 * Route to the appropriate fixup routine
  	 */
-@@ -844,6 +875,82 @@ fixup_page(
+@@ -844,6 +875,81 @@ fixup_page(
  	return KERN_SUCCESS;
  }
  
@@ -1592,14 +1592,13 @@ index 856fcbf..bdba5cd 100644
 +	local_fault.hi_offset = backing_offset + PAGE_SIZE;
 +
 +retry:
-+	vm_page_grab_prime();
 +	vm_object_lock(object);
 +	vm_object_paging_begin(object);
 +	error_code = 0;
 +	prot = VM_PROT_READ;
 +	page = VM_PAGE_NULL;
 +	vmfr = vm_fault_page(object, backing_offset, VM_PROT_READ, FALSE, FALSE, &prot, &page, &top_page, NULL,
-+	    &error_code, FALSE, &local_fault, NULL);
++	    &error_code, FALSE, &local_fault);
 +	switch (vmfr) {
 +	case VM_FAULT_SUCCESS:
 +		break;
@@ -1650,7 +1649,7 @@ index 856fcbf..bdba5cd 100644
  /*
   * dyld_pager_data_request()
   *
-@@ -881,6 +988,10 @@ dyld_pager_data_request(
+@@ -881,6 +987,10 @@ dyld_pager_data_request(
  	struct mwl_info_hdr     *hdr;
  	uint32_t                r;
  	uint64_t                userVA;
@@ -1661,7 +1660,7 @@ index 856fcbf..bdba5cd 100644
  
  	fault_info.stealth = TRUE;
  	fault_info.io_sync = FALSE;
-@@ -893,6 +1004,7 @@ dyld_pager_data_request(
+@@ -893,6 +1003,7 @@ dyld_pager_data_request(
  	assert(os_ref_get_count_raw(&pager->dyld_ref_count) > 1); /* pager is alive */
  	assert(pager->dyld_is_mapped); /* pager is mapped */
  	hdr = (struct mwl_info_hdr *)pager->dyld_link_info;
@@ -1669,7 +1668,7 @@ index 856fcbf..bdba5cd 100644
  
  	/*
  	 * Gather in a UPL all the VM pages requested by VM.
-@@ -931,6 +1043,20 @@ dyld_pager_data_request(
+@@ -931,6 +1042,20 @@ dyld_pager_data_request(
  	assert(src_top_object != VM_OBJECT_NULL);
  	vm_object_reference(src_top_object); /* keep the source object alive */
  
@@ -1690,7 +1689,7 @@ index 856fcbf..bdba5cd 100644
  	/*
  	 * Fill in the contents of the pages requested by VM.
  	 */
-@@ -1052,6 +1178,16 @@ retry_src_fault:
+@@ -1052,6 +1177,16 @@ retry_src_fault:
  		 */
  		bcopy((const char *)src_vaddr, (char *)dst_vaddr, PAGE_SIZE);
  
@@ -1707,7 +1706,7 @@ index 856fcbf..bdba5cd 100644
  		/*
  		 * Figure out what the original user virtual address was, based on the offset.
  		 */
-@@ -1075,6 +1211,34 @@ retry_src_fault:
+@@ -1075,6 +1210,34 @@ retry_src_fault:
  				panic("%s(): Range not found for offset 0x%llx", __func__, (long long)cur_offset);
  			}
  			retval = KERN_FAILURE;
@@ -1742,7 +1741,7 @@ index 856fcbf..bdba5cd 100644
  		} else if (fixup_page(dst_vaddr, dst_vaddr + PAGE_SIZE, userVA, pager) != KERN_SUCCESS) {
  			/* KDBG / printf was done under fixup_page() */
  			retval = KERN_FAILURE;
-@@ -1141,6 +1305,9 @@ done:
+@@ -1141,6 +1304,9 @@ done:
  	if (src_top_object != VM_OBJECT_NULL) {
  		vm_object_deallocate(src_top_object);
  	}
@@ -1753,10 +1752,10 @@ index 856fcbf..bdba5cd 100644
  }
  
 diff --git a/osfmk/vm/vm_shared_region_pager.c b/osfmk/vm/vm_shared_region_pager.c
-index 7c32fa1..4259011 100644
+index fab16bc..129718a 100644
 --- a/osfmk/vm/vm_shared_region_pager.c
 +++ b/osfmk/vm/vm_shared_region_pager.c
-@@ -904,6 +904,15 @@ retry_src_fault:
+@@ -903,6 +903,15 @@ retry_src_fault:
  		 */
  #if !defined(APPLE_ARM64_ARCH_FAMILY) && !__ARM_16K_PG__
  		if (slide_info_page_size > PAGE_SIZE) {

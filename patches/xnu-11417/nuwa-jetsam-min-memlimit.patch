@@ -1,5 +1,5 @@
 diff --git a/bsd/kern/kern_memorystatus.c b/bsd/kern/kern_memorystatus.c
-index bbc5d69..b1277d0 100644
+index bbc5d69..7b90ee9 100644
 --- a/bsd/kern/kern_memorystatus.c
 +++ b/bsd/kern/kern_memorystatus.c
 @@ -1968,6 +1968,13 @@ initialize_entitled_max_task_limit()
@@ -26,10 +26,11 @@ index bbc5d69..b1277d0 100644
  	memorystatus_sysproc_aging_aggr_pages = (unsigned int)MEMSTAT_PERCENT_TOTAL_PAGES(MEMORYSTATUS_AGGR_SYSPROC_AGING_PERCENTAGE);
  
  	if (max_mem <= MEMORYSTATUS_SMALL_MEMORY_THRESHOLD) {
-@@ -3309,6 +3319,15 @@ memorystatus_remove(proc_t p)
- 
- 	_memstat_proc_set_resumed(p);
- 
+@@ -3167,6 +3177,16 @@ memstat_set_memlimits_locked(proc_t p, int32_t active_limit,
+ 	if (default_inactive_limit && inactive_limit == default_inactive_limit) {
+ 		options |= MEMLIMIT_INACTIVE_FATAL;
+ 	}
++
 +	if (memorystatus_min_memlimit_mb > 0) {
 +		if (active_limit > 0 && active_limit < memorystatus_min_memlimit_mb) {
 +			active_limit = memorystatus_min_memlimit_mb;
@@ -40,5 +41,5 @@ index bbc5d69..b1277d0 100644
 +	}
 +
  #if DEVELOPMENT || DEBUG
- 	if (proc_getpid(p) == memorystatus_testing_pid) {
- 		memorystatus_testing_pid = 0;
+ 	if (p->p_memlimit_increase) {
+ 		/* Apply memlimit increase (for testing with overlay roots) */
