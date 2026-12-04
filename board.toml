@@ -91,7 +91,7 @@
   "native-source-storage=1",
   "native-ufs-root=1",
   "offline-mobile-graphics-load=1",
-  "offline-mobile-graphics-client=1",
+  "offline-mobile-graphics-client=0", # The detached 22G100 diagnostic client has no display provider.
   "offline-legacy-register=1",
   "offline-legacy-gop=1",
   "offline-legacy-unit-scale=3",

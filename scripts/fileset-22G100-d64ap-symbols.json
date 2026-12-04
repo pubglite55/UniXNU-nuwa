@@ -23,7 +23,7 @@
       "original_size": 44,
       "original_sha256": "3de2a270f449471fb5c30ee95f7701fdcd445ba56ed58feb16596aeb90139c75",
       "native_symbol": "_vnode_mount",
-      "evidence": "Loads and autda-authenticates vnode->v_mount at +0xd8 with discriminator 0x1eef, matching native _vnode_mount; resolves 130 VFS/apfs/AMFI callsites."
+      "evidence": "Loads and autda-authenticates vnode->v_mount at +0xd8 with discriminator 0xd6ef, matching native _vnode_mount; resolves 130 VFS/apfs/AMFI callsites."
     },
     {
       "original": "0xfffffff008678420",
@@ -87,6 +87,335 @@
       "original_sha256": "a7260ef930aca7c068dcced2c4276411ab196be6252153a22e90c712db9c081e",
       "native_symbol": "_clock_get_uptime",
       "evidence": "52-byte function reading stabilized uptime and storing 64-bit result to *result ([x0]); resolves AppleUSBXDCI/IOUSBHostFamily/IOUSBDeviceFamily/IOGPUFamily/IOHIDFamily callsites."
+    },
+    {
+      "original": "0xfffffff0083ef834",
+      "original_size": 240,
+      "original_sha256": "693aeabf99e2f0867bfa1ba87a2790c6ed7e0196fdf7e41c81550d7684a88400",
+      "native_symbol": "_code_signing_configuration",
+      "evidence": "Matches XNU's acquire/release cached monitor type and feature mask with two optional uint32_t outputs. Resolves the AppleImage4 call at 0xfffffff008fa2fe0 and the AppleMobileFileIntegrity call at 0xfffffff0091e48a4 to the existing native policy provider."
+    },
+    {
+      "original": "0xfffffff007f88bfc",
+      "original_size": 124,
+      "original_sha256": "aa6a6b1cd91dbf0b2c41a14b302ae74b21b84e11a80b6a9c49b36d3bad996a8d",
+      "native_symbol": "_zone_require_ro",
+      "evidence": "Matches the read-only zone range, element alignment and metadata index checks in XNU zone_require_ro, with mismatch invoking zone_id_require_ro_panic."
+    },
+    {
+      "original": "0xfffffff0083ef9f0",
+      "original_size": 80,
+      "original_sha256": "fec7844b12fac120f699b22997986cd2f556fc33de414fe4c2d43fd939bb2d51",
+      "native_symbol": "_enable_developer_mode",
+      "evidence": "The first of two paired TXM state setters immediately preceding developer_mode_state; passes true to the same selector that the second wrapper calls with false."
+    },
+    {
+      "original": "0xfffffff0083efa40",
+      "original_size": 80,
+      "original_sha256": "769ce42386a94f509d48ed1577ad9c932d1b23a3bd95ccf7500b318dfcd25c20",
+      "native_symbol": "_disable_developer_mode",
+      "evidence": "The second of two paired TXM state setters immediately preceding developer_mode_state; passes false to the same selector that the first wrapper calls with true."
+    },
+    {
+      "original": "0xfffffff007f4a178",
+      "original_size": 44,
+      "original_sha256": "a01d68637fd1518c97f7a204df3d0896cc45767bbbce3f92d35f5a5749aa3a25",
+      "native_symbol": "_smr_hash_init_empty",
+      "evidence": "Encodes the static empty bucket array with order 63 in bits 48-55 and zeroes the remaining fields of struct smr_hash, matching XNU smr_hash_init_empty."
+    },
+    {
+      "original": "0xfffffff007f498e0",
+      "original_size": 80,
+      "original_sha256": "571e7ce56d57262a916a41f27e83e7332751988e0753b39560127e0f90d0d067",
+      "native_symbol": "_smr_leave",
+      "evidence": "Release-stores zero to the domain's per-CPU sequence and reenables preemption, pairing with smr_enter on the same domain in the APFS readers."
+    },
+    {
+      "original": "0xfffffff0080dcd7c",
+      "original_size": 204,
+      "original_sha256": "a28ce31c2df1012afa371c9f18e2ace2ced83287ce195422f40eb31dc746e9e2",
+      "native_symbol": "_vnode_setmountedon",
+      "evidence": "204-byte vnode mutex critical section: lck_mtx fast path (owner tid | 0x30000000 casa in the interlock at vnode+8, contention -> _lck_mtx_lock_contended), autda-loads ptrauth-signed vu_specinfo at vnode+0x78 (disc 0x26e), ORs SI_MOUNTEDON (0x0001) into specinfo.si_flags at +0x10, then unlocks (->_lck_mtx_unlock_contended). The reference kernel's _vnode_setmountedon sits at the same link-order position between _vnode_ismountedon and _vnode_clearmountedon and is opcode-for-opcode identical; SI_MOUNTEDON is 0x0001 in bsd/miscfs/specfs/specdev.h:108."
+    },
+    {
+      "original": "0xfffffff0080dce48",
+      "original_size": 204,
+      "original_sha256": "4544e5a483c91ce83d4fef35460d8d454ad406b32f18a89c1f2c896e51decbd1",
+      "native_symbol": "_vnode_clearmountedon",
+      "evidence": "Sibling 204-byte clearer at the immediately following function start: same lck_mtx fast path and autda load of vu_specinfo at vnode+0x78 (disc 0x26e), but ANDs out SI_MOUNTEDON (bit0) at specinfo.si_flags+0x10 before unlocking; the reference kernel's _vnode_clearmountedon follows _vnode_setmountedon and is opcode-for-opcode identical."
+    },
+    {
+      "original": "0xfffffff0080da35c",
+      "original_size": 32,
+      "original_sha256": "14497bded76776602cdfc665192b290b9fb304daefd4b99fc28299f00791deb0",
+      "native_symbol": "_vfs_typenum",
+      "evidence": "32-byte accessor: autda-loads mount.mnt_vtable at mount+0x30 (XNU_PTRAUTH_SIGNED_PTR(\"mount.mnt_vtable\"), bsd/sys/mount_internal.h:113, string discriminator 0xfb4a) and returns vfc_typenum (int at +0x18, mount_internal.h:310); source bsd/vfs/kpi_vfs.c:446-448. Reference _vfs_typenum sits between _vfs_name and _vfs_mntlabel and is opcode-identical modulo its extra ptrauth checks; the donor link order _vfs_throttle_mask(12B)/_vfs_name(48B, same mnt_vtable+0x30 disc 0xfb4a, strlcpy name len 0xf)/_vfs_typenum/_vfs_mntlabel/_vfs_mount_id/_vfs_flags matches the reference exactly."
+    },
+    {
+      "original": "0xfffffff008097e84",
+      "original_size": 120,
+      "original_sha256": "7da45cf26c966a8332a64fd985c76ba2d44a6312aea0608b11197a3d94954083",
+      "native_symbol": "_cluster_max_io_size",
+      "evidence": "120-byte leaf: mnt_segreadcnt/mnt_maxreadcnt (0x908/0x900) vs mnt_segwritecnt/mnt_maxwritecnt (0x90c/0x904) selected by type 1/2, min(segcnt, MAX_UPL_SIZE_BYTES>>PAGE_SHIFT), segcnt*PAGE_SIZE min maxcnt, floor MAX_UPL_TRANSFER_BYTES (0x100000) else clear PAGE_MASK - exactly bsd/vfs/vfs_cluster.c:386-429 cluster_max_io_size, with PAGE_SHIFT=14 folded as an immediate in the release build (0x1000/<<14/&0x7ffc000). Reference _cluster_max_io_size (release, 140B) reads page_shift from its global and is otherwise instruction-for-instruction identical between cluster_init and the same throttle helper; donor link order cache_purge/cache_purge_negatives/cache_purgevfs/cluster_init/_cluster_max_io_size/cluster_throttle_io_limit/cluster_zero/cluster_pageout matches."
+    },
+    {
+      "original": "0xfffffff0080d8374",
+      "original_size": 76,
+      "original_sha256": "b2413fc4022d1618c232598d4ba50b4ef0db28f8a657316fddc42a8940fee437",
+      "native_symbol": "_vnode_setasnamedstream",
+      "evidence": "76-byte wrapper: autda-loads vnode->v_mount at +0xd8 (disc 0xd6ef), tests ldrb [mount+0x76] bit2 (= mnt_kern_flag at +0x74 & MNTK_NAMED_STREAMS 0x00040000, mount_internal.h:119/263), returns EINVAL (0x16) when the mount does not support named streams, otherwise calls the immediately following _vnode_setasnamedstream_internal and returns 0 - exactly bsd/vfs/vfs_xattr.c:455-465 vnode_setasnamedstream. Reference/NAT _vnode_setasnamedstream between xattr_protected and vnode_setasnamedstream_internal are opcode-identical modulo their extra ptrauth checks; donor link order _vn_listxattr/_xattr_protected/_vnode_setasnamedstream/_vnode_setasnamedstream_internal/_vnode_getnamedstream matches."
+    },
+    {
+      "original": "0xfffffff00837d5f0",
+      "original_size": 144,
+      "original_sha256": "6e8e1ab74dafe1b4751d6c1127cb436c3fc5a1e4100afa75177aae45b65d3b59",
+      "native_symbol": "_csblob_os_entitlements_copy",
+      "evidence": "144-byte refcounted copy: autda-loads cs_blob.csb_entitlements at +0xa0 (XNU_PTRAUTH_SIGNED_PTR, bsd/sys/ubc_internal.h:145, disc 0xaa50), returns NULL when absent, invokes OSObject retain through the object's vtable at +0x20 (autda disc 0xcda1 / blraa disc 0x2e4a), then reloads and returns the entitlement object - exactly bsd/kern/kern_cs.c:813-822 csblob_os_entitlements_copy. Reference release function shows the identical access/vtable sequence plus its extra ptrauth checks (168B); donor link order csblob_entitlements_dictionary_set/csblob_os_entitlements_set/_csblob_os_entitlements_copy/csblob_os_entitlements_get/csblob_get_storage_addr matches the source order."
+    },
+    {
+      "original": "0xfffffff008082fac",
+      "original_size": 56,
+      "original_sha256": "d89cde705609f351b93bb89af3746b8603f44c4aeab72cd0f608b5dd92c8c53b",
+      "native_symbol": "_memchr",
+      "evidence": "56-byte leaf: cbz len, then sign-extended byte scan (ldrsb/cmp w1) over [x0, x2) returning the matching address or NULL - the release memchr loop. Reference _memchr (52B) is instruction-identical except the donor's extra add/mov for the found pointer; donor link order _strsep(84B)/_memchr(56B)/_url_decode(260B, exact size match)/_vfs_setup_vattr_from_attrlist/_getattrlist_setupvattr_all matches the reference exactly."
+    },
+    {
+      "original": "0xfffffff007f204f8",
+      "original_size": 80,
+      "original_sha256": "e87ac2736eac83577d1d015ebc91c09a0840aaa9c3d79fac3f1f06093c232cff",
+      "native_symbol": "_kern_os_zfree",
+      "evidence": "80-byte zone free wrapper: loads the zone pointer pair at [x0], tag at +0x34, calls the zone free helper, then tail-calls the kfree path - instruction-for-instruction identical to reference _kern_os_zfree (92B, reference-only ptrauth checks)."
+    },
+    {
+      "original": "0xfffffff0080f1e20",
+      "original_size": 84,
+      "original_sha256": "a9ea20ee35d8cb106a2accda3335ebc5cbfc12769afecb2785ec7356633f3d22",
+      "native_symbol": "_decmpfs_cnode_free",
+      "evidence": "84-byte decmpfs cnode free: loads the cnode zone global, frees via the same helper and tail-calls the kfree path; identical to reference _decmpfs_cnode_free (96B)."
+    },
+    {
+      "original": "0xfffffff0083b6684",
+      "original_size": 80,
+      "original_sha256": "13b35de9452eb8d54a24b9f02d26e1f005125af53547bc48dc0e3d2c665f64d0",
+      "native_symbol": "_proc_getexecutablevnode",
+      "evidence": "80-byte accessor: autda-loads proc->p_textvp at +0x548 (disc 0x612c), then vnode_getwithref on it and returns the vnode or NULL; identical to reference _proc_getexecutablevnode (100B)."
+    },
+    {
+      "original": "0xfffffff0083b66d4",
+      "original_size": 80,
+      "original_sha256": "7cbc4d1b3b97eeaf265b51232ec1a38c85dc1ae85a5156f568375cc7b3e5eb69",
+      "native_symbol": "_proc_getexecutablevnode_noblock",
+      "evidence": "80-byte sibling of proc_getexecutablevnode using the noblock acquire helper (0x80b4798); identical to reference _proc_getexecutablevnode_noblock (100B)."
+    },
+    {
+      "original": "0xfffffff0083d360c",
+      "original_size": 128,
+      "original_sha256": "6a60420abb167cd0490c14ac86d48fd70d4112284df11dde1489d7b4921c0078",
+      "native_symbol": "_sysctl_handle_opaque",
+      "evidence": "128-byte sysctl opaque handler: calls sysctl_copyoid (+0x28 vtable, disc 0x6827), then the opaque clone (+0x48) path; same instructions and ptrauth constants as reference _sysctl_handle_opaque (140B)."
+    },
+    {
+      "original": "0xfffffff0083bbfcc",
+      "original_size": 12,
+      "original_sha256": "6093fdd3d959ebd2e704ba0b530470ceee27b3b2f81d673ccc8cdddeed17b8da",
+      "native_symbol": "_proc_pgrpid",
+      "evidence": "12-byte exact accessor: ldr w0,[x0,#0x24]; ret - byte-identical to reference _proc_pgrpid."
+    },
+    {
+      "original": "0xfffffff008410e08",
+      "original_size": 8,
+      "original_sha256": "450786f8d647b8236106b3c398c4eb68cf6aedf89309a89d10d39ae92f0b4cc6",
+      "native_symbol": "_ubc_upl_range_needed",
+      "evidence": "8-byte tail thunk (bti c; b) into the ubc range helper, same shape as reference _ubc_upl_range_needed."
+    },
+    {
+      "original": "0xfffffff0083f025c",
+      "original_size": 8,
+      "original_sha256": "d5e2d2cb239a33a43c916188aac099539da544aa5398bac3cf452576a85cedb1",
+      "native_symbol": "_set_compilation_service_cdhash",
+      "evidence": "8-byte tail thunk into set_compilation_service_cdhash_internal; same shape as reference."
+    },
+    {
+      "original": "0xfffffff0083f0264",
+      "original_size": 8,
+      "original_sha256": "667fc0a424895c6cb3f75965fa1fa61841ca06efdb13421654911630a8f00f6b",
+      "native_symbol": "_match_compilation_service_cdhash",
+      "evidence": "8-byte tail thunk into the cdhash matcher; same shape as reference."
+    },
+    {
+      "original": "0xfffffff008082ea4",
+      "original_size": 56,
+      "original_sha256": "4004e7a120fc5f5827ff55859d5cde449630b043d2103424d48d5d37e46b82eb",
+      "native_symbol": "_crc32",
+      "evidence": "56-byte ZFS crc32 table loop (mvn/ldrb/eor/table lookup); same algorithm and layout as reference _crc32."
+    },
+    {
+      "original": "0xfffffff008082edc",
+      "original_size": 124,
+      "original_sha256": "a8ada901116e815b93af1491a451cbf650ed88d159497808ee38dd2267ab65e2",
+      "native_symbol": "_random",
+      "evidence": "124-byte random(): two authenticated entropy vtable calls (disc 0x4d5f/0xedeb), stores 4 bytes, masks 0x7fffffff; identical structure to reference _random (116B)."
+    },
+    {
+      "original": "0xfffffff008082f58",
+      "original_size": 84,
+      "original_sha256": "cb1b402d1678c1e4c949753cccf6374d30b91d1d628589968af180845c3f0ddc",
+      "native_symbol": "_strsep",
+      "evidence": "84-byte standard strsep delimiter scan; identical loop to reference _strsep (84B)."
+    },
+    {
+      "original": "0xfffffff0080da32c",
+      "original_size": 48,
+      "original_sha256": "4426ed9e36e97aa081ad2b2b8083a80fee8c2bdece8d5a6974b93bbeb4794749",
+      "native_symbol": "_vfs_name",
+      "evidence": "48-byte vfs_name: autda-loads mount.mnt_vtable at +0x30 (disc 0xfb4a), copies vfc_name (offset +8) with length 0xf via strlcpy tail-call; identical to reference _vfs_name and sits between _vfs_throttle_mask and _vfs_typenum as in the reference."
+    },
+    {
+      "original": "0xfffffff00837d680",
+      "original_size": 44,
+      "original_sha256": "aa687a232110c37fa4a8981de12172ed6cf18efd5b5d92142f579a3835c455f7",
+      "native_symbol": "_csblob_os_entitlements_get",
+      "evidence": "44-byte getter for cs_blob.csb_entitlements at +0xa0 (disc 0xaa50) returning NULL when absent; identical to reference _csblob_os_entitlements_get (60B) and immediately follows _csblob_os_entitlements_copy in both images."
+    },
+    {
+      "original": "0xfffffff00858f4b0",
+      "original_size": 204,
+      "original_sha256": "b1804f2dfdbac063be2a7d084815c74f5579d7aaa99d47e2a957f438d1fcd21b",
+      "native_symbol": "__ZN9IOService15publishResourceEPK8OSSymbolP8OSObject",
+      "evidence": "204-byte IOService::publishResource: registry property publish through the IOPropertyTable vtable (+0xb8, disc 0x4578) with the same csel and thread checks as reference (216B)."
+    },
+    {
+      "original": "0xfffffff008065010",
+      "original_size": 56,
+      "original_sha256": "f8175b287e73b94e8f68a0543c739a0b0e7dde46a0e18936340c4a9509cebc9c",
+      "native_symbol": "_ml_stack_remaining",
+      "evidence": "56-byte thread stack bounds computation reading tpidr stack limit/current; identical instruction sequence to reference _ml_stack_remaining."
+    },
+    {
+      "original": "0xfffffff0080acdd0",
+      "original_size": 92,
+      "original_sha256": "4a3f3cc6e4484e0e4ae93704c4f517d69d3c3ec6f1ecd714ec3ea67dc9fd4382",
+      "native_symbol": "_vnode_hasdirtyblks",
+      "evidence": "92-byte dirty-block check: vnode+0x88 error ptr, ubc flags at +0x78 (disc 0x22de), dirty flags at +0x30/+0x10; identical to reference _vnode_hasdirtyblks (108B)."
+    },
+    {
+      "original": "0xfffffff0080db084",
+      "original_size": 92,
+      "original_sha256": "b24d34f6824ee0da325fe5ee3a70e7e68cfc5a5b2796e33c1625f6961c70f962",
+      "native_symbol": "_vfs_vnodecovered",
+      "evidence": "92-byte mount->mnt_vnodecovered accessor: autda-loads vnode at mount+0x38 (disc 0x7e60), vnode_getwithref, returns vnode or NULL; identical to reference _vfs_vnodecovered (108B)."
+    },
+    {
+      "original": "0xfffffff0080dcf2c",
+      "original_size": 44,
+      "original_sha256": "85f796e76b0f137af0edb791a065dbf399773681398d639be589ef1c3e7204a3",
+      "native_symbol": "_vnode_parent",
+      "evidence": "44-byte accessor: autda-loads v_parent at vnode+0xc0 (disc 0xf506); identical to reference _vnode_parent (60B)."
+    },
+    {
+      "original": "0xfffffff0080dc1fc",
+      "original_size": 60,
+      "original_sha256": "42e793ff00a6ecdfba4620612f508b9b91f5c2b5c7bc66ca2e423a871b9de6d6",
+      "native_symbol": "_vnode_isonexternalstorage",
+      "evidence": "60-byte check: vnode->v_mount (+0xd8, disc 0xd6ef), mount byte at +0x928 bit6; identical to reference _vnode_isonexternalstorage (76B)."
+    },
+    {
+      "original": "0xfffffff00840ff68",
+      "original_size": 64,
+      "original_sha256": "03f40e32ee8bae493027c0a8c1793676c6bbb761a0dd11be28f0069313b569bb",
+      "native_symbol": "_ubc_getsize",
+      "evidence": "64-byte ubc getter: vnode type check at +0x71, ubc_info at +0x78 (disc 0x22de), returns ui_size at +0x20; identical to reference _ubc_getsize (80B)."
+    },
+    {
+      "original": "0xfffffff008410e10",
+      "original_size": 84,
+      "original_sha256": "454b0f7c7a4f988a0ddc6453c4e598f807e987834aa582226ae82c82df2ce5dc",
+      "native_symbol": "_ubc_is_mapped",
+      "evidence": "84-byte ubc flag test: +0x78 (disc 0x22de) flags at +0x28, bit4, outputs bit7 mask to *out; identical to reference _ubc_is_mapped (100B)."
+    },
+    {
+      "original": "0xfffffff008410e64",
+      "original_size": 76,
+      "original_sha256": "07c0533f1168df79720bbfd8822fa271d933ef9db5a0a37b455e530e8c675743",
+      "native_symbol": "_ubc_is_mapped_writable",
+      "evidence": "76-byte ubc flag test with mask 0x90 (UBC_HASHTABLE/UBC_NOCACHE pair semantics); identical to reference _ubc_is_mapped_writable (92B)."
+    },
+    {
+      "original": "0xfffffff008410eb0",
+      "original_size": 76,
+      "original_sha256": "4a685be5d86515858b43e853d173448f4de1f7ace2fdd1e181904d76fbfbea1b",
+      "native_symbol": "_ubc_was_mapped_writable",
+      "evidence": "76-byte ubc flag test with mask 0x208; identical to reference _ubc_was_mapped_writable (92B)."
+    },
+    {
+      "original": "0xfffffff007f8c3d4",
+      "original_size": 44,
+      "original_sha256": "847cc0a5a040b3bdf7382a8f9e7481e846a1b04f890f7e71bd7720834cf94d12",
+      "native_symbol": "_get_task_map",
+      "evidence": "44-byte accessor: autda-loads task->map at task+0x28 (disc 0x5ef8); identical to reference _get_task_map (60B)."
+    },
+    {
+      "original": "0xfffffff0083ef188",
+      "original_size": 168,
+      "original_sha256": "4b02dfb2e03eb4927ec330bec239790c9c951cd387608abd585ee1864093dfda",
+      "native_symbol": "_query_trust_cache",
+      "evidence": "168-byte TXM-backed exported query_trust_cache: cdhash NULL -> KERN_INVALID_ARGUMENT (4); builds txm_call {selector 0xe (kTXMKernelSelectorQueryTrustCache), failure_silent, 2 inputs / 2 outputs} and enters the monitor through the TXM call path (the 0x83f0cdc helper uses the TXM thread-stack mutex/waitqueue with IOLog/panic, matching bsd/kern/code_signing/txm.c txm_kernel_call); on success copies the 16-byte token (trustCache + trustCacheEntry return words) to *query_token; TXM trust-cache error mapping via txm_ret/tcRet. Link order is load_legacy_trust_cache -> _query_trust_cache -> _query_trust_cache_for_rem -> load_static_trust_cache in both donor (0x83ef11c/0x83ef188/0x83ef230/0x83ef2ac) and native (0x7845b40/0x7845ba0/0x7845c88/0x7845cc0)."
+    },
+    {
+      "original": "0xfffffff0083ef230",
+      "original_size": 124,
+      "original_sha256": "300e272b90fb99fbf167f1367404e179898d7dc2b0b20e050906ff4c1e6a3e79",
+      "native_symbol": "_query_trust_cache_for_rem",
+      "evidence": "124-byte TXM-backed query_trust_cache_for_rem: cdhash NULL -> KERN_INVALID_ARGUMENT; txm_call selector 0xf with 2 inputs / 1 output, enters the monitor through the same 0x83f0cdc TXM path and stores the returned REM permission byte to *rem_perms on success. Native counterpart (non-TXM build) returns KERN_NOT_SUPPORTED (0x2e) for a non-NULL cdhash, which is the correct policy on this port. Same four-function link-order anchor as _query_trust_cache."
+    },
+    {
+      "original": "0xfffffff0083ee8fc",
+      "original_size": 128,
+      "original_sha256": "9818a663a1fbfa092f46fd808d14512ae77a00ec715609d385ec83c26c4563bb",
+      "native_symbol": "_check_trust_cache_runtime_for_uuid",
+      "evidence": "128-byte TXM-backed check_trust_cache_runtime_for_uuid: uuid NULL -> KERN_INVALID_ARGUMENT; txm_call selector 0x10 with 1 input / no output through the 0x83f0cdc TXM path; TXM trust-cache error mapping (tcRet component 0x24 / error 3 -> 0x38) identical to the query siblings; native counterpart implements the same exported API against the XNU trust-cache runtime."
+    },
+    {
+      "original": "0xfffffff00837e0d4",
+      "original_size": 92,
+      "original_sha256": "fe7c17ffa16dda5dac0e420994bc5dce86c7909e4b989bf3769c1d6943bf0cf7",
+      "native_symbol": "_csfg_get_csblob",
+      "evidence": "92-byte csfg_get_csblob: checks the +0x28 disc-0x853c state word equals 1, autda-loads the vnode at +0x38 (disc 0x11b5), then tail-calls the common cs_blob extractor with (-1, -1, arg); NAT companion loads the same state and object and tail-calls the same extractor (helper inlined vs called) - same exported API used as the object's vtable+0x30 method that returns a cs_blob for the csblob_get_* wrappers."
+    },
+    {
+      "original": "0xfffffff00837dfac",
+      "original_size": 296,
+      "original_sha256": "e390a4ad6ebf9e16bdafce85051588491c2b59fbc2663a21b04fa2aef75f98b3",
+      "native_symbol": "_csfg_get_teamid",
+      "evidence": "296-byte csfg_get_teamid: same +0x28 disc-0x853c type check, locks the object at +0x38 (casa on +8 with the thread owner) and walks +0x78 (disc 0x22de) -> +0x50 (disc 0x9627) -> [x16+0x88] for the team-id, then releases; NAT shows the identical field chain and lock/unlock around the same walk."
+    },
+    {
+      "original": "0xfffffff00837d4a4",
+      "original_size": 48,
+      "original_sha256": "702961c441fb73c981734b45af92c125c4d8fe9bc0b6dd95cf3d19e41ff36e1f",
+      "native_symbol": "_csblob_get_trust_level",
+      "evidence": "48-byte csblob_get_trust_level: when the +0xc0 disc-0xe82b pointer is present returns the u32 at +0xcc, otherwise -1; NAT (non-TXM build) returns -1 unconditionally, which is the correct degradation on this port; donor link position between _csblob_get_auxiliary_info and _csblob_get_code_directory matches the native order (aux < trust_level < code_directory)."
+    },
+    {
+      "original": "0xfffffff008381820",
+      "original_size": 76,
+      "original_sha256": "881f7fb4677041fe6f2beff2ce0b1eff1c82764983c92b9a39d7e5fe979891a5",
+      "native_symbol": "_fg_get_vnode",
+      "evidence": "76-byte fg_get_vnode: checks the +0x28 disc-0x853c fileglob state word equals 1, autda-loads the vnode at +0x38 (disc 0x11b5) and returns it or NULL; NAT _fg_get_vnode (112B) walks the same fields with its extra ptrauth checks. Sandbox calls it with the fileglob pointer before vnode operations."
+    },
+    {
+      "original": "0xfffffff0083bc798",
+      "original_size": 248,
+      "original_sha256": "0ca781a196844501d7a9ea4e2c739721e2a973b00967d2caa9ab9731681ae07f",
+      "native_symbol": "_proc_get_syscall_filter_mask",
+      "evidence": "248-byte proc_get_syscall_filter_mask: switch on type 0/1/2 - type 0 validates proc->p_syscall_filter at +0x18 (map/table range check, proc pointer identity, panic on mismatch) and returns *(filter+0x30); types 1/2 compute a per-proc offset from a global and return it unless proc flags bit2 is set; other types return NULL. NAT _proc_get_syscall_filter_mask (220B) has the identical three-way structure with the same +0x18/+0x30 accesses and flag test (struct offsets shifted by config)."
+    },
+    {
+      "original": "0xfffffff007fcb898",
+      "original_size": 140,
+      "original_sha256": "f0215b415fdbd1f3f960dad66a73331fbcbc97a2b9b1422232d1aa54ca3b9448",
+      "native_symbol": "_vm_kernel_addrhide",
+      "evidence": "140-byte vm_kernel_addrhide: canonicalizes the packed kernel pointer (sign-extend bit 55 / clear top bits), compares it against the kernel segment ranges held in globals and, when inside, replaces it with the addrhash-style hidden value before storing to *out (NULL otherwise). NAT _vm_kernel_addrhide (92B) performs the same canonicalize/range-check/hash/store sequence with the same two-range global layout; both images place it immediately after _vm_kernel_addrhash and before _vm_kernel_addrperm_external."
     }
   ],
   "data": [

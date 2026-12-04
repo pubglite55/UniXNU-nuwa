@@ -1515,6 +1515,8 @@
   "_native_legacy_surface_allocation": "0xfffffff009e757c8",
   "_native_legacy_surface_format": "0xfffffff009e75750",
   "_native_legacy_surface_planes": "0xfffffff009e757bc",
+  "_native_legacy_surface_create": "0xfffffff009e852dc",
+  "_native_legacy_surface_allocate": "0xfffffff009e7222c",
   "_native_legacy_vsync_notify": "0xfffffff009d28b24",
   "_native_legacy_set_refresh_properties": "0xfffffff009d2d568",
   "__ZTV25IOMobileFramebufferLegacy": "0xfffffff007dc6f40",
@@ -1526,7 +1528,9 @@
   "tail": 5752,
   "vsync_clients": 5856,
   "width": 6088,
-  "height": 6092
+  "height": 6092,
+  "default_surface": 5944,
+  "surface_root": 5912
  },
  "request": {
   "rect0": 17,

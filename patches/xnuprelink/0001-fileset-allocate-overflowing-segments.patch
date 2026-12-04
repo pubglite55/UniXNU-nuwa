@@ -89,3 +89,13 @@ index 00ae54b..647d9ce 100644
              maxprot, initprot = struct.unpack_from('<II', self.native.data, source['command_offset']+56)
              rebuilt.append(struct.pack('<II16sQQQQIIII', LC_SEGMENT_64, 72, name.encode().ljust(16,b'\0'),
                                         segment['va'], segment['size'], segment['fileoff'], segment['filesize'],
+@@ -377,7 +377,9 @@ class SegmentedEmit(Emit):
+         limit = self.layout.roots['__TEXT']['filesize']
+         if len(payload)+32 > limit:
+             raise ValueError('Root commands exceed header mapping')
+         self.data[32:limit] = payload + bytes(limit-32-len(payload))
++        # The original collection can omit the embedded kernel's arm64e ABI bits.
++        self.data[8:12] = self.native.data[8:12]
+         struct.pack_into('<II', self.data, 16, len(rebuilt), len(payload))
+         self.report['native_base'] = hex(self.layout.placements['__TEXT'])
+         self.report['native_fileoff'] = hex(self.fileoff)
