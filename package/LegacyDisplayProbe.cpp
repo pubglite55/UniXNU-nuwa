@@ -653,8 +653,14 @@ void native_legacy_display_late_probe(void) {
         OSSafeReleaseNULL(list);
         for(const OSObject *name:names)if(name)name->release();
     }
-    IOService *surface=matching?IOService::waitForMatchingService(matching,5000000000ULL):nullptr;
-    native_legacy_surface_found=surface!=nullptr;OSSafeReleaseNULL(surface);OSSafeReleaseNULL(matching);
+    IOService *surface=matching?IOService::waitForMatchingService(matching,60000000000ULL):nullptr;
+    native_legacy_surface_found=surface!=nullptr;
+    // Which node the name-matching actually found: dby-w09 proves display completes without GPU once the root is usable,
+    // so a found-but-unstarted instance has to be told apart from the real IOSurfaceRoot by its class.
+    IOLog("NativeLegacyDisplay: IOSurface kext load=%d root=%p class=%.64s\n",
+          native_legacy_surface_status,(void *)surface,
+          surface && surface->getMetaClass() ? surface->getMetaClass()->getClassName() : "-");
+    OSSafeReleaseNULL(surface);OSSafeReleaseNULL(matching);
     PE_Video video={};
     if(!native_legacy_surface_status && native_legacy_surface_found && !PE_current_console(&video)
         && video.v_baseAddr && video.v_width && video.v_height && video.v_depth==32

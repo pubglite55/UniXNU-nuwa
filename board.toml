@@ -145,7 +145,7 @@
   "gpu-dcvs-min=8",
   "gpu-preempt=1",
   "tu-autotune=0",
-  "wallpaper-freeze=1",
+  "boot-ui-trace=1",
   "m2v-inline=0",
   "usb=1",
 ]
