@@ -120,19 +120,16 @@ index 96167cc..062c80a 100644
  extern void cache_sync_page(ppnum_t pp);
  
 diff --git a/osfmk/arm/pmap/pmap.c b/osfmk/arm/pmap/pmap.c
-index a6e944f..5ea1c03 100644
 --- a/osfmk/arm/pmap/pmap.c
 +++ b/osfmk/arm/pmap/pmap.c
-@@ -2278,6 +2278,17 @@ pmap_bootstrap(
- 
+@@ -2279,5 +2279,15 @@ pmap_bootstrap(
  	lck_grp_init(&pmap_lck_grp, "pmap", LCK_GRP_ATTR_NULL);
  
 +#if defined(__arm64__)
 +	arm64_icache_check_cpu_ctr();
 +	{
 +		uint64_t ctr = __builtin_arm_rsr64("CTR_EL0");
-+		kprintf("pmap_bootstrap: CTR_EL0=0x%llx L1Ip=%llu IminLine=%u icache_pipt_state=%d
-+",
++		kprintf("pmap_bootstrap: CTR_EL0=0x%llx L1Ip=%llu IminLine=%u icache_pipt_state=%d\n",
 +		    ctr, (ctr & CTR_EL0_L1Ip_MASK) >> CTR_EL0_L1Ip_OFFSET,
 +		    4u << (ctr & 0xFu), arm64_icache_pipt_state);
 +	}
