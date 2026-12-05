@@ -6,7 +6,7 @@ name: package
 
 on:
   push:
-    branches: [a-track-format2]
+    branches: [a-track-ios18]
   workflow_dispatch:
     inputs:
       os:
@@ -31,10 +31,10 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
-  # One build per branch and runner image: a dispatch on another image must not cancel the push build.
-  group: package-${{ github.ref }}-${{ github.event.inputs.runner || 'macos-15' }}
+  group: package-${{ github.ref }}-${{ inputs.os || 'ios-18.6.2-22G100' }}-${{ inputs.runner || 'macos-15' }}
   cancel-in-progress: true
 
 jobs:
@@ -189,18 +189,35 @@ jobs:
             UniXNU/out/nuwa/${{ steps.vars.outputs.os_profile }}/${{ steps.vars.outputs.defconfig }}/runtime/data.dbr
             UniXNU/out/nuwa/${{ steps.vars.outputs.os_profile }}/${{ steps.vars.outputs.defconfig }}/runtime/inputs.json
           key: ${{ steps.seed-key.outputs.key }}-${{ steps.vars.outputs.os_profile }}
+      # Actions caches cannot be restored from a sibling branch; import the pinned original seed once.
+      - name: restore original iOS 18 installation seed
+        if: steps.data-cache.outputs.cache-hit != 'true' && steps.vars.outputs.os_profile == 'ios-18.6.2-22G100' && !inputs.init_data && !inputs.data_seed_url
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47524691834
+          artifact-ids: "15935826913"
+          merge-multiple: true
+          path: preserved-seed
       - name: prepare preserved Data seed
         env:
           INIT_DATA: ${{ inputs.init_data }}
-          EVENT_NAME: ${{ github.event_name }}
           OS_PROFILE: ${{ steps.vars.outputs.os_profile }}
           DEFCONFIG_STEM: ${{ steps.vars.outputs.defconfig }}
         run: |
           python3 - <<'PY'
-          import hashlib, json, os, pathlib, urllib.request
+          import hashlib, json, os, pathlib, shutil, urllib.request
           inputs = json.loads(pathlib.Path(os.environ['GITHUB_EVENT_PATH']).read_text()).get('inputs') or {}
-          path = pathlib.Path(f"UniXNU/out/nuwa/{os.environ['OS_PROFILE']}/{os.environ['DEFCONFIG_STEM']}/runtime/data.dbr")
+          runtime = pathlib.Path(os.environ['OS_PROFILE']) / os.environ['DEFCONFIG_STEM'] / 'runtime'
+          path = pathlib.Path('UniXNU/out/nuwa') / runtime / 'data.dbr'
+          backup = pathlib.Path('preserved-seed') / runtime / 'data.dbr'
           url, digest = (inputs.get('data_seed_url') or ''), (inputs.get('data_seed_sha256') or '').lower()
+          if not path.is_file() and not url and backup.is_file():
+              if os.environ['OS_PROFILE'] != 'ios-18.6.2-22G100' or hashlib.sha256(backup.read_bytes()).hexdigest() != 'f4ce1659726082b5b4a3efa6bfaa99cf3f9dddf32cb031ffaca4b2ebd39bc523':
+                  raise SystemExit('Original installation seed backup does not match the reviewed 22G100 identity')
+              path.parent.mkdir(parents=True, exist_ok=True)
+              shutil.copy2(backup.with_name('inputs.json'), path.with_name('inputs.json'))
+              shutil.copy2(backup, path)
           if url:
               print('::add-mask::' + url)
               if not url.startswith('https://') or len(digest) != 64 or any(c not in '0123456789abcdef' for c in digest):
@@ -213,7 +230,7 @@ jobs:
                   raise SystemExit('Saved seed differs; preserve and inspect it instead of replacing this installation')
               path.parent.mkdir(parents=True, exist_ok=True)
               path.write_bytes(data)
-          if not path.is_file() and os.environ.get('INIT_DATA') != 'true' and os.environ.get('EVENT_NAME') != 'push':
+          if not path.is_file() and os.environ.get('INIT_DATA') != 'true':
               raise SystemExit('No saved seed. Supply the ORIGINAL seed for an existing installation, or select init_data for a FIRST installation')
           PY
       - name: package
@@ -222,14 +239,13 @@ jobs:
           UNIXNU_UNIQUE_CHIP_ID: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
           GITHUB_TOKEN: ${{ github.token }}
           INIT_DATA: ${{ inputs.init_data }}
-          EVENT_NAME: ${{ github.event_name }}
           OS_PROFILE: ${{ steps.vars.outputs.os_profile }}
           DEFCONFIG_STEM: ${{ steps.vars.outputs.defconfig }}
           UNIXNU_SEED_FIRST_BOOT_MIGRATION: "1"
         run: |
           args=(--os "$OS_PROFILE" --uefi ../uefi-nuwa)
           seed="../UniXNU/out/nuwa/${OS_PROFILE}/${DEFCONFIG_STEM}/runtime/data.dbr"
-          if [ "$INIT_DATA" = true ] || { [ "$EVENT_NAME" = push ] && [ ! -f "$seed" ]; }; then
+          if [ "$INIT_DATA" = true ] && [ ! -f "$seed" ]; then
             args+=(--init-data)
           fi
           scripts/package.sh "${args[@]}"

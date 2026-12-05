@@ -2,7 +2,7 @@ name: extract-ios18-abi
 
 on:
   push:
-    branches: [a-track-format2]
+    branches: [a-track-ios18]
     paths:
       - ".github/workflows/extract-ios18-abi.yml"
       - "scripts/extract-ios18-abi.py"

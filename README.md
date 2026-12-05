@@ -4,7 +4,7 @@ Board support for Xiaomi 13 Pro (`nuwa`, Qualcomm SM8550). This repository owns 
 
 ## Project history and current target
 
-The Format 2 work **started with iOS 27 and later moved to iOS 18**. The name `a-track-format2` describes the format, not a fixed OS version. Its current board defaults to iOS 18.6.2; explicit iOS 27 overrides remain available.
+The Format 2 work **started with iOS 27 and later moved to iOS 18**. Active iOS 18 maintenance now lives on **`a-track-ios18`**, branched from `ed7a6adc2172f10a172ea3fa51b7c0fb94305616` with the complete history and zero-stub kernel changes intact. `a-track-format2` remains the mixed-history checkpoint; it was not reset to iOS 27. The board defaults to iOS 18.6.2, and explicit iOS 27 overrides remain available.
 
 | Target | Donor identity | XNU build source | Configuration | Status boundary |
 | --- | --- | --- | --- | --- |
@@ -17,17 +17,19 @@ Milestones in the existing history:
 - `7fc961c426ecf94d935e12bd2ebaa290f9fe9f4a`: annotated tag [`ios27-24A446-stable`](https://github.com/pubglite55/UniXNU-nuwa/tree/ios27-24A446-stable), preserving the source before iOS 18 work.
 - `7b4d7d5`: first iOS 18 IPSW/ABI extraction workflow, without changing the iOS 27 target.
 - `5dee1c99a5f31e1469edce615141c9e341faed7b`: introduced the iOS 18 target and changed the board/CI default while retaining iOS 27 overrides.
-- `5ac4cc89a8346bc958163b8292cbc8df729f4c76`: current kernel-change checkpoint; 97 reviewed function bindings and 106 ordered xnu-11417 patches. [CI run 47524691834](https://github.com/pubglite55/UniXNU-nuwa/actions/runs/47524691834) must be checked independently before using its artifacts.
+- `5ac4cc89a8346bc958163b8292cbc8df729f4c76`: kernel-change checkpoint; 97 reviewed function bindings and 106 ordered xnu-11417 patches. [CI run 47524691834](https://github.com/pubglite55/UniXNU-nuwa/actions/runs/47524691834) succeeded with 97 reviewed anchors, zero unresolved closure references and zero stubbed functions; runtime qualification is pending.
+- `ed7a6adc2172f10a172ea3fa51b7c0fb94305616`: branch split base, adding only README/porting-record corrections above `5ac4cc8`. Its [package run 47529708078](https://github.com/pubglite55/UniXNU-nuwa/actions/runs/47529708078) also succeeded. Keep artifacts from different runs separate.
 
 A source tag, a successful build, and a device-tested image are different forms of evidence. Historical iOS 27 results do not validate iOS 18, and a zero-stub prelink does not prove that the display stack works.
 
 ## Branch and tag inventory
 
-Audited against local refs and GitHub on 2026-12-05, before this documentation update: **8 remote branches, 9 local branches, and 2 tags**. The revisions below are audit checkpoints, not automatically updated branch heads.
+The 2026-12-05 split adds `a-track-ios18` to the original inventory of eight remote branches, nine local branches and two tags. Existing branch tips and tags are preserved. Revisions below are audit checkpoints, not automatically updated branch heads.
 
 | Branch | Audited revision | Location | Role and handling |
 | --- | --- | --- | --- |
-| `a-track-format2` | `5ac4cc8` | Local + GitHub | Current mixed-history Format 2 development line; defaults to iOS 18, retains explicit iOS 27 support |
+| `a-track-ios18` | Branched from `ed7a6ad` | Active maintenance branch | iOS 18.6.2 development, push packaging and iOS 18 ABI extraction; retains shared tools and explicit iOS 27 configuration |
+| `a-track-format2` | `ed7a6ad` | Local + GitHub | Preserved mixed-history Format 2 checkpoint; new iOS 18 development goes to `a-track-ios18` |
 | `a-track-userdata` | `5bbaada` | Local + GitHub | iOS 27 SHNGROOT v2 image-builder work; not a boot-only update path and not an iOS 18 root image |
 | `main` | `6625ba8` | Local + GitHub; repository default | Preserved working iOS 16.7.16 B-track baseline; do not merge Format 2 changes here |
 | `b-track-ios16` | `6625ba8` | Local only | Alias of the preserved `main` checkpoint; not yet published as a separate remote branch |
@@ -44,15 +46,13 @@ Audited against local refs and GitHub on 2026-12-05, before this documentation u
 
 Local `upstream-sheng/*` tracking refs belong to the upstream sheng repository. They are references, not additional nuwa maintenance branches, and must not be bulk-pushed to this repository.
 
-### Requested iOS 18 split: pending
+### Maintenance boundaries
 
-A dedicated `a-track-ios18` branch has been requested but **has not been created by this inventory**. A safe split should:
-
-1. Start from the current iOS 18 checkpoint, including reviewed follow-up changes, rather than from its first incomplete import.
-2. Preserve all existing branches, tags, and commit history. Do not reset `a-track-format2` to the iOS 27 tag or relabel an untested binary as a stable release.
-3. Update branch-scoped package and extraction workflows for the new branch before relying on push builds. The current workflows only name `a-track-format2`.
-4. Keep shared scripts and both versioned fixture sets until their dependencies have been separated and tested. A file named `build-nuwa-legacy-display-27.py` currently supports both OS versions.
-5. Validate the selected OS explicitly and keep its installation seed, root policies, artifacts, and device results separate.
+- Make new iOS 18 changes on `a-track-ios18`. Its package and ABI-extraction push triggers name this branch; the old branch is not rewritten or force-pushed.
+- Keep `main`, B-track, the iOS 27 tag and all donor/probe branches as their documented historical checkpoints. The repository default remains `main`; it is not the iOS 18 build tree.
+- Keep both versioned fixture sets and shared scripts. `build-nuwa-legacy-display-27.py` supports both OS versions despite its historical filename; versioned defconfigs, patch series, policies and output directories select the actual target.
+- iOS 27 remains an explicit manual build option, not a new claim of build or hardware qualification. The inherited `usb-xdci-24A446.json` / `usb-xhci-24A446.json` fixtures name kernelcache SHA `38e6d9fa...`, unlike the D94AP profile's `fa07057b...`; these USB bindings need donor-specific review before treating a current iOS 27 build as validated. Its preserved tag and previously tested image pair are not interchangeable.
+- Select the OS explicitly and preserve its installation seed. The split does not rebuild the root image, reset Data or perform device writes.
 
 ## Source layout and ownership
 
@@ -112,13 +112,15 @@ scripts/package.sh --os ios-27.0.1-24A446 --uefi ../uefi-nuwa
 
 | Workflow | Purpose | Important boundary |
 | --- | --- | --- |
-| `.github/workflows/package.yml` | Full Format 2 image build; default iOS 18, explicit iOS 27 option | Push target is `a-track-format2`; current concurrency key is branch + runner, not OS, so do not dispatch both OS versions on the same branch/runner concurrently |
+| `.github/workflows/package.yml` | Full Format 2 image build; default iOS 18, explicit iOS 27 option | Push target is `a-track-ios18`; concurrency is isolated by branch + OS + runner |
 | `.github/workflows/extract-ios18-abi.yml` | iOS 18 IPSW/ABI extraction | Extraction choices are not a declaration of additional working packaging targets |
 | `.github/workflows/porting-record.yml` | Published device-record validation | Calls the upstream workflow at `main`; not the same pinned environment as the package build |
 | `.github/workflows/macos-lab.yml` | Inherited sheng/macOS lab workflow | Not the normal nuwa iOS build entry point |
 | `.github/workflows/export-kernel-cache.yml` | Experimental cached build-input export | Not a device image or hardware qualification |
 
-Current package behavior also allows a push build with a missing cached seed to create a new one. Before deploying any artifact, verify its seed identity against the intended installation rather than assuming that a successful CI run preserved it.
+A push build **never implicitly creates a new installation seed**. GitHub Actions caches are branch-scoped, so the first iOS 18 build on this branch imports the original installation-seed artifact from run `47524691834` (artifact `15935826913`) if no branch cache exists. The imported `data.dbr` must match SHA-256 `f4ce1659726082b5b4a3efa6bfaa99cf3f9dddf32cb031ffaca4b2ebd39bc523`; its companion `inputs.json` is preserved. Subsequent builds reuse the branch cache under the unchanged OS/seed key.
+
+If that backup expires and the cache is absent, the build stops: supply the original seed using `data_seed_url` and `data_seed_sha256`. Only an explicitly selected `init_data` with no existing seed permits a new installation. Do not select it for the current phone. The same fail-closed rule applies to manual iOS 27 builds without their own seed. Verify each artifact's seed identity before deployment; a successful CI run is not device qualification.
 
 ## Artifact and device safety
 

@@ -4,7 +4,7 @@ schema_version = 1
 name = "nuwa"
 soc = "SM8550"
 os_profile = "ios-18.6.2-22G100"
-summary = "Xiaomi 13 Pro (nuwa, SM8550) Format 2 port defaulting to iOS 18.6.2 (22G100, iPhone14,3 D64AP), with iOS 27.0.1 (24A446, iPhone17,2 D94AP) retained through OS overrides. Historical per-area hardware evidence remains scoped to its recorded OS and revision; it does not verify the current 22G100 zero-stub candidate."
+summary = "Xiaomi 13 Pro (nuwa, SM8550) Format 2 port maintained on a-track-ios18 for iOS 18.6.2 (22G100, iPhone14,3 D64AP), with iOS 27.0.1 (24A446, iPhone17,2 D94AP) retained through OS overrides and its historical source tag. Historical per-area hardware evidence remains scoped to its recorded OS and revision; it does not verify the current 22G100 zero-stub candidate."
 
 [[area]]
 id = "configuration"
@@ -21,7 +21,11 @@ procedure = [
 findings = [
   "Separated Route A Format 2 work onto a-track-format2 while keeping working B-track iOS 16.7.16 intact on main.",
   "2026-12-05 host check: the legacy no-OS defconfig command selected nuwa_ios27_defconfig under the default 22G100 profile, and porting-record check rejected the stale device.os_profile. Align the record with board.toml and validate each profile explicitly; no board configuration or feed pin was changed.",
-  "2026-12-05 host inventory: local and GitHub refs show eight remote branches, nine local branches and two tags. ios27-24A446-stable resolves to 7fc961c426ecf94d935e12bd2ebaa290f9fe9f4a; 5dee1c99a5f31e1469edce615141c9e341faed7b changed the default to iOS 18 while preserving iOS 27 overrides. README.md now distinguishes maintenance lines, historical probes, source tags and hardware-tested artifacts. The requested a-track-ios18 split is pending; no existing ref or workflow was changed.",
+  "2026-12-05 initial host inventory: local and GitHub refs showed eight remote branches, nine local branches and two tags. ios27-24A446-stable resolves to 7fc961c426ecf94d935e12bd2ebaa290f9fe9f4a; 5dee1c99a5f31e1469edce615141c9e341faed7b changed the default to iOS 18 while preserving iOS 27 overrides. The inventory-only ed7a6ad checkpoint did not yet create the requested maintenance branch.",
+  "2026-12-05 maintenance split: a-track-ios18 starts from ed7a6adc2172f10a172ea3fa51b7c0fb94305616, preserving the complete zero-stub history. Package and ABI-extraction push triggers now select this branch. All previous branch tips and tags, including a-track-format2 and main/B-track, are retained; shared scripts, both OS overrides, fixtures, patch series, feed pins and firmware selection are unchanged.",
+  "Package concurrency now includes OS as well as branch and runner. Missing installation seeds fail closed on push; the first iOS 18 branch build restores the original pinned CI seed artifact with a checked SHA-256 instead of initializing a new identity.",
+  "Host checks of the split passed Actionlint 1.7.12, all workflow shell syntax, 15 seed-validation cases and six init-data argument combinations, plus explicit iOS 18/27 configuration checks resolving 106/102 ordered patches and the 13-area record check. These checks do not compile XNU or validate hardware.",
+  "Retained iOS 27 USB fixtures usb-xdci-24A446.json and usb-xhci-24A446.json declare kernelcache 38e6d9fa5f789b8228f4617ef4c6d2a3fd8ab564abdc9b62920f1db53fc1780a, unlike the D94AP profile fa07057bf34f33af1ec26681ad0c87c13e5aaa548a300740eddb0e92876e5f95. This pre-existing donor mismatch needs separate review; configuration resolution alone does not qualify a current iOS 27 build.",
   "2026-12-05 hardware observation: Fastboot/ADB were initially empty; later read-only Fastboot checks reported product nuwa, current slot a and 0xC000000 bytes for each boot partition. No 5ac4cc8 image has been flashed in this session. Flashing is paused for repository organization; the 44s display/IOReport regression remains unverified.",
   "Added unixnu-patches/ for ios-27.0.1-24A446 (iPhone17,2 D94AP) and fileset-24A446-d94ap-symbols.json.",
   "SoC feed pins UniXNU/UniXNU-sm8550-common at 2dc650ca76ae38715cd0712e60a44b14fe251745.",
@@ -42,7 +46,7 @@ evidence = [
 ]
 completion = ["defconfig, status, and porting-record checks pass locally and CI package workflow succeeds."]
 limits = ["Host configuration checks are not hardware validation. This record retains historical iOS 27 evidence; the current 22G100 candidate requires separate device evidence. macOS and iPadOS overrides are omitted."]
-next_action = ["Publish the reviewed branch inventory and record corrections on a-track-format2 under the owner's upload authorization; preserve main, B-track, tags, workflow behavior and all installation assets. The dedicated iOS 18 branch remains pending until the permitted maintenance scope includes it. Keep flashing paused during organization; resuming the 5ac4cc8 test requires that CI run's 97 reviewed/zero-stub evidence and complete boot-only delta verification. Do not access userdata."]
+next_action = ["Continue iOS 18 development on a-track-ios18; keep a-track-format2, main, B-track, historical probes and tags unchanged. Validate the new branch CI and its preserved installation seed. Resume the 5ac4cc8 boot-only test only after fixing the build-versus-payload kernel SHA validation and completing independent delta/HMAC verification. Do not access userdata."]
 
 [[area]]
 id = "firmware"
@@ -281,15 +285,16 @@ next_action = ["Verify CPUFreq/Thermal rows in Phase 1 logs, then implement MIPI
 
 [[area]]
 id = "packaging"
-status = "device-verified"
+status = "implemented"
 components = ["XnuPrelink", "AppleKeyStoreState"]
-paths = [".github/workflows/package.yml", "scripts/package.sh", "scripts/build-nuwa-legacy-display-27.py", "scripts/fileset-24A446-d94ap-symbols.json", "package/NuwaStage1Stubs.cpp"]
-inputs = ["UniXNU release pipeline, XnuPrelink, AppleKeyStoreState, D94AP fileset fixtures, and macos-26 GitHub Actions runner."]
+paths = [".github/workflows/package.yml", "scripts/package.sh", "scripts/build-nuwa-legacy-display-27.py", "scripts/fileset-22G100-d64ap-symbols.json", "scripts/fileset-24A446-d94ap-symbols.json", "package/NuwaStage1Stubs.cpp"]
+inputs = ["Pinned UniXNU 137740473de6ce9026484f69eb3c5d1703cf77ee release pipeline, XnuPrelink, AppleKeyStoreState, OS-specific D64AP/D94AP fixtures, and matching installation seed."]
 configuration = [
-  "package.yml builds out/nuwa/ios-27.0.1-24A446/nuwa_ios27 using pubglite55/uefi-nuwa and unixnu-patches.",
-  "boot_partition_bytes = 201326592 matches 192 MiB boot_a.",
+  "a-track-ios18 push builds out/nuwa/ios-18.6.2-22G100/nuwa_ios18 on macos-15; manual dispatch retains ios-27.0.1-24A446/nuwa_ios27. Both use pubglite55/uefi-nuwa and all unixnu-patches.",
+  "Concurrency separates branch, OS and runner; installation seed cache keys and artifacts remain OS-specific.",
+  "boot_partition_bytes = 201326592 matches 192 MiB boot_a and boot_b.",
 ]
-procedure = ["Run scripts/package.sh --os ios-27.0.1-24A446 --uefi ../uefi-nuwa --init-data on macos-26 runner."]
+procedure = ["With the original installation seed present, run scripts/package.sh --os ios-18.6.2-22G100 --uefi ../uefi-nuwa. Use --os ios-27.0.1-24A446 only with its matching installation assets. --init-data is only for an explicitly requested first installation, never routine branch migration or boot refresh."]
 findings = [
   "build-nuwa-legacy-display-27.py builds libNativeLegacyDisplay.late.a for D94AP without sheng-only firmware files (nanosic/MCU_Upgrade.bin or novatek_nt36532).",
   "Aligned NativeHidInput.cpp include precedence in build-nuwa-legacy-display-27.py with build-sheng-source-drivers.py (-I hid-headers/include -idirafter SDK Kernel headers first).",
@@ -304,14 +309,16 @@ findings = [
   "Phase 1: build-nuwa-legacy-display-27.py now links NuwaFtm5Touch.o, CpuFreqProbe.o, and ThermalProbe.o into libNativeLegacyDisplay.late.a.",
   "Phase 2: added glslang, shaderc, spirv-tools, bison, pkgconf, and rustup toolchain 1.98.0 (rust-src) to package.yml for AdrenoMetal/Turnip; linked GpuPowerProbe.o in build-nuwa-legacy-display-27.py; exported Homebrew rustup/bin alongside cargo/bison PATH and applied patches/adrenometal/*.patch in package.yml; cleaned NuwaStage1Stubs.cpp (iokit_physical_descriptor_close_notify stub, 4 BootLog weak-ring overrides, no duplicate vfs_lookup/sleh symbols) for final XNU link.",
   "Phase 2 Run 2 fix: added patches/gopframebuffer/*.patch application loop in package.yml and set wallpapers = [] in board.toml [payload.runtime].",
+  "2026-12-05: original zero-stub package run 47524691834 succeeded at 5ac4cc89a8346bc958163b8292cbc8df729f4c76; its prelink log reports 97 reviewed anchors, zero unresolved closure references and zero stubbed functions, with runtime qualification pending. Documentation-only ed7a6ad package run 47529708078 also succeeded; artifacts from the two runs remain separate.",
+  "2026-12-05: sibling-branch Actions caches are not shared. The first a-track-ios18 push can import installation-seed artifact 15935826913 from run 47524691834, verifying data.dbr SHA-256 f4ce1659726082b5b4a3efa6bfaa99cf3f9dddf32cb031ffaca4b2ebd39bc523 and copying its inputs.json. If neither an original backup nor a cache is available, push stops rather than creating a new seed. Explicit init_data only applies when no seed already exists.",
 ]
 evidence = [
   { kind = "source", reference = "scripts/build-nuwa-legacy-display-27.py", result = "Legacy display + KeyStore + HID + button + FTM5 touch + CPUFreq + Thermal + GpuPowerProbe archive recipe for D94AP" },
   { kind = "device", reference = "https://github.com/pubglite55/UniXNU-nuwa/actions/runs/46116260120", command = "Flash package.yml run 46116260120 boot.img + payload.img to 3705933 and boot iOS 27.0.1", revision = "ff754baa5e7c63b9a7d8e472438248c29230e5b5", result = "Phase 1 boot.img + payload.img resumed SHNGDATA and unlocked iOS 27.0.1 via touch" },
 ]
 completion = ["GitHub Actions package workflow produces boot.img, payload.img, kernel.macho, and package.manifest.json."]
-limits = ["Requires UNIXNU_UNIQUE_CHIP_ID repository secret before running package.yml in CI."]
-next_action = ["Monitor Phase 2 Run 3 package.yml CI build and flash resulting boot_a + boot_b once phone is charged."]
+limits = ["Requires UNIXNU_UNIQUE_CHIP_ID and the matching saved installation seed. Historical iOS 27 device evidence does not qualify the iOS 18 package; current display and IOReport behavior are still pending hardware tests. The pinned seed artifact expires; if both it and the branch cache are unavailable, provide the original seed URL and SHA-256 rather than selecting init_data."]
+next_action = ["Validate a-track-ios18 package CI, preserving seed identity and per-run artifacts. Independently verify the existing successful 5ac4cc8 package before resuming boot_a/boot_b-only tests; do not access userdata or use an install/reset entry."]
 
 [[area]]
 id = "diagnostics"
