@@ -416,6 +416,13 @@
       "original_sha256": "f0215b415fdbd1f3f960dad66a73331fbcbc97a2b9b1422232d1aa54ca3b9448",
       "native_symbol": "_vm_kernel_addrhide",
       "evidence": "140-byte vm_kernel_addrhide: canonicalizes the packed kernel pointer (sign-extend bit 55 / clear top bits), compares it against the kernel segment ranges held in globals and, when inside, replaces it with the addrhash-style hidden value before storing to *out (NULL otherwise). NAT _vm_kernel_addrhide (92B) performs the same canonicalize/range-check/hash/store sequence with the same two-range global layout; both images place it immediately after _vm_kernel_addrhash and before _vm_kernel_addrperm_external."
+    },
+    {
+      "original": "0xfffffff00844a9cc",
+      "original_size": 304,
+      "original_sha256": "64247a8388a583262fc9ae335a421e556c14426d7b1f40e1083823806f3dbaf6",
+      "native_symbol": "_sock_getsockname",
+      "evidence": "Sandbox imports it (unmapped-call panic at sandbox+0x156a8 BL). Body reads pr_usrreqs slot +0xa0 exactly as REF _sock_getsockname and lacks getpeername's SOF 0x402 probe; tail ldrb/csel address copy and length handling identical to REF getsockname; donor sibling order getpeername -> getsockname -> getaddr confirmed by next-peer _sock_getaddr shape 0.918."
     }
   ],
   "data": [

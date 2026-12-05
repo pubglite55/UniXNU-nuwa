@@ -113,6 +113,7 @@ leaves = ' '.join(f'LEAF({i})' for i in abi['leaves'])
 HAS_DEFAULT_SURFACE = 'default_surface' in D and 'surface_root' in D
 HAS_ALLOCATION_BINDING = '_native_legacy_surface_allocation' in abi['bindings']
 default_surface_decl = ('extern "C" OSObject *native_legacy_default_surface_create(OSObject *,uint32_t,uint32_t);\n'
+                        'extern "C" int IOLog(const char *, ...);\n'
                         if HAS_DEFAULT_SURFACE else '')
 default_surface_consts = (
     '#define NATIVE_LEGACY_DEFAULT_SURFACE 1\n'
@@ -124,10 +125,13 @@ install_default_surface_method = (
   auto self=reinterpret_cast<unsigned char *>(this);
   OSObject *root=nullptr,*surface=nullptr;
   memcpy(&surface,self+kLegacyDefaultSurface,sizeof(surface));
+  IOLog("NativeLegacyDisplay: installDefaultSurface surface=%p %ux%u\\n",(void *)surface,width,height);
   if(surface)return true;
   memcpy(&root,self+{D['surface_root']},sizeof(root));
+  IOLog("NativeLegacyDisplay: installDefaultSurface root=%p\\n",(void *)root);
   if(!root)return false;
   surface=native_legacy_default_surface_create(root,width,height);
+  IOLog("NativeLegacyDisplay: installDefaultSurface created=%p\\n",(void *)surface);
   if(!surface)return false;
   memcpy(self+kLegacyDefaultSurface,&surface,sizeof(surface));
   return true;
