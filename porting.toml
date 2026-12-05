@@ -3,22 +3,26 @@ schema_version = 1
 [device]
 name = "nuwa"
 soc = "SM8550"
-os_profile = "ios-27.0.1-24A446"
-summary = "Xiaomi 13 Pro (nuwa, SM8550) Format 2 port targeting iOS 27.0.1 (24A446, iPhone17,2 D94AP) on UniXNU-sm8550-common; Stage 1 configures CPU GOP display, UFS storage, HID home/buttons, and uefi-nuwa v3 boot images."
+os_profile = "ios-18.6.2-22G100"
+summary = "Xiaomi 13 Pro (nuwa, SM8550) Format 2 port defaulting to iOS 18.6.2 (22G100, iPhone14,3 D64AP), with iOS 27.0.1 (24A446, iPhone17,2 D94AP) retained through OS overrides. Historical per-area hardware evidence remains scoped to its recorded OS and revision; it does not verify the current 22G100 zero-stub candidate."
 
 [[area]]
 id = "configuration"
 status = "implemented"
 components = []
-paths = ["board.toml", "feeds.toml", "configs/**", "patches/**", "unixnu-patches/**", ".gitmodules", ".github/**", ".gitignore"]
-inputs = ["SM8550, the iOS 27.0.1 profile (24A446, iPhone17,2 D94AP), and pinned UniXNU-sm8550-common feed."]
-configuration = ["board.soc_source = sm8550; board.os_profile = ios-27.0.1-24A446; schema_version = 2."]
+paths = ["README.md", "board.toml", "feeds.toml", "configs/**", "patches/**", "unixnu-patches/**", ".gitmodules", ".github/**", ".gitignore"]
+inputs = ["SM8550; default iOS 18.6.2 (22G100, iPhone14,3 D64AP), retained iOS 27.0.1 (24A446, iPhone17,2 D94AP), and pinned UniXNU-sm8550-common feed."]
+configuration = ["board.soc_source = sm8550; board.os_profile = ios-18.6.2-22G100; schema_version = 2; explicit ios-27.0.1-24A446 overrides retain the xnu-12377 baseline."]
 procedure = [
-  "Run ./unixnu defconfig nuwa_ios27_defconfig -D ../UniXNU-nuwa from UniXNU.",
-  "Run ./unixnu status --json -D ../UniXNU-nuwa and python3 scripts/porting-record.py check --device ../UniXNU-nuwa.",
+  "From the CI-version UniXNU checkout with unixnu-patches applied, run ./unixnu defconfig nuwa_ios27_defconfig -D ../UniXNU-nuwa --os ios-27.0.1-24A446, then ./unixnu status --json -D ../UniXNU-nuwa --os ios-27.0.1-24A446.",
+  "Run ./unixnu defconfig nuwa_ios18_defconfig -D ../UniXNU-nuwa --os ios-18.6.2-22G100, then ./unixnu status --json -D ../UniXNU-nuwa --os ios-18.6.2-22G100.",
+  "Run python3 scripts/porting-record.py check --device ../UniXNU-nuwa; on Windows invoke the available Python interpreter explicitly.",
 ]
 findings = [
   "Separated Route A Format 2 work onto a-track-format2 while keeping working B-track iOS 16.7.16 intact on main.",
+  "2026-12-05 host check: the legacy no-OS defconfig command selected nuwa_ios27_defconfig under the default 22G100 profile, and porting-record check rejected the stale device.os_profile. Align the record with board.toml and validate each profile explicitly; no board configuration or feed pin was changed.",
+  "2026-12-05 host inventory: local and GitHub refs show eight remote branches, nine local branches and two tags. ios27-24A446-stable resolves to 7fc961c426ecf94d935e12bd2ebaa290f9fe9f4a; 5dee1c99a5f31e1469edce615141c9e341faed7b changed the default to iOS 18 while preserving iOS 27 overrides. README.md now distinguishes maintenance lines, historical probes, source tags and hardware-tested artifacts. The requested a-track-ios18 split is pending; no existing ref or workflow was changed.",
+  "2026-12-05 hardware observation: Fastboot/ADB were initially empty; later read-only Fastboot checks reported product nuwa, current slot a and 0xC000000 bytes for each boot partition. No 5ac4cc8 image has been flashed in this session. Flashing is paused for repository organization; the 44s display/IOReport regression remains unverified.",
   "Added unixnu-patches/ for ios-27.0.1-24A446 (iPhone17,2 D94AP) and fileset-24A446-d94ap-symbols.json.",
   "SoC feed pins UniXNU/UniXNU-sm8550-common at 2dc650ca76ae38715cd0712e60a44b14fe251745.",
   "Added !scripts/policies/**/*.bin to .gitignore so root policy binary headers and trusted keys stay tracked in git.",
@@ -31,13 +35,14 @@ findings = [
   "Phase 2 Run 2 fix: switched offline-legacy-unit-scale=3 (matching ios-27.0.1-24A446 3x profile), added gpu-owned-coherent=1, vsync=120, vsync-fixed=1, and no-lc=1 to kernel_args, set wallpapers = [] in [payload.runtime], and added AdrenoMetal QuartzCore UUID + GPU scanout scaling patches plus GopFramebuffer scaled full-frame swap patch in package.yml.",
 ]
 evidence = [
-  { kind = "source", reference = "board.toml", result = "Format 2 board configuration for nuwa on ios-27.0.1-24A446" },
+  { kind = "source", reference = "board.toml", result = "Format 2 board defaults to ios-18.6.2-22G100 and retains explicit ios-27.0.1-24A446 overrides" },
   { kind = "source", reference = "feeds.toml", result = "Pinned SM8550 SoC feed" },
   { kind = "source", reference = "unixnu-patches/0001-ios-27.0.1-24A446-iphone17-2.patch", result = "iOS 27.0.1 (24A446, iPhone17,2 D94AP) OS profile definition" },
+  { kind = "host", reference = "board.toml", command = "python -B unixnu defconfig nuwa_ios27_defconfig -D ../UniXNU-nuwa --os ios-27.0.1-24A446; python -B unixnu status --json -D ../UniXNU-nuwa --os ios-27.0.1-24A446; python -B unixnu defconfig nuwa_ios18_defconfig -D ../UniXNU-nuwa --os ios-18.6.2-22G100; python -B unixnu status --json -D ../UniXNU-nuwa --os ios-18.6.2-22G100; python -B scripts/porting-record.py check --device ../UniXNU-nuwa", revision = "5ac4cc89a8346bc958163b8292cbc8df729f4c76", result = "2026-12-05: all commands passed with Python 3.14.8 on Windows against isolated UniXNU 137740473de6ce9026484f69eb3c5d1703cf77ee plus all five unixnu-patches, after correcting this record header. Explicit profiles resolve to arm64e, nuwa_ios27/102 ordered patches and nuwa_ios18/106 ordered patches; 13 structured areas checked. Host-only configuration validation, not a kernel build or device test; logs retained in workspace work/UniXNU-validate-5ac4cc8/validation-logs." },
 ]
 completion = ["defconfig, status, and porting-record checks pass locally and CI package workflow succeeds."]
-limits = ["Stage 1 targets ios-27.0.1-24A446 only; macOS and iPadOS overrides omitted."]
-next_action = ["Commit Format 2 files on a-track-format2 and run the macOS CI build once UNIXNU_UNIQUE_CHIP_ID is configured."]
+limits = ["Host configuration checks are not hardware validation. This record retains historical iOS 27 evidence; the current 22G100 candidate requires separate device evidence. macOS and iPadOS overrides are omitted."]
+next_action = ["Publish the reviewed branch inventory and record corrections on a-track-format2 under the owner's upload authorization; preserve main, B-track, tags, workflow behavior and all installation assets. The dedicated iOS 18 branch remains pending until the permitted maintenance scope includes it. Keep flashing paused during organization; resuming the 5ac4cc8 test requires that CI run's 97 reviewed/zero-stub evidence and complete boot-only delta verification. Do not access userdata."]
 
 [[area]]
 id = "firmware"
