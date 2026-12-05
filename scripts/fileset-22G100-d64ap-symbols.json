@@ -437,6 +437,251 @@
       "original_sha256": "7546f19f4004fdee140ccb85f34bc7b1f598d1f0fe7776a2460a1615318e3b92",
       "native_symbol": "__ZNK15IORegistryEntry7getNameEPK15IORegistryPlane",
       "evidence": "Display vtable slot 61 (disc 0xc9c): same IOReport handler calls this immediately after slot 82. Donor body shape matches REF IORegistryEntry::getName 0.949 vs copyName 0.709; the two differ in the plane-name copy path."
+    },
+    {
+      "original": "0xfffffff007f0de44",
+      "original_size": 104,
+      "original_sha256": "e0f6f618f980e7581690732d8e20728dadc87bd12424ed4b8e819805f82cb69e",
+      "native_symbol": "_kdp_register_callout",
+      "evidence": "Sole function between _DebuggerWithContext and _register_additional_panic_data_buffer (1-to-1 with REF, LCS 0.88); allocates 0x20-byte entry and stores fn/arg."
+    },
+    {
+      "original": "0xfffffff007f44cd4",
+      "original_size": 784,
+      "original_sha256": "f4d0a67b159feb54c177339e07c84fe2a5002f2a86561fc2344b38e9141e7d2f",
+      "native_symbol": "_sched_disable_acc_rail",
+      "evidence": "Sole function between _sched_enable_acc_rail and _suspend_cluster_powerdown (1-to-1 with REF, 784B vs 764B); iterates cluster array with stride 0x50."
+    },
+    {
+      "original": "0xfffffff008055ef4",
+      "original_size": 56,
+      "original_sha256": "502c404e87ba53533c6238b54cc75695538d555c1633ac765567b553653df26b",
+      "native_symbol": "_pmap_claim_reserved_ppl_page",
+      "evidence": "Panic string literally names pmap_claim_reserved_ppl_page in pmap.c; first function after _pmap_iofilter_protected_write matching REF order."
+    },
+    {
+      "original": "0xfffffff008055f2c",
+      "original_size": 56,
+      "original_sha256": "b9c9c76fd6eafad4ed47e6af6a6b83396782ab9234570be0f9c757c2040bf95f",
+      "native_symbol": "_pmap_free_reserved_ppl_page",
+      "evidence": "Panic string literally names pmap_free_reserved_ppl_page in pmap.c; immediately follows _pmap_claim_reserved_ppl_page matching REF order."
+    },
+    {
+      "original": "0xfffffff00805d118",
+      "original_size": 324,
+      "original_sha256": "0529d5ef502900c4816ecab7bb2d9e4e9e4ef0697230982a3c443a667ca5ca92",
+      "native_symbol": "_ml_arm_sleep",
+      "evidence": "Last function before _cpu_machine_idle_init (324B vs REF 344B); loads SUSP magic 0x50535553 and compares current thread against boot cpu_data exactly as REF _ml_arm_sleep."
+    },
+    {
+      "original": "0xfffffff00805e1d4",
+      "original_size": 16,
+      "original_sha256": "841012a004795224f4e50898edfd92b5d4b4678a9bbc9424ac52bc77d074be03",
+      "native_symbol": "_ml_get_wake_timebase",
+      "evidence": "16B global load (adrp+ldr x0; ret) immediately between _cpu_number (0x805e1c4) and _cpuid_get_cpufamily (0x805e1e4), matching REF _ml_get_wake_timebase."
+    },
+    {
+      "original": "0xfffffff00806546c",
+      "original_size": 60,
+      "original_sha256": "b2abba24172aa23b5c8b4a6573d9aa3f23a7a0a65a3328d891d0ff84d882bac8",
+      "native_symbol": "_ml_cpu_signal",
+      "evidence": "First of the 3 Apple Fast IPI functions (0x806546c/4a8/4ec) between _cpu_qos_cb_default and _machine_idle; writes s3_5_c15_c0_0/1 without deferred/retract flags."
+    },
+    {
+      "original": "0xfffffff008066a54",
+      "original_size": 20,
+      "original_sha256": "44121acad80115a193c582fa857f08524d56bb4fbb67cf30cb0eabbd5afb20d4",
+      "native_symbol": "_ml_get_cpu_count",
+      "evidence": "20B accessor loading [topology+4] (num_cpus) immediately after _ml_io_map; first of the 7-function ml_get_* topology block matching REF order."
+    },
+    {
+      "original": "0xfffffff008066a68",
+      "original_size": 24,
+      "original_sha256": "be6426c835bb75298cebeb7d19e6cdcc088a19cda0fd5f347b9331d6da11a7ef",
+      "native_symbol": "_ml_get_boot_cpu_number",
+      "evidence": "24B accessor loading [[topology+0x28]] (boot_cpu->cpu_id) matching REF _ml_get_boot_cpu_number."
+    },
+    {
+      "original": "0xfffffff008066a80",
+      "original_size": 72,
+      "original_sha256": "1dd8cd0dc88de53e895c4542c4e17e8ada5133a2a48bd65386cb82fa30fbf04c",
+      "native_symbol": "_ml_get_cpu_number",
+      "evidence": "72B loop scanning topology cpu_array (stride 0x78) for phys_id & 0xffff; exact 72B match to REF _ml_get_cpu_number (LCS 0.72)."
+    },
+    {
+      "original": "0xfffffff008066ac8",
+      "original_size": 100,
+      "original_sha256": "07a127007afc6b0ab5b070b6dd1b23c8272c79a6341f25471717710e064ffa43",
+      "native_symbol": "_ml_get_cluster_number",
+      "evidence": "100B loop scanning topology cpu_array for phys_id and returning cluster_id; matches REF _ml_get_cluster_number (96B, LCS 0.64)."
+    },
+    {
+      "original": "0xfffffff008066b2c",
+      "original_size": 72,
+      "original_sha256": "0be8d43d26a80ec2e5c80221a90aabb9e6454f08e72bfaa36433030fa83681f3",
+      "native_symbol": "_ml_get_cpu_number_local",
+      "evidence": "72B variant reading mpidr_el1 and scanning topology cpu_array; exact 72B match to REF _ml_get_cpu_number_local (LCS 0.72)."
+    },
+    {
+      "original": "0xfffffff008066b74",
+      "original_size": 104,
+      "original_sha256": "7e6e36d88850a30a3115baa925e181c6cd3e01ab764d84f6668e1e77c4ab0e40",
+      "native_symbol": "_ml_get_cluster_number_local",
+      "evidence": "104B variant reading mpidr_el1 and returning cluster_id; matches REF _ml_get_cluster_number_local (100B) in exact REF order."
+    },
+    {
+      "original": "0xfffffff008066bdc",
+      "original_size": 20,
+      "original_sha256": "4781a74b97e664b90a62009b1e3e83c92df046e8b23618fe507e40316c6792ac",
+      "native_symbol": "_ml_get_max_cpu_number",
+      "evidence": "20B accessor loading [topology+8] (max_cpu_id) immediately before _ml_lockdown_handler_register; matches REF _ml_get_max_cpu_number."
+    },
+    {
+      "original": "0xfffffff0080e6d54",
+      "original_size": 452,
+      "original_sha256": "1fd3a6a66e1abbd455034c97c860b27d8c8ab9bce88292ef0bca40f8da42ad3d",
+      "native_symbol": "_fifo_select",
+      "evidence": "First of 2 functions between _fifo_inactive and _fifo_write (1-to-1 with REF, LCS 0.64); identical stack frame initialization to REF _fifo_select."
+    },
+    {
+      "original": "0xfffffff0080e6f18",
+      "original_size": 480,
+      "original_sha256": "5f14c128188d6e26fad96b19afeb96efdfd47a06b317cd1a77bb6d2033f7442c",
+      "native_symbol": "_fifo_ioctl",
+      "evidence": "Second of 2 functions between _fifo_inactive and _fifo_write (1-to-1 with REF, LCS 0.66); checks FIONBIO 0x8004667e at entry identically to REF _fifo_ioctl."
+    },
+    {
+      "original": "0xfffffff0083ea40c",
+      "original_size": 72,
+      "original_sha256": "4b548ea45c4230d2ff93a7fbaa0dddf74206bdbbad339fbeade3a7ae7bc83008",
+      "native_symbol": "_mbuf_data",
+      "evidence": "First of 3 functions between _sysctl_mib_init and _mbuf_maxlen; reads m_flags (+0x1e) and m_data (+0x10) with bounds-check hardening matching REF _mbuf_data."
+    },
+    {
+      "original": "0xfffffff0083ea454",
+      "original_size": 48,
+      "original_sha256": "5487a428059967eb73ab77fef42a7d891f13c33f388e803d39e313fe761c2ecb",
+      "native_symbol": "_mbuf_datastart",
+      "evidence": "Second of 3 functions before _mbuf_maxlen; returns m+0xe0 or ext_buf (+0x20) based on M_EXT bit0 in +0x1e matching REF _mbuf_datastart."
+    },
+    {
+      "original": "0xfffffff0083ea484",
+      "original_size": 104,
+      "original_sha256": "a16963aa216c0455647b6cdd03895bbb0eb25b9fcefe07fe74e15fe097d90dd0",
+      "native_symbol": "_mbuf_setdata",
+      "evidence": "Third of 3 functions before _mbuf_maxlen (104B vs REF 92B, LCS 0.54); validates data range against +0xe0/+0x120 or ext_buf/+0x30 and returns EINVAL (0x16) on failure."
+    },
+    {
+      "original": "0xfffffff0083efaac",
+      "original_size": 64,
+      "original_sha256": "a24fb92931cd1c2cdb32b724b162264c9f2313f06257220770b6567a01ca6eaa",
+      "native_symbol": "_restricted_execution_mode_enable",
+      "evidence": "TXM selector 6 wrapper immediately after _developer_mode_state, matching REF order (_restricted_execution_mode_enable)."
+    },
+    {
+      "original": "0xfffffff0083efaec",
+      "original_size": 44,
+      "original_sha256": "1ef49acc7174c5504d0c40714890fb5df338130af0fab86dd9d69f88a5997268",
+      "native_symbol": "_restricted_execution_mode_state",
+      "evidence": "Reads TXM state pointer (+0x328) and returns 0/0x35/0x2e (ENOTSUP); second function after _developer_mode_state matching REF order."
+    },
+    {
+      "original": "0xfffffff0083efb18",
+      "original_size": 72,
+      "original_sha256": "3773169c4d50fa805a55e72d9e674b6c3fa5c4be142298ddd5cb665c754f9df1",
+      "native_symbol": "_update_csm_device_state",
+      "evidence": "TXM selector 8 wrapper immediately after _restricted_execution_mode_state, matching REF order."
+    },
+    {
+      "original": "0xfffffff0083efb60",
+      "original_size": 100,
+      "original_sha256": "f02ff694481fd97fcbede830ff3c555e97a510cf6d59fd6594ff5a76bf0496ec",
+      "native_symbol": "_complete_security_boot_mode",
+      "evidence": "TXM selector 9 wrapper immediately after _update_csm_device_state, matching REF order."
+    },
+    {
+      "original": "0xfffffff0083efbc4",
+      "original_size": 8,
+      "original_sha256": "224d4df0836ae187285a713f6eab38d506f106d5205135a58ab1548d5684fce9",
+      "native_symbol": "_garbage_collect_provisioning_profiles",
+      "evidence": "8B tail-call into provisioning-profile GC list walker (0x83efbcc), fifth function after _developer_mode_state matching REF order."
+    },
+    {
+      "original": "0xfffffff0083f026c",
+      "original_size": 76,
+      "original_sha256": "46735b6a369a3503573b6b8b89f8c9a70823d81710679a35e41b86022fe00c2c",
+      "native_symbol": "_set_local_signing_public_key",
+      "evidence": "TXM selector 0x1a wrapper immediately after _match_compilation_service_cdhash, matching REF order."
+    },
+    {
+      "original": "0xfffffff0083f02b8",
+      "original_size": 84,
+      "original_sha256": "d17741967cb0de51349e9ba09bc95cf2034e2fc41cdcabfcc0ad78ecca93771f",
+      "native_symbol": "_get_local_signing_public_key",
+      "evidence": "TXM selector 0x1b wrapper returning output pointer from [sp+0x28], matching REF order."
+    },
+    {
+      "original": "0xfffffff0083f030c",
+      "original_size": 76,
+      "original_sha256": "118503c57bf01b6fb54929de5f38ac3beee19813b999206b525c86fbf7a082e4",
+      "native_symbol": "_unrestrict_local_signing_cdhash",
+      "evidence": "TXM selector 0x1c wrapper taking cdhash pointer, matching REF order."
+    },
+    {
+      "original": "0xfffffff0083f0358",
+      "original_size": 256,
+      "original_sha256": "5bd1e7db3985e18329f330e05c668fc1028563f94ba93c7583e31c400a871211",
+      "native_symbol": "_csm_resolve_os_entitlements_from_proc",
+      "evidence": "Validates proc zone (0x18), reads task/entitlements (+0x40 autda disc 0x250c), and returns out-ptr; called by AMFI at 0x91e717c; precedes _address_space_debugged_state (0x83f0458)."
+    },
+    {
+      "original": "0xfffffff0083f08bc",
+      "original_size": 16,
+      "original_sha256": "2bc7809bf51c563e80bc318a885d2fa7c956341590fa4455a800d7827a7939d9",
+      "native_symbol": "_kernel_image4_get_monitor_exports",
+      "evidence": "Calls unsupported AppleImage4 interface trap in txm.c; called by AppleImage4 at 0x8fa051c passing &size and checking size >= 0x298."
+    },
+    {
+      "original": "0xfffffff00840f408",
+      "original_size": 156,
+      "original_sha256": "8c2a91e22603925cc64836be33e14edf4128b4ca372779686720c4d33a877311",
+      "native_symbol": "_csblob_register_profile",
+      "evidence": "First of 2 functions between _csblob_get_der_entitlements and _ubc_info_init_internal (second 0x840f4a4 copies 16B UUID via ldr q0,[x1] = _csblob_register_profile_uuid); autda [csblob+0xc0] disc 0xe82b."
+    },
+    {
+      "original": "0xfffffff0084ed790",
+      "original_size": 84,
+      "original_sha256": "e3624b4da0addc617f2a3e84e587dd23c0cc4e9c7bbf791e23912353e8cb9542",
+      "native_symbol": "_OSTestAndSet",
+      "evidence": "First of 2 functions between _OSBitXorAtomic and _OSIncrementAtomic8; LSE casb bit-set loop on bit (7-(bit&7)) at byte (bit>>3), identical semantics to REF _OSTestAndSet."
+    },
+    {
+      "original": "0xfffffff0084ed7e4",
+      "original_size": 88,
+      "original_sha256": "b2fe90ac243df688d0bda2ad2c745c45c3415de159be1b0e2dac4d3426fb8406",
+      "native_symbol": "_OSTestAndClear",
+      "evidence": "Second of 2 functions between _OSBitXorAtomic and _OSIncrementAtomic8; LSE casb bit-clear loop on bit (7-(bit&7)) at byte (bit>>3), identical semantics to REF _OSTestAndClear."
+    },
+    {
+      "original": "0xfffffff008619eb4",
+      "original_size": 732,
+      "original_sha256": "3357c0fadf4e1676d549cb86c284698388f66b5647fe07bba05c2986f458ce7f",
+      "native_symbol": "__ZN10IOReporter16updateAllReportsEP5OSSetP19IOReportChannelListjPvS4_",
+      "evidence": "First of 2 functions between IOReporter::configureReport and IOReporter::addChannel (732B vs REF 676B, LCS 0.59); identical kIOReturnBadArgument (0xe00002c2) null checks on x0/x1/x3."
+    },
+    {
+      "original": "0xfffffff00861a190",
+      "original_size": 312,
+      "original_sha256": "273d41b9c9b10b2dfd6e17d28cfeef409c5eb7440fb21801fbf199b236bcebb5",
+      "native_symbol": "__ZN10IOReporter12updateReportEP19IOReportChannelListjPvS2_",
+      "evidence": "Second of 2 functions between IOReporter::configureReport and IOReporter::addChannel (312B vs REF 248B); reads [this+0x80] lock and updates report channel list."
+    },
+    {
+      "original": "0xfffffff00805e1c4",
+      "original_size": 16,
+      "original_sha256": "fb9d2c44c9302f913a212c0bcfe0ac881241b255660c12bdd8c735e6e9e971a1",
+      "native_symbol": "_cpu_number",
+      "evidence": "16B tpidr_el1 cpu_number read (bti c; mrs x8, tpidr_el1; ldrh w0, [x8, #0x150]; ret) immediately between _cpu_to_processor (0x805e18c) and _ml_get_wake_timebase (0x805e1d4), matching REF _cpu_number; resolves 8 callsites in AppleARMPlatform and AppleARMWatchdogTimer."
     }
   ],
   "data": [

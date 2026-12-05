@@ -98,3 +98,10 @@ sheng-process-exit-log.patch
 sheng-platform-sleep.patch
 aston-iouserserver-compact-dispatch.patch
 nuwa-jetsam-min-memlimit.patch
+arm64e-workloop-active-eventsource.patch
+arm64-pmap-remove-batch.patch
+arm64-ccidx-cache-info.patch
+sheng-edge-prime-cpu.patch
+arm64-hotpath-cache-idle.patch
+arm64-memorystatus-idle-warn.patch
+arm64-ui-critical-tg-ageout.patch
