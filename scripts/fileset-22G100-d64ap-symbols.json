@@ -423,6 +423,20 @@
       "original_sha256": "64247a8388a583262fc9ae335a421e556c14426d7b1f40e1083823806f3dbaf6",
       "native_symbol": "_sock_getsockname",
       "evidence": "Sandbox imports it (unmapped-call panic at sandbox+0x156a8 BL). Body reads pr_usrreqs slot +0xa0 exactly as REF _sock_getsockname and lacks getpeername's SOF 0x402 probe; tail ldrb/csel address copy and length handling identical to REF getsockname; donor sibling order getpeername -> getsockname -> getaddr confirmed by next-peer _sock_getaddr shape 0.918."
+    },
+    {
+      "original": "0xfffffff008584ebc",
+      "original_size": 704,
+      "original_sha256": "948f95bb15f262b190e5ea86a12f74d106719cec07601501756435c2121ba13c",
+      "native_symbol": "__ZN9IOService12updateReportEP19IOReportChannelListjPvS2_",
+      "evidence": "Display vtable slot 82 (disc 0xc4b2): IOReport user-client path called the slot and hit the fileset trap at 0x9ddeec4. Donor body at this address differs from REF IOService::updateReport by 18 displacement-only lines and from the configureReport sibling by 116 lines; the slot is what IOReportHub calls to push channel lists."
+    },
+    {
+      "original": "0xfffffff0085689e0",
+      "original_size": 316,
+      "original_sha256": "7546f19f4004fdee140ccb85f34bc7b1f598d1f0fe7776a2460a1615318e3b92",
+      "native_symbol": "__ZNK15IORegistryEntry7getNameEPK15IORegistryPlane",
+      "evidence": "Display vtable slot 61 (disc 0xc9c): same IOReport handler calls this immediately after slot 82. Donor body shape matches REF IORegistryEntry::getName 0.949 vs copyName 0.709; the two differ in the plane-name copy path."
     }
   ],
   "data": [
