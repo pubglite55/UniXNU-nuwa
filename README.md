@@ -114,7 +114,7 @@ scripts/package.sh --os ios-27.0.1-24A446 --uefi ../uefi-nuwa
 | --- | --- | --- |
 | `.github/workflows/package.yml` | Full Format 2 image build; default iOS 18, explicit iOS 27 option | Push target is `a-track-ios18`; concurrency is isolated by branch + OS + runner |
 | `.github/workflows/extract-ios18-abi.yml` | iOS 18 IPSW/ABI extraction | Extraction choices are not a declaration of additional working packaging targets |
-| `.github/workflows/porting-record.yml` | Published device-record validation | Calls the upstream workflow at `main`; not the same pinned environment as the package build |
+| `.github/workflows/porting-record.yml` | Full record schema and changed-area validation | Uses the same pinned UniXNU revision as packaging; compares normal pushes/PRs with their actual base, and a branch-creation push with the `ed7a6ad` split point rather than unrelated B-track `main` |
 | `.github/workflows/macos-lab.yml` | Inherited sheng/macOS lab workflow | Not the normal nuwa iOS build entry point |
 | `.github/workflows/export-kernel-cache.yml` | Experimental cached build-input export | Not a device image or hardware qualification |
 

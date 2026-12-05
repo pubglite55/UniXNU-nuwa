@@ -7,4 +7,28 @@ permissions:
 
 jobs:
   porting-record:
-    uses: UniXNU/UniXNU/.github/workflows/porting-record.yml@main
+    name: Porting record
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: device
+          fetch-depth: 0
+      - uses: actions/checkout@v4
+        with:
+          repository: UniXNU/UniXNU
+          ref: 137740473de6ce9026484f69eb3c5d1703cf77ee
+          path: tools
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Validate structure and changed areas
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if [[ -z "$BASE" || "$BASE" =~ ^0+$ ]]; then
+            BASE=ed7a6adc2172f10a172ea3fa51b7c0fb94305616
+          fi
+          git -C device cat-file -e "${BASE}^{commit}"
+          git -C device merge-base --is-ancestor "$BASE" HEAD
+          python3 tools/scripts/porting-record.py check --device device --base "$BASE"
