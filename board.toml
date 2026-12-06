@@ -91,14 +91,13 @@
   "native-source-storage=1",
   "native-ufs-root=1",
   "offline-mobile-graphics-load=1",
-  "offline-mobile-graphics-client=0", # The detached 22G100 diagnostic client has no display provider.
   "offline-legacy-register=1",
   "offline-legacy-gop=1",
   "offline-legacy-unit-scale=3",
   "offline-legacy-pm=1",
-  "boot-progress=1",
+  "offline-legacy-validate=1",
   "offline-legacy-transfer=1",
-  "boot-diag-resume=5",
+  "offline-legacy-cpu-present=1",
   "offline-legacy-phase=4",
   "offline-key-events=1",
   "aks=1",
@@ -113,22 +112,18 @@
   "thermal-ms=100",
   "lite=1",
   "log=1",
-  "log-display=1",
-  "log-sys=1",
-  "log-input=1",
-  "log-power=1",
   "smp=1",
   "armcpu-spi-ipi=1",
   "armcpu-self-ipi=1",
   "data-persist=2",
   "disable-watchdogd=1",
+  "disable-jobs=com.apple.cameracaptured,com.apple.voicemail.vmd",
   "gpu-power=9",
   "gpu-metal=1",
   "fb-gpu=1",
   "fb-bgra=1",
   "gpu-dcvs=1",
   "gpu-addon=1",
-  "log-gpu=1",
   "gpu-owned-coherent=1",
   "vsync=60",
   "vsync-fixed=1",
@@ -137,15 +132,17 @@
   "fb-logical-h=2778",
   "dpu-scanout=2",
   "adsp=2",
+  "backlight=2",
+  "platform-sleep=1",
+  "wifi=5",
+  "audio=1",
   "charge-auth=0",
-  "usb-sdp-ma=0",
   "armcpu-edge=1",
   "cpufreq-boost-ms=80",
   "cpufreq-frame-ms=0",
   "gpu-dcvs-min=8",
   "gpu-preempt=1",
   "tu-autotune=0",
-  "boot-ui-trace=1",
   "m2v-inline=0",
   "usb=1",
 ]
@@ -164,6 +161,12 @@ data_gib = 180
 skip_setup = true
 wallpapers = []
 gpu_addon = true
+audio_tool = "scripts/build-sheng-audio-hal.py"
+audio_target = "arm64e-apple-ios18.0"
+wifi_tool = "scripts/build-wifi-userspace.py"
+wifi_target = "ios18"
+wifi_launchd_cache = true
+wifi_bin_prefix = "wifi-bin"
 trust_components = ["StaticTrustCache", "Cryptex1,SystemTrustCache"]
 
 ["payload"."adt"]
@@ -188,7 +191,7 @@ trust_components = ["StaticTrustCache", "Cryptex1,SystemTrustCache"]
 "include_dirs" = ["soc:dts"]
 
 ["components"]
-"include" = ["ArmDTPlatform", "ArmCpu", "XnuPrelink", "DarwinBoot", "ShengUfs", "RamBlock", "GopFramebuffer", "AppleKeyStoreState", "Adreno740", "AdrenoMetal"]
+"include" = ["ArmDTPlatform", "ArmCpu", "XnuPrelink", "DarwinBoot", "ShengUfs", "RamBlock", "GopFramebuffer", "AppleKeyStoreState", "Adreno740", "AdrenoMetal", "Ath12kWifi"]
 
 ["adt"]
 
@@ -367,7 +370,6 @@ trust_components = ["StaticTrustCache", "Cryptex1,SystemTrustCache"]
   "dpu-scanout=2",
   "adsp=2",
   "charge-auth=0",
-  "usb-sdp-ma=0",
   "armcpu-edge=1",
   "cpufreq-boost-ms=80",
   "cpufreq-frame-ms=0",

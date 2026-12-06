@@ -76,6 +76,13 @@ jobs:
             echo "apply $p"
             git apply "$p"
           done
+      - name: apply device Ath12kWifi patches
+        working-directory: device/drivers/Ath12kWifi
+        run: |
+          for p in ../../patches/ath12kwifi/*.patch; do
+            echo "apply $p"
+            git apply "$p"
+          done
       - uses: actions/checkout@v4
         with:
           repository: UniXNU/UniXNU

@@ -130,7 +130,7 @@ index 8afe532..0f9e940 100644
 +			if (!entry->d_reclen) {
 +				break;
 +			}
-+			if (entry->d_namlen < sizeof(names[0]) && !strncmp(entry->d_name, prefix, sizeof(prefix) - 1)) {
++			if (entry->d_namlen < sizeof(names[0]) && strnstr(entry->d_name, prefix, entry->d_namlen) != NULL) {
 +				memcpy(names[found], entry->d_name, entry->d_namlen);
 +				names[found++][entry->d_namlen] = 0;
 +			}

@@ -62,6 +62,12 @@ uint32_t gSaved[SHENG_SLEEP_GPIO_COUNT], gAsleep[SHENG_SLEEP_GPIO_COUNT];
 volatile int gLidClosedAtSleep;
 volatile int gSource;   // sheng_wake_source of the last wake
 const uint32_t kWakeSpis[] = {SHENG_SLEEP_LID_INTID, SHENG_SLEEP_POWER_INTID};
+const uint32_t kWakeSpisPowerOnly[] = {SHENG_SLEEP_POWER_INTID};
+
+// The wake sources a sleep can count on: the keyboard probe past its interrupt step (stage 5 and on) holds the TLMM summary, the
+// buttons armed (stage 3) hold the SPMI line.
+bool lidArmed() {return &native_keyboard_stats && native_keyboard_stats[0] >= 5;}
+bool powerArmed() {return &native_buttons_stats && native_buttons_stats[0] == 3 && sheng_buttons_sleep_check;}
 
 volatile uint32_t *reg(uint32_t gpio, uint32_t offset) {
     return reinterpret_cast<volatile uint32_t *>(gTlmm + static_cast<uintptr_t>(gpio) * TB_GPIO_STRIDE + offset);
@@ -72,21 +78,26 @@ int lidClosed() {return !sheng_sleep_lid_wakes(*reg(SHENG_SLEEP_LID_GPIO, kIo));
 void prepare() {
     gSource = ShengWakeNone;
     for (uint32_t i = 0; i < SHENG_SLEEP_GPIO_COUNT; ++i) gSaved[i] = sheng_sleep_pin_usable(i) ? *reg(i, kIntrCfg) : 0;
-    sheng_sleep_tlmm_keep(gSaved, gAsleep);
-    // Closed as the sleep began, or now: a sleep again from a dark wake gets no will-sleep notification.
-    gAsleep[SHENG_SLEEP_LID_GPIO] = sheng_sleep_lid_cfg(gSaved[SHENG_SLEEP_LID_GPIO], gLidClosedAtSleep || lidClosed());
+    const bool hasLid = lidArmed();
+    if (hasLid) {
+        sheng_sleep_tlmm_keep(gSaved, gAsleep);
+        // Closed as the sleep began, or now: a sleep again from a dark wake gets no will-sleep notification.
+        gAsleep[SHENG_SLEEP_LID_GPIO] = sheng_sleep_lid_cfg(gSaved[SHENG_SLEEP_LID_GPIO], gLidClosedAtSleep || lidClosed());
+    } else {
+        sheng_sleep_tlmm_mask_all(gSaved, gAsleep);
+    }
     for (uint32_t i = 0; i < SHENG_SLEEP_GPIO_COUNT; ++i) {
         if (sheng_sleep_pin_usable(i) && gAsleep[i] != gSaved[i]) *reg(i, kIntrCfg) = gAsleep[i];
     }
     // An edge latched before the wait, open or closed (ShengSleep.h sheng_sleep_clear_lid_status): cleared, so that only the lid
     // moving while asleep raises the summary.
-    if (sheng_sleep_clear_lid_status(lidClosed())) *reg(SHENG_SLEEP_LID_GPIO, kIntrStatus) = 0;
+    if (hasLid && sheng_sleep_clear_lid_status(lidClosed())) *reg(SHENG_SLEEP_LID_GPIO, kIntrStatus) = 0;
     barrier();
     sheng_sleep_stats[1] = sheng_sleep_stats[1] + 1;
 }
 
 int shouldWake(uint32_t intid) {
-    if (intid == SHENG_SLEEP_LID_INTID) {
+    if (intid == SHENG_SLEEP_LID_INTID && lidArmed()) {
         if (!lidClosed()) {gSource = ShengWakeLid; return 1;}
         *reg(SHENG_SLEEP_LID_GPIO, kIntrStatus) = 0;
         barrier();
@@ -113,11 +124,8 @@ void tick() {
 }
 
 const armcpu_sleep_board gBoard = {prepare, shouldWake, restore, kWakeSpis, sizeof kWakeSpis / sizeof kWakeSpis[0], tick, 10};
+const armcpu_sleep_board gBoardNoLid = {prepare, shouldWake, restore, kWakeSpisPowerOnly, sizeof kWakeSpisPowerOnly / sizeof kWakeSpisPowerOnly[0], tick, 10};
 
-// The wake sources a sleep can count on: the keyboard probe past its interrupt step (stage 5 and on) holds the TLMM summary, the
-// buttons armed (stage 3) hold the SPMI line.
-bool lidArmed() {return &native_keyboard_stats && native_keyboard_stats[0] >= 5;}
-bool powerArmed() {return &native_buttons_stats && native_buttons_stats[0] == 3 && sheng_buttons_sleep_check;}
 uint64_t counterMs(uint64_t ticks) {
     uint64_t hz;
     __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(hz));
@@ -157,9 +165,11 @@ IOReturn sleepWake(void *, void *, natural_t message, IOService *, void *, vm_si
 // The probes run before ArmCpu has started (its boot core turns platform sleep on), so registration waits for it, up to a minute.
 void sleepThread(void *, wait_result_t) {
     thread_set_thread_name(current_thread(), "sheng sleep");
+    const bool hasLid = lidArmed();
+    const armcpu_sleep_board *board = hasLid ? &gBoard : &gBoardNoLid;
     int rc = -1;
     for (unsigned tries = 0; tries <= 240; ++tries) {
-        rc = armcpu_sleep_register(&gBoard);
+        rc = armcpu_sleep_register(board);
         if (rc == 0) break;
         IOSleep(250);
     }
@@ -174,8 +184,13 @@ void sleepThread(void *, wait_result_t) {
     if (!notifier) {sheng_sleep_stats[0] = -4; IOLog("sheng sleep: no sleep/wake interest\n"); return;}
 #endif
     sheng_sleep_stats[0] = 2;
-    IOLog("sheng sleep: wake sources lid (intid %u) and power (intid %u)%s\n", SHENG_SLEEP_LID_INTID, SHENG_SLEEP_POWER_INTID,
-          sheng_buttons_sleep_check ? "" : ", power key check missing");
+    if (hasLid) {
+        IOLog("sheng sleep: wake sources lid (intid %u) and power (intid %u)%s\n", SHENG_SLEEP_LID_INTID, SHENG_SLEEP_POWER_INTID,
+              sheng_buttons_sleep_check ? "" : ", power key check missing");
+    } else {
+        IOLog("sheng sleep: wake source power (intid %u)%s\n", SHENG_SLEEP_POWER_INTID,
+              sheng_buttons_sleep_check ? "" : ", power key check missing");
+    }
 }
 }  // namespace
 

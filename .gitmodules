@@ -7,3 +7,6 @@
 [submodule "drivers/QcomDwc3"]
 	path = drivers/QcomDwc3
 	url = https://github.com/UniXNU/QcomDwc3.git
+[submodule "drivers/Ath12kWifi"]
+	path = drivers/Ath12kWifi
+	url = https://github.com/UniXNU/Ath12kWifi.git

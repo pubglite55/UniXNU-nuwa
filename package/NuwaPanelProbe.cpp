@@ -7,6 +7,7 @@
 //   nuwa-te-sync=1    : if DCS succeeds, also halve INTF_TEAR_SYNC_CONFIG_VSYNC low 19-bit VSYNC_COUNT.
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOLib.h>
+#include <IOKit/IOLocks.h>
 #include <IOKit/IOMemoryDescriptor.h>
 #include <kern/clock.h>
 #include <mach/mach_time.h>
@@ -140,7 +141,57 @@ IOMemoryMap *mapMmio(uint64_t addr, uint32_t bytes) {
     return map;
 }
 
+IOLock *gDsiLock = nullptr;
+IOMemoryMap *gDsiMap = nullptr;
+volatile uint32_t *gDsi = nullptr;
+
+int ensureDsi() {
+    IOLock *lock = __atomic_load_n(&gDsiLock, __ATOMIC_ACQUIRE);
+    if (!lock) {
+        IOLock *fresh = IOLockAlloc();
+        if (!fresh) return -1;
+        IOLock *expected = nullptr;
+        if (!__atomic_compare_exchange_n(&gDsiLock, &expected, fresh, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+            IOLockFree(fresh);
+            lock = expected;
+        } else {
+            lock = fresh;
+        }
+    }
+    IOLockLock(lock);
+    if (!gDsi) {
+        IOMemoryMap *map = mapMmio(nuwa_panel::kDsi0Base, nuwa_panel::kDsi0Bytes);
+        if (map) {
+            gDsiMap = map;
+            __atomic_store_n(&gDsi, reinterpret_cast<volatile uint32_t *>(map->getVirtualAddress()), __ATOMIC_RELEASE);
+        }
+    }
+    volatile uint32_t *dsi = gDsi;
+    int rc = dsi ? ((mmioRd(dsi, nuwa_panel::kDsiCtrl) & nuwa_panel::kDsiCtrlEnable) ? 0 : -2) : -1;
+    IOLockUnlock(lock);
+    return rc;
+}
+
 }  // namespace
+
+extern "C" int nuwa_panel_open(void) {
+    const int err = ensureDsi();
+    if (err != 0) return err;
+    IOLockLock(gDsiLock);
+    const int rc = sendSequence(gDsi, &nuwa_panel::kWrctrldOn, 1) == 0 ? 0 : -3;
+    IOLockUnlock(gDsiLock);
+    return rc;
+}
+
+extern "C" int nuwa_panel_level(uint32_t level) {
+    const int err = ensureDsi();
+    if (err != 0) return err;
+    const nuwa_panel::DcsCmd cmd = nuwa_panel::makeBrightnessCmd(level);
+    IOLockLock(gDsiLock);
+    const int rc = sendSequence(gDsi, &cmd, 1) == 0 ? 0 : -3;
+    IOLockUnlock(gDsiLock);
+    return rc;
+}
 
 extern "C" void sheng_dpu_probe(void) {
     unsigned mode = 0;
@@ -152,14 +203,13 @@ extern "C" void sheng_dpu_probe(void) {
     nuwa_panel_stats[1] = mode;
     nuwa_panel_stats[2] = teSync;
 
-    IOMemoryMap *dsiMap = mapMmio(nuwa_panel::kDsi0Base, nuwa_panel::kDsi0Bytes);
+    const int dsiErr = ensureDsi();
+    volatile uint32_t *dsi = (dsiErr == 0 || dsiErr == -2) ? __atomic_load_n(&gDsi, __ATOMIC_ACQUIRE) : nullptr;
     IOMemoryMap *intfMap = mapMmio(nuwa_panel::kIntf1Base, nuwa_panel::kIntf1Bytes);
-    volatile uint32_t *dsi = dsiMap ? reinterpret_cast<volatile uint32_t *>(dsiMap->getVirtualAddress()) : nullptr;
     volatile uint32_t *intf = intfMap ? reinterpret_cast<volatile uint32_t *>(intfMap->getVirtualAddress()) : nullptr;
     if (!dsi || !intf) {
         nuwa_panel_stats[0] = uint32_t(int32_t(-1));
         if (intfMap) intfMap->release();
-        if (dsiMap) dsiMap->release();
         IOLog("nuwa-panel: mmio map failed (dsi=%p intf=%p)\n", dsi, intf);
         return;
     }
@@ -184,7 +234,6 @@ extern "C" void sheng_dpu_probe(void) {
     if (!(nuwa_panel_stats[4] & nuwa_panel::kDsiCtrlEnable)) {
         nuwa_panel_stats[0] = uint32_t(int32_t(-2));
         intfMap->release();
-        dsiMap->release();
         IOLog("nuwa-panel: DSI0 disabled (ctrl=%#x)\n", nuwa_panel_stats[4]);
         return;
     }
@@ -197,11 +246,11 @@ extern "C" void sheng_dpu_probe(void) {
               nuwa_panel_stats[3], nuwa_panel_stats[4], nuwa_panel_stats[5], nuwa_panel_stats[6],
               nuwa_panel_stats[14], nuwa_panel_stats[15], nuwa_panel_stats[20], nuwa_panel_stats[11]);
         intfMap->release();
-        dsiMap->release();
         return;
     }
 
     if (mode == 120u || mode == 121u) {
+        IOLockLock(gDsiLock);
         int rc = sendSequence(dsi, nuwa_panel::kFixTe120,
                               sizeof(nuwa_panel::kFixTe120) / sizeof(nuwa_panel::kFixTe120[0]));
         if (rc == 0) {
@@ -213,10 +262,10 @@ extern "C" void sheng_dpu_probe(void) {
                                   sizeof(nuwa_panel::kManual120) / sizeof(nuwa_panel::kManual120[0]));
             }
         }
+        IOLockUnlock(gDsiLock);
         if (rc != 0) {
             nuwa_panel_stats[0] = uint32_t(int32_t(-3));
             intfMap->release();
-            dsiMap->release();
             IOLog("nuwa-panel: DCS switch mode=%u failed (sent=%u tmo=%u)\n",
                   mode, nuwa_panel_stats[8], nuwa_panel_stats[9]);
             return;
@@ -242,5 +291,4 @@ extern "C" void sheng_dpu_probe(void) {
     }
 
     intfMap->release();
-    dsiMap->release();
 }

@@ -19,7 +19,7 @@ import urllib.request
 root = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("output", type=Path)
-parser.add_argument("target", choices=("ios27", "macos27"))
+parser.add_argument("target", choices=("ios18", "ios27", "macos27"))
 parser.add_argument("--firmware", type=Path, default=root / ".cache/firmware/wcn7850")
 args = parser.parse_args()
 out = args.output.resolve()
@@ -65,7 +65,7 @@ join = os.environ.get("UNIXNU_WIFI_JOIN")
 if join:
     (out / 'firmware' / 'join.txt').write_bytes(Path(join).read_bytes())
 macos = args.target == "macos27"
-supplicant_target = "macos" if macos else "ios"
+supplicant_target = "macos" if macos else ("ios18" if args.target == "ios18" else "ios")
 subprocess.run([sys.executable, component / "tools/build-supplicant.py", "--target", supplicant_target], check=True)
 for name in ("bin", "etc/wifi", "daemons"):
     (out / name).mkdir(parents=True, exist_ok=True)

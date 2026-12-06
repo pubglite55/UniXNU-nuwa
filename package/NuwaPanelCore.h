@@ -30,6 +30,9 @@ constexpr uint32_t kDsiCtrlEnable = 1u << 0;
 constexpr uint32_t kDsiCtrlVideo = 1u << 1;
 constexpr uint32_t kDsiCtrlCommand = 1u << 2;
 
+constexpr uint32_t kPanelMaxLevel = 2047u;
+constexpr uint32_t kPanelDefaultLevel = 1024u;
+
 // MDSS (0xae00000) -> MDP (0xae01000) -> INTF_1 (DSI0) = 0xae36000.
 constexpr uint64_t kIntf1Base = 0x0ae36000ull;
 constexpr uint32_t kIntf1Bytes = 0x1000u;
@@ -93,6 +96,15 @@ inline unsigned packDcsWords(const DcsCmd &cmd, uint32_t *outWords, unsigned max
         return total;
     }
     return 0;
+}
+
+// Enable backlight dimming block control (WRCTRLD 0x53 = 0x20, BCTRL=1) per panel-m2-38-0c-0a.dtsi.
+inline constexpr DcsCmd kWrctrldOn = {0x15, 2, {0x53, 0x20}};
+
+// Build Samsung E6 MIPI DCS Write Display Brightness (0x51, big-endian 11-bit DBV 0..2047).
+inline DcsCmd makeBrightnessCmd(uint32_t level) {
+    const uint32_t clamped = level > kPanelMaxLevel ? kPanelMaxLevel : level;
+    return {0x39, 3, {0x51, uint8_t((clamped >> 8) & 0xffu), uint8_t(clamped & 0xffu)}};
 }
 
 // LineageOS dsi-panel-m2-38-0c-0a-dsc-cmd.dtsi timing@wqhd_120hz_index_01 FIX TE ON.

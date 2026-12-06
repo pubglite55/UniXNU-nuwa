@@ -468,6 +468,38 @@ battery_late = OUT / 'ShengBattery.late.o'
 run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func', '--globalize-symbol=__GLOBAL__sub_I_ShengBattery.cpp',
      OUT / 'ShengBattery.o', battery_late])
 adsp_objects[adsp_cpp.index('ShengBattery')] = battery_late
+
+WIFI = Path(os.environ.get('ATH12K_WIFI_DIR') or DEVICE / 'drivers/Ath12kWifi')
+require((WIFI / 'include/nw_abi.h').exists(), 'Ath12kWifi module directory')
+hw_objects = []
+for stem, extra in (
+    ('BacklightProbe', ('-I', str(KITS))),
+    ('ShengSleep', ('-I', str(KITS))),
+    ('WifiProbe', ('-I', str(KITS), '-I', str(WIFI / 'include'))),
+    ('AudioProbe', ('-I', str(KITS), '-DNUWA_AUDIO_CS35L41=1')),
+):
+    compile_cpp(KITS / (stem + '.cpp'), OUT / (stem + '.o'), extra)
+    hw_objects.append(OUT / (stem + '.o'))
+for stem, extra in (
+    ('AppleARMBacklight', ('-I', str(KITS))),
+    ('WifiNet', ('-I', str(KITS), '-I', str(WIFI / 'include'))),
+    ('ShengAudioService', ('-I', str(KITS))),
+):
+    compile_cpp(KITS / (stem + '.cpp'), OUT / (stem + '.o'), extra)
+    late_obj = OUT / (stem + '.late.o')
+    run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func', f'--globalize-symbol=__GLOBAL__sub_I_{stem}.cpp',
+         OUT / (stem + '.o'), late_obj])
+    hw_objects.append(late_obj)
+for stem in ('GeniI2c', 'MhiBoot', 'ShengGpr', 'ShengAudioReach', 'NuwaCs35l41'):
+    compile_c(KITS / (stem + '.c'), OUT / (stem + '.o'))
+    hw_objects.append(OUT / (stem + '.o'))
+wifi_objects = [
+    Path(line.split(' ', 1)[1])
+    for line in run(['python3', ROOT / 'scripts/build-ath12k-wifi.py', WIFI, OUT / 'ath12k-wifi'], text=True).splitlines()
+    if line.startswith('OBJ ')
+]
+hw_objects += wifi_objects
+
 compile_cpp(KITS / 'NuwaStage1Stubs.cpp', OUT / 'NuwaStage1Stubs.o')
 
 hid_abi = json.loads(abi_fixture('hid-device').read_text())
@@ -712,7 +744,7 @@ run(['xcrun', 'ar', 'rcs', archive, late, OUT / 'original-bindings.o', OUT / 'or
      OUT / 'KeyStoreProbe.o', keyevents_late,
      hid_late, OUT / 'hid-bindings.o', OUT / 'hid-addresses.o', OUT / 'HidInputProbe.o',
      OUT / 'ButtonProbe.o', OUT / 'NuwaFtm5Touch.o', OUT / 'CpuFreqProbe.o',
-     OUT / 'ThermalProbe.o', OUT / 'NuwaPanelProbe.o', OUT / 'GpuPowerProbe.o', OUT / 'NuwaStage1Stubs.o', *adsp_objects, *usb_objects])
+     OUT / 'ThermalProbe.o', OUT / 'NuwaPanelProbe.o', OUT / 'GpuPowerProbe.o', OUT / 'NuwaStage1Stubs.o', *adsp_objects, *hw_objects, *usb_objects])
 
 sources = [
     ROOT / 'drivers/GopFramebuffer/NativeLegacyDisplay.cpp',
@@ -760,7 +792,31 @@ sources = [
     KITS / 'QcomQmp.c',
     KITS / 'QcomRpmh.c',
     KITS / 'BootResetCore.h',
+    KITS / 'ShengSleep.cpp',
     KITS / 'ShengSleep.h',
+    KITS / 'BacklightProbe.cpp',
+    KITS / 'AppleARMBacklight.cpp',
+    KITS / 'LidClamshell.h',
+    KITS / 'WifiProbe.cpp',
+    KITS / 'WifiNet.cpp',
+    KITS / 'WifiPcieTables.h',
+    KITS / 'WifiScan.h',
+    KITS / 'WifiScanResult.h',
+    KITS / 'WifiScanPolicy.h',
+    KITS / 'WcnPower.h',
+    KITS / 'MhiBoot.c',
+    KITS / 'MhiBoot.h',
+    KITS / 'AudioProbe.cpp',
+    KITS / 'ShengAudioService.cpp',
+    KITS / 'ShengAudioAbi.h',
+    KITS / 'ShengGpr.c',
+    KITS / 'ShengGpr.h',
+    KITS / 'ShengAudioReach.c',
+    KITS / 'ShengAudioReach.h',
+    KITS / 'ShengCs35l43.h',
+    KITS / 'NuwaCs35l41.c',
+    KITS / 'GeniI2c.c',
+    KITS / 'GeniI2c.h',
     USB / 'QcomDwc3.cpp',
     USB / 'QcomEusb2Phy.h',
     USB / 'QcomUcsi.h',

@@ -79,14 +79,25 @@ constexpr uint32_t kInFlight = 4, kLeadFrames = 30 * kPeriodFrames, kKeepMs = 50
 constexpr uint32_t kCapBytes = kPeriodFrames * 2, kCapOffset = 32 * 1024, kCapSlots = 8;
 const uint32_t kMicUp[2] = {AR_SG_MIC, AR_SG_CAPTURE}, kMicDown[2] = {AR_SG_CAPTURE, AR_SG_MIC};
 constexpr uint64_t kGcc = 0x00100000ULL, kTlmm = 0x0f100000ULL, kSmmu = 0x15000000ULL;
-constexpr uint64_t kSe[2] = {0x00a94000ULL, 0x00880000ULL};
+#ifdef NUWA_AUDIO_CS35L41
+constexpr unsigned kAmpCount = 2, kBusCount = 1;
+constexpr uint64_t kSe[kBusCount] = {0x00880000ULL};
+constexpr uint32_t kVote2 = 0x52010, kVote2Bits = 0x1fu;
+constexpr uint32_t kHalts[] = {0x233cc, 0x233d0, 0x233d4, 0x23004, 0x1e004};
+constexpr uint32_t kRcg[kBusCount] = {0x1e010};
+// TLMM pins: secondary MI2S (function 1, 8 mA), I2C8 QUP2 SE0 mirb (function 2, pull-up), cs35l41_b/t resets.
+constexpr unsigned kI2sPins[] = {121, 122, 123, 124}, kI2cPins[] = {0, 1}, kResetPins[] = {183, 182};
+#else
+constexpr unsigned kAmpCount = CS35_AMPS, kBusCount = 2;
+constexpr uint64_t kSe[kBusCount] = {0x00a94000ULL, 0x00880000ULL};
 // GCC (gcc-sm8550.c): vote registers and bits, branch halt registers, the engines' DFS clock sources.
 constexpr uint32_t kVote1 = 0x52008, kVote1Bits = (1u << 18) | (1u << 19) | (1u << 20) | (1u << 21) | (1u << 27);
 constexpr uint32_t kVote2 = 0x52010, kVote2Bits = 0x1fu;
 constexpr uint32_t kHalts[] = {0x2327c, 0x23280, 0x23284, 0x23294, 0x1861c, 0x233cc, 0x233d0, 0x233d4, 0x23004, 0x1e004};
-constexpr uint32_t kRcg[2] = {0x18628, 0x1e010};
+constexpr uint32_t kRcg[kBusCount] = {0x18628, 0x1e010};
 // TLMM pins: secondary MI2S (function 1, 8 mA), I2C (function 2, pull-up), amplifier reset.
 constexpr unsigned kI2sPins[] = {121, 122, 123, 124}, kI2cPins[] = {52, 53, 0, 1}, kResetPin = 90;
+#endif
 constexpr uint16_t kStreams[] = {0x1001, 0x1081, 0x1061};
 // GENI I2C at 400 kHz from 19.2 MHz (i2c-qcom-geni.c): divider 2, high 5, low 11, cycle 22.
 constexpr uint32_t kSclCounters = 5u << 20 | 11u << 10 | 22u, kClkCfg = 2u << 4 | 1u;
@@ -266,8 +277,13 @@ bool transfer(unsigned b, uint8_t address, const Cs35Action &act, uint32_t *valu
 }
 // Runs a program on one amplifier; false on the first failed transfer.
 bool runProgram(unsigned amp, const Cs35Step *steps, unsigned count, Cs35Run &run) {
+#ifdef NUWA_AUDIO_CS35L41
+    const unsigned b = 0;
+    const uint8_t address = (uint8_t)(amp == 0 ? 0x40 : 0x42);
+#else
     const unsigned b = amp / 3;
     const uint8_t address = (uint8_t)(0x40 + amp % 3);
+#endif
     cs35_run_start(&run, steps, count);
     for (;;) {
         Cs35Action act;
@@ -323,6 +339,18 @@ bool setupPins() {
     };
     for (unsigned g : kI2sPins) {uintptr_t p = pin(g); if (!p) return false; wr32(p, 0, 1u << 2 | 3u << 6);}
     for (unsigned g : kI2cPins) {uintptr_t p = pin(g); if (!p) return false; wr32(p, 0, 2u << 2 | 0u << 6 | 3u);}
+#ifdef NUWA_AUDIO_CS35L41
+    uintptr_t resets[2] = {};
+    for (unsigned i = 0; i < 2; ++i) {
+        resets[i] = pin(kResetPins[i]);
+        if (!resets[i]) return false;
+        wr32(resets[i], 4, 0);                 // output low
+        wr32(resets[i], 0, 1u << 9);           // GPIO, output enabled, 2 mA, no pull
+    }
+    IOSleep(2);
+    for (unsigned i = 0; i < 2; ++i) wr32(resets[i], 4, 1u << 1);
+    IOSleep(5);
+#else
     uintptr_t reset = pin(kResetPin);
     if (!reset) return false;
     wr32(reset, 4, 0);                       // output low
@@ -330,6 +358,7 @@ bool setupPins() {
     IOSleep(2);
     wr32(reset, 4, 1u << 1);                 // release
     IOSleep(3);
+#endif
     return true;
 }
 
@@ -339,7 +368,9 @@ bool setupClocks() {
         !mapRegion(kGcc + 0x52000, 0x1000, gAudio.gccVote)) return false;
     wr32(gAudio.gccVote.va, TB_GCC_GPLL0_ENABLE & 0xfff, rd32(gAudio.gccVote.va, TB_GCC_GPLL0_ENABLE & 0xfff) | 1u);
     for (unsigned i = 0; i < 10000 && !(rd32(gAudio.gccLow.va, TB_GCC_GPLL0_MODE) & (1u << 31)); ++i) IODelay(10);
+#ifndef NUWA_AUDIO_CS35L41
     wr32(gAudio.gccVote.va, kVote1 & 0xfff, rd32(gAudio.gccVote.va, kVote1 & 0xfff) | kVote1Bits);
+#endif
     if (sm8550_gcc_update32) {
         if (!sm8550_gcc_update32(reinterpret_cast<volatile uint32_t *>(gAudio.gccVote.va + (kVote2 & 0xfff)),0,kVote2Bits)) return false;
     } else wr32(gAudio.gccVote.va, kVote2 & 0xfff, rd32(gAudio.gccVote.va, kVote2 & 0xfff) | kVote2Bits);
@@ -360,7 +391,11 @@ bool setupClocks() {
 bool setupBus(unsigned b) {
     if (!mapRegion(kSe[b], TB_SE_SIZE, gAudio.se[b])) return false;
     const uintptr_t se = gAudio.se[b].va;
+#ifdef NUWA_AUDIO_CS35L41
+    const uintptr_t rcg = gAudio.gcc1e.va + (kRcg[b] & 0xfff);
+#else
     const uintptr_t rcg = (b == 0 ? gAudio.gcc18.va : gAudio.gcc1e.va) + (kRcg[b] & 0xfff);
+#endif
     unsigned level = 0xff;
     for (unsigned l = 0; l < TB_DFS_LEVELS && level == 0xff; ++l) {
         const uint64_t hz = tb_dfs_level_hz(rd32(rcg, TB_RCG_PERF_CFG(l)), rd32(rcg, TB_RCG_PERF_M(l)), rd32(rcg, TB_RCG_PERF_N(l)));
@@ -391,8 +426,13 @@ bool setupAmps() {
     Cs35Step steps[CS35_MAX_STEPS];
     Cs35Run run;
     int32_t found = 0;
-    for (unsigned amp = 0; amp < CS35_AMPS; ++amp) {
-        const unsigned n = cs35_init_program(steps, cs35_slot(amp));
+    for (unsigned amp = 0; amp < kAmpCount; ++amp) {
+#ifdef NUWA_AUDIO_CS35L41
+        const unsigned slot = amp == 0 ? 0u : 1u;
+#else
+        const unsigned slot = cs35_slot(amp);
+#endif
+        const unsigned n = cs35_init_program(steps, slot);
         if (!runProgram(amp, steps, n, run)) continue;
         native_audio_amps[amp][0] = run.reads[0];
         native_audio_amps[amp][1] = run.reads[1];
@@ -406,13 +446,17 @@ void readAmpStatus() {
     Cs35Step steps[CS35_MAX_STEPS];
     Cs35Run run;
     int32_t locked = 0, errors = 0;
-    for (unsigned amp = 0; amp < CS35_AMPS; ++amp) {
+    for (unsigned amp = 0; amp < kAmpCount; ++amp) {
         if (!(native_audio_stats[6] & (1 << amp))) continue;
         const unsigned n = cs35_status_program(steps);
         if (!runProgram(amp, steps, n, run)) continue;
         native_audio_amps[amp][2] = run.reads[0];
         native_audio_amps[amp][3] = run.reads[1];
+#ifdef NUWA_AUDIO_CS35L41
+        if (run.reads[1] & (1u << 1)) locked |= 1 << amp;
+#else
         if (run.reads[1] & CS35_EINT2_PLL_LOCK) locked |= 1 << amp;
+#endif
         if (run.reads[0] & CS35_EINT1_ERRORS) errors |= 1 << amp;
     }
     native_audio_stats[7] = locked;
@@ -422,7 +466,7 @@ void readAmpStatus() {
 void powerDownAmps() {
     Cs35Step steps[CS35_MAX_STEPS];
     Cs35Run run;
-    for (unsigned amp = 0; amp < CS35_AMPS; ++amp) {
+    for (unsigned amp = 0; amp < kAmpCount; ++amp) {
         if (!(native_audio_stats[6] & (1 << amp))) continue;
         runProgram(amp, steps, cs35_power_down_program(steps), run);
     }
@@ -595,7 +639,7 @@ bool graphs(uint32_t opcode) {
 void powerUpAmps() {
     Cs35Step steps[CS35_MAX_STEPS];
     Cs35Run run;
-    for (unsigned amp = 0; amp < CS35_AMPS; ++amp)
+    for (unsigned amp = 0; amp < kAmpCount; ++amp)
         if (native_audio_stats[6] & (1 << amp)) runProgram(amp, steps, cs35_power_up_program(steps), run);
 }
 
@@ -1089,7 +1133,7 @@ void audioThread(void *, wait_result_t) {
     if (!setupPins()) {fail(20); return;}
     stage(30);
     if (!setupClocks()) {fail(30); return;}
-    if (!setupBus(0) || !setupBus(1)) {fail(31); return;}
+    for (unsigned b = 0; b < kBusCount; ++b) if (!setupBus(b)) {fail(31); return;}
     stage(40);
     if (!setupAmps()) {fail(40); return;}
     stage(50);

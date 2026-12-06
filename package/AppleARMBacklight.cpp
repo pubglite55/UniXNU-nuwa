@@ -43,6 +43,8 @@ extern "C" {extern volatile int32_t native_backlight_stats[16];}
 // with no status bit set, [5] the last status an interrupt saw.
 extern "C" {volatile int32_t native_backlight_request[6];}
 extern "C" int armcpu_spi_attach(uint32_t, bool, void (*)(void *), void *, uint32_t *, uint64_t *) __attribute__((weak_import));
+extern "C" int nuwa_panel_open(void) __attribute__((weak_import));
+extern "C" int nuwa_panel_level(uint32_t) __attribute__((weak_import));
 // The frames the display shows (GopFramebuffer NativeLegacyDisplay.cpp): [7] copies, [9] flips, [10] latches.
 extern "C" volatile uint32_t native_legacy_swapstat[16] __attribute__((weak_import));
 
@@ -57,7 +59,8 @@ constexpr uint8_t kAddress = 0x11, kBrtLsb = 0x04, kBrtMsb = 0x05;
 // The range CoreBrightness works in. The top level stands for kMaxNits: the panel's luminance has not been measured, so these set the slider's
 // scale, not an absolute brightness. kMidNits is CoreBrightness's own default.
 constexpr uint32_t kMinNits = 2, kMidNits = 140, kMaxNits = 500;
-constexpr uint32_t kMaxLevel = 2047, kStepMs = 16, kPollMs = 1, kStepDeadlineMs = 25, kAttachMs = 250, kAttachTries = 240;
+constexpr uint32_t kMaxLevel = 2047, kPanelDefaultLevel = 1024, kStepMs = 16, kPollMs = 1, kStepDeadlineMs = 25, kAttachMs = 250, kAttachTries = 240;
+bool gPanel = false;
 
 struct Window {IOMemoryMap *map; volatile uint32_t *va;};
 Window gGcc, gSe[2];
@@ -299,6 +302,15 @@ class ShengBacklight : public IOService {
     void setLevel(uint32_t value) {
         target = lid_backlight_level(value, lid_backlight_dark(__atomic_load_n(&gLidClosed, __ATOMIC_ACQUIRE) != 0,
                                                               __atomic_load_n(&gSystemAsleep, __ATOMIC_ACQUIRE) != 0));
+        if (gPanel) {
+            if (nuwa_panel_level && nuwa_panel_level(target) == 0) {
+                native_backlight_stats[2] = (int32_t)target;
+                bump(15);
+            } else {
+                bump(5);
+            }
+            return;
+        }
         kick(0); kick(1);
         armTick();
     }
@@ -328,6 +340,12 @@ class ShengBacklight : public IOService {
         if (!self->published && self->engine[0].started && self->engine[1].started) self->publishFirst();
         self->armTick();
         self->attachTimer->setTimeoutMS(1);
+        return kIOReturnSuccess;
+    }
+    static IOReturn beginPanel(OSObject *owner, void *, void *, void *, void *) {
+        ShengBacklight *self = static_cast<ShengBacklight *>(owner);   // see impersonate()
+        if (!self) return kIOReturnBadArgument;
+        if (!self->published) self->publishFirst();
         return kIOReturnSuccess;
     }
     void publish(uint32_t value) {
@@ -414,7 +432,8 @@ class ShengBacklight : public IOService {
     // Both engines answered (or gave up) the level read: publish what the panel shows now and let CoreBrightness find the service.
     void publishFirst() {
         published = true;
-        const int32_t read = native_backlight_stats[3] > 0 ? native_backlight_stats[3] : native_backlight_stats[4];
+        const int32_t read = gPanel ? (int32_t)kPanelDefaultLevel
+                                    : (native_backlight_stats[3] > 0 ? native_backlight_stats[3] : native_backlight_stats[4]);
         level = to = target = read > 0 ? (uint32_t)read : kMaxLevel / 2;
         // CoreBrightness finds the backlight by backlight-control = true and takes it for the built-in display's only when
         // IOObjectConformsTo(service, "AppleARMBacklight") holds (CBDisplayContaineriOS findBacklight). Only for the built-in display
@@ -434,9 +453,27 @@ class ShengBacklight : public IOService {
         registerService();
         native_backlight_stats[0] = impersonated ? 4 : 3;
         // A lid closed before the service was up: the panel goes dark now, with the level read kept as the one shown.
-        if (__atomic_load_n(&gLidClosed, __ATOMIC_ACQUIRE)) setLevel(level);
+        if (gPanel || __atomic_load_n(&gLidClosed, __ATOMIC_ACQUIRE)) setLevel(level);
     }
 public:
+    bool startPanel() {
+        loop = IOWorkLoop::workLoop();
+        fade = IOTimerEventSource::timerEventSource(this, &ShengBacklight::fadeStep);
+        request = IOTimerEventSource::timerEventSource(this, &ShengBacklight::requestFired);
+        lid = IOTimerEventSource::timerEventSource(this, &ShengBacklight::lidFired);
+        wake = IOTimerEventSource::timerEventSource(this, &ShengBacklight::wakeFired);
+        if (!loop || !fade || !request || !lid || !wake) return false;
+        if (loop->addEventSource(fade) || loop->addEventSource(request) || loop->addEventSource(lid) ||
+            loop->addEventSource(wake)) return false;
+        gLidTimer = lid;
+        gWakeTimer = wake;
+#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
+        if (!registerSleepWakeInterest(&sleepWake, nullptr, nullptr)) IOLog("sheng backlight: no sleep/wake interest\n");
+#endif
+        native_backlight_stats[0] = 2;
+        loop->runAction(&ShengBacklight::beginPanel, this);
+        return true;
+    }
     bool startBacklight(const bool usable[2]) {
         loop = IOWorkLoop::workLoop();
         fade = IOTimerEventSource::timerEventSource(this, &ShengBacklight::fadeStep);
@@ -529,6 +566,19 @@ extern "C" void sheng_backlight_lid(bool closed) {
     __atomic_store_n(&gLidClosed, closed ? 1u : 0u, __ATOMIC_RELEASE);
     IOLog("sheng backlight: lid %s, panel %s\n", closed ? "closed" : "open", closed ? "dark" : "back to its level");
     if (IOTimerEventSource *timer = gLidTimer) timer->setTimeoutUS(1);
+}
+
+// backlight=2 (nuwa): Samsung E6 panel MIPI DCS brightness over DSI0.
+extern "C" void nuwa_backlight_start(void) {
+    if (!nuwa_panel_open || !nuwa_panel_level || nuwa_panel_open() != 0) {fail(1, -19); return;}
+    gPanel = true;
+    native_backlight_stats[0] = 1;
+    ShengBacklight *backlight = OSTypeAlloc(ShengBacklight);
+    if (!backlight || !backlight->init() || !backlight->attach(IOService::getPlatform()) || !backlight->startPanel()) {
+        if (backlight) backlight->release();
+        fail(3, -19); return;
+    }
+    backlight->release();
 }
 
 // Called by BacklightProbe.cpp once this file's classes are registered (its static initializer runs between preModLoad and postModLoad).

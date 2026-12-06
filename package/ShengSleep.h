@@ -14,9 +14,9 @@
 
 #define SHENG_SLEEP_GPIO_COUNT 210u
 #define SHENG_SLEEP_LID_GPIO 171u
-// gpio-reserved-ranges = <36 4> (sm8550-xiaomi-sheng.dts): secure pins, where any access aborts.
-#define SHENG_SLEEP_RESERVED_FIRST 36u
-#define SHENG_SLEEP_RESERVED_COUNT 4u
+// gpio-reserved-ranges = <32 8> (sm8550-xiaomi-nuwa.dts, superset of <36 4> on sheng): secure pins, where any access aborts.
+#define SHENG_SLEEP_RESERVED_FIRST 32u
+#define SHENG_SLEEP_RESERVED_COUNT 8u
 #define SHENG_SLEEP_LID_INTID (32u + 208u)
 #define SHENG_SLEEP_POWER_INTID (32u + 481u)
 // INTR_CFG: bit 0 enable, 1 polarity, 3:2 detection (0 level, 1 rising, 2 falling, 3 both); bit 4 raw status and 7:5 target untouched.
@@ -46,6 +46,15 @@ static inline void sheng_sleep_tlmm_keep(const uint32_t cfg[SHENG_SLEEP_GPIO_COU
 {
     for (uint32_t i = 0; i < SHENG_SLEEP_GPIO_COUNT; ++i) {
         const int ours = i != SHENG_SLEEP_LID_GPIO && SHENG_SLEEP_INTR_TARGET(cfg[i]) == SHENG_SLEEP_TARGET_AP;
+        out[i] = ours ? cfg[i] & ~SHENG_SLEEP_INTR_ENABLE : cfg[i];
+    }
+}
+
+// Same as sheng_sleep_tlmm_keep when the board has no lid sensor: mask every AP-targeted GPIO interrupt while asleep.
+static inline void sheng_sleep_tlmm_mask_all(const uint32_t cfg[SHENG_SLEEP_GPIO_COUNT], uint32_t out[SHENG_SLEEP_GPIO_COUNT])
+{
+    for (uint32_t i = 0; i < SHENG_SLEEP_GPIO_COUNT; ++i) {
+        const int ours = SHENG_SLEEP_INTR_TARGET(cfg[i]) == SHENG_SLEEP_TARGET_AP;
         out[i] = ours ? cfg[i] & ~SHENG_SLEEP_INTR_ENABLE : cfg[i];
     }
 }
