@@ -103,7 +103,7 @@ index c2675c2..151027d 100644
 -				memcpy(names[found], entry->d_name, entry->d_namlen);
 -				names[found++][entry->d_namlen] = 0;
 +			const int dot = entry->d_name[0] == '.' && (entry->d_namlen == 1 || (entry->d_namlen == 2 && entry->d_name[1] == '.'));
-+			if (!dot && entry->d_namlen < 64 && !strncmp(entry->d_name, prefix, prefix_length)) {
++			if (!dot && entry->d_namlen < 64 && (!prefix_length || strnstr(entry->d_name, prefix, entry->d_namlen) != NULL)) {
 +				memcpy(names[*found], entry->d_name, entry->d_namlen);
 +				names[(*found)++][entry->d_namlen] = 0;
  			}
@@ -134,7 +134,7 @@ index c2675c2..151027d 100644
 +	 * again every time; no user data lives there.
 +	 * Status: removed * 1000 + data containers looked at. */
 +	static const char *const parents[] = {"/private/var/mobile/Containers/Data/InternalDaemon", "/private/var/containers/Data/InternalDaemon",
-+		                              "/private/var/containers/Data/System"};
++		                              "/private/var/containers/Data/System", "/private/var/containers/Shared/SystemGroup"};
 +	static const char prefix[] = "com.apple.LaunchServices-";
 +	vfs_context_t ctx = vfs_context_current();
 +	char (*containers)[64] = kalloc_data(128 * 64, Z_WAITOK);
