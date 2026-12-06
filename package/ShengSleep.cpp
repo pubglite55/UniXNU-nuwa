@@ -54,7 +54,9 @@ extern "C" {volatile int32_t sheng_sleep_stats[8];}
 
 namespace {
 constexpr uint32_t kIo = 0x4, kIntrCfg = 0x8, kIntrStatus = 0xc;
+#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
 constexpr IOOptionBits kWakeEventSource = 0x1;   // kIOPMWakeEventSource (IOPMPrivate.h)
+#endif
 
 IOMemoryMap *gTlmmMap;
 uintptr_t gTlmm;
@@ -67,7 +69,9 @@ const uint32_t kWakeSpisPowerOnly[] = {SHENG_SLEEP_POWER_INTID};
 // The wake sources a sleep can count on: the keyboard probe past its interrupt step (stage 5 and on) holds the TLMM summary, the
 // buttons armed (stage 3) hold the SPMI line.
 bool lidArmed() {return &native_keyboard_stats && native_keyboard_stats[0] >= 5;}
+#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
 bool powerArmed() {return &native_buttons_stats && native_buttons_stats[0] == 3 && sheng_buttons_sleep_check;}
+#endif
 
 volatile uint32_t *reg(uint32_t gpio, uint32_t offset) {
     return reinterpret_cast<volatile uint32_t *>(gTlmm + static_cast<uintptr_t>(gpio) * TB_GPIO_STRIDE + offset);
@@ -126,13 +130,13 @@ void tick() {
 const armcpu_sleep_board gBoard = {prepare, shouldWake, restore, kWakeSpis, sizeof kWakeSpis / sizeof kWakeSpis[0], tick, 10};
 const armcpu_sleep_board gBoardNoLid = {prepare, shouldWake, restore, kWakeSpisPowerOnly, sizeof kWakeSpisPowerOnly / sizeof kWakeSpisPowerOnly[0], tick, 10};
 
+#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
 uint64_t counterMs(uint64_t ticks) {
     uint64_t hz;
     __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(hz));
     return hz ? ticks / (hz / 1000) : 0;
 }
 
-#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
 IOReturn sleepWake(void *, void *, natural_t message, IOService *, void *, vm_size_t) {
     IOPMrootDomain *root = IOService::getPMRootDomain();
     switch (message) {
