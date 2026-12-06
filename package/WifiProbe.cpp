@@ -27,7 +27,9 @@
 #include "nw_control_endpoint.h"
 #include <IOKit/IOLocks.h>
 #include <sys/kern_control.h>
+#if __has_include(<sys/kern_control_private.h>)
 #include <sys/kern_control_private.h>
+#endif
 #include <sys/kpi_mbuf.h>
 #include <sys/errno.h>
 #include <IOKit/IOBufferMemoryDescriptor.h>
