@@ -1,0 +1,417 @@
+diff --git a/QcomDwc3.cpp b/QcomDwc3.cpp
+index 43cecfa..f22dd53 100644
+--- a/QcomDwc3.cpp
++++ b/QcomDwc3.cpp
+@@ -13,6 +13,7 @@
+ #include "QcomUcsi.h"
+ #include "QcomRpmh.h"
+ #include "AppsSmmuLock.h"
++#include "QcomDwc3Smmu.h"
+ #include <IOKit/IOLib.h>
+ #include <kern/thread.h>
+ #include <kern/clock.h>
+@@ -354,36 +355,17 @@ Region gSmmu;
+ // IODMACommand hands the physical address to the core, which the identity map turns back into the same address.
+ IOBufferMemoryDescriptor *gSmmuTable;
+ unsigned gSmmuBank, gSmmuPages;
+-constexpr uint32_t kCbSctlr = 0x0, kCbTcr2 = 0x10, kCbTtbr0 = 0x20, kCbTtbr1 = 0x28, kCbTcr = 0x30, kCbMair0 = 0x38, kCbMair1 = 0x3c, kCbFsr = 0x58,
+-    kCbTlbiAsid = 0x610, kCbTlbSync = 0x7f0, kCbTlbStatus = 0x7f4;
+ bool smmuIdentity() {
+     if (!mapRegion(gSmmu, kSmmu, 0xd0000)) return false;
+     AppsSmmuLock guard;
+     if (!guard.ready()) return false;
+-    const uint32_t idr0 = gSmmu.va[0x20 / 4], idr1 = gSmmu.va[0x24 / 4];
+-    unsigned groups = idr0 & 255;
+-    if (groups > 128) groups = 128;
+-    const unsigned banks = idr1 & 255, pages = 1u << (((idr1 >> 28) & 7) + 1);
+-    if ((idr1 >> 31) || !groups || banks < 2 || banks > 128 || pages > 128 || (pages + banks) * 4096u > 0xd0000u) return false;
+-    uint64_t used[2] = {};
+-    unsigned slot = 0xffffffffu;
+-    for (unsigned i = 0; i < groups; ++i) {
+-        const uint32_t smr = gSmmu.va[(0x800 + 4 * i) / 4];
+-        if (!(smr & 0x80000000u)) {if (slot == 0xffffffffu) slot = i; continue;}
+-        const uint32_t s2cr = gSmmu.va[(0xc00 + 4 * i) / 4];
+-        if (((smr ^ kSid) & 0xffff & ~((smr >> 16) & 0x7fff)) == 0) {IOLog("qcom-dwc3: stream already mapped %x %x\n", smr, s2cr); return false;}
+-        if (((s2cr >> 16) & 3) == 0) used[(s2cr & 127) / 64] |= 1ull << ((s2cr & 127) % 64);
+-    }
+-    if (slot == 0xffffffffu) return false;
+-    // The last bank is the shared bypass bank. Take the highest bank no stream uses and no firmware left enabled.
+-    unsigned bank = 0xffffffffu;
+-    for (unsigned b = banks - 1; b-- > 0;) {
+-        if ((used[b / 64] >> (b % 64)) & 1) continue;
+-        if (gSmmu.va[(pages + b) * 1024] & 1u) continue;
+-        bank = b;
+-        break;
+-    }
+-    if (bank == 0xffffffffu) return false;
++    auto read = [&](unsigned off) {return gSmmu.va[off / 4];};
++    auto write = [&](unsigned off, uint32_t val) {gSmmu.va[off / 4] = val; barrier();};
++    const Dwc3SmmuPlan plan = planDwc3Smmu(kSid, read);
++    if (plan.error) {
++        IOLog("qcom-dwc3: %s %x %x\n", plan.error, plan.badSmr, plan.badS2cr);
++        return false;
++    }
+     gSmmuTable = IOBufferMemoryDescriptor::withOptions((IOOptionBits)kIODirectionInOut | (IOOptionBits)kIOMemoryPhysicallyContiguous, 4096, 4096);
+     if (!gSmmuTable || gSmmuTable->prepare() != kIOReturnSuccess) return false;
+     uint64_t *table = static_cast<uint64_t *>(gSmmuTable->getBytesNoCopy());
+@@ -394,32 +376,15 @@ bool smmuIdentity() {
+     for (uintptr_t at = reinterpret_cast<uintptr_t>(table); at < reinterpret_cast<uintptr_t>(table) + 4096; at += 64) __asm__ volatile("dc cvac, %0" :: "r"(at) : "memory");
+     barrier();
+     const uint64_t tablePa = gSmmuTable->getPhysicalSegment(0, nullptr, 0);
+-    volatile uint32_t *cb = gSmmu.va + (pages + bank) * 1024;
+-    gSmmu.va[(0x1800 + 4 * bank) / 4] = 1;                                      // CBA2R: AArch64
+-    gSmmu.va[(0x1000 + 4 * bank) / 4] = 1u << 16 | 0xfu << 12 | 3u << 8;        // CBAR: stage 1 with stage 2 bypass
+-    cb[kCbTcr2 / 4] = 2u | 7u << 15;                                            // 40-bit output, upstream sign extension
+-    cb[kCbTcr / 4] = 28u | 1u << 8 | 1u << 10 | 3u << 12 | 1u << 23;            // walks cacheable inner shareable, 4 KiB, no TTBR1
+-    cb[kCbTtbr0 / 4] = (uint32_t)tablePa; cb[kCbTtbr0 / 4 + 1] = (uint32_t)(tablePa >> 32);
+-    cb[kCbTtbr1 / 4] = 0; cb[kCbTtbr1 / 4 + 1] = 0;
+-    cb[kCbMair0 / 4] = 0xff; cb[kCbMair1 / 4] = 0;                              // attribute 0: Normal write-back
+-    barrier();
+-    cb[kCbTlbiAsid / 4] = 0;
+-    cb[kCbTlbSync / 4] = 0;
+-    barrier();
+-    for (unsigned i = 0; i < 1000 && (cb[kCbTlbStatus / 4] & 1u); ++i) IODelay(10);
+-    cb[kCbFsr / 4] = cb[kCbFsr / 4];
+-    cb[kCbSctlr / 4] = 1u | 1u << 1 | 1u << 2 | 1u << 5 | 1u << 12;             // M, TRE, AFE, CFRE, ASIDPNE
+-    barrier();
+-    gSmmu.va[(0xc00 + 4 * slot) / 4] = bank;                                    // S2CR translate to the bank, then the match
+-    barrier();
+-    gSmmu.va[(0x800 + 4 * slot) / 4] = 0x80000000u | kSid;
+-    barrier();
+-    native_usb_stats[7] = slot | bank << 16;
+-    gSmmuBank = bank; gSmmuPages = pages;
+-    const bool ok = (cb[kCbSctlr / 4] & 1u) && (gSmmu.va[(0xc00 + 4 * slot) / 4] & 255) == bank &&
+-                    gSmmu.va[(0x800 + 4 * slot) / 4] == (0x80000000u | kSid);
+-    if (!ok) IOLog("qcom-dwc3: SMMU context readback %x %x %x\n", cb[kCbSctlr / 4], gSmmu.va[(0xc00 + 4 * slot) / 4], gSmmu.va[(0x800 + 4 * slot) / 4]);
+-    return ok;
++    const bool ok = configureDwc3Smmu(plan, kSid, tablePa, read, write, [](unsigned us) {IODelay(us);});
++    if (!ok) {
++        volatile uint32_t *cb = gSmmu.va + (plan.pages + plan.bank) * 1024;
++        IOLog("qcom-dwc3: SMMU context readback %x %x %x\n", cb[kDwc3CbSctlr / 4], gSmmu.va[(0xc00 + 4 * plan.slot) / 4], gSmmu.va[(0x800 + 4 * plan.slot) / 4]);
++        return false;
++    }
++    native_usb_stats[7] = plan.slot | plan.bank << 16;
++    gSmmuBank = plan.bank; gSmmuPages = plan.pages;
++    return true;
+ }
+ }  // namespace
+ 
+@@ -487,7 +452,7 @@ public:
+ OSDefineMetaClassAndStructors(QcomDwc3Nub, IOService)
+ 
+ // Whether the device stack may have the core: false while the core is in the host role or going there.
+-[[maybe_unused]] static volatile bool gDeviceStackAllowed = true;
++static volatile bool gDeviceStackAllowed = true;
+ #ifndef XDCI_OFF_MAP
+ #define XDCI_OFF_MAP 0x448
+ #endif
+@@ -502,8 +467,8 @@ OSDefineMetaClassAndStructors(QcomDwc3Nub, IOService)
+ #endif
+ class QcomDwc3Xdci : public AppleUSBXDCI {
+     OSDeclareDefaultStructors(QcomDwc3Xdci)
+-    uint32_t read(uint32_t offset) {return (*reinterpret_cast<volatile uint32_t **>(reinterpret_cast<uint8_t *>(this) + XDCI_OFF_VA))[offset / 4];}
+-    void write(uint32_t offset, uint32_t value) {(*reinterpret_cast<volatile uint32_t **>(reinterpret_cast<uint8_t *>(this) + XDCI_OFF_VA))[offset / 4] = value; barrier();}
++    uint32_t read(uint32_t offset) {return (*reinterpret_cast<volatile uint32_t **>(reinterpret_cast<uint8_t *>(this) + 0x450))[offset / 4];}
++    void write(uint32_t offset, uint32_t value) {(*reinterpret_cast<volatile uint32_t **>(reinterpret_cast<uint8_t *>(this) + 0x450))[offset / 4] = value; barrier();}
+ public:
+     bool start(IOService *provider) override {
+         uint8_t *self = reinterpret_cast<uint8_t *>(this);
+diff --git a/QcomDwc3Smmu.h b/QcomDwc3Smmu.h
+new file mode 100644
+index 0000000..0483a7e
+--- /dev/null
++++ b/QcomDwc3Smmu.h
+@@ -0,0 +1,136 @@
++// SPDX-License-Identifier: BSD-2-Clause-Patent
++#pragma once
++#include <stdint.h>
++
++struct Dwc3SmmuPlan {
++    unsigned slot = 0xffffffffu;
++    unsigned bank = 0xffffffffu;
++    unsigned pages = 0;
++    uint32_t badSmr = 0;
++    uint32_t badS2cr = 0;
++    bool haveOwn = false;
++    const char *error = nullptr;
++};
++
++constexpr uint32_t kDwc3CbSctlr = 0x0;
++constexpr uint32_t kDwc3CbTcr2 = 0x10;
++constexpr uint32_t kDwc3CbTtbr0 = 0x20;
++constexpr uint32_t kDwc3CbTtbr1 = 0x28;
++constexpr uint32_t kDwc3CbTcr = 0x30;
++constexpr uint32_t kDwc3CbMair0 = 0x38;
++constexpr uint32_t kDwc3CbMair1 = 0x3c;
++constexpr uint32_t kDwc3CbFsr = 0x58;
++constexpr uint32_t kDwc3CbTlbiAsid = 0x610;
++constexpr uint32_t kDwc3CbTlbSync = 0x7f0;
++constexpr uint32_t kDwc3CbTlbStatus = 0x7f4;
++
++// Plan the complete context takeover before changing any SMMU register. The firmware or an
++// earlier boot may already have routed our stream. Its exclusive context is ours to rebuild;
++// a context shared with another stream is never stolen. Keep the original slot only when it
++// is valid, the SID is unmasked and its S2CR is a translation context.
++template <class Read>
++static Dwc3SmmuPlan planDwc3Smmu(uint16_t sid, Read read) {
++    Dwc3SmmuPlan p;
++    const uint32_t idr0 = read(0x20), idr1 = read(0x24);
++    unsigned groups = idr0 & 255u;
++    if (groups > 128u) groups = 128u;
++    const unsigned banks = idr1 & 255u;
++    const unsigned pages = 1u << (((idr1 >> 28) & 7u) + 1u);
++    if ((idr1 >> 31) || !groups || banks < 2u || banks > 128u || pages > 128u || (pages + banks) * 4096u > 0xd0000u) {
++        p.error = "unsupported SMMU geometry";
++        return p;
++    }
++    p.pages = pages;
++    uint64_t used[2] = {};
++    unsigned freeSlot = 0xffffffffu;
++    unsigned ownSlot = 0xffffffffu, ownBank = 0xffffffffu;
++    for (unsigned i = 0; i < groups; ++i) {
++        const uint32_t smr = read(0x800u + 4u * i);
++        if (!(smr & 0x80000000u)) {
++            if (freeSlot == 0xffffffffu) freeSlot = i;
++            continue;
++        }
++        const uint32_t s2cr = read(0xc00u + 4u * i);
++        const bool translating = ((s2cr >> 16) & 3u) == 0u;
++        const uint32_t mask = (smr >> 16) & 0x7fffu;
++        const bool match = ((smr ^ sid) & 0xffffu & ~mask) == 0u;
++        if (match) {
++            if (mask || ownSlot != 0xffffffffu || !translating || (s2cr & 255u) >= banks) {
++                p.badSmr = smr;
++                p.badS2cr = s2cr;
++                p.error = "conflicting stream mapping";
++                return p;
++            }
++            ownSlot = i;
++            ownBank = s2cr & 255u;
++        }
++        if (translating) used[(s2cr & 127u) / 64u] |= 1ull << ((s2cr & 127u) % 64u);
++    }
++    if (ownSlot != 0xffffffffu) {
++        for (unsigned i = 0; i < groups; ++i) {
++            if (i == ownSlot) continue;
++            const uint32_t smr = read(0x800u + 4u * i);
++            if (!(smr & 0x80000000u)) continue;
++            const uint32_t s2cr = read(0xc00u + 4u * i);
++            if (((s2cr >> 16) & 3u) == 0u && (s2cr & 255u) == ownBank) {
++                p.badSmr = smr;
++                p.badS2cr = s2cr;
++                p.error = "own context shared, refusing";
++                return p;
++            }
++        }
++        p.slot = ownSlot;
++        p.bank = ownBank;
++        p.haveOwn = true;
++        return p;
++    }
++    if (freeSlot == 0xffffffffu) {
++        p.error = "no free stream-match group";
++        return p;
++    }
++    // Take the highest bank below the reserved top bypass bank that no other stream uses and no firmware left enabled.
++    unsigned bank = 0xffffffffu;
++    for (unsigned b = banks - 1u; b-- > 0u;) {
++        if ((used[b / 64u] >> (b % 64u)) & 1ull) continue;
++        if (read((pages + b) * 4096u) & 1u) continue;
++        bank = b;
++        break;
++    }
++    if (bank == 0xffffffffu) {
++        p.error = "no free context bank";
++        return p;
++    }
++    p.slot = freeSlot;
++    p.bank = bank;
++    return p;
++}
++
++template <class Read, class Write, class Delay>
++static bool configureDwc3Smmu(const Dwc3SmmuPlan &p, uint16_t sid, uint64_t tablePa, Read read, Write write, Delay delay) {
++    if (p.error || p.slot == 0xffffffffu || p.bank == 0xffffffffu) return false;
++    const unsigned cb = (p.pages + p.bank) * 4096u;
++    // Disable translation before reprogramming CBA2R/CBAR/TCR/TTBR0/MAIR (essential when adopting an enabled firmware bank).
++    write(cb + kDwc3CbSctlr, 0u);
++    if (read(cb + kDwc3CbSctlr) & 1u) return false;
++    write(0x1800u + 4u * p.bank, 1u);                                           // CBA2R: AArch64
++    write(0x1000u + 4u * p.bank, 1u << 16 | 0xfu << 12 | 3u << 8);              // CBAR: stage 1 with stage 2 bypass
++    write(cb + kDwc3CbTcr2, 2u | 7u << 15);                                     // 40-bit output, upstream sign extension
++    write(cb + kDwc3CbTcr, 28u | 1u << 8 | 1u << 10 | 3u << 12 | 1u << 23);     // walks cacheable inner shareable, 4 KiB, no TTBR1
++    write(cb + kDwc3CbTtbr0, static_cast<uint32_t>(tablePa));
++    write(cb + kDwc3CbTtbr0 + 4u, static_cast<uint32_t>(tablePa >> 32));
++    write(cb + kDwc3CbTtbr1, 0u);
++    write(cb + kDwc3CbTtbr1 + 4u, 0u);
++    write(cb + kDwc3CbMair0, 0xffu);                                            // attribute 0: Normal write-back
++    write(cb + kDwc3CbMair1, 0u);
++    write(cb + kDwc3CbTlbiAsid, 0u);
++    write(cb + kDwc3CbTlbSync, 0u);
++    for (unsigned i = 0; i < 1000u && (read(cb + kDwc3CbTlbStatus) & 1u); ++i) delay(10u);
++    write(cb + kDwc3CbFsr, read(cb + kDwc3CbFsr));
++    write(cb + kDwc3CbSctlr, 1u | 1u << 1 | 1u << 2 | 1u << 5 | 1u << 12);      // M, TRE, AFE, CFRE, ASIDPNE
++    if (!(read(cb + kDwc3CbSctlr) & 1u)) return false;
++    write(0xc00u + 4u * p.slot, p.bank);                                        // S2CR translate to the bank, then the match
++    const uint32_t s2cr = read(0xc00u + 4u * p.slot);
++    if (((s2cr >> 16) & 3u) != 0u || (s2cr & 255u) != p.bank) return false;
++    write(0x800u + 4u * p.slot, 0x80000000u | sid);
++    return read(0x800u + 4u * p.slot) == (0x80000000u | sid);
++}
+diff --git a/tests/smmu_host.cpp b/tests/smmu_host.cpp
+new file mode 100644
+index 0000000..62e250f
+--- /dev/null
++++ b/tests/smmu_host.cpp
+@@ -0,0 +1,151 @@
++// SPDX-License-Identifier: BSD-2-Clause-Patent
++// Host test of QcomDwc3Smmu.h. Build: g++ -std=c++17 -Wall -Wextra -Werror -I.. smmu_host.cpp -o smmu_host && ./smmu_host
++#include "QcomDwc3Smmu.h"
++#include <array>
++#include <cassert>
++#include <cstdint>
++#include <cstdio>
++#include <cstring>
++#include <utility>
++#include <vector>
++
++int main() {
++    constexpr uint16_t kSid = 0x40;
++    constexpr uint64_t kTablePa = 0x80001234000ull;
++    std::array<uint32_t, 0xd0000 / 4> regs{};
++    auto reset = [&] {
++        regs.fill(0);
++        // SM8550 apps_smmu geometry: 128 SMR groups, 70 context banks, 128 global pages (4 KiB).
++        regs[0x20 / 4] = 0x40000080u;
++        regs[0x24 / 4] = 0x60000046u;
++    };
++    auto read = [&](unsigned off) { return regs.at(off / 4); };
++    auto plan = [&] { return planDwc3Smmu(kSid, read); };
++
++    // 1. Real hardware firmware mapping: slot 0, SMR=0x80000040, S2CR=4 (TRANSLATE, CBNDX=4), SCTLR.M=1.
++    reset();
++    regs[0x800 / 4] = 0x80000040u;
++    regs[0xc00 / 4] = 4u;
++    regs[(128u + 4u) * 1024u] = 1u;
++    {
++        const Dwc3SmmuPlan p = plan();
++        assert(!p.error && p.haveOwn && p.slot == 0u && p.bank == 4u && p.pages == 128u);
++        std::vector<std::pair<unsigned, uint32_t>> writes;
++        bool sctlrClearedBeforeReprogram = false;
++        auto write = [&](unsigned off, uint32_t val) {
++            writes.emplace_back(off, val);
++            if (off == (p.pages + p.bank) * 4096u + kDwc3CbSctlr && val == 0u) {
++                sctlrClearedBeforeReprogram = true;
++            }
++            if (off == 0x1800u + 4u * p.bank || off == 0x1000u + 4u * p.bank ||
++                off == (p.pages + p.bank) * 4096u + kDwc3CbTtbr0) {
++                assert(sctlrClearedBeforeReprogram);
++            }
++            regs.at(off / 4) = val;
++        };
++        assert(configureDwc3Smmu(p, kSid, kTablePa, read, write, [](unsigned) {}));
++        assert(sctlrClearedBeforeReprogram);
++        assert((read((p.pages + p.bank) * 4096u + kDwc3CbSctlr) & 1u) == 1u);
++        assert(read(0x1800u + 4u * 4u) == 1u);
++        assert(read(0xc00u + 4u * 0u) == 4u);
++        assert(read(0x800u + 4u * 0u) == (0x80000000u | kSid));
++        assert(read((p.pages + p.bank) * 4096u + kDwc3CbTtbr0) == static_cast<uint32_t>(kTablePa));
++        assert(read((p.pages + p.bank) * 4096u + kDwc3CbTtbr0 + 4u) == static_cast<uint32_t>(kTablePa >> 32));
++    }
++
++    // 2. Fresh allocation when our SID is not mapped: first free slot, highest unused disabled bank below banks-1.
++    reset();
++    regs[0x800 / 4] = 0x80000060u; regs[0xc00 / 4] = 68u; // another stream holds bank 68
++    regs[(128u + 67u) * 1024u] = 1u;                      // firmware left bank 67 enabled
++    {
++        const Dwc3SmmuPlan p = plan();
++        assert(!p.error && !p.haveOwn && p.slot == 1u && p.bank == 66u);
++    }
++
++    // 3. Distinct 16-bit SID (0x8040 vs 0x0040) must not collide.
++    reset();
++    regs[0x800 / 4] = 0x80008040u; regs[0xc00 / 4] = 4u;
++    {
++        const Dwc3SmmuPlan p = plan();
++        assert(!p.error && !p.haveOwn && p.slot == 1u && p.bank == 68u);
++    }
++
++    // 4. Reject duplicate SID mapping.
++    reset();
++    regs[0x800 / 4] = 0x80000040u; regs[0xc00 / 4] = 4u;
++    regs[0x804 / 4] = 0x80000040u; regs[0xc04 / 4] = 5u;
++    assert(plan().error && std::strcmp(plan().error, "conflicting stream mapping") == 0);
++
++    // 5. Reject masked SMR matching our SID.
++    reset();
++    regs[0x800 / 4] = 0x80010040u; regs[0xc00 / 4] = 4u;
++    assert(plan().error && std::strcmp(plan().error, "conflicting stream mapping") == 0);
++
++    // 6. Reject non-TRANSLATE S2CR (TYPE=1 bypass, TYPE=2 fault).
++    for (uint32_t type : {1u, 2u}) {
++        reset();
++        regs[0x800 / 4] = 0x80000040u; regs[0xc00 / 4] = (type << 16) | 4u;
++        assert(plan().error && std::strcmp(plan().error, "conflicting stream mapping") == 0);
++    }
++
++    // 7. Reject out-of-range CBNDX.
++    reset();
++    regs[0x800 / 4] = 0x80000040u; regs[0xc00 / 4] = 70u;
++    assert(plan().error && std::strcmp(plan().error, "conflicting stream mapping") == 0);
++
++    // 8. Reject adopted bank shared with another stream's TRANSLATE entry.
++    reset();
++    regs[0x800 / 4] = 0x80000040u; regs[0xc00 / 4] = 4u;
++    regs[0x804 / 4] = 0x80000060u; regs[0xc04 / 4] = 4u;
++    assert(plan().error && std::strcmp(plan().error, "own context shared, refusing") == 0);
++
++    // 9. Another stream with TYPE=BYPASS and low bits=4 does NOT share our translating bank 4.
++    reset();
++    regs[0x800 / 4] = 0x80000040u; regs[0xc00 / 4] = 4u;
++    regs[0x804 / 4] = 0x80000060u; regs[0xc04 / 4] = (1u << 16) | 4u;
++    {
++        const Dwc3SmmuPlan p = plan();
++        assert(!p.error && p.haveOwn && p.slot == 0u && p.bank == 4u);
++    }
++
++    // 10. Reject when no free stream-match group exists.
++    reset();
++    for (unsigned i = 0; i < 128u; ++i) {
++        regs[(0x800u + 4u * i) / 4] = 0x80000100u + i;
++        regs[(0xc00u + 4u * i) / 4] = 1u;
++    }
++    assert(plan().error && std::strcmp(plan().error, "no free stream-match group") == 0);
++
++    // 11. Reject when no free context bank exists (banks 0..68 all enabled).
++    reset();
++    for (unsigned b = 0; b < 69u; ++b) regs[(128u + b) * 1024u] = 1u;
++    assert(plan().error && std::strcmp(plan().error, "no free context bank") == 0);
++
++    // 12. Reject unsupported geometry (64 KiB pages bit).
++    reset();
++    regs[0x24 / 4] |= 0x80000000u;
++    assert(plan().error && std::strcmp(plan().error, "unsupported SMMU geometry") == 0);
++
++    // 13. Dropped writes must fail and never publish SMR when an earlier step fails.
++    for (unsigned stage = 0; stage < 4; ++stage) {
++        reset();
++        const Dwc3SmmuPlan p = plan();
++        assert(!p.error && !p.haveOwn && p.slot == 0u && p.bank == 68u);
++        const unsigned cbSctlr = (p.pages + p.bank) * 4096u + kDwc3CbSctlr;
++        const unsigned s2crOff = 0xc00u + 4u * p.slot;
++        const unsigned smrOff = 0x800u + 4u * p.slot;
++        if (stage == 0) regs[cbSctlr / 4] = 1u; // simulate stuck SCTLR.M=1 on disable
++        auto write = [&](unsigned off, uint32_t val) {
++            if (stage == 0 && off == cbSctlr && val == 0u) return;
++            if (stage == 1 && off == cbSctlr && (val & 1u)) return;
++            if (stage == 2 && off == s2crOff) return;
++            if (stage == 3 && off == smrOff) return;
++            regs.at(off / 4) = val;
++        };
++        assert(!configureDwc3Smmu(p, kSid, kTablePa, read, write, [](unsigned) {}));
++        if (stage < 3) assert(read(smrOff) == 0u);
++    }
++
++    puts("PASS: QcomDwc3 SMMU adopt/fresh/conflict/shared/write-failure tests");
++    return 0;
++}

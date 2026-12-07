@@ -111,7 +111,7 @@
   "thermal=1",
   "lite=1",
   "log=1",
-  "log-audio=1",
+  "log-sys=1",
   "smp=1",
   "armcpu-spi-ipi=1",
   "armcpu-self-ipi=1",
@@ -144,7 +144,7 @@
   "gpu-preempt=1",
   "tu-autotune=0",
   "m2v-inline=0",
-  "usb=1",
+  "usb=2",
 ]
 
 ["payload"."install"]
