@@ -1,0 +1,161 @@
+diff --git a/QcomDwc3Smmu.h b/QcomDwc3Smmu.h
+index 0483a7e..d1c495e 100644
+--- a/QcomDwc3Smmu.h
++++ b/QcomDwc3Smmu.h
+@@ -107,30 +107,43 @@ static Dwc3SmmuPlan planDwc3Smmu(uint16_t sid, Read read) {
+ 
+ template <class Read, class Write, class Delay>
+ static bool configureDwc3Smmu(const Dwc3SmmuPlan &p, uint16_t sid, uint64_t tablePa, Read read, Write write, Delay delay) {
+-    if (p.error || p.slot == 0xffffffffu || p.bank == 0xffffffffu) return false;
++    if (p.error || p.slot >= 128u || p.bank >= 128u || !p.pages ||
++        (p.pages + p.bank + 1u) * 4096u > 0xd0000u || !tablePa ||
++        (tablePa & 4095u) || tablePa > (1ull << 40) - 4096u) return false;
+     const unsigned cb = (p.pages + p.bank) * 4096u;
+-    // Disable translation before reprogramming CBA2R/CBAR/TCR/TTBR0/MAIR (essential when adopting an enabled firmware bank).
+-    write(cb + kDwc3CbSctlr, 0u);
+-    if (read(cb + kDwc3CbSctlr) & 1u) return false;
+-    write(0x1800u + 4u * p.bank, 1u);                                           // CBA2R: AArch64
+-    write(0x1000u + 4u * p.bank, 1u << 16 | 0xfu << 12 | 3u << 8);              // CBAR: stage 1 with stage 2 bypass
+-    write(cb + kDwc3CbTcr2, 2u | 7u << 15);                                     // 40-bit output, upstream sign extension
+-    write(cb + kDwc3CbTcr, 28u | 1u << 8 | 1u << 10 | 3u << 12 | 1u << 23);     // walks cacheable inner shareable, 4 KiB, no TTBR1
+-    write(cb + kDwc3CbTtbr0, static_cast<uint32_t>(tablePa));
+-    write(cb + kDwc3CbTtbr0 + 4u, static_cast<uint32_t>(tablePa >> 32));
+-    write(cb + kDwc3CbTtbr1, 0u);
+-    write(cb + kDwc3CbTtbr1 + 4u, 0u);
+-    write(cb + kDwc3CbMair0, 0xffu);                                            // attribute 0: Normal write-back
+-    write(cb + kDwc3CbMair1, 0u);
++    const unsigned route = 0xc00u + 4u * p.slot, match = 0x800u + 4u * p.slot;
++    const uint32_t faultRoute = (2u << 16) | p.bank;
++    auto checked = [&](unsigned at, uint32_t value) {
++        write(at, value);
++        return read(at) == value;
++    };
++    // Caller holds AppsSmmuLock and has reset the USB core (no DMA). Keep even an
++    // adopted, still-valid SMR routed to FAULT while SCTLR.M=0, not transient bypass.
++    // A failed write or sync leaves USB unpublished; never alter another SID/bank.
++    if (!checked(route, faultRoute)) return false;
++    if (!checked(cb + kDwc3CbSctlr, 0u)) return false;
++    // Validate every persistent context register before enabling translation.
++    if (!checked(0x1800u + 4u * p.bank, 1u) ||                                // CBA2R: AArch64
++        !checked(0x1000u + 4u * p.bank, 1u << 16 | 0xfu << 12 | 3u << 8) ||    // CBAR: stage 1
++        !checked(cb + kDwc3CbTcr2, 2u | 7u << 15) ||                          // 40-bit output
++        !checked(cb + kDwc3CbTcr, 28u | 1u << 8 | 1u << 10 | 3u << 12 | 1u << 23) ||
++        !checked(cb + kDwc3CbTtbr0, static_cast<uint32_t>(tablePa)) ||
++        !checked(cb + kDwc3CbTtbr0 + 4u, static_cast<uint32_t>(tablePa >> 32)) ||
++        !checked(cb + kDwc3CbTtbr1, 0u) || !checked(cb + kDwc3CbTtbr1 + 4u, 0u) ||
++        !checked(cb + kDwc3CbMair0, 0xffu) || !checked(cb + kDwc3CbMair1, 0u)) return false;
++    // Command registers are not readback registers. Completion is checked via TLBSTATUS.
+     write(cb + kDwc3CbTlbiAsid, 0u);
+     write(cb + kDwc3CbTlbSync, 0u);
+     for (unsigned i = 0; i < 1000u && (read(cb + kDwc3CbTlbStatus) & 1u); ++i) delay(10u);
++    if (read(cb + kDwc3CbTlbStatus) & 1u) return false;
+     write(cb + kDwc3CbFsr, read(cb + kDwc3CbFsr));
+-    write(cb + kDwc3CbSctlr, 1u | 1u << 1 | 1u << 2 | 1u << 5 | 1u << 12);      // M, TRE, AFE, CFRE, ASIDPNE
+-    if (!(read(cb + kDwc3CbSctlr) & 1u)) return false;
+-    write(0xc00u + 4u * p.slot, p.bank);                                        // S2CR translate to the bank, then the match
+-    const uint32_t s2cr = read(0xc00u + 4u * p.slot);
+-    if (((s2cr >> 16) & 3u) != 0u || (s2cr & 255u) != p.bank) return false;
+-    write(0x800u + 4u * p.slot, 0x80000000u | sid);
+-    return read(0x800u + 4u * p.slot) == (0x80000000u | sid);
++    constexpr uint32_t enabled = 1u | 1u << 1 | 1u << 2 | 1u << 5 | 1u << 12;
++    if (!checked(cb + kDwc3CbSctlr, enabled)) return false;
++    if (!checked(route, p.bank) || !checked(match, 0x80000000u | sid) ||
++        read(cb + kDwc3CbSctlr) != enabled || read(route) != p.bank) {
++        // Best-effort containment, not a claim that a broken MMIO write can be repaired.
++        write(route, faultRoute);
++        return false;
++    }
++    return true;
+ }
+diff --git a/tests/smmu_host.cpp b/tests/smmu_host.cpp
+index 62e250f..667fdc1 100644
+--- a/tests/smmu_host.cpp
++++ b/tests/smmu_host.cpp
+@@ -11,7 +11,7 @@
+ 
+ int main() {
+     constexpr uint16_t kSid = 0x40;
+-    constexpr uint64_t kTablePa = 0x80001234000ull;
++    constexpr uint64_t kTablePa = 0x8cb5e9000ull; // aligned, above 4 GiB and within the configured 40-bit PA width
+     std::array<uint32_t, 0xd0000 / 4> regs{};
+     auto reset = [&] {
+         regs.fill(0);
+@@ -146,6 +146,77 @@ int main() {
+         if (stage < 3) assert(read(smrOff) == 0u);
+     }
+ 
+-    puts("PASS: QcomDwc3 SMMU adopt/fresh/conflict/shared/write-failure tests");
++    // 14. Inject a dropped write at every persistent register, on fresh and adopted paths.
++    // Poison the old register so a missed zero write cannot accidentally pass the test.
++    unsigned faultCases = 0;
++    for (bool adopt : {false, true}) {
++        reset();
++        if (adopt) {regs[0x800 / 4] = 0x80000040u; regs[0xc00 / 4] = 4u;}
++        const Dwc3SmmuPlan p = plan();
++        const unsigned cb = (p.pages + p.bank) * 4096u;
++        const unsigned route = 0xc00u + 4u * p.slot, match = 0x800u + 4u * p.slot;
++        const unsigned offsets[] = {0x1800u + 4u*p.bank, 0x1000u + 4u*p.bank,
++            cb+kDwc3CbTcr2, cb+kDwc3CbTcr, cb+kDwc3CbTtbr0, cb+kDwc3CbTtbr0+4u,
++            cb+kDwc3CbTtbr1, cb+kDwc3CbTtbr1+4u, cb+kDwc3CbMair0, cb+kDwc3CbMair1};
++        for (unsigned drop : offsets) {
++            reset();
++            if (adopt) {regs[match/4] = 0x80000040u; regs[route/4] = p.bank;}
++            regs[drop/4] = 0xdeadbeefu;
++            bool published = false;
++            auto write = [&](unsigned off, uint32_t val) {
++                if (off == route && val == p.bank) published = true;
++                if (off != drop) regs.at(off/4) = val;
++            };
++            assert(!configureDwc3Smmu(p, kSid, kTablePa, read, write, [](unsigned) {}));
++            assert(!published && read(route) == ((2u << 16) | p.bank));
++            ++faultCases;
++        }
++        // Stuck TLBSYNC must stop before SCTLR enable and stream publication.
++        reset();
++        if (adopt) {regs[match/4] = 0x80000040u; regs[route/4] = p.bank;}
++        regs[(cb+kDwc3CbTlbStatus)/4] = 1u;
++        unsigned delays = 0;
++        auto write = [&](unsigned off, uint32_t val) {regs.at(off/4) = val;};
++        assert(!configureDwc3Smmu(p, kSid, kTablePa, read, write, [&](unsigned us) {assert(us == 10u); ++delays;}));
++        assert(delays == 1000u && read(cb) == 0u && read(route) == ((2u << 16) | p.bank));
++        ++faultCases;
++        // No write at all is permitted for an invalid page table PA.
++        for (uint64_t bad : {0ull, 1ull, kTablePa+1ull, 1ull << 40, ~0ull-4095ull}) {
++            unsigned writes = 0;
++            assert(!configureDwc3Smmu(p, kSid, bad, read, [&](unsigned, uint32_t) {++writes;}, [](unsigned) {}));
++            assert(writes == 0u); ++faultCases;
++        }
++        // Healthy order: FAULT first, disabled context during setup, then enable,
++        // TRANSLATE and SMR publication. Non-target context and route remain untouched.
++        reset();
++        if (adopt) {regs[match/4] = 0x80000040u; regs[route/4] = p.bank;}
++        regs[0x808/4] = 0x80000060u; regs[0xc08/4] = 2u;
++        unsigned writes = 0;
++        auto ordered = [&](unsigned off, uint32_t val) {
++            if (!writes++) assert(off == route && val == ((2u << 16) | p.bank));
++            if (off == cb && val == 0u) assert(read(route) == ((2u << 16) | p.bank));
++            if (off == route && val == p.bank) assert((read(cb) & 1u) && read(0x1800u+4u*p.bank) == 1u);
++            if (off == match) assert(read(route) == p.bank && (read(cb) & 1u));
++            assert(off != 0x808u && off != 0xc08u);
++            regs.at(off/4) = val;
++        };
++        assert(configureDwc3Smmu(p, kSid, kTablePa, read, ordered, [](unsigned) {}));
++        assert(read(0x808) == 0x80000060u && read(0xc08) == 2u);
++    }
++    // Refused plans never touch MMIO; transient busy TLB may complete successfully.
++    reset();
++    regs[0x800/4] = 0x80010040u; regs[0xc00/4] = 4u;
++    unsigned writes = 0;
++    assert(!configureDwc3Smmu(plan(), kSid, kTablePa, read, [&](unsigned, uint32_t) {++writes;}, [](unsigned) {}));
++    assert(writes == 0u);
++    reset();
++    const auto p = plan(); const unsigned cb = (p.pages+p.bank)*4096u;
++    regs[(cb+kDwc3CbTlbStatus)/4] = 1u;
++    unsigned waits = 0;
++    assert(configureDwc3Smmu(p, kSid, kTablePa, read,
++        [&](unsigned off, uint32_t val) {regs.at(off/4) = val;},
++        [&](unsigned) {if (++waits == 3u) regs[(cb+kDwc3CbTlbStatus)/4] = 0u;}));
++    assert(waits == 3u);
++    printf("PASS: QcomDwc3 SMMU baseline plus %u injected fault/address cases, FAULT gating and TLB completion\n", faultCases);
+     return 0;
+ }

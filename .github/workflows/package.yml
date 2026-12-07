@@ -76,6 +76,13 @@ jobs:
             echo "apply $p"
             git apply "$p"
           done
+      - name: test device QcomDwc3 host logic
+        working-directory: device/drivers/QcomDwc3
+        run: |
+          for test in smmu_host ucsi_host; do
+            xcrun clang++ -std=c++17 -Wall -Wextra -Werror -I. "tests/$test.cpp" -o "$RUNNER_TEMP/$test"
+            "$RUNNER_TEMP/$test"
+          done
       - name: apply device Ath12kWifi patches
         working-directory: device/drivers/Ath12kWifi
         run: |
