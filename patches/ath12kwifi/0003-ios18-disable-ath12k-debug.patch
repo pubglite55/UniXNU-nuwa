@@ -1,0 +1,39 @@
+diff --git a/src/nw_debug.c b/src/nw_debug.c
+--- a/src/nw_debug.c
++++ b/src/nw_debug.c
+@@ -10,8 +10,10 @@ static void emit(int level, const char *fmt, va_list ap) {
+ void ath12k_info(struct ath12k_base *ab, const char *fmt, ...) { (void)ab; va_list ap; va_start(ap, fmt); emit(6, fmt, ap); va_end(ap); }
+ void ath12k_err(struct ath12k_base *ab, const char *fmt, ...) { (void)ab; va_list ap; va_start(ap, fmt); emit(3, fmt, ap); va_end(ap); }
+ void __ath12k_warn(struct device *dev, const char *fmt, ...) { (void)dev; va_list ap; va_start(ap, fmt); emit(4, fmt, ap); va_end(ap); }
++#ifdef CONFIG_ATH12K_DEBUG
+ void __ath12k_dbg(struct ath12k_base *ab, enum ath12k_debug_mask mask, const char *fmt, ...) { (void)ab; (void)mask; va_list ap; va_start(ap, fmt); emit(7, fmt, ap); va_end(ap); }
+ void ath12k_dbg_dump(struct ath12k_base *ab, enum ath12k_debug_mask mask, const char *msg, const char *prefix, const void *buf, size_t len) {
+   (void)ab; (void)prefix; if (!(ath12k_debug_mask & mask)) return; if (msg) lx_plat->log(7, msg);
+   const u8 *p = buf; char l[100];
+   for (size_t i = 0; i < len; i += 16) { int o = snprintf(l, sizeof l, "%04zx:", i); for (size_t k = i; k < i + 16 && k < len; k++) o += snprintf(l + o, sizeof l - o, " %02x", p[k]); lx_plat->log(7, l); } }
++#endif
+diff --git a/src/nw_wifi.c b/src/nw_wifi.c
+--- a/src/nw_wifi.c
++++ b/src/nw_wifi.c
+@@ -18,7 +18,9 @@
+ int ath12k_wifi7_pci_init(void);
+ void ath12k_wifi7_pci_exit(void);
+ int mhi_init_hook(void);
++#ifdef CONFIG_ATH12K_DEBUG
+ extern unsigned int ath12k_debug_mask;
++#endif
+ 
+ struct nw_wifi_stats nw_wifi_stats;
+ static struct ieee80211_hw *g_hw;
+@@ -236,7 +238,10 @@ unsigned nw_wifi_wait_ms(unsigned maximum) {
+ }
+ void nw_wifi_set_platform(const struct lx_platform *p) { lx_plat = p; }
+ int nw_wifi_start(const struct lx_platform *p, const struct nw_board *b) {
+-  lx_plat = p; nw_board = b; ath12k_debug_mask = 0; /* Keep info/warnings and counters; skip HTT/WMI debug formatting in normal traffic. */
++  lx_plat = p; nw_board = b;
++#ifdef CONFIG_ATH12K_DEBUG
++  ath12k_debug_mask = 0; /* Keep info/warnings and counters; skip HTT/WMI debug formatting in normal traffic. */
++#endif
+   nw_wifi_buffer_pool_configure(1024 * 1024);
+   lx_root_init(); lx_log_tap = log_tap; nw_qrtr_init();
+   int r = nw_mainline_init(); if (r) goto fail;
