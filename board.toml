@@ -109,7 +109,6 @@
   "buttons=1",
   "cpufreq=4",
   "thermal=1",
-  "thermal-ms=100",
   "lite=1",
   "log=1",
   "log-audio=1",
