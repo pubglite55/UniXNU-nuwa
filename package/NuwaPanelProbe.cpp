@@ -67,8 +67,10 @@ uint32_t measureTePeriodUs(volatile uint32_t *intf) {
 
 int sendPacket(volatile uint32_t *dsi, const uint32_t *words, unsigned count) {
     const uint64_t began = mach_absolute_time();
+    const uint32_t savedTrig = mmioRd(dsi, nuwa_panel::kDsiTrigCtrl);
+    const uint32_t savedDma = mmioRd(dsi, nuwa_panel::kDsiDmaCtrl);
     mmioWr(dsi, nuwa_panel::kDsiTrigCtrl,
-           (mmioRd(dsi, nuwa_panel::kDsiTrigCtrl) & ~((1u << 16) | 0xfu)) | 0x4u);
+           (savedTrig & ~((1u << 16) | 0xfu)) | 0x4u);
     const bool video = (mmioRd(dsi, nuwa_panel::kDsiCtrl) & nuwa_panel::kDsiCtrlVideo) != 0;
     if (video) {
         const uint32_t activeV = (mmioRd(dsi, nuwa_panel::kDsiActiveV) >> 16) & 0xffffu;
@@ -104,8 +106,8 @@ int sendPacket(volatile uint32_t *dsi, const uint32_t *words, unsigned count) {
     mmioWr(dsi, nuwa_panel::kDsiTpgFifoReset, 1u);
     IODelay(1);
     mmioWr(dsi, nuwa_panel::kDsiTpgFifoReset, 0u);
-    mmioWr(dsi, nuwa_panel::kDsiTrigCtrl,
-           (mmioRd(dsi, nuwa_panel::kDsiTrigCtrl) & ~((1u << 16) | 0xfu)) | 0x4u);
+    mmioWr(dsi, nuwa_panel::kDsiDmaCtrl, savedDma);
+    mmioWr(dsi, nuwa_panel::kDsiTrigCtrl, savedTrig);
     if (video) {
         mmioWr(dsi, nuwa_panel::kDsiScheduleCtrl2, 0u);
         mmioWr(dsi, nuwa_panel::kDsiScheduleCtrl, 0u);

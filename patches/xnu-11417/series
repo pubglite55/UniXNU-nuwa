@@ -107,3 +107,4 @@ arm64-memorystatus-idle-warn.patch
 arm64-ui-critical-tg-ageout.patch
 nuwa-union-one-volume.patch
 nuwa-gear-pict-data.patch
+nuwa-vm-tag-bt-fallback.patch

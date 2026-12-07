@@ -1,0 +1,13 @@
+diff --git a/osfmk/vm/vm_resident.c b/osfmk/vm/vm_resident.c
+index 1111111..2222222 100644
+--- a/osfmk/vm/vm_resident.c
++++ b/osfmk/vm/vm_resident.c
+@@ -10126,7 +10126,7 @@ vm_tag_bt(void)
+ 	if (thread_get_test_option(test_option_vm_prevent_wire_tag_panic)) {
+ 		return VM_KERN_MEMORY_OSFMK;
+ 	}
+ #endif
+ 
+-	return VM_KERN_MEMORY_NONE;
++	return VM_KERN_MEMORY_OSFMK;
+ }

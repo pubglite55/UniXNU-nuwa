@@ -386,12 +386,18 @@ class ShengBacklight : public IOService {
                 value->release();
             }
         }
-        OSDictionary *calibration = OSDictionary::withCapacity(6);
+        OSDictionary *calibration = OSDictionary::withCapacity(9);
         if (!calibration) return;
-        const struct {const char *key; uint32_t nits;} fields[] = {{"lMinProduct", kMinNits}, {"lMidProduct", kMidNits}, {"lMaxProduct", kMaxNits},
-                                                                   {"lMinPanel", kMinNits}, {"lMidPanel", kMidNits}, {"lMaxPanel", kMaxNits}};
+        constexpr uint32_t kMidCurrent = 10, kMaxCurrent = 20;
+        const struct {const char *key; uint32_t value;} fields[] = {
+            {"current-for-max-backlight", kMaxCurrent},
+            {"current-for-mid-backlight", kMidCurrent},
+            {"hardware-max-current-limit", kMaxCurrent},
+            {"lMinProduct", kMinNits}, {"lMidProduct", kMidNits}, {"lMaxProduct", kMaxNits},
+            {"lMinPanel", kMinNits}, {"lMidPanel", kMidNits}, {"lMaxPanel", kMaxNits},
+        };
         for (const auto &field : fields) {
-            if (OSNumber *number = OSNumber::withNumber((uint64_t)field.nits << 16, 32)) {
+            if (OSNumber *number = OSNumber::withNumber((uint64_t)field.value << 16, 32)) {
                 calibration->setObject(field.key, number);
                 number->release();
             }
