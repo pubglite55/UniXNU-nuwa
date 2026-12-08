@@ -2126,8 +2126,8 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
       at = put(out, at, cap, row, sizeof row);
     }
     if (&native_usb_pm) {
-      snprintf(row, sizeof row, "[usb pm] ret=%x calls=%u state=%u props=%x retries=%u pending=%u connected=%u entries=%u",
-               native_usb_pm[0], native_usb_pm[1], native_usb_pm[2], native_usb_pm[3],
+      snprintf(row, sizeof row, "[usb pm] bus=%x calls=%u state=%u props=%x retries=%u pending=%u connected=%u entries=%u",
+               native_usb_stats[20], native_usb_pm[1], native_usb_pm[2], native_usb_pm[3],
                native_usb_pm[4], native_usb_pm[5], native_usb_pm[6], native_usb_pm[7]);
       at = put(out, at, cap, row, sizeof row);
     }

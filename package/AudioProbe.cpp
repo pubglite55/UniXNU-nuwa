@@ -366,6 +366,8 @@ bool setupPins() {
         return va;
     };
     for (unsigned g : kI2sPins) {uintptr_t p = pin(g); if (!p) return false; wr32(p, 0, 1u << 2 | 3u << 6);}
+    // nuwa: GPIO0/1 qup2_se0_l0/l1_mirb are TLMM function 2 (Linux PINGROUP 0/1).
+    // Function 0 here is ordinary GPIO, not the sheng pair's alternate-function slot.
     for (unsigned g : kI2cPins) {uintptr_t p = pin(g); if (!p) return false; wr32(p, 0, 2u << 2 | 0u << 6 | 3u);}
 #ifdef NUWA_AUDIO_CS35L41
     uintptr_t resets[2] = {};

@@ -1152,9 +1152,9 @@
    "parameters": ""
   },
   "177": {
-   "name": "opaque177_61756",
-   "returns": "void",
-   "parameters": ""
+   "name": "goOnBus",
+   "returns": "IOReturn",
+   "parameters": "bool"
   },
   "178": {
    "name": "opaque178_41119",
@@ -1287,12 +1287,12 @@
    "parameters": ""
   },
   "204": {
-   "name": "opaque206_45454",
+   "name": "cableConnect",
    "returns": "void",
    "parameters": ""
   },
   "205": {
-   "name": "opaque207_100187",
+   "name": "cableDisconnect",
    "returns": "void",
    "parameters": ""
   },
