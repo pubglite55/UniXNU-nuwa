@@ -4,6 +4,21 @@
 static uint32_t rd(GeniI2c *g, uint32_t reg) {return g->io.read(g->io.ctx, reg);}
 static void wr(GeniI2c *g, uint32_t reg, uint32_t value) {g->io.write(g->io.ctx, reg, value);}
 
+static void start_diag(GeniI2c *g)
+{
+    g->failure_valid = 0;
+    g->error_status = 0;
+}
+
+static void latch_failure(GeniI2c *g)
+{
+    if (g->failure_valid) return;
+    g->failure_phase = g->phase;
+    g->failure_gp_length = rd(g, GENI_M_GP_LENGTH);
+    g->failure_ios = rd(g, GENI_IOS);
+    g->failure_valid = 1;
+}
+
 /* A FIFO depth field (bits 21:16); a field that reads zero takes the smallest depth these engines have. */
 static uint32_t fifo_words(uint32_t param)
 {
@@ -37,6 +52,7 @@ int geni_i2c_prepare(GeniI2c *g, const GeniIo *io, uint8_t address, uint32_t *co
 /* Starts one write command of length bytes (at most 8); the data goes in when the engine asks for it (TX watermark). */
 static void write_command(GeniI2c *g, const uint8_t *bytes, uint32_t length, int hold)
 {
+    start_diag(g);
     g->tx[0] = g->tx[1] = 0;
     for (uint32_t i = 0; i < length; ++i) g->tx[i / 4] |= (uint32_t)bytes[i] << (8 * (i % 4));
     g->tx_words = (uint8_t)((length + 3) / 4);
@@ -85,6 +101,7 @@ int geni_i2c_start_write_buffer(GeniI2c *g, const uint8_t *bytes, uint32_t lengt
 {
     if (g->phase != GeniIdle || !bytes || !length) return -1;
     g->reading = 0; g->error = GeniOk;
+    start_diag(g);
     g->tx_buffer = bytes; g->tx_done = 0;
     g->tx_words = 0;
     g->length = length;
@@ -133,6 +150,7 @@ static void drain(GeniI2c *g)
 
 static int finish(GeniI2c *g, int error, uint32_t status)
 {
+    if (error) latch_failure(g);
     g->phase = GeniIdle;
     wr(g, GENI_TX_WATERMARK, 0);
     if (g->rx_buffer) {
@@ -206,6 +224,7 @@ int geni_i2c_event(GeniI2c *g, uint32_t status)
 int geni_i2c_poll(GeniI2c *g)
 {
     const uint32_t status = rd(g, GENI_M_IRQ_STATUS);
+    if (g->phase != GeniIdle && (status & GENI_M_ERRORS)) latch_failure(g);
     if (status) wr(g, GENI_M_IRQ_CLEAR, status);
     return g->phase == GeniIdle ? GeniPending : geni_i2c_event(g, status);
 }
@@ -223,6 +242,7 @@ int geni_i2c_timeout(GeniI2c *g)
         return finish(g, GeniErrTimeout, g->error_status);
     default:
         g->timeouts++;
+        latch_failure(g);  /* keep the original phase and bus levels, not Cancelling/Aborting */
         g->error_status = rd(g, GENI_M_IRQ_STATUS);
         wr(g, GENI_TX_WATERMARK, 0);
         wr(g, GENI_M_CMD_CTRL, GENI_CMD_CTRL_CANCEL);

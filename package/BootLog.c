@@ -258,6 +258,7 @@ extern volatile int32_t native_adsp_stats[16] __attribute__((weak_import));
 extern volatile int32_t native_audio_stats[16] __attribute__((weak_import));
 extern volatile uint32_t native_audio_smmu[16] __attribute__((weak_import));
 extern volatile uint32_t native_audio_i2c[16] __attribute__((weak_import));
+extern volatile uint32_t native_audio_i2c_amp[6][24] __attribute__((weak_import));
 extern volatile uint32_t native_audio_amps[6][4] __attribute__((weak_import));
 extern volatile int32_t native_adsp_audio[8] __attribute__((weak_import));
 extern volatile int32_t native_mic_stats[16] __attribute__((weak_import));
@@ -2126,8 +2127,8 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
       at = put(out, at, cap, row, sizeof row);
     }
     if (&native_usb_pm) {
-      snprintf(row, sizeof row, "[usb pm] bus=%x calls=%u state=%u props=%x retries=%u pending=%u connected=%u entries=%u",
-               native_usb_stats[20], native_usb_pm[1], native_usb_pm[2], native_usb_pm[3],
+      snprintf(row, sizeof row, "[usb pm] ret=%x calls=%u state=%u props=%x retries=%u pending=%u connected=%u entries=%u",
+               native_usb_pm[0], native_usb_pm[1], native_usb_pm[2], native_usb_pm[3],
                native_usb_pm[4], native_usb_pm[5], native_usb_pm[6], native_usb_pm[7]);
       at = put(out, at, cap, row, sizeof row);
     }
@@ -2216,6 +2217,18 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
       snprintf(row, sizeof row, "[audio-i2c] gpio0=%x/%x gpio1=%x/%x gpio182=%x/%x gpio183=%x/%x",
                d[8], d[9], d[10], d[11], d[12], d[13], d[14], d[15]);
       at = put(out, at, cap, row, sizeof row);
+    }
+    if (&native_audio_i2c_amp) {
+      for (unsigned amp = 0; amp < 6; ++amp) {
+        const volatile uint32_t *d = native_audio_i2c_amp[amp];
+        if (!(__atomic_load_n(&d[0], __ATOMIC_ACQUIRE) & 0x80000000u)) continue;
+        snprintf(row, sizeof row, "[audio-i2c-amp] amp=%u meta=%x status=%x gp=%x ios=%x reg=%x lens=%x",
+                 amp, d[0], d[1], d[16], d[17], d[19], d[20]);
+        at = put(out, at, cap, row, sizeof row);
+        snprintf(row, sizeof row, "[audio-i2c-amp] amp=%u cmd=%x clk=%x scl=%x gpio0=%x/%x gpio1=%x/%x gpio182=%x/%x gpio183=%x/%x",
+                 amp, d[21], d[22], d[23], d[8], d[9], d[10], d[11], d[12], d[13], d[14], d[15]);
+        at = put(out, at, cap, row, sizeof row);
+      }
     }
     if (&native_audio_amps) {
       snprintf(row, sizeof row, "[amps] %x/%x/%x/%x %x/%x/%x/%x %x/%x/%x/%x %x/%x/%x/%x %x/%x/%x/%x %x/%x/%x/%x",

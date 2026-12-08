@@ -55,6 +55,7 @@ extern "C" int sheng_adsp_send(ShengAdspChannel *, const void *, uint32_t) __att
 extern "C" {volatile int32_t native_audio_stats[16];}
 extern "C" {volatile uint32_t native_audio_smmu[16];}  // see setupSmmu() diagnostics below
 extern "C" {volatile uint32_t native_audio_i2c[16];}   // AudioI2cDiag.h: last failed transfer
+extern "C" {volatile uint32_t native_audio_i2c_amp[CS35_AMPS][24];} // one failure record per amp
 extern "C" {volatile int32_t native_audio_passed;}   // buffer answers command() passed on to handle()
 // Per amplifier: device id, revision, EINT1, EINT2 while playing.
 extern "C" {volatile uint32_t native_audio_amps[CS35_AMPS][4];}
@@ -258,34 +259,34 @@ bool command(uint32_t length, const uint8_t *packet, uint32_t opcode) {
     return false;
 }
 
-bool transferFailed(unsigned b, unsigned path) {
-    uint32_t words[16];
-    audio_i2c_snapshot(&gAudio.bus[b], b, path, gAudio.i2cDiagPins, rd32, words);
-    for (unsigned i = 1; i < 16; ++i) native_audio_i2c[i] = words[i];
-    native_audio_i2c[0] = words[0];
+bool transferFailed(unsigned amp, unsigned b, unsigned path, const Cs35Action &act) {
+    uint32_t words[24];
+    audio_i2c_snapshot_ext(&gAudio.bus[b], b, path, gAudio.i2cDiagPins, rd32,
+                         amp, act.bytes, act.length, act.read_length, words);
+    audio_i2c_publish(words, amp, CS35_AMPS, native_audio_i2c, native_audio_i2c_amp);
     native_audio_stats[13] = native_audio_stats[13] + 1;
     return false;
 }
 
 // One I2C transfer on bus b, waiting by polling (20 us steps, 20 ms per stage of the timeout ladder).
-bool transfer(unsigned b, uint8_t address, const Cs35Action &act, uint32_t *value) {
+bool transfer(unsigned amp, unsigned b, uint8_t address, const Cs35Action &act, uint32_t *value) {
     GeniI2c &g = gAudio.bus[b];
     g.address = address;
     const int started = act.read_length ? geni_i2c_start_read_bytes(&g, act.bytes, act.length, act.read_length)
                                         : geni_i2c_start_write_bytes(&g, act.bytes, act.length);
-    if (started) return transferFailed(b, 1);
+    if (started) return transferFailed(amp, b, 1, act);
     for (int stageLeft = 3; stageLeft > 0; ) {
         for (unsigned i = 0; i < 1000; ++i) {
             const int r = geni_i2c_poll(&g);
             if (r == GeniDone) {if (value) *value = cs35_wire_value(g.rx); return true;}
-            if (r == GeniFailed) return transferFailed(b, 2);
+            if (r == GeniFailed) return transferFailed(amp, b, 2, act);
             IODelay(20);
         }
         const int r = geni_i2c_timeout(&g);
         if (r != GeniPending) break;
         --stageLeft;
     }
-    return transferFailed(b, 3);
+    return transferFailed(amp, b, 3, act);
 }
 // Runs a program on one amplifier; false on the first failed transfer.
 bool runProgram(unsigned amp, const Cs35Step *steps, unsigned count, Cs35Run &run) {
@@ -303,7 +304,7 @@ bool runProgram(unsigned amp, const Cs35Step *steps, unsigned count, Cs35Run &ru
         if (k == Cs35Finished) return true;
         if (k == Cs35Wait) {IOSleep(act.delay_ms); continue;}
         uint32_t value = 0;
-        if (!transfer(b, address, act, &value)) return false;
+        if (!transfer(amp, b, address, act, &value)) return false;
         cs35_run_result(&run, value);
     }
 }
@@ -366,8 +367,8 @@ bool setupPins() {
         return va;
     };
     for (unsigned g : kI2sPins) {uintptr_t p = pin(g); if (!p) return false; wr32(p, 0, 1u << 2 | 3u << 6);}
-    // nuwa: GPIO0/1 qup2_se0_l0/l1_mirb are TLMM function 2 (Linux PINGROUP 0/1).
-    // Function 0 here is ordinary GPIO, not the sheng pair's alternate-function slot.
+    // nuwa/aston both select qup2_se0_l0/l1_mirb with function 2 on GPIO0/1.
+    // The observed 0xb control words therefore already match the target-board mux.
     for (unsigned g : kI2cPins) {uintptr_t p = pin(g); if (!p) return false; wr32(p, 0, 2u << 2 | 0u << 6 | 3u);}
 #ifdef NUWA_AUDIO_CS35L41
     uintptr_t resets[2] = {};

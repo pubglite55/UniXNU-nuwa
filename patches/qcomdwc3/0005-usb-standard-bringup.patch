@@ -1,0 +1,12 @@
+diff --git a/QcomDwc3.cpp b/QcomDwc3.cpp
+--- a/QcomDwc3.cpp
++++ b/QcomDwc3.cpp
+@@ -895,7 +895,7 @@ extern "C" void qcom_dwc3_publish(void) {
+         nub->setDeviceMemory(ranges);
+         nub->setName("usb-drd0");
+         nub->setProperty("bus-number", zero);
+-        nub->setProperty("configuration-string", (void *)"standardMuxOnly", 16);
++        nub->setProperty("configuration-string", (void *)"standardBringup", 16);
+         // snps,dis-u1-entry-quirk, snps,dis-u2-entry-quirk.
+         nub->setProperty("u1-init-disable", true);
+         nub->setProperty("u2-init-disable", true);

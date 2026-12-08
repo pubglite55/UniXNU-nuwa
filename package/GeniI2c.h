@@ -37,6 +37,8 @@ extern "C" {
 #define GENI_TX_WATERMARK 0x80cu
 #define GENI_RX_WATERMARK 0x810u
 #define GENI_RX_RFR_WATERMARK 0x814u
+#define GENI_IOS 0x908u               /* raw input levels; not a voltage measurement */
+#define GENI_M_GP_LENGTH 0x910u      /* raw transfer progress; preserve before IRQ clear */
 #define GENI_SE_IRQ_EN 0xe1cu
 #define GENI_HW_PARAM_0 0xe24u          /* bits 21:16 TX FIFO depth in words */
 #define GENI_HW_PARAM_1 0xe28u          /* bits 21:16 RX FIFO depth in words */
@@ -90,6 +92,9 @@ typedef struct {
     uint8_t *rx_buffer;
     uint32_t tx_done, rx_done, rx_total;
     uint32_t tx_fifo_words, rx_fifo_words;
+    /* First failure evidence, before IRQ clear/cancel/phase reset. Reset on a new command. */
+    uint32_t failure_gp_length, failure_ios;
+    uint8_t failure_phase, failure_valid;
 } GeniI2c;
 
 /* Checks the engine runs the I2C firmware with its clock and timing set (the boot loader's), selects FIFO mode with 8-bit packing and
