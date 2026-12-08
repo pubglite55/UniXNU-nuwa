@@ -257,6 +257,7 @@ extern uint32_t native_ufs_dpu_live(unsigned reg) __attribute__((weak_import));
 extern volatile int32_t native_adsp_stats[16] __attribute__((weak_import));
 extern volatile int32_t native_audio_stats[16] __attribute__((weak_import));
 extern volatile uint32_t native_audio_smmu[16] __attribute__((weak_import));
+extern volatile uint32_t native_audio_i2c[16] __attribute__((weak_import));
 extern volatile uint32_t native_audio_amps[6][4] __attribute__((weak_import));
 extern volatile int32_t native_adsp_audio[8] __attribute__((weak_import));
 extern volatile int32_t native_mic_stats[16] __attribute__((weak_import));
@@ -336,6 +337,7 @@ extern volatile uint32_t native_touch_edge_install[3] __attribute__((weak_import
 extern volatile uint32_t native_touch_hid_multi[3] __attribute__((weak_import));
 extern volatile int32_t native_backlight_request[6] __attribute__((weak_import));
 extern volatile uint32_t native_usb_stats[54] __attribute__((weak_import));
+extern volatile uint32_t native_usb_pm[8] __attribute__((weak_import));
 extern volatile uint64_t native_adreno_reassert_ticks __attribute__((weak_import));
 extern volatile uint64_t native_adreno_cache_stats[5] __attribute__((weak_import));
 // NativeAdrenoPublish.cpp: per process name that opened the GPU, and the processes that asked the Metal discovery for its plugin.
@@ -2123,6 +2125,12 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
       snprintf(row, sizeof row, "[usb host] role=%x n=%u xhci=%x cmd=%x sts=%x port=%x/%x hcs=%x dev=%u last=%x", native_usb_stats[44], native_usb_stats[45], native_usb_stats[46], native_usb_stats[47], native_usb_stats[48], native_usb_stats[49], native_usb_stats[50], native_usb_stats[51], native_usb_stats[52], native_usb_stats[53]);
       at = put(out, at, cap, row, sizeof row);
     }
+    if (&native_usb_pm) {
+      snprintf(row, sizeof row, "[usb pm] ret=%x calls=%u state=%u props=%x retries=%u pending=%u connected=%u entries=%u",
+               native_usb_pm[0], native_usb_pm[1], native_usb_pm[2], native_usb_pm[3],
+               native_usb_pm[4], native_usb_pm[5], native_usb_pm[6], native_usb_pm[7]);
+      at = put(out, at, cap, row, sizeof row);
+    }
     snprintf(row, sizeof row, boot_log_battery_format,
              native_battery_stats[0], native_battery_stats[1], native_battery_stats[2], native_battery_stats[3], native_battery_stats[4],
              native_battery_stats[5], native_battery_stats[6], native_battery_stats[7], native_battery_stats[8], native_battery_stats[9],
@@ -2198,6 +2206,15 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
       snprintf(row, sizeof row, "[audio-smmu] banks=%u pages=%u sctlr=%x cbar=%x cba2r=%x sharers=%u s0=%x s1=%x s2=%x",
                native_audio_smmu[0] & 0xffu, (native_audio_smmu[0] >> 8) & 0xffu, native_audio_smmu[1], native_audio_smmu[2],
                native_audio_smmu[3], native_audio_smmu[4], native_audio_smmu[5], native_audio_smmu[6], native_audio_smmu[7]);
+      at = put(out, at, cap, row, sizeof row);
+    }
+    if (&native_audio_i2c && (native_audio_i2c[0] & 0x80000000u)) {
+      const volatile uint32_t *d = native_audio_i2c;
+      snprintf(row, sizeof row, "[audio-i2c] meta=%x err=%u status=%x timeouts=%u stray=%u tx=%x rx=%x irq=%x depth=%x",
+               d[0], d[0] & 0xffu, d[1], d[2], d[3], d[4], d[5], d[6], d[7]);
+      at = put(out, at, cap, row, sizeof row);
+      snprintf(row, sizeof row, "[audio-i2c] gpio0=%x/%x gpio1=%x/%x gpio182=%x/%x gpio183=%x/%x",
+               d[8], d[9], d[10], d[11], d[12], d[13], d[14], d[15]);
       at = put(out, at, cap, row, sizeof row);
     }
     if (&native_audio_amps) {

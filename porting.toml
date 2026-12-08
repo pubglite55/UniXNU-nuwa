@@ -19,6 +19,7 @@ procedure = [
   "Run python3 scripts/porting-record.py check --device ../UniXNU-nuwa; on Windows invoke the available Python interpreter explicitly.",
 ]
 findings = [
+  "2026-12-08 0004 combined candidate: preserves 0001-0003 byte-for-byte, restores XDCI_OFF_VA and maybe_unused, retains the XDCI_DESIRED_POWER ABI guard, adds native_usb_pm[8] and bounded family cable retries (20 retries at 500 ms after the initial request, only return 8, cancelled on leaving device role). Board audio reset and I2C diagnostics ship as package source alongside the component-scoped patch. Fresh-clone replay, unchanged SMMU tests, UCSI, PM policy, TouchBoard and audio snapshot host tests pass on Windows with -Werror; runtime remains unverified. See docs/usb-pm-audio-i2c-0004.md. Arguments remain 995 B; no keyboard changes.",
   "2026-12-08 USB+audio follow-up: 0003 fixed to use functional-bitfield masked readback (SCTLR.M, CBAR.TYPE, TCR2.PASize, TCR fields, S2CR TYPE/CBNDX) instead of whole-word equality that falsely fails on Qualcomm firmware IMPLDEF/VMID/EAE bits; added configureDwc3Smmu failStep telemetry into native_usb_stats[7] (0xeXYY...) so failures survive msgbuf wrap. AudioProbe.setupSmmu now uses smmu_plan_bypass_scan (share existing valid bypass bank, else allocate highest unused SCTLR.M=0 bank) with per-stream diag in native_audio_smmu[16] and new [audio-smmu] BootLog row. board.toml adds log-audio=1 alongside log-sys=1, drops aks-sls=3 (995 B; default lock state becomes 0, not 3). Host tests: QcomDwc3 smmu_host (masked readback cases) and TouchBoardTests (bypass scan cases) both PASS with -Werror; CI runs both.",
   "2026-12-08 USB preparation (host only): 0001+0002 adopt the exclusive USB SID 0x40 firmware bank; 0003 checks all persistent context registers, rejects invalid table PA and TLB sync timeout, and routes the selected stream to FAULT while reprogramming. The host suite covers fresh/adopted paths and injected write failures; package CI now runs SMMU and UCSI tests with -Werror. No nuwa/iOS 18 USB enumeration is yet verified; upstream iPadOS 27 README claims do not establish it. board.toml keeps log-sys=1 and usb=2 at 993 bytes. Run 47846428949 did not start compilation: GitHub reported unavailable hosted macOS ARM64 capacity.",
   "Separated Route A Format 2 work onto a-track-format2 while keeping working B-track iOS 16.7.16 intact on main.",
@@ -149,6 +150,7 @@ inputs = ["UEFI GOP 1440x3200x32 continuous splash framebuffer at 0xb8000000 (si
 configuration = ["CONFIG_XNU_NATIVE_LEGACY_DISPLAY=y with scripts/build-nuwa-legacy-display-27.py (D94AP ABI fixture) and offline-legacy-* args (scale=3); Phase 2 adds fb-gpu=1, fb-bgra=1, vsync=120, vsync-fixed=1, and scaled scanout patches."]
 procedure = ["Build libNativeLegacyDisplay.late.a against iPhone17,2 IOMobileFramebufferLegacy ABI without unported GPU/sensor firmware blobs and test GOP scanout."]
 findings = [
+  "2026-12-08 0004 build integration: add AudioI2cDiag.h and QcomDwc3Pm.h to build-report source hashes; no display programming or ABI tables changed.",
   "UEFI SimpleFb/DisplayDxe on nuwa runs at 1440x3200 BGRA with splash_region injected via bootimg.dtb_node.",
   "Aligned NativeHidInput.cpp include order in build-nuwa-legacy-display-27.py (-I hid-headers/include -idirafter SDK Kernel headers before XNU flags) with build-sheng-source-drivers.py.",
   "Emitted build/native-legacy-display/build-report.json (archive_sha256 and Stage 1 source_sha256) in build-nuwa-legacy-display-27.py to satisfy build-xnu-4k-baseline.sh link verification.",
@@ -241,13 +243,14 @@ next_action = ["Add connectivity drivers after core Stage 1/2 milestones."]
 
 [[area]]
 id = "audio"
-status = "planned"
+status = "implemented"
 components = []
-paths = ["package/NuwaStage1Stubs.cpp"]
-inputs = ["SM8550 ADSP/AudioReach subsystem (deferred)."]
-configuration = ["sheng_adsp_probe and sheng_audio_probe stubbed in NuwaStage1Stubs.cpp; audio_tool omitted."]
-procedure = ["Integrate SM8550 ADSP/audio HAL after core display, storage, and input work."]
+paths = ["package/NuwaStage1Stubs.cpp", "package/AudioProbe.cpp", "package/AudioI2cDiag.h", "package/AudioI2cDiagTests.c"]
+inputs = ["nuwa SM8550 ADSP/AudioReach, QUP2 SE0 at 0x00880000, CS35L41 at 0x40/0x42, reset GPIO183/182."]
+configuration = ["Current iOS 18 uses NUWA_AUDIO_CS35L41=1, audio=1 and log-audio=1; earlier Stage 1 stub observations below are historical."]
+procedure = ["Compile AudioI2cDiagTests.c with GeniI2c.c and -std=c11 -Wall -Wextra -Werror; retain TouchBoardTests. Build through package.yml with init_data=false; qualify playback separately on hardware."]
 findings = [
+  "2026-12-08 0004 candidate: only nuwa reset pins use DTB-matched 16 mA (OE | 7<<6); output-low, enable, 2 ms wait, output-high, 5 ms wait order is unchanged. All transfer failure exits capture native_audio_i2c[16]: error/phase/address/path, latched and live GENI IRQ, timeouts/stray, FIFO status/depth, GPIO0/1/182/183 ctl/io from existing mappings. Host tests cover bus errors after IRQ clear, cancel/abort timeout, busy start, read-only MMIO and bounds. setupAmps and found-bit semantics are unchanged. This does not establish sound or volume control.",
   "Stage 1 omits audio HAL and ADSP boot arguments cleanly.",
   "Expanded NuwaStage1Stubs.cpp with weak fallbacks for all 41 remaining optional/deferred arm64e symbols reported by kernel link.",
   "Removed duplicate boot_kthread_report_nth stub from NuwaStage1Stubs.cpp (already provided by BootUiTraceProbe.o).",
@@ -255,10 +258,13 @@ findings = [
   "Added 1-element strong native_wifi_* overrides in NuwaStage1Stubs.cpp (-72 KiB __DATA) alongside aston-iouserserver-compact-dispatch.patch (-160 KiB __DATA_CONST) to fit iPhone17,2 prelink layout.",
   "Phase 2: removed GPU stubs now owned by Adreno740/GpuPowerProbe, retained 4 non-conflicting guarded 1-element BootLog weak-ring overrides (-13.8 KiB __DATA) without duplicate vfs_lookup/sleh symbols, and stubbed iokit_physical_descriptor_close_notify in NuwaStage1Stubs.cpp.",
 ]
-evidence = []
+evidence = [
+  { kind = "source", reference = "package/AudioProbe.cpp", result = "nuwa 16 mA reset candidate and failure-only GENI/TLMM snapshots; no device verification" },
+  { kind = "source", reference = "package/AudioI2cDiagTests.c", result = "Read-only snapshot regression cases using the real GENI failure state machine" },
+]
 completion = ["Audio output works through native AudioHAL."]
-limits = ["No audio driver enabled in Stage 1."]
-next_action = ["Defer until Stage 2+."]
+limits = ["Current iOS 18 device baseline b8be439 reaches SMMU=7 but fails setupAmps with st=-40, amps=0 and i2cfail=2. The 16 mA reset change is a candidate, not a proven fix; 16-word diagnostic holds the most recent failed transfer, not both amplifier histories."]
+next_action = ["After explicit permission to flash, inspect [audio-i2c], require genuine DEVID/REVID, amps!=0, st>=50 and user-confirmed volume/audio; do not skip setupAmps."]
 
 [[area]]
 id = "power"
@@ -299,6 +305,7 @@ configuration = [
 ]
 procedure = ["With the original installation seed present, run scripts/package.sh --os ios-18.6.2-22G100 --uefi ../uefi-nuwa. Use --os ios-27.0.1-24A446 only with its matching installation assets. --init-data is only for an explicitly requested first installation, never routine branch migration or boot refresh."]
 findings = [
+  "2026-12-08 0004 adds pm_host to the existing QcomDwc3 host gate and a separate audio I2C diagnostic gate; new headers enter build-report source hashes. Dispatch one package run with runner=macos-15, os=ios-18.6.2-22G100, init_data=false; commit skip-ci prevents a duplicate push run. No image/device action is implied by host checks.",
   "build-nuwa-legacy-display-27.py builds libNativeLegacyDisplay.late.a for D94AP without sheng-only firmware files (nanosic/MCU_Upgrade.bin or novatek_nt36532).",
   "Aligned NativeHidInput.cpp include precedence in build-nuwa-legacy-display-27.py with build-sheng-source-drivers.py (-I hid-headers/include -idirafter SDK Kernel headers first).",
   "payload.runtime disables gpu_addon for Stage 1 while keeping Data seed (180 GiB) and trust cache bundling active.",
@@ -327,11 +334,12 @@ next_action = ["Validate a-track-ios18 package CI, preserving seed identity and 
 id = "diagnostics"
 status = "device-verified"
 components = []
-paths = ["configs/nuwa_ios27_defconfig", "package/NuwaStage1Stubs.cpp"]
+paths = ["configs/nuwa_ios27_defconfig", "package/NuwaStage1Stubs.cpp", "package/BootLog.c", "scripts/check-usb-audio-0004.py"]
 inputs = ["panic_screen=true framebuffer text and kernel boot-args (debug=0x14e, log=1)."]
 configuration = ["panic_screen = true, serial=3 omitted because nuwa exposes no wired UART."]
 procedure = ["Inspect on-screen panic output or persistent logs during Stage 1 bring-up."]
 findings = [
+  "2026-12-08 0004 adds [usb pm] under log-sys and two [audio-i2c] rows under log-audio. PM props bits report property presence only, never assert PMinit; return 8 remains not-initialized evidence. Audio live IRQ status can be zero after poll clears it; latched error_status is retained. New rows are not yet device-verified; historical evidence below does not qualify them. Full check-boot-log-host.py remains unrun on Windows (termios).",
   "Leaving out serial=3 avoids probing an unwired UART console during early boot.",
   "Moved board.toml path ownership solely to configuration area; ShengUfs is now bound via [kernel.embedded_components] in board.toml.",
   "Added BootLog.c multi-line weak_import counters (vt_paravirt_*, vt_host_*, cs_native4k_*) and BootDiagExport weak fallbacks to NuwaStage1Stubs.cpp.",

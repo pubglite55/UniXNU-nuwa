@@ -79,7 +79,7 @@ jobs:
       - name: test device QcomDwc3 host logic
         working-directory: device/drivers/QcomDwc3
         run: |
-          for test in smmu_host ucsi_host; do
+          for test in smmu_host ucsi_host pm_host; do
             xcrun clang++ -std=c++17 -Wall -Wextra -Werror -I. "tests/$test.cpp" -o "$RUNNER_TEMP/$test"
             "$RUNNER_TEMP/$test"
           done
@@ -88,6 +88,12 @@ jobs:
         run: |
           xcrun clang -std=c11 -Wall -Wextra -Werror -I. TouchBoardTests.c -o "$RUNNER_TEMP/touch_board_tests"
           "$RUNNER_TEMP/touch_board_tests"
+      - name: test device audio I2C diagnostics
+        working-directory: device/package
+        run: |
+          xcrun clang -std=c11 -Wall -Wextra -Werror -I. AudioI2cDiagTests.c GeniI2c.c -o "$RUNNER_TEMP/audio_i2c_tests"
+          "$RUNNER_TEMP/audio_i2c_tests"
+          python3 ../scripts/check-usb-audio-0004.py --qcom ../drivers/QcomDwc3 --work-dir "$RUNNER_TEMP/usb-audio-0004" --cc clang --cxx clang++
       - name: apply device Ath12kWifi patches
         working-directory: device/drivers/Ath12kWifi
         run: |

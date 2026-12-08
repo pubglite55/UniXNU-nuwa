@@ -30,6 +30,7 @@ extern "C" {
 #include "ShengAudioReach.h"
 #include "ShengCs35l43.h"
 #include "GeniI2c.h"
+#include "AudioI2cDiag.h"
 #include "TouchBoard.h"
 #include "SmmuBypass.h"
 #include "QcomRpmh.h"
@@ -53,6 +54,7 @@ extern "C" int sheng_adsp_send(ShengAdspChannel *, const void *, uint32_t) __att
 // [14] output starts | stops << 16, [15] ms from start to serving
 extern "C" {volatile int32_t native_audio_stats[16];}
 extern "C" {volatile uint32_t native_audio_smmu[16];}  // see setupSmmu() diagnostics below
+extern "C" {volatile uint32_t native_audio_i2c[16];}   // AudioI2cDiag.h: last failed transfer
 extern "C" {volatile int32_t native_audio_passed;}   // buffer answers command() passed on to handle()
 // Per amplifier: device id, revision, EINT1, EINT2 while playing.
 extern "C" {volatile uint32_t native_audio_amps[CS35_AMPS][4];}
@@ -148,6 +150,7 @@ void stage(int step) {native_audio_stats[0] = step;}
 struct Audio {
     Region gccLow, gcc18, gcc1e, gcc23, gccVote, smmu, se[2];
     Region pins[16];
+    uintptr_t i2cDiagPins[4];  // already mapped GPIO 0/1/182/183, no mappings in failure path
     unsigned pinCount;
     GeniI2c bus[2];
     OSSharedPtr<IOBufferMemoryDescriptor> buffer;
@@ -255,26 +258,34 @@ bool command(uint32_t length, const uint8_t *packet, uint32_t opcode) {
     return false;
 }
 
+bool transferFailed(unsigned b, unsigned path) {
+    uint32_t words[16];
+    audio_i2c_snapshot(&gAudio.bus[b], b, path, gAudio.i2cDiagPins, rd32, words);
+    for (unsigned i = 1; i < 16; ++i) native_audio_i2c[i] = words[i];
+    native_audio_i2c[0] = words[0];
+    native_audio_stats[13] = native_audio_stats[13] + 1;
+    return false;
+}
+
 // One I2C transfer on bus b, waiting by polling (20 us steps, 20 ms per stage of the timeout ladder).
 bool transfer(unsigned b, uint8_t address, const Cs35Action &act, uint32_t *value) {
     GeniI2c &g = gAudio.bus[b];
     g.address = address;
     const int started = act.read_length ? geni_i2c_start_read_bytes(&g, act.bytes, act.length, act.read_length)
                                         : geni_i2c_start_write_bytes(&g, act.bytes, act.length);
-    if (started) return false;
+    if (started) return transferFailed(b, 1);
     for (int stageLeft = 3; stageLeft > 0; ) {
         for (unsigned i = 0; i < 1000; ++i) {
             const int r = geni_i2c_poll(&g);
             if (r == GeniDone) {if (value) *value = cs35_wire_value(g.rx); return true;}
-            if (r == GeniFailed) {native_audio_stats[13] = native_audio_stats[13] + 1; return false;}
+            if (r == GeniFailed) return transferFailed(b, 2);
             IODelay(20);
         }
         const int r = geni_i2c_timeout(&g);
         if (r != GeniPending) break;
         --stageLeft;
     }
-    native_audio_stats[13] = native_audio_stats[13] + 1;
-    return false;
+    return transferFailed(b, 3);
 }
 // Runs a program on one amplifier; false on the first failed transfer.
 bool runProgram(unsigned amp, const Cs35Step *steps, unsigned count, Cs35Run &run) {
@@ -349,7 +360,10 @@ bool setupBuffer() {
 bool setupPins() {
     auto pin = [](unsigned gpio) -> uintptr_t {
         if (gAudio.pinCount >= 16 || !mapRegion(kTlmm + tb_tlmm_ctl(gpio), 0x1000, gAudio.pins[gAudio.pinCount])) return 0;
-        return gAudio.pins[gAudio.pinCount++].va;
+        const uintptr_t va = gAudio.pins[gAudio.pinCount++].va;
+        const unsigned diagPins[] = {0, 1, 182, 183};
+        for (unsigned i = 0; i < 4; ++i) if (gpio == diagPins[i]) gAudio.i2cDiagPins[i] = va;
+        return va;
     };
     for (unsigned g : kI2sPins) {uintptr_t p = pin(g); if (!p) return false; wr32(p, 0, 1u << 2 | 3u << 6);}
     for (unsigned g : kI2cPins) {uintptr_t p = pin(g); if (!p) return false; wr32(p, 0, 2u << 2 | 0u << 6 | 3u);}
@@ -359,7 +373,7 @@ bool setupPins() {
         resets[i] = pin(kResetPins[i]);
         if (!resets[i]) return false;
         wr32(resets[i], 4, 0);                 // output low
-        wr32(resets[i], 0, 1u << 9);           // GPIO, output enabled, 2 mA, no pull
+        wr32(resets[i], 0, 1u << 9 | 7u << 6); // nuwa DTB: GPIO output, 16 mA, no pull
     }
     IOSleep(2);
     for (unsigned i = 0; i < 2; ++i) wr32(resets[i], 4, 1u << 1);
