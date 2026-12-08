@@ -83,6 +83,11 @@ jobs:
             xcrun clang++ -std=c++17 -Wall -Wextra -Werror -I. "tests/$test.cpp" -o "$RUNNER_TEMP/$test"
             "$RUNNER_TEMP/$test"
           done
+      - name: test device SMMU bypass host logic
+        working-directory: device/package
+        run: |
+          xcrun clang -std=c11 -Wall -Wextra -Werror -I. TouchBoardTests.c -o "$RUNNER_TEMP/touch_board_tests"
+          "$RUNNER_TEMP/touch_board_tests"
       - name: apply device Ath12kWifi patches
         working-directory: device/drivers/Ath12kWifi
         run: |

@@ -52,6 +52,7 @@ extern "C" int sheng_adsp_send(ShengAdspChannel *, const void *, uint32_t) __att
 // [10] bus 0 engine (proto << 24 | clock config), [11] bus 1 engine, [12] last opcode received, [13] I2C failures,
 // [14] output starts | stops << 16, [15] ms from start to serving
 extern "C" {volatile int32_t native_audio_stats[16];}
+extern "C" {volatile uint32_t native_audio_smmu[16];}  // see setupSmmu() diagnostics below
 extern "C" {volatile int32_t native_audio_passed;}   // buffer answers command() passed on to handle()
 // Per amplifier: device id, revision, EINT1, EINT2 while playing.
 extern "C" {volatile uint32_t native_audio_amps[CS35_AMPS][4];}
@@ -304,8 +305,21 @@ bool setupSmmu() {
     AppsSmmuLock smmuGuard;
     if (!smmuGuard.ready()) return false;
     int32_t result = 0;
+    // Per-stream bypass bank scan + diagnostics: record top-bank register state, sharers,
+    // and chosen slot/bank so failures are observable even after msgbuf wraps.
     for (unsigned i = 0; i < sizeof kStreams / sizeof *kStreams; ++i) {
-        struct smmu_plan plan = smmu_plan_bypass(&io, kStreams[i], gAudio.bufferPa, kBufferBytes);
+        struct smmu_bypass_diag diag;
+        struct smmu_plan plan = smmu_plan_bypass_scan(&io, kStreams[i], gAudio.bufferPa, kBufferBytes, &diag);
+        if (i == 0) {
+            native_audio_smmu[0] = (diag.banks & 0xffu) | ((diag.pages & 0xffu) << 8);
+            native_audio_smmu[1] = diag.top_sctlr;
+            native_audio_smmu[2] = diag.top_cbar;
+            native_audio_smmu[3] = diag.top_cba2r;
+            native_audio_smmu[4] = diag.top_sharers;
+        }
+        native_audio_smmu[5 + i] = ((kStreams[i] & 0xffffu) << 16) |
+            (plan.error ? (0x8000u | (static_cast<uint32_t>(smmuErrorCode(plan.error)) & 0x7fu)) :
+             ((diag.chosen_slot & 0xffu) | ((diag.chosen_bank & 0xffu) << 8) | (plan.reuse ? 0x4000u : 0u) | (plan.bank_ready ? 0x2000u : 0u)));
         const char *e = plan.error ? plan.error : smmu_configure_bypass(&io, &plan, kStreams[i]);
         if (!e) result |= 1 << i;
         else if (!(result >> 8)) result |= smmuErrorCode(e) << 8;

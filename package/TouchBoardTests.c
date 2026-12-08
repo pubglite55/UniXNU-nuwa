@@ -64,6 +64,40 @@ static void smmu_tests(void) {
     fresh(&f); p = smmu_plan_bypass(&io, 0xa3, 0xc8000000ULL, 0x1000);
     struct smmu_io bad = {&f, frd, fwr_drop_s2cr};
     CHECK(smmu_configure_bypass(&bad, &p, 0xa3));
+    // --- audio bypass-bank scan + diagnostics ---
+    struct smmu_bypass_diag d;
+    // 1. Nuwa-like: top bank (3) has SCTLR.M=1; bank 2 unused/disabled -> allocate bank 2.
+    fresh(&f); f.reg[(4 + 3) * 1024] = 1;
+    p = smmu_plan_bypass_scan(&io, 0x1001, 0xd0000000ULL, 0x10000, &d);
+    CHECK(!p.error && p.bank == 2 && p.slot == 0 && !p.bank_ready && !p.reuse);
+    CHECK(d.banks == 4 && d.pages == 4 && d.top_sctlr == 1 && d.chosen_bank == 2);
+    CHECK(!smmu_configure_bypass(&io, &p, 0x1001));
+    CHECK(f.reg[0x1000 / 4 + 2] == 0x10000 && f.reg[0x1800 / 4 + 2] == 1);
+    CHECK(f.reg[0x800 / 4] == (0x80000000u | 0x1001) && f.reg[0xc00 / 4] == 2);
+    // 2. Reuse same stream -> no extra bank writes.
+    unsigned w2 = f.writes;
+    p = smmu_plan_bypass_scan(&io, 0x1001, 0xd0000000ULL, 0x10000, &d);
+    CHECK(!p.error && p.reuse && p.bank_ready && p.bank == 2);
+    CHECK(!smmu_configure_bypass(&io, &p, 0x1001) && f.writes == w2);
+    // 3. Share configured bypass bank with a different audio SID (0x1081).
+    p = smmu_plan_bypass_scan(&io, 0x1081, 0xd0000000ULL, 0x10000, &d);
+    CHECK(!p.error && p.bank == 2 && p.slot == 1 && p.bank_ready && !p.reuse);
+    CHECK(!smmu_configure_bypass(&io, &p, 0x1081) && f.reg[0x804 / 4] == (0x80000000u | 0x1081));
+    // 4. Own SID mapped to a translating (non-bypass) bank -> reject.
+    fresh(&f); f.reg[0x800 / 4] = 0x80001001u; f.reg[0xc00 / 4] = 1;
+    p = smmu_plan_bypass_scan(&io, 0x1001, 0xd0000000ULL, 0x10000, &d);
+    CHECK(p.error && d.bad_smr == 0x80001001u);
+    // 5. Existing bypass bank not at top is shared in preference to fresh allocation.
+    fresh(&f); f.reg[0x800 / 4] = 0x80000060u; f.reg[0xc00 / 4] = 1;
+    f.reg[0x1000 / 4 + 1] = 0x10000; f.reg[0x1800 / 4 + 1] = 1;
+    p = smmu_plan_bypass_scan(&io, 0x1061, 0xd0000000ULL, 0x10000, &d);
+    CHECK(!p.error && p.bank == 1 && p.bank_ready && !p.reuse && p.slot == 1);
+    // 6. Top bank bypass-ready with sharers -> diagnostics reflect sharer count, bank reused.
+    fresh(&f); f.reg[0x800 / 4] = 0x80000060u; f.reg[0xc00 / 4] = 3;
+    f.reg[0x1000 / 4 + 3] = 0x10000; f.reg[0x1800 / 4 + 3] = 1;
+    p = smmu_plan_bypass_scan(&io, 0x1001, 0xd0000000ULL, 0x10000, &d);
+    CHECK(!p.error && p.bank == 3 && p.bank_ready && d.top_sharers == 1);
+    CHECK(!smmu_configure_bypass(&io, &p, 0x1001) && f.reg[0xc04 / 4] == 3);
 }
 
 int main(void) {

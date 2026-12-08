@@ -256,6 +256,7 @@ extern volatile uint32_t native_ufs_dpu_check[8] __attribute__((weak_import));
 extern uint32_t native_ufs_dpu_live(unsigned reg) __attribute__((weak_import));
 extern volatile int32_t native_adsp_stats[16] __attribute__((weak_import));
 extern volatile int32_t native_audio_stats[16] __attribute__((weak_import));
+extern volatile uint32_t native_audio_smmu[16] __attribute__((weak_import));
 extern volatile uint32_t native_audio_amps[6][4] __attribute__((weak_import));
 extern volatile int32_t native_adsp_audio[8] __attribute__((weak_import));
 extern volatile int32_t native_mic_stats[16] __attribute__((weak_import));
@@ -2193,6 +2194,12 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
              native_audio_stats[6], native_audio_stats[7], native_audio_stats[8], native_audio_stats[9], native_audio_stats[10], native_audio_stats[11],
              native_audio_stats[12], native_audio_stats[13], native_audio_stats[14], native_audio_stats[15]);
     at = put(out, at, cap, row, sizeof row);
+    if (&native_audio_smmu) {
+      snprintf(row, sizeof row, "[audio-smmu] banks=%u pages=%u sctlr=%x cbar=%x cba2r=%x sharers=%u s0=%x s1=%x s2=%x",
+               native_audio_smmu[0] & 0xffu, (native_audio_smmu[0] >> 8) & 0xffu, native_audio_smmu[1], native_audio_smmu[2],
+               native_audio_smmu[3], native_audio_smmu[4], native_audio_smmu[5], native_audio_smmu[6], native_audio_smmu[7]);
+      at = put(out, at, cap, row, sizeof row);
+    }
     if (&native_audio_amps) {
       snprintf(row, sizeof row, "[amps] %x/%x/%x/%x %x/%x/%x/%x %x/%x/%x/%x %x/%x/%x/%x %x/%x/%x/%x %x/%x/%x/%x",
                native_audio_amps[0][0], native_audio_amps[0][1], native_audio_amps[0][2], native_audio_amps[0][3],
