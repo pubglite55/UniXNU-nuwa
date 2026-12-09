@@ -98,6 +98,10 @@ int main() {
     source = r'''#include "AudioI2cDiag.h"
 #include "ShengCs35l43.h"
 #include <assert.h>
+#include <type_traits>
+using Publish = int (*)(const uint32_t *, unsigned, unsigned, volatile uint32_t *, volatile uint32_t (*)[24]);
+static_assert(std::is_same<decltype(&audio_i2c_publish), Publish>::value,
+              "publication keeps volatile pointees and the 24-word amplifier stride");
 static uint32_t read_reg(void *, uint32_t reg) {return reg;}
 static uint32_t rd32(uintptr_t, uint32_t reg) {return reg;}
 struct {GeniI2c bus[2]; uintptr_t i2cDiagPins[4];} gAudio;
@@ -120,7 +124,10 @@ int main() {
     assert(native_audio_i2c[0] == native_audio_i2c_amp[1][0]);
 }
 '''.replace('FAILURE', failure)
-    build_run('actual_audio_failure', source, a.cxx, 'c++17', '.cpp')
+    # AudioProbe's production recipe uses gnu++2b. C++17 alone missed Apple's
+    # -Wdeprecated-volatile error on volatile array parameters in AudioI2cDiag.h.
+    for standard in ('c++17', 'gnu++2b'):
+        build_run('actual_audio_failure_'+standard, source, a.cxx, standard, '.cpp')
 
     boot = (root/'package/BootLog.c').read_text()
     rows = re.findall(r'snprintf\(row, sizeof row, "\[(?:usb pm|audio-i2c|audio-i2c-amp)\].*?;', boot, re.S)
@@ -152,7 +159,7 @@ int main(void) {
 }
 '''.replace('TAGS', tags).replace('USBROW', rows[0].replace('snprintf', 'checked_snprintf')).replace('AUDIOROWS', '\n'.join(rows[1:]).replace('snprintf', 'checked_snprintf'))
     build_run('bootlog_0004_rows', source, a.cc, 'c11', '.c')
-    print('0001-0004 hashes, 105 XDCI private-slot diversities, rejected ABI regression, single-variable 0005, actual audio failure function and 995 B args PASS')
+    print('0001-0004 hashes, 105 XDCI private-slot diversities, rejected ABI regression, single-variable 0005, actual audio failure function (C++17 + gnu++2b) and 995 B args PASS')
 
 
 if __name__ == '__main__':

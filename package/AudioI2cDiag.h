@@ -46,8 +46,10 @@ static inline void audio_i2c_snapshot_ext(const GeniI2c *g, unsigned bus, unsign
     out[23] = g->io.read(g->io.ctx, GENI_SCL_COUNTERS);
 }
 
+/* Explicit pointers retain volatile on the stored words without volatile array
+ * parameters, which Apple Clang diagnoses under the kernel's gnu++2b -Werror. */
 static inline int audio_i2c_publish(const uint32_t words[24], unsigned amp, unsigned count,
-                                    volatile uint32_t last[16], volatile uint32_t per_amp[][24]) {
+                                    volatile uint32_t *last, volatile uint32_t (*per_amp)[24]) {
     if (amp >= count) return 0;
     per_amp[amp][0] = 0;
     last[0] = 0;

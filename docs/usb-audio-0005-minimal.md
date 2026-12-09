@@ -51,6 +51,8 @@ This does **not** identify a missing PMIC regulator: it may be fixed, inherited,
 
 CI runs SMMU/UCSI/PM host tests, TouchBoardTests, real GeniI2c diagnostic tests, and the ABI/actual-row checks before the full build. The diagnostic tests poison GP_LENGTH/IOS on IRQ clear and CANCEL to detect late snapshots; they cover per-amp isolation, bounds, refused starts, successful reads/buffered writes and direct event errors.
 
+The 2026-12-09 run 48235173401 passed the macOS host gates but failed compiling AudioProbe.cpp: Apple Clang under the production `-std=gnu++2b` diagnosed the two volatile array parameters in `audio_i2c_publish` with `-Werror,-Wdeprecated-volatile`. The fix spells those parameters as `volatile uint32_t *last` and `volatile uint32_t (*per_amp)[24]`; the stored words remain volatile and publication ordering is unchanged. The actual failure-function host harness now builds and runs under **both C++17 and gnu++2b**, with a type assertion preserving pointee qualification and the amplifier stride. No compiler warning suppression or build authentication checks are changed. Windows GCC results do not substitute for the subsequent Apple Clang CI result.
+
 Keep 995-byte kernel arguments and `init_data=false`. Do not change raw image baselines or userdata. Do not flash without a separate explicit user request.
 
 USB acceptance still requires real device enumeration and family power/IRQ/endpoint activity. Audio acceptance still requires real DEVID/REVID, initialized amps, service startup and user-confirmed volume/sound. Host PASS does not satisfy those conditions. Keyboard is unchanged.
