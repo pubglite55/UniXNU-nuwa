@@ -73,7 +73,8 @@ typedef struct {
     void *ctx;
 } GeniIo;
 
-enum {GeniIdle, GeniTxWait, GeniWriteDone, GeniReadDone, GeniCancelling, GeniAborting};
+/* Append states to preserve phase values in existing SHLOG failure records. */
+enum {GeniIdle, GeniTxWait, GeniWriteDone, GeniReadDone, GeniCancelling, GeniAborting, GeniErrorWait};
 enum {GeniPending = 0, GeniDone = 1, GeniFailed = 2};
 /* Why the last transfer failed. */
 enum {GeniOk = 0, GeniErrBusy = 1, GeniErrBus = 2, GeniErrTimeout = 3, GeniErrNoData = 4, GeniErrState = 5};
@@ -110,7 +111,8 @@ int geni_i2c_start_read_bytes(GeniI2c *g, const uint8_t *bytes, uint32_t length,
  * read length bytes into buffer. RX watermark and last interrupts are enabled for the read only. */
 int geni_i2c_start_write_buffer(GeniI2c *g, const uint8_t *bytes, uint32_t length);
 int geni_i2c_start_read_buffer(GeniI2c *g, const uint8_t *command, uint32_t command_length, uint8_t *buffer, uint32_t length);
-/* Feeds M_IRQ status bits (already cleared by whoever read them). Returns GeniPending, GeniDone (read value in g->data) or GeniFailed. */
+/* Feeds M_IRQ status bits (already cleared by whoever read them). Returns GeniPending, GeniDone (read value in g->data) or GeniFailed.
+ * An error without CMD_DONE remains busy; its first status/phase is kept until completion or the caller's timeout ladder. */
 int geni_i2c_event(GeniI2c *g, uint32_t status);
 /* Reads and clears the status itself, then as geni_i2c_event (for a timer poll; the interrupt handler does the same in its context). */
 int geni_i2c_poll(GeniI2c *g);

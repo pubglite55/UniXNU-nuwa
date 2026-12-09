@@ -808,6 +808,7 @@ sources = [
     KITS / 'MhiBoot.h',
     KITS / 'AudioProbe.cpp',
     KITS / 'AudioI2cDiag.h',
+    KITS / 'NuwaAudioI2cClock.h',
     KITS / 'ShengAudioService.cpp',
     KITS / 'ShengAudioAbi.h',
     KITS / 'ShengGpr.c',

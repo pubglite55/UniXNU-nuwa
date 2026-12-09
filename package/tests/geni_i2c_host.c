@@ -323,6 +323,59 @@ int main(void)
     e.rx_total = 0; e.short_read = 0;
     CHECK(geni_i2c_start_write(&b, 0x5c, 0x04) == 0 && run(&b, NULL) == GeniDone && e.slave[0x5c] == 0x04);
     CHECK(geni_i2c_start_read(&b, 0x5c) == 0 && run(&b, NULL) == GeniDone && b.data == 0x04);
+    /* Real nuwa amp status: 0x40000400 has TX watermark + NACK, NOT CMD_DONE.
+     * Do not release ownership or feed another FIFO word until termination. */
+    {
+        Engine fault;
+        GeniI2c f;
+        boot_state(&fault);
+        const GeniIo fio = {eng_read, eng_write, &fault};
+        CHECK(geni_i2c_prepare(&f, &fio, 0x40, NULL) == 0);
+        CHECK(geni_i2c_start_read_bytes(&f, at, 4, 4) == 0);
+        fault.reg[GENI_M_GP_LENGTH / 4] = 7;
+        fault.reg[GENI_IOS / 4] = 3;
+        fault.status = 0x40000400u;
+        const unsigned commands = fault.commands, words = fault.fifo_writes;
+        CHECK(geni_i2c_poll(&f) == GeniPending && geni_i2c_busy(&f));
+        CHECK(f.error == GeniErrBus && f.error_status == 0x40000400u);
+        CHECK(f.failure_phase == GeniTxWait && f.failure_gp_length == 7 && f.failure_ios == 3);
+        CHECK(fault.reg[GENI_TX_WATERMARK / 4] == 0 && fault.fifo_writes == words);
+        CHECK(geni_i2c_start_read_bytes(&f, at, 4, 4) == -1 && fault.commands == commands);
+        CHECK(geni_i2c_event(&f, GENI_M_TX_WATERMARK) == GeniPending && fault.fifo_writes == words);
+        CHECK(geni_i2c_event(&f, GENI_M_CMD_FAILURE) == GeniPending && f.error_status == 0x40000400u);
+        fault.reg[GENI_M_GP_LENGTH / 4] = 99;
+        fault.reg[GENI_IOS / 4] = 0;
+        fault.status = GENI_M_CMD_DONE; fault.active = 0;
+        CHECK(geni_i2c_poll(&f) == GeniFailed && !geni_i2c_busy(&f));
+        CHECK(f.error == GeniErrBus && f.error_status == 0x40000400u && f.failed == 1 && f.done == 0);
+        CHECK(f.failure_phase == GeniTxWait && f.failure_gp_length == 7 && f.failure_ios == 3);
+        CHECK(geni_i2c_start_read_bytes(&f, at, 4, 4) == 0 && run(&f, NULL) == GeniDone);
+        /* An error with CMD_DONE still terminates immediately; no spurious wait. */
+        CHECK(geni_i2c_start_read_bytes(&f, at, 4, 4) == 0);
+        fault.status = 0x40000409u; fault.active = 0;
+        CHECK(geni_i2c_poll(&f) == GeniFailed && f.error_status == 0x40000409u);
+        /* Missing DONE follows the existing bounded cancel/abort ladder, keeping NACK. */
+        for (unsigned abort = 0; abort < 2; ++abort) {
+            CHECK(geni_i2c_start_read_bytes(&f, at, 4, 4) == 0);
+            fault.status = 0x40000400u; fault.cancel_ack = !abort;
+            CHECK(geni_i2c_poll(&f) == GeniPending);
+            CHECK(geni_i2c_timeout(&f) == GeniPending && f.phase == GeniCancelling);
+            if (abort) {
+                CHECK(geni_i2c_poll(&f) == GeniPending);
+                CHECK(geni_i2c_timeout(&f) == GeniPending && f.phase == GeniAborting);
+            }
+            CHECK(geni_i2c_poll(&f) == GeniFailed && !geni_i2c_busy(&f));
+            CHECK(f.error == GeniErrBus && f.error_status == 0x40000400u);
+        }
+        /* Preserve first error even if both cancellation acknowledgements are lost.
+         * Existing final-timeout fallback remains bounded; no new retry is added. */
+        CHECK(geni_i2c_start_read_bytes(&f, at, 4, 4) == 0);
+        fault.status = 0x40000400u; fault.cancel_ack = fault.abort_ack = 0;
+        CHECK(geni_i2c_poll(&f) == GeniPending);
+        CHECK(geni_i2c_timeout(&f) == GeniPending && geni_i2c_timeout(&f) == GeniPending);
+        CHECK(geni_i2c_timeout(&f) == GeniFailed && f.error == GeniErrBus);
+        CHECK(f.error_status == 0x40000400u && !geni_i2c_busy(&f));
+    }
     printf("PASS GENI I2C: %u checks\n", checks);
     return 0;
 }

@@ -130,8 +130,36 @@ int main(void) {
     assert(f.fifo_writes == written + 3);
     g.phase = GeniReadDone; g.failure_valid = 0;
     f.r[GENI_M_GP_LENGTH / 4] = 11; f.r[GENI_IOS / 4] = 3;
-    assert(geni_i2c_event(&g, GENI_M_CMD_FAILURE | (1u << 10)) == GeniFailed);
+    assert(geni_i2c_event(&g, GENI_M_CMD_FAILURE | (1u << 10)) == GeniPending);
+    assert(g.phase == GeniErrorWait && g.failure_phase == GeniReadDone);
+    f.r[GENI_M_GP_LENGTH / 4] = 99; f.r[GENI_IOS / 4] = 0;
+    assert(geni_i2c_event(&g, GENI_M_CMD_DONE) == GeniFailed);
+    assert(g.error_status == (GENI_M_CMD_FAILURE | (1u << 10)));
     assert(g.failure_phase == GeniReadDone && g.failure_gp_length == 11 && g.failure_ios == 3);
-    puts("Audio I2C: pre-clear/pre-cancel latch, phase, per-amp isolation, bounds, read-only snapshot, success paths PASS");
+    /* All original phases, including the real amp phase=GeniWriteDone (meta
+     * 0x82204202), keep their first snapshot across IRQ clear and cancellation. */
+    for (unsigned phase = GeniTxWait; phase <= GeniReadDone; ++phase) {
+        for (unsigned cancel = 0; cancel < 2; ++cancel) {
+            g.phase = GeniIdle;
+            assert(geni_i2c_start_read_bytes(&g, cmd, 4, 4) == 0);
+            g.phase = (uint8_t)phase;
+            f.poison_clear = f.poison_cancel = 1;
+            f.r[GENI_M_GP_LENGTH / 4] = 17; f.r[GENI_IOS / 4] = 7;
+            f.r[GENI_M_IRQ_STATUS / 4] = 0x40000400u;
+            const unsigned writes = f.fifo_writes, reads = f.fifo_reads;
+            assert(geni_i2c_poll(&g) == GeniPending && g.phase == GeniErrorWait);
+            assert(geni_i2c_start_read_bytes(&g, cmd, 4, 4) == -1);
+            assert(f.fifo_writes == writes && f.fifo_reads == reads);
+            if (cancel) {
+                assert(geni_i2c_timeout(&g) == GeniPending && g.phase == GeniCancelling);
+                f.r[GENI_M_IRQ_STATUS / 4] = GENI_M_CMD_CANCEL;
+            } else f.r[GENI_M_IRQ_STATUS / 4] = GENI_M_CMD_DONE;
+            assert(geni_i2c_poll(&g) == GeniFailed && g.error == GeniErrBus);
+            snapshot(&g, 2, 1, words);
+            assert(words[1] == 0x40000400u && words[16] == 17 && words[17] == 7);
+            assert(((words[0] >> 20) & 15) == phase);
+        }
+    }
+    puts("Audio I2C: pre-clear/pre-cancel latch, phase, per-amp isolation, bounds, read-only snapshot, delayed error completion PASS");
     return 0;
 }

@@ -31,6 +31,9 @@ extern "C" {
 #include "ShengCs35l43.h"
 #include "GeniI2c.h"
 #include "AudioI2cDiag.h"
+#ifdef NUWA_AUDIO_CS35L41
+#include "NuwaAudioI2cClock.h"
+#endif
 #include "TouchBoard.h"
 #include "SmmuBypass.h"
 #include "QcomRpmh.h"
@@ -56,6 +59,7 @@ extern "C" {volatile int32_t native_audio_stats[16];}
 extern "C" {volatile uint32_t native_audio_smmu[16];}  // see setupSmmu() diagnostics below
 extern "C" {volatile uint32_t native_audio_i2c[16];}   // AudioI2cDiag.h: last failed transfer
 extern "C" {volatile uint32_t native_audio_i2c_amp[CS35_AMPS][24];} // one failure record per amp
+extern "C" {volatile uint32_t native_audio_clock[16];} // nuwa setup clock contract; valid in word0 bit31
 extern "C" {volatile int32_t native_audio_passed;}   // buffer answers command() passed on to handle()
 // Per amplifier: device id, revision, EINT1, EINT2 while playing.
 extern "C" {volatile uint32_t native_audio_amps[CS35_AMPS][4];}
@@ -103,8 +107,10 @@ constexpr uint32_t kRcg[kBusCount] = {0x18628, 0x1e010};
 constexpr unsigned kI2sPins[] = {121, 122, 123, 124}, kI2cPins[] = {52, 53, 0, 1}, kResetPin = 90;
 #endif
 constexpr uint16_t kStreams[] = {0x1001, 0x1081, 0x1061};
-// GENI I2C at 400 kHz from 19.2 MHz (i2c-qcom-geni.c): divider 2, high 5, low 11, cycle 22.
+#ifndef NUWA_AUDIO_CS35L41
+// Preserve the legacy sheng timing; nuwa's checked 400 kHz contract is separate.
 constexpr uint32_t kSclCounters = 5u << 20 | 11u << 10 | 22u, kClkCfg = 2u << 4 | 1u;
+#endif
 const int16_t kSine[64] = {0, 3212, 6393, 9512, 12539, 15446, 18204, 20787, 23170, 25329, 27245, 28898, 30273, 31356, 32137, 32609,
     32767, 32609, 32137, 31356, 30273, 28898, 27245, 25329, 23170, 20787, 18204, 15446, 12539, 9512, 6393, 3212, 0, -3212, -6393, -9512,
     -12539, -15446, -18204, -20787, -23170, -25329, -27245, -28898, -30273, -31356, -32137, -32609, -32767, -32609, -32137, -31356, -30273,
@@ -427,6 +433,15 @@ bool setupBus(unsigned b) {
 #else
     const uintptr_t rcg = (b == 0 ? gAudio.gcc18.va : gAudio.gcc1e.va) + (kRcg[b] & 0xfff);
 #endif
+    const GeniIo io = {ioRd, ioWr, reinterpret_cast<void *>(se)};
+#ifdef NUWA_AUDIO_CS35L41
+    const GeniIo rcgIo = {ioRd, nullptr, reinterpret_cast<void *>(rcg)};
+    uint32_t words[16];
+    const int result = nuwa_audio_i2c_clock(&io, &rcgIo, words);
+    for (unsigned i = 1; i < 16; ++i) native_audio_clock[i] = words[i];
+    __atomic_store_n(&native_audio_clock[0], 0x80000000u | words[0], __ATOMIC_RELEASE);
+    if (result) return false;
+#else
     unsigned level = 0xff;
     for (unsigned l = 0; l < TB_DFS_LEVELS && level == 0xff; ++l) {
         const uint64_t hz = tb_dfs_level_hz(rd32(rcg, TB_RCG_PERF_CFG(l)), rd32(rcg, TB_RCG_PERF_M(l)), rd32(rcg, TB_RCG_PERF_N(l)));
@@ -446,7 +461,7 @@ bool setupBus(unsigned b) {
         wr32(se, GENI_CLK_CFG, kClkCfg);
         wr32(se, GENI_SCL_COUNTERS, kSclCounters);
     }
-    const GeniIo io = {ioRd, ioWr, reinterpret_cast<void *>(se)};
+#endif
     uint32_t config = 0;
     if (geni_i2c_prepare(&gAudio.bus[b], &io, 0x40, &config)) return false;
     native_audio_stats[10 + b] = (int32_t)config;

@@ -259,6 +259,7 @@ extern volatile int32_t native_audio_stats[16] __attribute__((weak_import));
 extern volatile uint32_t native_audio_smmu[16] __attribute__((weak_import));
 extern volatile uint32_t native_audio_i2c[16] __attribute__((weak_import));
 extern volatile uint32_t native_audio_i2c_amp[6][24] __attribute__((weak_import));
+extern volatile uint32_t native_audio_clock[16] __attribute__((weak_import));
 extern volatile uint32_t native_audio_amps[6][4] __attribute__((weak_import));
 extern volatile int32_t native_adsp_audio[8] __attribute__((weak_import));
 extern volatile int32_t native_mic_stats[16] __attribute__((weak_import));
@@ -2207,6 +2208,12 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
       snprintf(row, sizeof row, "[audio-smmu] banks=%u pages=%u sctlr=%x cbar=%x cba2r=%x sharers=%u s0=%x s1=%x s2=%x",
                native_audio_smmu[0] & 0xffu, (native_audio_smmu[0] >> 8) & 0xffu, native_audio_smmu[1], native_audio_smmu[2],
                native_audio_smmu[3], native_audio_smmu[4], native_audio_smmu[5], native_audio_smmu[6], native_audio_smmu[7]);
+      at = put(out, at, cap, row, sizeof row);
+    }
+    if (&native_audio_clock && (__atomic_load_n(&native_audio_clock[0], __ATOMIC_ACQUIRE) & 0x80000000u)) {
+      const volatile uint32_t *c = native_audio_clock;
+      snprintf(row, sizeof row, "[audio-clock] result=%u pre=%x/%x/%x dfs=%x level=%x hz=%u post=%x/%x/%x active=%x/%x cfg=%x/%x/%x",
+               c[0] & 0x7fffffffu, c[1], c[2], c[3], c[4], c[5], c[6], c[7], c[8], c[9], c[10], c[14], c[11], c[12], c[13]);
       at = put(out, at, cap, row, sizeof row);
     }
     if (&native_audio_i2c && (native_audio_i2c[0] & 0x80000000u)) {

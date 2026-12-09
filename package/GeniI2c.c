@@ -174,16 +174,30 @@ int geni_i2c_event(GeniI2c *g, uint32_t status)
         g->stray++;
         return GeniPending;
     case GeniCancelling:
-        if (status & GENI_M_CMD_CANCEL) return finish(g, GeniErrTimeout, g->error_status);
+        if (status & GENI_M_CMD_CANCEL) return finish(g, g->error == GeniErrBus ? GeniErrBus : GeniErrTimeout, g->error_status);
         return GeniPending;
     case GeniAborting:
-        if (status & GENI_M_CMD_ABORT) return finish(g, GeniErrTimeout, g->error_status);
+        if (status & GENI_M_CMD_ABORT) return finish(g, g->error == GeniErrBus ? GeniErrBus : GeniErrTimeout, g->error_status);
         return GeniPending;
+    case GeniErrorWait:
+        if (status & (GENI_M_CMD_DONE | GENI_M_CMD_CANCEL | GENI_M_CMD_ABORT))
+            return finish(g, GeniErrBus, g->error_status);
+        return GeniPending;  /* never feed FIFO or start the read half after an error */
     default:
         break;
     }
-    /* A failed command also ends with CMD_DONE; the error bits decide. */
-    if (status & GENI_M_ERRORS) return finish(g, GeniErrBus, status);
+    /* NACK can arrive before CMD_DONE (nuwa: 0x40000400). Like Linux's
+     * geni_i2c_irq, keep ownership until completion or timeout, not just error. */
+    if (status & GENI_M_ERRORS) {
+        latch_failure(g);
+        g->error = GeniErrBus;
+        g->error_status = status;
+        if (status & (GENI_M_CMD_DONE | GENI_M_CMD_CANCEL | GENI_M_CMD_ABORT))
+            return finish(g, GeniErrBus, status);
+        wr(g, GENI_TX_WATERMARK, 0);
+        g->phase = GeniErrorWait;
+        return GeniPending;
+    }
     if (g->phase == GeniTxWait) {
         if ((status & GENI_M_TX_WATERMARK) && g->tx_buffer) feed(g);
         else if (status & GENI_M_TX_WATERMARK) {
@@ -239,11 +253,11 @@ int geni_i2c_timeout(GeniI2c *g)
         g->phase = GeniAborting;
         return GeniPending;
     case GeniAborting:
-        return finish(g, GeniErrTimeout, g->error_status);
+        return finish(g, g->error == GeniErrBus ? GeniErrBus : GeniErrTimeout, g->error_status);
     default:
         g->timeouts++;
         latch_failure(g);  /* keep the original phase and bus levels, not Cancelling/Aborting */
-        g->error_status = rd(g, GENI_M_IRQ_STATUS);
+        if (g->error != GeniErrBus) g->error_status = rd(g, GENI_M_IRQ_STATUS);
         wr(g, GENI_TX_WATERMARK, 0);
         wr(g, GENI_M_CMD_CTRL, GENI_CMD_CTRL_CANCEL);
         g->phase = GeniCancelling;
