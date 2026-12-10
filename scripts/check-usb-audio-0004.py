@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""0004 baseline + minimal 0005 ABI/audio row checks; no devices or termios."""
+"""0004 baseline + 0005/0006 USB/audio gates; no devices or termios."""
 import argparse
 import ast
 import struct
@@ -14,7 +14,7 @@ import tomllib
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--qcom', type=Path, required=True, help='QcomDwc3 tree after all five patches')
+    p.add_argument('--qcom', type=Path, required=True, help='QcomDwc3 tree after all six patches')
     p.add_argument('--work-dir', type=Path, required=True)
     p.add_argument('--cc', default='cc')
     p.add_argument('--cxx', default='c++')
@@ -76,6 +76,16 @@ def main():
     assert '"standardBringup", 16' in cpp and '"standardMuxOnly", 16' not in cpp
     assert 'IOReturn cable(bool connected)' in cpp and 'goOnBus(' not in cpp and 'cableConnect(' not in cpp
     assert 'XDCI_DESIRED_POWER' not in abi['macros'].values()
+    patch6 = root/'patches/qcomdwc3/0006-ucsi-role-debounce.patch'
+    assert patch6.exists()
+    assert hashlib.sha256(patch6.read_bytes()).hexdigest() == 'cb836fbd140f9587a28c45e6342cfe13b1bd87f91c60250de7cf492b97023ca4'
+    role_header = (a.qcom/'QcomUsbRole.h').read_text()
+    assert 'kQcomUsbRoleStableSamples = 3' in role_header
+    assert 'kQcomUsbRoleSampleIntervalMs = 100' in role_header
+    assert 'kQcomUsbRoleStableWindowMs = 200' in role_header
+    assert 'qcom_usb_role_step(&gRoleDebounce, role, roleTimeMs())' in cpp
+    assert 'if (gRoleDebounce.samples)' in cpp
+    assert 'role-suppressed=' in (root/'package/BootLog.c').read_text()
     for va in (int(abi['private_offsets']['va'], 16), 0x450):
         source = '''#include <stdint.h>
 #include <assert.h>

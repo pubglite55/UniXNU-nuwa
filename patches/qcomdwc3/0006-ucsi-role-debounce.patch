@@ -1,0 +1,177 @@
+diff --git a/QcomDwc3.cpp b/QcomDwc3.cpp
+index 909390a..558dbad 100644
+--- a/QcomDwc3.cpp
++++ b/QcomDwc3.cpp
+@@ -11,6 +11,7 @@
+ #include "GeniI2c.h"
+ #endif
+ #include "QcomUcsi.h"
++#include "QcomUsbRole.h"
+ #include "QcomRpmh.h"
+ #include "AppsSmmuLock.h"
+ #include "QcomDwc3Smmu.h"
+@@ -18,6 +19,7 @@
+ #include <IOKit/IOLib.h>
+ #include <kern/thread.h>
+ #include <kern/clock.h>
++#include <mach/mach_time.h>
+ #include <pexpert/pexpert.h>
+ #include <IOKit/IODeviceMemory.h>
+ #include <IOKit/IOBufferMemoryDescriptor.h>
+@@ -33,10 +35,11 @@ bool sm8550_gcc_update32(volatile uint32_t *, uint32_t, uint32_t);
+ // with usb=2, every 2 s: [22] GSBUSCFG0, [23] GSBUSCFG1, [24] GUCTL1, [25] SMMU global fault, [26] DSTS, [27] DALEPENA,
+ // [28] GEVNTCOUNT, [29] DEPCMD of EP0 OUT, [30] bypass bank fault status, [31] GEVNTSIZ.
+ // [32] retimer: chip id | stage << 16, [33] QMP PCS status, [34] orientation GPIO, [35] VBUS changes | last value << 16,
++// [39] low 16 bits: cable-cycle test step; high 16 bits: role debounce suppressions.
+ // [44] role applied | wanted << 8 | core << 16, [45] role changes, [46] xHCI load << 16 | start, [47] USBCMD, [48] USBSTS, [49] [50] PORTSC 1 and 2,
+ // [51] HCSPARAMS1,
+ // [40] UCSI state | version << 16, [41] UCSI connector status, [42] CCI, [43] changes | errors << 16,
+-// [36] bit mask of the SuperSpeed link states seen (GDBGLTSSM bits 25:22), [37] GDBGLTSSM, [38] GUSB3PIPECTL, [39] cable test steps.
++// [36] bit mask of the SuperSpeed link states seen (GDBGLTSSM bits 25:22), [37] GDBGLTSSM, [38] GUSB3PIPECTL.
+ volatile uint32_t native_usb_stats[54];
+ // [0] last cable IOReturn, [1] all cable calls, [2] power state after that call,
+ // [3] property-presence bits: controller IOPowerManagement=1, provider=2,
+@@ -620,6 +623,7 @@ QcomUcsi gUcsi;
+ enum Role {kRoleNone, kRoleDevice, kRoleHost};
+ IOLock *gRoleLock;
+ int gRoleWanted, gRoleApplied, gCoreRole = kRoleDevice;
++QcomUsbRoleDebounce gRoleDebounce = {};
+ bool gForceHost;
+ QcomDwc3PmRetry gPmRetry;  // owned only by roleThread
+ uint64_t pmNowMs() {
+@@ -642,7 +646,9 @@ void wantRole(int role) {
+     IOLockUnlock(gRoleLock);
+ }
+ // What is known now, by ucsi_partner_change: the port manager when it answered, which tells a USB host from a charger and a peripheral; the
+-// charger firmware's online value until then, or if UCSI does not come up.
++// charger firmware's online value until then, or if UCSI does not come up. UCSI status can briefly report disconnected during a change, so
++// do not tear down the current role until three matching observations span at least 200 ms.
++uint64_t roleTimeMs() {uint64_t ns = 0; absolutetime_to_nanoseconds(mach_absolute_time(), &ns); return ns / 1000000;}
+ void cableChanged() {
+     int role = gVbusOn > 0 ? kRoleDevice : kRoleNone;
+     if (gUcsi.status_valid) {
+@@ -652,7 +658,13 @@ void cableChanged() {
+             else if (gUcsi.partner == kUcsiPartnerUfp || gUcsi.partner == kUcsiPartnerCableUfp) role = kRoleHost;
+         }
+     }
+-    wantRole(gForceHost ? kRoleHost : role);
++    if (!gRoleLock) return;
++    IOLockLock(gRoleLock);
++    const int stable = qcom_usb_role_step(&gRoleDebounce, role, roleTimeMs());
++    native_usb_stats[39] = (native_usb_stats[39] & 0xffffu) | ((gRoleDebounce.suppressed & 0xffffu) << 16);
++    gRoleWanted = gForceHost ? kRoleHost : stable;
++    IOLockWakeup(gRoleLock, &gRoleWanted, false);
++    IOLockUnlock(gRoleLock);
+ }
+ void forceHostThread(void *seconds, wait_result_t) {
+     IOSleep((uint32_t)reinterpret_cast<uintptr_t>(seconds) * 1000);
+@@ -787,7 +799,14 @@ void roleThread(void *, wait_result_t) {
+     for (;;) {
+         IOLockLock(gRoleLock);
+         while (gRoleWanted == gRoleApplied) {
+-            if (gRoleApplied == kRoleDevice && gPmRetry.pending()) {
++            if (gRoleDebounce.samples) {
++                uint64_t deadline;
++                clock_interval_to_deadline(kQcomUsbRoleSampleIntervalMs, kMillisecondScale, &deadline);
++                IOLockSleepDeadline(gRoleLock, &gRoleWanted, deadline, THREAD_UNINT);
++                IOLockUnlock(gRoleLock);
++                cableChanged();  // re-sample cached UCSI state until the debounce window completes
++                IOLockLock(gRoleLock);
++            } else if (gRoleApplied == kRoleDevice && gPmRetry.pending()) {
+                 const uint64_t now = pmNowMs();
+                 if (gPmRetry.due(now)) {
+                     // Never hold the role lock across a family power request. A cable/role
+@@ -879,8 +898,8 @@ extern "C" void qcom_dwc3_diag(bool cycle) {
+             native_usb_stats[29] = window.va[0x80c / 4]; native_usb_stats[30] = gSmmu.va[(pages + bank) * 1024 + 0x58 / 4]; native_usb_stats[31] = window.va[0x408 / 4];
+             native_usb_stats[38] = window.va[0x2c0 / 4];
+         }
+-        if (cycle && tick == 16000) {wantRole(kRoleNone); native_usb_stats[39] = 1;}
+-        if (cycle && tick == 18000) {wantRole(kRoleDevice); native_usb_stats[39] = 2;}
++        if (cycle && tick == 16000) {wantRole(kRoleNone); native_usb_stats[39] = (native_usb_stats[39] & 0xffff0000u) | 1u;}
++        if (cycle && tick == 18000) {wantRole(kRoleDevice); native_usb_stats[39] = (native_usb_stats[39] & 0xffff0000u) | 2u;}
+         IOSleep(5);
+     }
+ }
+diff --git a/QcomUsbRole.h b/QcomUsbRole.h
+new file mode 100644
+index 0000000..2006b66
+--- /dev/null
++++ b/QcomUsbRole.h
+@@ -0,0 +1,41 @@
++#ifndef QCOM_USB_ROLE_H
++#define QCOM_USB_ROLE_H
++#include <stdint.h>
++
++enum {kQcomUsbRoleNone = 0, kQcomUsbRoleDevice = 1, kQcomUsbRoleHost = 2};
++enum {kQcomUsbRoleStableSamples = 3, kQcomUsbRoleSampleIntervalMs = 100, kQcomUsbRoleStableWindowMs = 200};
++struct QcomUsbRoleDebounce {
++    int applied, candidate;
++    uint32_t samples, suppressed;
++    uint64_t started_ms, last_sample_ms;
++};
++static inline int qcom_usb_role_step(struct QcomUsbRoleDebounce *state, int desired, uint64_t now_ms) {
++    if (desired == state->applied) {
++        state->candidate = desired;
++        state->samples = 0;
++        state->started_ms = state->last_sample_ms = 0;
++        return state->applied;
++    }
++    if (!state->samples || state->candidate != desired) {
++        state->candidate = desired;
++        state->samples = 1;
++        state->started_ms = state->last_sample_ms = now_ms;
++        ++state->suppressed;
++        return state->applied;
++    }
++    if (now_ms >= state->last_sample_ms && now_ms - state->last_sample_ms >= kQcomUsbRoleSampleIntervalMs) {
++        ++state->samples;
++        state->last_sample_ms = now_ms;
++    }
++    if (state->samples >= kQcomUsbRoleStableSamples && now_ms >= state->started_ms &&
++        now_ms - state->started_ms >= kQcomUsbRoleStableWindowMs) {
++        state->applied = desired;
++        state->candidate = desired;
++        state->samples = 0;
++        state->started_ms = state->last_sample_ms = 0;
++        return state->applied;
++    }
++    ++state->suppressed;
++    return state->applied;
++}
++#endif
+diff --git a/tests/ucsi_host.cpp b/tests/ucsi_host.cpp
+index 62f5136..b29efc5 100644
+--- a/tests/ucsi_host.cpp
++++ b/tests/ucsi_host.cpp
+@@ -1,5 +1,6 @@
+ // Host test of QcomUcsi.h against a model of the port manager. Build: clang++ -std=c++17 -I.. ucsi_host.cpp && ./a.out
+ #include "QcomUcsi.h"
++#include "QcomUsbRole.h"
+ #include <assert.h>
+ #include <stdio.h>
+ #include <vector>
+@@ -107,5 +108,24 @@ int main() {
+         run(u, p, ucsi_read_request(out), out);
+         assert(u.connection_generation == before + 1);
+     }
++    // Role changes require three matching observations spaced by 100 ms and spanning 200 ms.
++    {
++        QcomUsbRoleDebounce d = {};
++        assert(qcom_usb_role_step(&d, kQcomUsbRoleDevice, 0) == kQcomUsbRoleNone);
++        assert(qcom_usb_role_step(&d, kQcomUsbRoleDevice, 99) == kQcomUsbRoleNone);
++        assert(qcom_usb_role_step(&d, kQcomUsbRoleDevice, 100) == kQcomUsbRoleNone);
++        assert(qcom_usb_role_step(&d, kQcomUsbRoleDevice, 200) == kQcomUsbRoleDevice);
++        // A one-sample disconnect is ignored; the stable device role remains selected.
++        assert(qcom_usb_role_step(&d, kQcomUsbRoleNone, 300) == kQcomUsbRoleDevice);
++        assert(qcom_usb_role_step(&d, kQcomUsbRoleDevice, 350) == kQcomUsbRoleDevice);
++        // A stable UFP observation transitions to host only after the debounce window.
++        assert(qcom_usb_role_step(&d, kQcomUsbRoleHost, 400) == kQcomUsbRoleDevice);
++        assert(qcom_usb_role_step(&d, kQcomUsbRoleHost, 500) == kQcomUsbRoleDevice);
++        assert(qcom_usb_role_step(&d, kQcomUsbRoleHost, 600) == kQcomUsbRoleHost);
++        assert(qcom_usb_role_step(&d, kQcomUsbRoleNone, 700) == kQcomUsbRoleHost);
++        assert(qcom_usb_role_step(&d, kQcomUsbRoleNone, 800) == kQcomUsbRoleHost);
++        assert(qcom_usb_role_step(&d, kQcomUsbRoleNone, 900) == kQcomUsbRoleNone);
++        assert(d.suppressed >= 8);
++    }
+     puts("PASS");
+ }

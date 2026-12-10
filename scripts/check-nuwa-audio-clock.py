@@ -29,7 +29,12 @@ def main():
         subprocess.run([str(exe.resolve())], check=True)
 
     run('nuwa_clock_model', (pkg/'NuwaAudioI2cClockTests.c').read_text(), 'c11', a.cc)
+    run('nuwa_first_read_retry', (pkg/'NuwaAudioRetryTests.cpp').read_text(), 'c++17', a.cxx)
     audio = (a.audio_source or pkg/'AudioProbe.cpp').read_text()
+    assert '#include "NuwaAudioRetry.h"' in audio
+    assert 'nuwa_cs35_first_read_retry' in audio and 'retryFirstId' in audio
+    assert 'IOSleep(10); // let both CS35L41 parts settle after reset release' in audio
+    assert 'native_audio_i2c_first[amp] = 0x80000000u | (ok ? 0x40000000u : 0) | attempts;' in audio
     function = re.search(r'bool setupBus\(unsigned b\) \{.*?\n}', audio, re.S).group(0)
     source = r'''#include "NuwaAudioI2cClock.h"
 #include <assert.h>

@@ -2,7 +2,7 @@
 // Speaker playback on the sheng board (boot argument audio, bits: 1 serve, 2 play a test tone first, 4 bring up the microphone
 // path, 8 press the power button once at 150 s for the lock sound; needs adsp=2). One kernel thread brings the path up in order:
 //   1  pass-through stream mapping in the apps SMMU for the DSP's audio streams, and the DSP's period buffers
-//   2  pins: secondary MI2S to the LPASS function, the two amplifier I2C buses, the shared amplifier reset (low 2 ms, then high)
+//   2  pins: secondary MI2S to the LPASS function, the two amplifier I2C buses, reset low 2 ms then released (nuwa settle wait: 10 ms)
 //   3  QUP clocks and the two GENI I2C engines (QUP1 SE5, QUP2 SE0) at 400 kHz from the 19.2 MHz DFS level
 //   4  the six CS35L43 amplifiers: identity and configuration (ShengCs35l43.c)
 //   5  the audio DSP: "adsp_apps" packet router channel, framework readiness, speaker device and playback stream graphs
@@ -42,6 +42,7 @@ extern "C" {
 #include <IOKit/IOService.h>
 #include <libkern/OSKextLib.h>
 #include <mach/kmod.h>
+#include "NuwaAudioRetry.h"
 
 extern kmod_info_t g_kernel_kmod_info;
 extern "C" void native_audio_service_static_init(void) __asm__("__GLOBAL__sub_I_ShengAudioService.cpp");
@@ -59,6 +60,7 @@ extern "C" {volatile int32_t native_audio_stats[16];}
 extern "C" {volatile uint32_t native_audio_smmu[16];}  // see setupSmmu() diagnostics below
 extern "C" {volatile uint32_t native_audio_i2c[16];}   // AudioI2cDiag.h: last failed transfer
 extern "C" {volatile uint32_t native_audio_i2c_amp[CS35_AMPS][24];} // one failure record per amp
+extern "C" {volatile uint32_t native_audio_i2c_first[CS35_AMPS];} // first CS35L41 DEVID read: valid | success | attempts
 extern "C" {volatile uint32_t native_audio_i2c_clock[16];} // nuwa setup clock contract; valid in word0 bit31
 extern "C" {volatile int32_t native_audio_passed;}   // buffer answers command() passed on to handle()
 // Per amplifier: device id, revision, EINT1, EINT2 while playing.
@@ -295,7 +297,11 @@ bool transfer(unsigned amp, unsigned b, uint8_t address, const Cs35Action &act, 
     return transferFailed(amp, b, 3, act);
 }
 // Runs a program on one amplifier; false on the first failed transfer.
-bool runProgram(unsigned amp, const Cs35Step *steps, unsigned count, Cs35Run &run) {
+bool runProgram(unsigned amp, const Cs35Step *steps, unsigned count, Cs35Run &run
+#ifdef NUWA_AUDIO_CS35L41
+                , bool retryFirstId = false
+#endif
+) {
 #ifdef NUWA_AUDIO_CS35L41
     const unsigned b = 0;
     const uint8_t address = (uint8_t)(amp == 0 ? 0x40 : 0x42);
@@ -304,14 +310,32 @@ bool runProgram(unsigned amp, const Cs35Step *steps, unsigned count, Cs35Run &ru
     const uint8_t address = (uint8_t)(0x40 + amp % 3);
 #endif
     cs35_run_start(&run, steps, count);
+#ifdef NUWA_AUDIO_CS35L41
+    bool firstAction = true;
+#endif
     for (;;) {
         Cs35Action act;
         const int k = cs35_run_next(&run, &act);
         if (k == Cs35Finished) return true;
         if (k == Cs35Wait) {IOSleep(act.delay_ms); continue;}
         uint32_t value = 0;
-        if (!transfer(amp, b, address, act, &value)) return false;
+        bool ok = false;
+#ifdef NUWA_AUDIO_CS35L41
+        const bool firstId = retryFirstId && firstAction && act.length == 4 && act.read_length == 4 &&
+            act.bytes[0] == 0 && act.bytes[1] == 0 && act.bytes[2] == 0 && act.bytes[3] == 0;
+        if (firstId) {
+            unsigned attempts = 0;
+            ok = nuwa_cs35_first_read_retry([&] {return transfer(amp, b, address, act, &value);},
+                                            [](uint32_t ms) {IOSleep(ms);}, &attempts);
+            native_audio_i2c_first[amp] = 0x80000000u | (ok ? 0x40000000u : 0) | attempts;
+        } else
+#endif
+        ok = transfer(amp, b, address, act, &value);
+        if (!ok) return false;
         cs35_run_result(&run, value);
+#ifdef NUWA_AUDIO_CS35L41
+        firstAction = false;
+#endif
     }
 }
 
@@ -386,7 +410,7 @@ bool setupPins() {
     }
     IOSleep(2);
     for (unsigned i = 0; i < 2; ++i) wr32(resets[i], 4, 1u << 1);
-    IOSleep(5);
+    IOSleep(10); // let both CS35L41 parts settle after reset release
 #else
     uintptr_t reset = pin(kResetPin);
     if (!reset) return false;
@@ -479,7 +503,11 @@ bool setupAmps() {
         const unsigned slot = cs35_slot(amp);
 #endif
         const unsigned n = cs35_init_program(steps, slot);
+#ifdef NUWA_AUDIO_CS35L41
+        if (!runProgram(amp, steps, n, run, true)) continue;
+#else
         if (!runProgram(amp, steps, n, run)) continue;
+#endif
         native_audio_amps[amp][0] = run.reads[0];
         native_audio_amps[amp][1] = run.reads[1];
         found |= 1 << amp;

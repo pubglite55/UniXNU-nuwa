@@ -809,6 +809,7 @@ sources = [
     KITS / 'AudioProbe.cpp',
     KITS / 'AudioI2cDiag.h',
     KITS / 'NuwaAudioI2cClock.h',
+    KITS / 'NuwaAudioRetry.h',
     KITS / 'ShengAudioService.cpp',
     KITS / 'ShengAudioAbi.h',
     KITS / 'ShengGpr.c',
@@ -823,6 +824,7 @@ sources = [
     USB / 'QcomDwc3Pm.h',
     USB / 'QcomEusb2Phy.h',
     USB / 'QcomUcsi.h',
+    USB / 'QcomUsbRole.h',
     KITS / 'UsbProbe.cpp',
     ROOT / 'kits/Sm8550Platform/Sm8550Gcc.c',
 ]

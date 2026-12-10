@@ -259,6 +259,7 @@ extern volatile int32_t native_audio_stats[16] __attribute__((weak_import));
 extern volatile uint32_t native_audio_smmu[16] __attribute__((weak_import));
 extern volatile uint32_t native_audio_i2c[16] __attribute__((weak_import));
 extern volatile uint32_t native_audio_i2c_amp[6][24] __attribute__((weak_import));
+extern volatile uint32_t native_audio_i2c_first[6] __attribute__((weak_import));
 extern volatile uint32_t native_audio_i2c_clock[16] __attribute__((weak_import));
 extern volatile uint32_t native_audio_amps[6][4] __attribute__((weak_import));
 extern volatile int32_t native_adsp_audio[8] __attribute__((weak_import));
@@ -2120,7 +2121,7 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
                native_usb_stats[23], native_usb_stats[24], native_usb_stats[25], native_usb_stats[26], native_usb_stats[27], native_usb_stats[28],
                native_usb_stats[29], native_usb_stats[30], native_usb_stats[31]);
       at = put(out, at, cap, row, sizeof row);
-      snprintf(row, sizeof row, "[usb ss] retimer=%x pcs=%x reverse=%u vbus=%x ltssm=%x/%x pipe=%x cycle=%u", native_usb_stats[32], native_usb_stats[33], native_usb_stats[34], native_usb_stats[35], native_usb_stats[36], native_usb_stats[37], native_usb_stats[38], native_usb_stats[39]);
+      snprintf(row, sizeof row, "[usb ss] retimer=%x pcs=%x reverse=%u vbus=%x ltssm=%x/%x pipe=%x cycle=%u role-suppressed=%u", native_usb_stats[32], native_usb_stats[33], native_usb_stats[34], native_usb_stats[35], native_usb_stats[36], native_usb_stats[37], native_usb_stats[38], native_usb_stats[39] & 0xffffu, native_usb_stats[39] >> 16);
       at = put(out, at, cap, row, sizeof row);
       snprintf(row, sizeof row, "[usb ucsi] state=%x status=%x cci=%x changes=%x", native_usb_stats[40], native_usb_stats[41], native_usb_stats[42], native_usb_stats[43]);
       at = put(out, at, cap, row, sizeof row);
@@ -2237,7 +2238,16 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
         at = put(out, at, cap, row, sizeof row);
       }
     }
-    if (&native_audio_amps) {
+    if (&native_audio_i2c_first) {
+       for (unsigned amp = 0; amp < 6; ++amp) {
+         const uint32_t first = native_audio_i2c_first[amp];
+         if (!(first & 0x80000000u)) continue;
+         const uint32_t meta = native_audio_i2c_amp[amp][0];
+         snprintf(row, sizeof row, "[audio-i2c-first] amp=%u stage=devid attempts=%u ok=%u failphase=%u err=%u", amp, first & 0xffu, (first & 0x40000000u) ? 1u : 0u, (meta >> 20) & 15u, meta & 0xffu);
+         at = put(out, at, cap, row, sizeof row);
+       }
+     }
+     if (&native_audio_amps) {
       snprintf(row, sizeof row, "[amps] %x/%x/%x/%x %x/%x/%x/%x %x/%x/%x/%x %x/%x/%x/%x %x/%x/%x/%x %x/%x/%x/%x",
                native_audio_amps[0][0], native_audio_amps[0][1], native_audio_amps[0][2], native_audio_amps[0][3],
                native_audio_amps[1][0], native_audio_amps[1][1], native_audio_amps[1][2], native_audio_amps[1][3],
