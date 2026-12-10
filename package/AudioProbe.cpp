@@ -59,7 +59,7 @@ extern "C" {volatile int32_t native_audio_stats[16];}
 extern "C" {volatile uint32_t native_audio_smmu[16];}  // see setupSmmu() diagnostics below
 extern "C" {volatile uint32_t native_audio_i2c[16];}   // AudioI2cDiag.h: last failed transfer
 extern "C" {volatile uint32_t native_audio_i2c_amp[CS35_AMPS][24];} // one failure record per amp
-extern "C" {volatile uint32_t native_audio_clock[16];} // nuwa setup clock contract; valid in word0 bit31
+extern "C" {volatile uint32_t native_audio_i2c_clock[16];} // nuwa setup clock contract; valid in word0 bit31
 extern "C" {volatile int32_t native_audio_passed;}   // buffer answers command() passed on to handle()
 // Per amplifier: device id, revision, EINT1, EINT2 while playing.
 extern "C" {volatile uint32_t native_audio_amps[CS35_AMPS][4];}
@@ -438,8 +438,8 @@ bool setupBus(unsigned b) {
     const GeniIo rcgIo = {ioRd, nullptr, reinterpret_cast<void *>(rcg)};
     uint32_t words[16];
     const int result = nuwa_audio_i2c_clock(&io, &rcgIo, words);
-    for (unsigned i = 1; i < 16; ++i) native_audio_clock[i] = words[i];
-    __atomic_store_n(&native_audio_clock[0], 0x80000000u | words[0], __ATOMIC_RELEASE);
+    for (unsigned i = 1; i < 16; ++i) native_audio_i2c_clock[i] = words[i];
+    __atomic_store_n(&native_audio_i2c_clock[0], 0x80000000u | words[0], __ATOMIC_RELEASE);
     if (result) return false;
 #else
     unsigned level = 0xff;

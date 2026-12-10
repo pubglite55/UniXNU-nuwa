@@ -18,11 +18,14 @@ The nuwa audio path now checks and sets a 19.2 MHz source with a documented 400 
 2. If DFS is enabled, retain a selected 19.2 MHz entry or locate one in the existing table. Do not assume level zero or rewrite the table.
 3. If DFS is disabled, require the current RCG CFG/M/N to describe 19.2 MHz; do not retune GCC.
 4. Preserve the existing cold-engine setup. Configure the private SE with `CLK_CFG=0x21`, `SCL_COUNTERS=0x503018`, then check selector/divider/timing readback and inactivity before `geni_i2c_prepare()`.
-5. Publish a one-time 16-word snapshot. `[audio-clock]` records result, before/after registers, DFSR, selected level, table-derived source Hz, CFG/M/N and activity. This is configuration/readback evidence, **not a measured waveform**.
+5. Publish a one-time 16-word snapshot. `[audio-i2c-clock]` records result, before/after registers, DFSR, selected level, table-derived source Hz, CFG/M/N and activity. This is configuration/readback evidence, **not a measured waveform**.
 
 Result codes: 0 configured, 1 wrong protocol or unavailable FIFO, 2 busy, 3 no validated 19.2 MHz source, 4 readback/activity mismatch. Failure returns through audio stage `-31` without attempting amplifier transfers. `level=ffffffff` denotes non-DFS mode (or no selection on failure).
 
-The sheng timing path is unchanged. GPIO mux/reset, rail votes, amplifier addresses, USB code/ABI/patches and 995-byte boot arguments are unchanged. The earlier shared GENI error-completion fix is also present; a combined candidate is not a single-variable experiment between those two audio changes.
+The service deliberately already owns the exported `native_audio_clock[4]` ABI for AudioHAL IPC. Reusing that symbol name for I2C diagnostics with a different element type/count produced the five compiler errors observed in CI run 48478203129. The I2C array is now named `native_audio_i2c_clock[16]`, and its log row is `[audio-i2c-clock]`; the existing four-word Audio Service symbol and its legacy `[audio-clock]` row are unchanged.
+
+The clock checker verifies both declarations coexist and confirms the former conflicting `uint32_t[16]` / `uint64_t[4]` declaration pair is rejected by the compiler. Production `setupBus()` tests cover nuwa and legacy branches at C++17/gnu++2b; all local gates pass after the rename. CI 48478203129 obtained a runner and passed the package's initial three host-test steps, then failed during `archive-07-build-sheng-source-storage`. Its archived compiler output omitted the individual error text, but the duplicate/conflicting symbol ABI was present in the submitted source and is independently reproduced by the negative compile test. No XNU image was emitted.
+
 
 ## Tests and qualification
 
