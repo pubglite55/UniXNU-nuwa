@@ -88,9 +88,9 @@ int main() {
     declarations = set(re.findall(r'^extern volatile (uint(?:32|64)_t) (native_audio(?:_i2c)?_clock)\[(\d+)\] __attribute__\(\(weak_import\)\);$', boot, re.M))
     assert declarations == {('uint32_t','native_audio_i2c_clock','16'), ('uint64_t','native_audio_clock','4')}, declarations
     bad = a.work_dir/'duplicate_clock_abi.c'
-    bad.write_text('extern volatile uint32_t native_audio_clock[16];\nextern volatile uint64_t native_audio_clock[4];\nint main(void){return 0;}\n', encoding='utf-8')
+    bad.write_text('#include <stdint.h>\nextern volatile uint32_t native_audio_clock[16];\nextern volatile uint64_t native_audio_clock[4];\nint main(void){return 0;}\n', encoding='utf-8')
     negative = subprocess.run([a.cc, '-std=c11', '-Wall', '-Wextra', '-Werror', '-c', str(bad), '-o', str(a.work_dir/'duplicate_clock_abi.o')], capture_output=True, text=True)
-    assert negative.returncode != 0 and re.search(r'conflicting types|different types', negative.stderr, re.I), negative.stderr
+    assert negative.returncode != 0 and re.search(r'conflicting types|different type', negative.stderr, re.I), negative.stderr
     row = re.search(r'snprintf\(row, sizeof row, "\[audio-i2c-clock\].*?;', boot, re.S).group(0)
     tags = boot[boot.index('static const struct {const char *prefix; uint8_t group;} log_tags[]'):boot.index('static void log_groups_read(void)')]
     run('clock_row', r'''#include <assert.h>
