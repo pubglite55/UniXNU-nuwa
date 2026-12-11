@@ -187,21 +187,24 @@ jobs:
           export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1
           BREW_PREFIX="$(brew --prefix)"
           if [ "$(uname -m)" = "x86_64" ]; then
-            mkdir -p "$RUNNER_TEMP/x64-bin" "$RUNNER_TEMP/x64-llvm-raw" "$RUNNER_TEMP/x64-glslang-raw" "$RUNNER_TEMP/x64-ipsw-raw" "$RUNNER_TEMP/x64-dtc"
+            mkdir -p "$RUNNER_TEMP/x64-bin" "$RUNNER_TEMP/x64-glslang-raw" "$RUNNER_TEMP/x64-ipsw-raw" "$RUNNER_TEMP/x64-dtc"
             pkgs=(mtools bison shaderc spirv-tools)
             for dep in cmake ninja pkgconf; do
               command -v "$dep" >/dev/null 2>&1 || pkgs+=("$dep")
             done
             brew install --formula "${pkgs[@]}"
-            curl -fsSL -o "$RUNNER_TEMP/llvm.tar.xz" \
-              "https://github.com/llvm/llvm-project/releases/download/llvmorg-19.1.7/LLVM-19.1.7-macOS-X64.tar.xz"
-            tar -xf "$RUNNER_TEMP/llvm.tar.xz" -C "$RUNNER_TEMP/x64-llvm-raw"
-            LLVM_TOOL="$(find "$RUNNER_TEMP/x64-llvm-raw" -name lld-link \( -type f -o -type l \) | head -n 1)"
-            [ -n "$LLVM_TOOL" ] || { echo "lld-link not found in LLVM tarball"; exit 1; }
-            LLVM_DIR="$(dirname "$(dirname "$LLVM_TOOL")")"
+            curl -fsSL -o "$RUNNER_TEMP/micromamba" \
+              "https://github.com/mamba-org/micromamba-releases/releases/download/2.10.0-0/micromamba-osx-64"
+            chmod +x "$RUNNER_TEMP/micromamba"
+            "$RUNNER_TEMP/micromamba" create -y -p "$RUNNER_TEMP/x64-llvm" -c conda-forge --override-channels \
+              llvm-tools=21.1.8 lld=21.1.8 clang=21.1.8
+            mkdir -p "$RUNNER_TEMP/x64-llvm-wrap/bin"
+            for tool_path in "$RUNNER_TEMP/x64-llvm/bin"/llvm-* "$RUNNER_TEMP/x64-llvm/bin"/lld "$RUNNER_TEMP/x64-llvm/bin"/lld-link "$RUNNER_TEMP/x64-llvm/bin"/ld.lld; do
+              [ -e "$tool_path" ] && ln -sfn "$tool_path" "$RUNNER_TEMP/x64-llvm-wrap/bin/$(basename "$tool_path")"
+            done
             mkdir -p "$BREW_PREFIX/opt" 2>/dev/null || sudo mkdir -p "$BREW_PREFIX/opt"
-            ln -sfn "$LLVM_DIR" "$BREW_PREFIX/opt/llvm" 2>/dev/null || sudo ln -sfn "$LLVM_DIR" "$BREW_PREFIX/opt/llvm"
-            ln -sfn "$LLVM_DIR" "$BREW_PREFIX/opt/lld" 2>/dev/null || sudo ln -sfn "$LLVM_DIR" "$BREW_PREFIX/opt/lld"
+            ln -sfn "$RUNNER_TEMP/x64-llvm-wrap" "$BREW_PREFIX/opt/llvm" 2>/dev/null || sudo ln -sfn "$RUNNER_TEMP/x64-llvm-wrap" "$BREW_PREFIX/opt/llvm"
+            ln -sfn "$RUNNER_TEMP/x64-llvm-wrap" "$BREW_PREFIX/opt/lld" 2>/dev/null || sudo ln -sfn "$RUNNER_TEMP/x64-llvm-wrap" "$BREW_PREFIX/opt/lld"
             curl -fsSL -o "$RUNNER_TEMP/glslang.tar.gz" \
               "https://github.com/KhronosGroup/glslang/releases/download/16.7.0/glslang-16.7.0-macos-universal-release.tar.gz"
             tar -xzf "$RUNNER_TEMP/glslang.tar.gz" -C "$RUNNER_TEMP/x64-glslang-raw"
@@ -253,13 +256,19 @@ jobs:
           fi
           ok=1
           for t in clang xcodebuild make git ninja cmake dtc fdtget fdtput aea compression_tool \
-                   mformat mcopy glslangValidator glslc spirv-val cargo rustup bison ipsw; do
+                   mformat mcopy glslangValidator glslc spirv-val llvm-as cargo rustup bison ipsw; do
             command -v "$t" >/dev/null || { echo "missing tool: $t"; ok=0; }
           done
           dtc --version >/dev/null || { echo "dtc failed to run"; ok=0; }
           fdtget --version >/dev/null || { echo "fdtget failed to run"; ok=0; }
           fdtput --version >/dev/null || { echo "fdtput failed to run"; ok=0; }
           [ -x "$(brew --prefix llvm)/bin/llvm-objcopy" ] || { echo "brew --prefix llvm missing llvm-objcopy"; ok=0; }
+          printf 'define void @f(ptr captures(none) %s) { ret void }\n' '%p' | llvm-as -o /dev/null || { echo "llvm-as lacks LLVM 21 captures(none)"; ok=0; }
+          if [ "$(uname -m)" = "x86_64" ]; then
+            CLANG_VER="$("$RUNNER_TEMP/x64-llvm/bin/clang" --version | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1)"
+            LLD_VER="$(lld-link --version | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1)"
+            [ -n "$CLANG_VER" ] && [ "$CLANG_VER" = "$LLD_VER" ] || { echo "x64 clang ($CLANG_VER) != lld-link ($LLD_VER)"; ok=0; }
+          fi
           rustup run 1.98.0 cargo --version >/dev/null || { echo "missing rust 1.98.0 cargo"; ok=0; }
           for t in lld-link llvm-lib llvm-rc llvm-nm llvm-objcopy; do
             [ -e "$BREW_PREFIX/opt/llvm/bin/$t" ] || [ -e "$BREW_PREFIX/opt/lld/bin/$t" ] || { echo "missing tool: $t"; ok=0; }
