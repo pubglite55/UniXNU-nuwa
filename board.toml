@@ -33,6 +33,7 @@
   "prepare-sheng-gmu-votes.py",
   "build-adreno740-kits.py",
   "build-adreno740-accelerator.py",
+  "build-nuwa-usb-debug.py",
   "component:AppleKeyStoreState",
   "build-nuwa-legacy-display-27.py",
   "build-fileset-release-reference.py --tree . --lto",
@@ -101,6 +102,7 @@
   "offline-legacy-phase=4",
   "offline-key-events=1",
   "aks=1",
+  "aks-sls=3",
   "offline-hid-input=1",
   "offline-hid-home=1",
   "touch=4",
@@ -117,7 +119,6 @@
   "armcpu-self-ipi=1",
   "data-persist=2",
   "disable-watchdogd=1",
-  "disable-jobs=com.apple.cameracaptured,com.apple.voicemail.vmd,com.apple.lskdd",
   "gpu-power=9",
   "gpu-metal=1",
   "fb-gpu=1",
@@ -138,14 +139,20 @@
   "audio=1",
   "charge-auth=0",
   "armcpu-edge=1",
-  "cpufreq-boost-ms=80",
-  "cpufreq-frame-ms=0",
+  "cpufreq-boost-ms=350",
+  "cpufreq-frame-ms=180",
   "gpu-dcvs-min=8",
   "gpu-preempt=1",
   "tu-autotune=0",
   "m2v-inline=0",
   "usb=2",
 ]
+
+[["payload"."extra_entries"]]
+"id" = "xnu-usb-debug"
+"title" = "Boot (USB Debug Serial)"
+"drop_args" = ["usb"]
+"add_args" = ["qcom-usb-debug=1", "qcom-usb-ctl=1"]
 
 ["payload"."install"]
 "title" = "Install and boot"
@@ -194,6 +201,13 @@ trust_components = ["StaticTrustCache", "Cryptex1,SystemTrustCache"]
 "include" = ["ArmDTPlatform", "ArmCpu", "XnuPrelink", "DarwinBoot", "ShengUfs", "RamBlock", "GopFramebuffer", "AppleKeyStoreState", "Adreno740", "AdrenoMetal", "Ath12kWifi"]
 
 ["adt"]
+
+["adt"."root"."string"]
+"serial-number" = "NUWA22G100SM8550"
+"mlb-serial-number" = "NUWA22G100QXSM855"
+"model-number" = "MQ9P3"
+"region-info" = "CH/A"
+"regulatory-model-number" = "A2892"
 
 ["adt"."product"]
 

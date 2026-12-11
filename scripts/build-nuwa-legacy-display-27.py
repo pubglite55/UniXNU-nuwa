@@ -317,7 +317,10 @@ def compile_cpp(src, dst, extra=(), includes=()):
     run(cmd, cwd=r['directory'])
 
 
-compile_cpp(KITS / 'LegacyDisplayProbe.cpp', OUT / 'LegacyDisplayProbe.o')
+legacy_display_extra = ()
+if (ROOT / 'build/qcom-usb-debug/libQcomXnuUsbDebug.a').is_file() and (ROOT / 'refer/QcomXnuUsbDebug/include/QcomUsbScreenshot.h').is_file():
+    legacy_display_extra = ('-I', str(ROOT / 'refer/QcomXnuUsbDebug/include'), '-DXNU_QCOM_USB_DEBUG=1')
+compile_cpp(KITS / 'LegacyDisplayProbe.cpp', OUT / 'LegacyDisplayProbe.o', legacy_display_extra)
 support = OUT / 'LegacyDisplaySupport27.cpp'
 support_parts = ['// SPDX-License-Identifier: BSD-2-Clause-Patent\n#include <stdint.h>\n']
 if HAS_DEFAULT_SURFACE or not HAS_ALLOCATION_BINDING:

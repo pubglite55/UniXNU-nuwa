@@ -28,7 +28,9 @@ extern "C" {volatile uint64_t native_audio_clock[4];}
 // stutter). The constant lives in the dyld shared cache, on a page with code, so the caller cannot write it; this sets the shared page
 // itself, once for every process. Only a 24 MHz value inside the shared region is changed.
 static IOReturn setHostClock(task_t task, uint64_t address) {
-    constexpr uint64_t kApple = 0x4176e36000000000ULL;   // 24000000.0
+    constexpr uint64_t kApple = 0x4176e36000000000ULL;     // 24000000.0
+    constexpr uint64_t kAppleInv = 0x3e665e9f80f29212ULL;  // 1.0 / 24000000.0
+    constexpr uint64_t kNuwaInv = 0x3e6bf647612f3696ULL;   // 1.0 / 19200000.0
     native_audio_clock[1] = address;
     native_audio_clock[2] = 0;
     native_audio_clock[3] = 0;
@@ -55,11 +57,19 @@ static IOReturn setHostClock(task_t task, uint64_t address) {
         const uint64_t hz = 1000000000ULL * tb.denom / tb.numer;
         const unsigned top = 63 - (unsigned)__builtin_clzll(hz);
         const uint64_t bits = (uint64_t)(1023 + top) << 52 | ((hz << (52 - top)) & ((1ULL << 52) - 1));
+        uint64_t target = 0;
+        if (seen == kApple || seen == bits) {
+            target = bits;
+        } else if (hz == 19200000ULL && (seen == kAppleInv || seen == kNuwaInv)) {
+            target = kNuwaInv;
+        }
         r = kIOReturnUnsupported;
-        if (*value == seen && (seen == kApple || seen == bits)) {
+        if (target && *value == seen) {
             native_audio_clock[0] = 5;
-            *value = bits;
-            __asm__ volatile("dsb sy" ::: "memory");
+            if (*value != target) {
+                *value = target;
+                __asm__ volatile("dc cvau, %0\ndsb ish\n" :: "r"(value) : "memory");
+            }
             native_audio_clock[0] = 0;
             r = kIOReturnSuccess;
         }

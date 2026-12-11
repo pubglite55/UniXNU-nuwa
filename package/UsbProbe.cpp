@@ -22,6 +22,7 @@ static void worker(void *, wait_result_t) {
         const OSReturn loaded = OSKextLoadKextWithIdentifier("com.apple.driver.AppleUSBXDCI");
         native_usb_stats[21] = (uint32_t)loaded;
         if (loaded != kOSReturnSuccess && loaded != kOSKextReturnStartStopError) {native_usb_stats[0] = (uint32_t)-9; thread_terminate(current_thread());}
+        (void)OSKextLoadKextWithIdentifier("com.apple.driver.AppleUSBDeviceMux");
         // The same for host mode: Apple's xHCI driver and the USB host family below it.
         qcom_dwc3_host_load((int)OSKextLoadKextWithIdentifier("com.apple.driver.usb.AppleUSBXHCI"));
         void *handle = OSMetaClass::preModLoad(g_kernel_kmod_info.name);
@@ -40,6 +41,11 @@ static void worker(void *, wait_result_t) {
     thread_terminate(current_thread());
 }
 extern "C" void sheng_usb_probe(void) {
+    unsigned usbDebug = 0;
+    if (PE_parse_boot_argn("qcom-usb-debug", &usbDebug, sizeof usbDebug) && usbDebug) {
+        native_usb_stats[0] = (uint32_t)-10;
+        return;
+    }
     unsigned enabled = 0;
     if (!PE_parse_boot_argn("usb", &enabled, sizeof enabled) || !enabled) return;
     thread_t thread = nullptr;

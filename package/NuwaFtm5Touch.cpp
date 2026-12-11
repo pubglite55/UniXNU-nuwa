@@ -13,6 +13,7 @@
 #include <string.h>
 #include "BootTime.h"
 #include "NuwaFtm5Core.h"
+#include "AppsSmmuLock.h"
 
 extern "C" {
 volatile uint32_t native_touch_stage_req, native_touch_stage_done, native_touch_step, native_touch_frames,
@@ -133,6 +134,8 @@ bool cmdDbLookup(uintptr_t db, const char *name, uint32_t *addrOut) {
 }
 
 void rpmhSend1(uintptr_t tcsBase, unsigned tcs, uint32_t addr, uint32_t val) {
+    AppsSmmuLock smmuLock;
+    if (!smmuLock.ready()) return;
     const uint32_t b = kRscTcsStride * tcs;
     const uint32_t bit = 1u << tcs;
     wr32(tcsBase, b + 0x24u, 0);
@@ -358,7 +361,13 @@ void trackStrokes(unsigned count, const int *ids, const int *xs, const int *ys) 
     }
 }
 
-void publishContacts(unsigned count, const int *ids, const int *xs, const int *ys) {
+static struct {
+    uint32_t keepalives;
+    uint64_t lastPublishAbs, keepaliveIntervalAbs;
+    uint8_t ditherPhase;
+} gKeepalive;
+
+void publishContacts(unsigned count, const int *ids, const int *xs, const int *ys, bool dither = false) {
     trackStrokes(count, ids, xs, ys);
     native_touch_contacts = count;
     if (count > 0u) {
@@ -369,15 +378,32 @@ void publishContacts(unsigned count, const int *ids, const int *xs, const int *y
     __asm__ volatile("dmb ish" ::: "memory");
     native_touch_count = count;
     for (unsigned i = 0; i < count && i < 12u; ++i) {
+        int x = xs[i];
+        if (x >= NUWA_FTM5_HID_MAX_X) x = NUWA_FTM5_HID_MAX_X - 1;
+        if (dither) x = (x + 1 < NUWA_FTM5_HID_MAX_X) ? (x + 1) : (x - 1);
         native_touch_ids[i] = ids[i];
-        native_touch_xs[i] = xs[i];
+        native_touch_xs[i] = x;
         native_touch_ys[i] = ys[i];
     }
     __asm__ volatile("dmb ish" ::: "memory");
     native_touch_seq = native_touch_seq + 1u;
+    gKeepalive.lastPublishAbs = mach_absolute_time();
     if (void (*sink)(void *) = __atomic_load_n(&gTouchSink, __ATOMIC_ACQUIRE)) {
         sink(gTouchSinkContext);
     }
+}
+
+// Toggle X by 1 HID unit (~0.035 px, zero cumulative drift) at ~60 Hz while contacts stay held stationary
+// so IOHIDElementPrivate / AppleUserHIDEventDriver keep dispatching continuous reports to SpringBoard.
+void maybeKeepalive(const nuwa_ftm5_state &st) {
+    if (!native_touch_contacts || !gKeepalive.keepaliveIntervalAbs) return;
+    if (mach_absolute_time() - gKeepalive.lastPublishAbs < gKeepalive.keepaliveIntervalAbs) return;
+    int ids[NUWA_FTM5_MAX_SLOTS], xs[NUWA_FTM5_MAX_SLOTS], ys[NUWA_FTM5_MAX_SLOTS];
+    const unsigned n = nuwa_ftm5_pack(&st, ids, xs, ys, NUWA_FTM5_MAX_SLOTS);
+    if (!n) return;
+    gKeepalive.ditherPhase ^= 1u;
+    ++gKeepalive.keepalives;
+    publishContacts(n, ids, xs, ys, gKeepalive.ditherPhase != 0u);
 }
 
 void touchThread(void *, wait_result_t) {
@@ -461,6 +487,7 @@ void touchThread(void *, wait_result_t) {
 
     nuwa_ftm5_state st;
     nuwa_ftm5_init(&st, static_cast<int>(superRes), static_cast<int>(flipX), static_cast<int>(flipY));
+    nanoseconds_to_absolutetime(16000000ULL, &gKeepalive.keepaliveIntervalAbs);
     uint8_t fifo[NUWA_FTM5_MAX_EVENTS * 8];
     int ids[NUWA_FTM5_MAX_SLOTS], xs[NUWA_FTM5_MAX_SLOTS], ys[NUWA_FTM5_MAX_SLOTS];
     unsigned idleTicks = 0, enterLogs = 0, miscLogs = 0;
@@ -512,7 +539,8 @@ void touchThread(void *, wait_result_t) {
                 native_touch_cost[8] = native_touch_cost[8] + static_cast<uint32_t>(boot_mach_us(mach_absolute_time() - procAt));
             }
         }
-        IOSleep(st.active_mask != 0u ? 4u : 8u);
+        maybeKeepalive(st);
+        IOSleep(st.active_mask != 0u ? 2u : 4u);
     }
 }
 

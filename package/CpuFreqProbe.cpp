@@ -43,6 +43,7 @@
 #include <IOKit/IOMemoryDescriptor.h>
 #include <pexpert/pexpert.h>
 #include <kern/thread.h>
+#include <kern/clock.h>
 #include <mach/mach_time.h>
 
 extern "C" {
@@ -73,6 +74,14 @@ static_assert(sizeof(native_cpufreq_rec) == 32, "cpufreq record");
 enum {kCpuFreqRing = 32768};   // BootDiagExport.c CpuFreqRing
 
 namespace {
+
+static volatile uint32_t gGovWakeSeq;
+static volatile uint32_t gGovWantInputWake;
+
+uint32_t hidActivity(void) {
+    if (!&native_hid_input_events) return 0u;
+    return native_hid_input_events[6] + native_hid_input_events[4] + native_hid_input_events[5];
+}
 constexpr uint64_t kDomainBase[3] = {0x17d91000, 0x17d92000, 0x17d93000};
 constexpr unsigned kDomainCpus[3] = {3, 4, 1};
 constexpr uint64_t kL3Base = 0x17d90000;
@@ -229,8 +238,27 @@ void governorThread(void *, wait_result_t) {
     uint32_t changes[3] = {};
     uint32_t full[3] = {}, late[3] = {};
     uint64_t fullVote[3] = {}, fullState[3] = {};   // sums of MHz over the windows counted in full
+    uint32_t seenHid = hidActivity();
+    bool prevBoost = false;
     for (;;) {
-        IOSleep(16);
+        if (!prevBoost && boostAbs && &native_hid_input_events) {
+            const uint32_t seenWake = __atomic_load_n(&gGovWakeSeq, __ATOMIC_ACQUIRE);
+            __atomic_store_n(&gGovWantInputWake, 1u, __ATOMIC_SEQ_CST);
+            if (hidActivity() != seenHid) {
+                __atomic_store_n(&gGovWantInputWake, 0u, __ATOMIC_RELEASE);
+            } else {
+                assert_wait_timeout((event_t)&gGovWakeSeq, THREAD_UNINT, 16u, kMillisecondScale);
+                if (__atomic_load_n(&gGovWakeSeq, __ATOMIC_ACQUIRE) != seenWake || hidActivity() != seenHid) {
+                    clear_wait(current_thread(), THREAD_AWAKENED);
+                } else {
+                    thread_block(THREAD_CONTINUE_NULL);
+                }
+                __atomic_store_n(&gGovWantInputWake, 0u, __ATOMIC_RELEASE);
+            }
+        } else {
+            IOSleep(16);
+        }
+        seenHid = hidActivity();
         const uint64_t t = mach_absolute_time(), dt = t - lastT;
         lastT = t;
         if (!dt) continue;
@@ -251,6 +279,7 @@ void governorThread(void *, wait_result_t) {
         const bool framing = t < frameEnd;
         if (framing) native_cpufreq_frame[1] = native_cpufreq_frame[1] + 1;
         const bool boost = t < boostEnd;
+        prevBoost = boost;
         uint64_t busy[3] = {};   // per mille of the busiest CPU
         for (unsigned c = 0; c < kCpus; ++c) {
             const uint64_t idle = sheng_cpu_idle_mach((int)c), di = idle - lastIdle[c];
@@ -354,6 +383,14 @@ extern "C" void sheng_cpufreq_poll(void) {
     refreshRow();
     native_cpufreq_stage = 2;
     IOLockUnlock(gLock);
+}
+
+extern "C" void nuwa_cpufreq_wake(void) {
+    if (!__atomic_load_n(&gGovWantInputWake, __ATOMIC_ACQUIRE)) return;
+    if (__atomic_exchange_n(&gGovWantInputWake, 0u, __ATOMIC_ACQ_REL)) {
+        __atomic_fetch_add(&gGovWakeSeq, 1u, __ATOMIC_RELEASE);
+        thread_wakeup((event_t)&gGovWakeSeq);
+    }
 }
 
 extern "C" void sheng_cpufreq_probe(void) {

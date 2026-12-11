@@ -1,0 +1,520 @@
+diff --git a/bsd/kern/bsd_init.c b/bsd/kern/bsd_init.c
+index 20a28d7..aad3e66 100644
+--- a/bsd/kern/bsd_init.c
++++ b/bsd/kern/bsd_init.c
+@@ -109,6 +109,11 @@ extern void boot_log_checkpoint(const char *) __attribute__((weak_import));
+ #include <kern/zalloc.h>
+ #include <kern/ux_handler.h>            /* for ux_handler_setup() */
+ #include <kern/sched_hygiene.h>
++#if (DEVELOPMENT || DEBUG) && defined(XNU_QCOM_USB_DEBUG) && XNU_QCOM_USB_DEBUG
++#include <QcomXnuUsbDebug.h>
++#include <kern/cpu_number.h>
++#include <kern/processor.h>
++#endif
+ 
+ #if (DEVELOPMENT || DEBUG)
+ #include <kern/debug.h>
+@@ -1334,11 +1339,250 @@ bsdinit_task(void)
+ 	lock_trace = 1;
+ }
+ 
++#if (DEVELOPMENT || DEBUG) && defined(XNU_QCOM_USB_DEBUG) && XNU_QCOM_USB_DEBUG
++/* Mach-private declarations hidden from BSD_BUILD. */
++extern processor_t thread_bind(processor_t processor);
++extern void thread_terminate_self(void);
++
++/* Late scheduler service for the existing DWC3 core: no new device init,
++ * DMA allocation, IRQ handler, filesystem or display-driver dependency.
++ * States: 0 unstarted, 1 creating, 2 running, 3 start/bind failure, 4 stopped.
++ */
++static unsigned int qcom_usb_worker_state;
++static volatile kern_return_t qcom_usb_worker_start_result;
++/* Reboot states: 0 unstarted, 1 creating, 2 active, 3 start failure, 4 ended. */
++static unsigned int qcom_usb_reboot_state;
++/* Diagnostic states: 0 idle, 1 creating, 2 running, 3 result ready. */
++static unsigned int qcom_usb_diag_worker_state;
++static uint32_t qcom_usb_diag_generation, qcom_usb_diag_step;
++static int qcom_usb_diag_result;
++
++static void
++qcom_usb_worker_wait(void)
++{
++	uint64_t deadline;
++
++	clock_interval_to_deadline(5, NSEC_PER_MSEC, &deadline);
++	if (assert_wait_deadline((event_t)&qcom_usb_worker_state,
++	    THREAD_UNINT, deadline) == THREAD_WAITING) {
++		thread_block(THREAD_CONTINUE_NULL);
++	}
++}
++
++static void
++qcom_usb_reboot_worker(void *argument __unused, wait_result_t result __unused)
++{
++	processor_t processor = cpu_to_processor(master_cpu);
++	int reboot_result;
++
++	thread_set_thread_name(current_thread(), "qcom-usb-reboot");
++	if (processor == PROCESSOR_NULL) {
++		qcom_usb_debug_control_reboot_failed(-1);
++		goto out;
++	}
++	thread_bind(processor);
++	thread_block(THREAD_CONTINUE_NULL);
++	if (cpu_number() != master_cpu) {
++		qcom_usb_debug_control_reboot_failed(-2);
++		goto out;
++	}
++	if (!qcom_usb_debug_wait_drained(2000)) {
++		qcom_usb_debug_control_reboot_failed(-3);
++		goto out;
++	}
++	if (!qcom_usb_debug_control_arm_reboot()) {
++		qcom_usb_debug_control_reboot_failed(-4);
++		goto out;
++	}
++	reboot_result = reboot_kernel(0, NULL);
++	qcom_usb_debug_control_reboot_failed(reboot_result ? reboot_result : -5);
++
++out:
++	__atomic_store_n(&qcom_usb_reboot_state, 4u, __ATOMIC_RELEASE);
++	thread_bind(PROCESSOR_NULL);
++	thread_terminate_self();
++}
++
++static void
++qcom_usb_start_reboot_once(void)
++{
++	thread_t thread = THREAD_NULL;
++	unsigned int state, running = 1u;
++	kern_return_t result;
++
++	if (!qcom_usb_debug_control_take_reboot()) {
++		return;
++	}
++	for (;;) {
++		state = __atomic_load_n(&qcom_usb_reboot_state, __ATOMIC_ACQUIRE);
++		if (state != 0u && state != 3u && state != 4u) {
++			qcom_usb_debug_control_reboot_failed(-6);
++			return;
++		}
++		if (__atomic_compare_exchange_n(&qcom_usb_reboot_state, &state, 1u,
++		    0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
++			break;
++		}
++	}
++	result = kernel_thread_start(qcom_usb_reboot_worker, NULL, &thread);
++	if (result == KERN_SUCCESS) {
++		(void)__atomic_compare_exchange_n(&qcom_usb_reboot_state, &running,
++		    2u, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
++		thread_deallocate(thread);
++	} else {
++		__atomic_store_n(&qcom_usb_reboot_state, 3u, __ATOMIC_RELEASE);
++		qcom_usb_debug_control_reboot_failed(result);
++		printf("QCOM USB REBOOT start failed kr=%d\n", result);
++	}
++}
++
++static void
++qcom_usb_diag_worker(void *argument __unused, wait_result_t result __unused)
++{
++	thread_set_thread_name(current_thread(), "qcom-usb-diag-noop");
++	qcom_usb_diag_result =
++	    qcom_usb_debug_control_run_diag(qcom_usb_diag_generation, qcom_usb_diag_step);
++	__atomic_store_n(&qcom_usb_diag_worker_state, 3u, __ATOMIC_RELEASE);
++	thread_terminate_self();
++}
++
++static void
++qcom_usb_service_diag_once(void)
++{
++	thread_t thread = THREAD_NULL;
++	unsigned int state, creating = 1u;
++	kern_return_t result;
++
++	state = __atomic_load_n(&qcom_usb_diag_worker_state, __ATOMIC_ACQUIRE);
++	if (state == 1u || state == 2u) {
++		(void)qcom_usb_debug_control_poll_diag();
++		return;
++	}
++	if (state == 3u) {
++		(void)qcom_usb_debug_control_complete_diag(qcom_usb_diag_generation,
++		    qcom_usb_diag_step, qcom_usb_diag_result);
++		__atomic_store_n(&qcom_usb_diag_worker_state, 0u, __ATOMIC_RELEASE);
++		return;
++	}
++	if (state != 0u || !qcom_usb_debug_control_take_diag(
++	    &qcom_usb_diag_generation, &qcom_usb_diag_step)) {
++		return;
++	}
++	if (!__atomic_compare_exchange_n(&qcom_usb_diag_worker_state, &state, 1u,
++	    0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
++		(void)qcom_usb_debug_control_complete_diag(qcom_usb_diag_generation,
++		    qcom_usb_diag_step, -5);
++		return;
++	}
++	result = kernel_thread_start(qcom_usb_diag_worker, NULL, &thread);
++	if (result == KERN_SUCCESS) {
++		(void)__atomic_compare_exchange_n(&qcom_usb_diag_worker_state, &creating,
++		    2u, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
++		thread_deallocate(thread);
++	} else {
++		qcom_usb_diag_result = result ? result : -1;
++		__atomic_store_n(&qcom_usb_diag_worker_state, 3u, __ATOMIC_RELEASE);
++	}
++}
++
++static void
++qcom_usb_worker(void *argument __unused, wait_result_t result __unused)
++{
++	struct qcom_usb_debug_status status = {0};
++	processor_t processor = cpu_to_processor(master_cpu);
++	int control_enabled = 0;
++	int control_active = 0;
++
++	thread_set_thread_name(current_thread(), "qcom-usb-debug");
++	if (processor == PROCESSOR_NULL) {
++		__atomic_store_n(&qcom_usb_worker_state, 3u, __ATOMIC_RELEASE);
++		printf("QCOM USB WORKER master processor missing cpu=%d\n", master_cpu);
++		goto stopped;
++	}
++	thread_bind(processor);
++	thread_block(THREAD_CONTINUE_NULL);
++	if (cpu_number() != master_cpu) {
++		__atomic_store_n(&qcom_usb_worker_state, 3u, __ATOMIC_RELEASE);
++		printf("QCOM USB WORKER bind failed cpu=%d master=%d\n", cpu_number(), master_cpu);
++		goto stopped;
++	}
++
++	qcom_usb_debug_get_status(&status);
++	if (status.phase != QCOM_USB_DEBUG_ACTIVE) {
++		printf("QCOM USB WORKER unavailable phase=%u error=%u\n", status.phase, status.error);
++		goto stopped;
++	}
++	__atomic_store_n(&qcom_usb_worker_state, 2u, __ATOMIC_RELEASE);
++	printf("QCOM USB WORKER active cpu=%d period_ms=5 buffer=%llu\n",
++	    cpu_number(), (unsigned long long)status.buffer_capacity);
++	if (PE_parse_boot_argn("qcom-usb-ctl", &control_enabled, sizeof(control_enabled)) &&
++	    control_enabled == 1) {
++		if (!qcom_usb_debug_control_start()) {
++			printf("QCOM USB CONTROL unavailable\n");
++		} else {
++			control_active = 1;
++			qcom_usb_debug_get_status(&status);
++			printf("QCOM USB CONTROL active hook=%u\n", status.control_hook_owned);
++		}
++	}
++	for (;;) {
++		if (panic_active()) {
++			break;
++		}
++		qcom_usb_debug_get_status(&status);
++		if (status.phase != QCOM_USB_DEBUG_ACTIVE) {
++			break;
++		}
++		qcom_usb_debug_poll();
++		if (control_active) {
++			qcom_usb_service_diag_once();
++			qcom_usb_start_reboot_once();
++		}
++		qcom_usb_worker_wait();
++	}
++
++stopped:
++	if (__atomic_load_n(&qcom_usb_worker_state, __ATOMIC_ACQUIRE) != 3u) {
++		__atomic_store_n(&qcom_usb_worker_state, 4u, __ATOMIC_RELEASE);
++	}
++	thread_bind(PROCESSOR_NULL);
++	thread_terminate_self();
++}
++
++static void
++qcom_usb_start_worker_once(void)
++{
++	thread_t thread = THREAD_NULL;
++	unsigned int expected = 0;
++	int enabled = 0;
++	kern_return_t result;
++
++	if (!PE_parse_boot_argn("qcom-usb-debug", &enabled, sizeof(enabled)) || enabled != 1) {
++		return;
++	}
++	if (!__atomic_compare_exchange_n(&qcom_usb_worker_state, &expected, 1u,
++	    0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
++		return;
++	}
++	result = kernel_thread_start(qcom_usb_worker, NULL, &thread);
++	qcom_usb_worker_start_result = result;
++	if (result == KERN_SUCCESS) {
++		thread_deallocate(thread);
++	} else {
++		__atomic_store_n(&qcom_usb_worker_state, 3u, __ATOMIC_RELEASE);
++		printf("QCOM USB WORKER start failed kr=%d\n", result);
++	}
++}
++#endif /* (DEVELOPMENT || DEBUG) && defined(XNU_QCOM_USB_DEBUG) && XNU_QCOM_USB_DEBUG */
++
+ kern_return_t
+ bsd_autoconf(void)
+ {
+ 	kprintf("bsd_autoconf: calling kminit\n");
+ 	kminit();
++#if (DEVELOPMENT || DEBUG) && defined(XNU_QCOM_USB_DEBUG) && XNU_QCOM_USB_DEBUG
++	qcom_usb_start_worker_once();
++#endif
+ 
+ 	/*
+ 	 * Early startup for bsd pseudodevices.
+diff --git a/osfmk/console/serial_console.c b/osfmk/console/serial_console.c
+index 3a49734..5ba54d0 100644
+--- a/osfmk/console/serial_console.c
++++ b/osfmk/console/serial_console.c
+@@ -47,6 +47,9 @@
+ #include <kern/cpu_data.h>
+ #include <kern/sched_prim.h>
+ #include <libkern/section_keywords.h>
++#if (DEVELOPMENT || DEBUG) && defined(XNU_QCOM_USB_DEBUG) && XNU_QCOM_USB_DEBUG
++#include <QcomXnuUsbDebug.h>
++#endif
+ 
+ #if __arm64__
+ #include <machine/machine_routines.h>
+@@ -525,6 +528,23 @@ console_resume()
+ void
+ console_write(char *str, int size)
+ {
++#if (DEVELOPMENT || DEBUG) && defined(XNU_QCOM_USB_DEBUG) && XNU_QCOM_USB_DEBUG
++	/* Capture raw formatted bytes even when video console output is disabled.
++	 * The native API accepts at most 16 KiB per call; submit every chunk so
++	 * a long console write does not lose its suffix to that call budget.
++	 */
++	if (str != NULL && size > 0) {
++		for (int offset = 0; offset < size;) {
++			int bytes = size - offset;
++			if (bytes > 16384) {
++				bytes = 16384;
++			}
++			(void)qcom_usb_debug_write(str + offset, (size_t)bytes);
++			offset += bytes;
++		}
++	}
++#endif
++
+ 	if (disableConsoleOutput) {
+ 		return;
+ 	}
+@@ -610,6 +630,11 @@ console_write(char *str, int size)
+ void
+ console_write_unbuffered(char c)
+ {
++#if (DEVELOPMENT || DEBUG) && defined(XNU_QCOM_USB_DEBUG) && XNU_QCOM_USB_DEBUG
++	/* Tee raw bytes once, before the selected console's CRLF expansion. */
++	qcom_usb_debug_putc(c);
++#endif
++
+ 	if (disableConsoleOutput) {
+ 		return;
+ 	}
+diff --git a/osfmk/console/serial_general.c b/osfmk/console/serial_general.c
+index b1ca47a..f8c009c 100644
+--- a/osfmk/console/serial_general.c
++++ b/osfmk/console/serial_general.c
+@@ -169,7 +169,11 @@ console_printbuf_putc(int ch, void * arg)
+ 		 * if boot-arg 'drain_uart_sync=1' is set, then
+ 		 * drain all the buffer right now and append new ch
+ 		 */
+-		if (serialmode & SERIALMODE_SYNCDRAIN) {
++		/* USB logging must not inherit newline-free printbuf truncation. */
++#if !((DEVELOPMENT || DEBUG) && defined(XNU_QCOM_USB_DEBUG) && XNU_QCOM_USB_DEBUG)
++		if (serialmode & SERIALMODE_SYNCDRAIN)
++#endif
++		{
+ 			info->str[info->pos] = '\0';
+ 			console_write(info->str, info->pos);
+ 			info->pos            = 0;
+diff --git a/osfmk/kern/debug.c b/osfmk/kern/debug.c
+index b39b1aa..39e8068 100644
+--- a/osfmk/kern/debug.c
++++ b/osfmk/kern/debug.c
+@@ -1211,6 +1211,10 @@ panic_with_thread_context(unsigned int reason, void *ctx, uint64_t debugger_opti
+ }
+ #endif /* defined (__x86_64__) */
+ 
++#if (DEVELOPMENT || DEBUG) && defined(XNU_QCOM_USB_DEBUG) && XNU_QCOM_USB_DEBUG
++#include <QcomXnuUsbDebug.h>
++#endif
++
+ #pragma clang diagnostic push
+ #pragma clang diagnostic ignored "-Wmissing-noreturn"
+ void
+@@ -1218,6 +1222,9 @@ panic_trap_to_debugger(const char *panic_format_str, va_list *panic_args, unsign
+     uint64_t panic_options_mask, void *panic_data_ptr, unsigned long panic_caller, const char *panic_initiator)
+ {
+ #pragma clang diagnostic pop
++#if (DEVELOPMENT || DEBUG) && defined(XNU_QCOM_USB_DEBUG) && XNU_QCOM_USB_DEBUG
++	qcom_usb_debug_panic_prepare();
++#endif
+ 	extern void boot_log_panic_record(const char *, va_list *, unsigned long) __attribute__((weak_import));
+ 	if (&boot_log_panic_record) boot_log_panic_record(panic_format_str, panic_args, panic_caller);
+ 
+@@ -1323,6 +1330,9 @@ panic_trap_to_debugger(const char *panic_format_str, va_list *panic_args, unsign
+ void
+ panic_spin_forever(void)
+ {
++#if (DEVELOPMENT || DEBUG) && defined(XNU_QCOM_USB_DEBUG) && XNU_QCOM_USB_DEBUG
++	qcom_usb_debug_panic_drain();
++#endif
+ 	for (;;) {
+ #if defined(__arm__) || defined(__arm64__)
+ 		/* On arm32, which doesn't have a WFE timeout, this may not return.  But that should be OK on this path. */
+diff --git a/osfmk/kern/exception.c b/osfmk/kern/exception.c
+index 80620e9..cbfc403 100644
+--- a/osfmk/kern/exception.c
++++ b/osfmk/kern/exception.c
+@@ -978,7 +978,7 @@ exception_triage(
+ 	}
+ #ifdef MACH_BSD
+ 	/* Processes whose exceptions are dumped: launchd, plus the comma-separated names in exc-name. */
+-	char sheng_exc_names[96] = "backboardd,chronod,liveactivitiesd";
++	char sheng_exc_names[128] = "backboardd,SpringBoard,chronod,liveactivitiesd,lockdownd,audiomxd,mediaserverd,kbd,configd";
+ 	PE_parse_boot_argn("exc-name", sheng_exc_names, sizeof(sheng_exc_names));
+ 	bool sheng_exc_match = false;
+ 	if (get_bsdtask_info(task)) {
+diff --git a/osfmk/kern/printf.c b/osfmk/kern/printf.c
+index c5c6da5..6e5723a 100644
+--- a/osfmk/kern/printf.c
++++ b/osfmk/kern/printf.c
+@@ -913,6 +913,10 @@ vprintf(const char *fmt, va_list ap)
+ 	return vprintf_internal(fmt, ap, __builtin_return_address(0));
+ }
+ 
++#if (DEVELOPMENT || DEBUG) && defined(XNU_QCOM_USB_DEBUG) && XNU_QCOM_USB_DEBUG
++#include <QcomXnuUsbDebug.h>
++#endif
++
+ void
+ consdebug_putc(char c)
+ {
+@@ -921,6 +925,9 @@ consdebug_putc(char c)
+ 	debug_putc(c);
+ 
+ 	if (!console_is_serial() && !disable_serial_output && (PE_kputc != NULL)) {
++#if (DEVELOPMENT || DEBUG) && defined(XNU_QCOM_USB_DEBUG) && XNU_QCOM_USB_DEBUG
++		if (PE_kputc != qcom_usb_debug_putc)
++#endif
+ 		PE_kputc(c);
+ 	}
+ }
+@@ -933,6 +940,9 @@ consdebug_putc_unbuffered(char c)
+ 	debug_putc(c);
+ 
+ 	if (!console_is_serial() && !disable_serial_output && (PE_kputc != NULL)) {
++#if (DEVELOPMENT || DEBUG) && defined(XNU_QCOM_USB_DEBUG) && XNU_QCOM_USB_DEBUG
++		if (PE_kputc != qcom_usb_debug_putc)
++#endif
+ 		PE_kputc(c);
+ 	}
+ }
+diff --git a/pexpert/arm/pe_kprintf.c b/pexpert/arm/pe_kprintf.c
+index ccf75a8..d6e2a25 100644
+--- a/pexpert/arm/pe_kprintf.c
++++ b/pexpert/arm/pe_kprintf.c
+@@ -13,6 +13,9 @@
+ #include <kern/simple_lock.h>
+ #include <os/log_private.h>
+ #include <libkern/section_keywords.h>
++#if (DEVELOPMENT || DEBUG) && defined(XNU_QCOM_USB_DEBUG) && XNU_QCOM_USB_DEBUG
++#include <QcomXnuUsbDebug.h>
++#endif
+ 
+ /* Globals */
+ typedef void (*PE_kputc_t)(char);
+@@ -27,6 +30,26 @@ SECURITY_READ_ONLY_LATE(bool) disable_kprintf_output = true;
+ SECURITY_READ_ONLY_LATE(bool) disable_iolog_serial_output = false;
+ SECURITY_READ_ONLY_LATE(bool) enable_dklog_serial_output = false;
+ 
++#if (DEVELOPMENT || DEBUG) && defined(XNU_QCOM_USB_DEBUG) && XNU_QCOM_USB_DEBUG
++static bool qcom_usb_debug_kprintf_requested;
++static void
++qcom_usb_tee(char c)
++{
++	/* The fallback console sink performs its own raw USB tee. */
++	if (PE_kputc == console_write_unbuffered) {
++		PE_kputc(c);
++		return;
++	}
++	qcom_usb_debug_putc(c);
++	if (PE_kputc && PE_kputc != qcom_usb_debug_putc) {
++		PE_kputc(c);
++	}
++}
++#define QCOM_USB_DEBUG_KPRINTF_PUTC qcom_usb_tee
++#else
++#define QCOM_USB_DEBUG_KPRINTF_PUTC PE_kputc
++#endif
++
+ static SIMPLE_LOCK_DECLARE(kprintf_lock, 0);
+ 
+ static void serial_putc_crlf(char c);
+@@ -51,6 +74,11 @@ PE_init_kprintf_config(void)
+ 		disable_kprintf_output = false;
+ 	}
+ #endif
++#if (DEVELOPMENT || DEBUG) && defined(XNU_QCOM_USB_DEBUG) && XNU_QCOM_USB_DEBUG
++	/* Defer requested verbose output until the early sink is installed. */
++	qcom_usb_debug_kprintf_requested = !disable_kprintf_output;
++	disable_kprintf_output = true;
++#endif
+ }
+ // Do this early, so other code can depend on whether kprintf is enabled.
+ STARTUP(TUNABLES, STARTUP_RANK_LAST, PE_init_kprintf_config);
+@@ -59,7 +87,20 @@ __startup_func
+ static void
+ PE_init_kprintf(void)
+ {
+-	if (boot_progress_active()) { PE_kputc = boot_progress_putc; return; }
++#if (DEVELOPMENT || DEBUG) && defined(XNU_QCOM_USB_DEBUG) && XNU_QCOM_USB_DEBUG
++	if (qcom_usb_debug_init()) {
++		PE_kputc = qcom_usb_debug_putc;
++		disable_kprintf_output = !qcom_usb_debug_kprintf_requested;
++		return;
++	}
++#endif
++	if (boot_progress_active()) {
++		PE_kputc = boot_progress_putc;
++#if (DEVELOPMENT || DEBUG) && defined(XNU_QCOM_USB_DEBUG) && XNU_QCOM_USB_DEBUG
++		disable_kprintf_output = !qcom_usb_debug_kprintf_requested;
++#endif
++		return;
++	}
+ 	if (serial_init()) {
+ 		PE_kputc = serial_putc_crlf;
+ 	} else {
+@@ -70,6 +111,9 @@ PE_init_kprintf(void)
+ 		 */
+ 		PE_kputc = console_write_unbuffered;
+ 	}
++#if (DEVELOPMENT || DEBUG) && defined(XNU_QCOM_USB_DEBUG) && XNU_QCOM_USB_DEBUG
++	disable_kprintf_output = !qcom_usb_debug_kprintf_requested;
++#endif
+ }
+ STARTUP(KPRINTF, STARTUP_RANK_FIRST, PE_init_kprintf);
+ 
+@@ -80,7 +124,7 @@ _kprintf(const char *format, ...)
+ 	va_list         listp;
+ 
+ 	va_start(listp, format);
+-	_doprnt_log(format, &listp, PE_kputc, 16);
++	_doprnt_log(format, &listp, QCOM_USB_DEBUG_KPRINTF_PUTC, 16);
+ 	va_end(listp);
+ }
+ #define MP_DEBUG_KPRINTF(x...)  _kprintf(x)
+@@ -123,7 +167,7 @@ kprintf(const char *fmt, ...)
+ 			cpu_last_locked = cpu_number();
+ 		}
+ 
+-		_doprnt_log(fmt, &listp, PE_kputc, 16);
++		_doprnt_log(fmt, &listp, QCOM_USB_DEBUG_KPRINTF_PUTC, 16);
+ 
+ 		simple_unlock(&kprintf_lock);
+ 

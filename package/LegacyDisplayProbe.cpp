@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Bounded offline original lifecycle instrument; no desktop claim.
 #include <IOKit/IOPlatformExpert.h>
+#if defined(XNU_QCOM_USB_DEBUG) && XNU_QCOM_USB_DEBUG
+#include <IOKit/IOBufferMemoryDescriptor.h>
+#endif
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IODeviceTreeSupport.h>
 #include <IOKit/IOLib.h>
@@ -14,6 +17,10 @@
 #include <pexpert/pexpert.h>
 #include <mach/kmod.h>
 #include <machine/machine_routines.h>
+#if defined(XNU_QCOM_USB_DEBUG) && XNU_QCOM_USB_DEBUG
+#include <QcomUsbScreenshot.h>
+extern "C" void qcom_usb_debug_set_screenshot_buffer(uint8_t *buffer, size_t bytes);
+#endif
 extern "C" kmod_info_t g_kernel_kmod_info;
 extern "C" void native_legacy_display_static_init(void) __asm__("__GLOBAL__sub_I_NativeLegacyDisplay.cpp");
 extern "C" IOService *native_legacy_display_allocate(void);
@@ -30,6 +37,10 @@ static IOService *activeLegacyDisplay;
 // Keep one diagnostic mapping alive until reboot, even after backend stop.
 // The pulse is permanently closed before any system-frame copy.
 static IOMemoryMap *diagnosticAnchorMapping;
+#if defined(XNU_QCOM_USB_DEBUG) && XNU_QCOM_USB_DEBUG
+static IOMemoryMap *usbScreenshotMapping;
+static IOBufferMemoryDescriptor *usbScreenshotBuffer;
+#endif
 extern "C" int boot_progress_pulse_anchor(uintptr_t,uint64_t,unsigned,unsigned,unsigned) __attribute__((weak_import));
 static IORegistryEntry *unitScaleChosen;
 static bool unitScaleAdded,unitRotationAdded;
@@ -451,6 +462,42 @@ __attribute__((noinline)) bool native_legacy_gop_mapping_observed(IOService *obj
             else mapping->release();
         }
     }
+#if defined(XNU_QCOM_USB_DEBUG) && XNU_QCOM_USB_DEBUG
+    unsigned usbDbg=0;
+    if(!usbScreenshotMapping && PE_parse_boot_argn("qcom-usb-debug",&usbDbg,sizeof(usbDbg)) && usbDbg==1) {
+        PE_Video shotVideo={};
+        if(!PE_current_console(&shotVideo) && shotVideo.v_depth==32 &&
+           shotVideo.v_rowBytes>=(uint64_t)width*4 && shotVideo.v_rowBytes<=65536 &&
+           shotVideo.v_width==width && shotVideo.v_height==height &&
+           shotVideo.v_baseAddr==mapping->getPhysicalAddress() && !shotVideo.v_rotate) {
+            struct qcom_usb_framebuffer fb={};
+            fb.pixels=reinterpret_cast<const volatile uint8_t *>(mapping->getVirtualAddress());
+            fb.bytes=mapping->getLength();
+            fb.width=width;
+            fb.height=height;
+            fb.stride=(uint32_t)shotVideo.v_rowBytes;
+            fb.format=QCOM_USB_BGRA8888;
+            const size_t rgbBytes=(size_t)width*(size_t)height*3u;
+            IOBufferMemoryDescriptor *shotBuf=IOBufferMemoryDescriptor::withCapacity(rgbBytes,kIODirectionInOut);
+            if(shotBuf && shotBuf->getBytesNoCopy()) {
+                qcom_usb_debug_set_screenshot_buffer(reinterpret_cast<uint8_t *>(shotBuf->getBytesNoCopy()),rgbBytes);
+                mapping->retain();
+                if(qcom_usb_debug_register_framebuffer(&fb)) {
+                    usbScreenshotBuffer=shotBuf;
+                    usbScreenshotMapping=mapping;
+                    IOLog("nuwa-usb: registered GOP framebuffer %ux%u stride=%u for USB screenshots (%zu B)\n",
+                          width,height,fb.stride,rgbBytes);
+                } else {
+                    qcom_usb_debug_set_screenshot_buffer(nullptr,0);
+                    mapping->release();
+                    shotBuf->release();
+                }
+            } else if(shotBuf) {
+                shotBuf->release();
+            }
+        }
+    }
+#endif
     native_legacy_gop_mapping_checkpoint();
     unsigned enabled=0;PE_parse_boot_argn("offline-legacy-unit-scale",&enabled,sizeof(enabled));
     if(!enabled)return true;

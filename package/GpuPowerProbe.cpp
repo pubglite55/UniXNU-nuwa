@@ -53,6 +53,7 @@
 #include <IOKit/IOMemoryDescriptor.h>
 #include <libkern/c++/OSSharedPtr.h>
 #include <kern/thread.h>
+#include <kern/clock.h>
 #include <pexpert/pexpert.h>
 #include <string.h>
 extern "C" {
@@ -1898,6 +1899,8 @@ void gpuPerfTick(uint64_t busyTicks) {
  boot_latency_record(19,id,values.mismatch,values.unstable,values.reset,(uint64_t)before[0]<<32|before[1],(uint64_t)after[0]<<32|after[1]);
  lastBusy=busyTicks;
 }
+static volatile uint32_t gGpuDcvsWakeSeq;
+static volatile uint32_t gGpuDcvsWantInputWake;
 void gpuDcvsThread(void *, wait_result_t) {
     ShengGmuIo &io = gColdDevice.io;
     unsigned floor = bootArg("gpu-dcvs-min", 3);
@@ -1930,7 +1933,23 @@ void gpuDcvsThread(void *, wait_result_t) {
     bool idle = false;
     const bool tracePerf=bootArg("gpu-perf",0)==1;unsigned perfTick=0;
     for (;;) {
-        IOSleep(16);
+        if (boostAbs && &native_hid_input_events && cur < kGpuTop) {
+            const uint32_t seenWake = __atomic_load_n(&gGpuDcvsWakeSeq, __ATOMIC_ACQUIRE);
+            __atomic_store_n(&gGpuDcvsWantInputWake, 1u, __ATOMIC_SEQ_CST);
+            if (native_hid_input_events[6] != touches) {
+                __atomic_store_n(&gGpuDcvsWantInputWake, 0u, __ATOMIC_RELEASE);
+            } else {
+                assert_wait_timeout((event_t)&gGpuDcvsWakeSeq, THREAD_UNINT, 16u, kMillisecondScale);
+                if (__atomic_load_n(&gGpuDcvsWakeSeq, __ATOMIC_ACQUIRE) != seenWake || native_hid_input_events[6] != touches) {
+                    clear_wait(current_thread(), THREAD_AWAKENED);
+                } else {
+                    thread_block(THREAD_CONTINUE_NULL);
+                }
+                __atomic_store_n(&gGpuDcvsWantInputWake, 0u, __ATOMIC_RELEASE);
+            }
+        } else {
+            IOSleep(16);
+        }
         const uint64_t busy = gpuBusyTicks(), t = mach_absolute_time();
         if(tracePerf && !(++perfTick&1))gpuPerfTick(busy);
         uint64_t ns = 0;
@@ -2366,6 +2385,14 @@ void probeThread(void *, wait_result_t) {
     if (mode >= 5 && native_gpu_gmu_context.step == NativeAdrenoGmuContext::Ready && !native_gpu_gmu_context.status)
         gmuPrerequisites(native_gpu_power_result);
 }
+}
+
+extern "C" void nuwa_gpu_dcvs_wake(void) {
+    if (!__atomic_load_n(&gGpuDcvsWantInputWake, __ATOMIC_ACQUIRE)) return;
+    if (__atomic_exchange_n(&gGpuDcvsWantInputWake, 0u, __ATOMIC_ACQ_REL)) {
+        __atomic_fetch_add(&gGpuDcvsWakeSeq, 1u, __ATOMIC_RELEASE);
+        thread_wakeup((event_t)&gGpuDcvsWakeSeq);
+    }
 }
 
 extern "C" void sheng_gpu_power_probe(void) {

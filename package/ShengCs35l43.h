@@ -52,7 +52,7 @@ typedef struct {uint8_t op; uint32_t reg, mask, value;} Cs35Step;
 
 /* Programs: identify and configure one amplifier for the given ASP RX1 slot; power the amplifier up or down; read its interrupt status
  * (EINT1 then EINT2) and acknowledge it. Each returns the step count and writes at most CS35_MAX_STEPS steps. */
-#define CS35_MAX_STEPS 40
+#define CS35_MAX_STEPS 56
 unsigned cs35_init_program(Cs35Step *out, unsigned slot);
 unsigned cs35_power_up_program(Cs35Step *out);
 unsigned cs35_power_down_program(Cs35Step *out);

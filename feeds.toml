@@ -3,3 +3,10 @@ kind = "soc"
 name = "sm8550"
 git = "https://github.com/UniXNU/UniXNU-sm8550-common.git"
 commit = "2dc650ca76ae38715cd0712e60a44b14fe251745"
+
+# Freestanding SM8550 DWC3 USB CDC-ACM kernel log, control, and screenshot module.
+[[source]]
+name = "QcomXnuUsbDebug"
+kind = "refer"
+git = "https://github.com/ljhhkx529/QcomXnuUsbDebug.git"
+commit = "de6d7548cf85f7c4f10eee3d6936790eb30bf97d"

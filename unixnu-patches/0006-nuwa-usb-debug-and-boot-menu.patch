@@ -1,0 +1,29 @@
+diff --git a/scripts/unixnu/payload.py b/scripts/unixnu/payload.py
+index 1f76eb2..e8b59b2 100644
+--- a/scripts/unixnu/payload.py
++++ b/scripts/unixnu/payload.py
+@@ -205,7 +205,8 @@ def build(ctx, kernel=None):
+             cwd=ctx.tree, env=dict(os.environ, UNIXNU_UEFI=str(ctx.uefi or '')), log_file=ctx.logs / 'payload-patch.log')
+         # The probes rewrite instructions inside __text, which the source corecrypto POST hashes.
+         if b'_source_corecrypto14_bootstrap\0' in Path(kernel).read_bytes():
+-            boot_args = ' '.join([line, *spec.get('install', {}).get('confirm_args', [])])
++            extra_entry_args = [arg for entry in spec.get('extra_entries', []) for arg in entry.get('add_args', [])]
++            boot_args = ' '.join([line, *spec.get('install', {}).get('confirm_args', []), *extra_entry_args])
+             run(['python3', ctx.tree / 'scripts/seal-source-crypto-kernel.py', payloads / 'kernel.macho', '--kernel-args', boot_args],
+                 cwd=ctx.tree, env=dict(os.environ, **kernel_step.version_env({}, ctx)), log_file=ctx.logs / 'payload-seal.log')
+     if trust:
+@@ -255,6 +256,14 @@ def build(ctx, kernel=None):
+     config = (f'version = 1\n[boot]\ntimeout = {spec.get("timeout", 3)}\ndefault = "xnu"\n{ui_block}[kits]\nautoload = false\n{loader}'
+               f'[[entry]]\nid = "xnu"\ntitle = "{spec.get("title", "UniXNU")}"\ntype = "xnu"\npath = "Payloads/kernel.macho"\n{initrd}'
+               f'args = "{line}"\n')
++    for extra_entry in spec.get('extra_entries', []):
++        drop_names = set(extra_entry.get('drop_args', []))
++        add_list = list(extra_entry.get('add_args', []))
++        add_names = {item.split('=', 1)[0] for item in add_list}
++        entry_args = [item for item in arguments if item.split('=', 1)[0] not in (drop_names | add_names)] + add_list
++        entry_line = check_args(entry_args)
++        config += (f'[[entry]]\nid = {json.dumps(extra_entry["id"])}\ntitle = {json.dumps(extra_entry["title"])}\n'
++                   f'type = "xnu"\npath = "Payloads/kernel.macho"\n{initrd}args = "{entry_line}"\n')
+     install = spec.get('install')
+     if install:
+         if not data:

@@ -84,7 +84,11 @@ constexpr uint32_t kPeriodBytes = kPeriodFrames * kChannels * 2, kSlots = 8, kBu
 // kLeadFrames: the least lead the plug-in is given (300 ms), so the audio server writes that far ahead. Its IO cycles come up to 157 ms
 // late (i539: write-ahead -734..6738 frames with a 120 ms safety offset), and each late cycle was a gap; a run raises it when the DSP's
 // queue needs more (syncPlayback).
+#ifdef NUWA_AUDIO_CS35L41
+constexpr uint32_t kInFlight = 4, kLeadFrames = 6 * kPeriodFrames, kKeepMs = 5000;
+#else
 constexpr uint32_t kInFlight = 4, kLeadFrames = 30 * kPeriodFrames, kKeepMs = 5000;
+#endif
 // Capture periods (mono) live in the second half of the DSP buffer; the microphone graphs start in this order and stop in reverse.
 constexpr uint32_t kCapBytes = kPeriodFrames * 2, kCapOffset = 32 * 1024, kCapSlots = 8;
 const uint32_t kMicUp[2] = {AR_SG_MIC, AR_SG_CAPTURE}, kMicDown[2] = {AR_SG_CAPTURE, AR_SG_MIC};
@@ -139,6 +143,23 @@ void cacheClean(const void *p, size_t len) {
     for (uintptr_t a = reinterpret_cast<uintptr_t>(p) & ~(line - 1), end = reinterpret_cast<uintptr_t>(p) + len; a < end; a += line)
         __asm__ volatile("dc cvac, %0" :: "r"(a) : "memory");
     __asm__ volatile("dsb sy" ::: "memory");
+}
+// Use strictly aligned volatile stores on Write-Combine/Device-GRE DSP period buffers (never DC ZVA memset / unaligned memcpy).
+void zeroDevice(volatile uint8_t *dst, size_t len) {
+    for (; len && ((uintptr_t)dst & 7); --len) *dst++ = 0;
+    for (; len >= 8; len -= 8, dst += 8) *reinterpret_cast<volatile uint64_t *>(dst) = 0;
+    for (; len; --len) *dst++ = 0;
+    __asm__ volatile("dsb sy" ::: "memory");
+}
+void copyToDevice(volatile uint8_t *dst, const void *srcPtr, size_t len) {
+    const uint8_t *src = static_cast<const uint8_t *>(srcPtr);
+    for (; len && ((uintptr_t)dst & 7); --len) *dst++ = *src++;
+    for (; len >= 8; len -= 8, dst += 8, src += 8) {
+        uint64_t word;
+        memcpy(&word, src, sizeof word);
+        *reinterpret_cast<volatile uint64_t *>(dst) = word;
+    }
+    for (; len; --len) *dst++ = *src++;
 }
 uint32_t ioRd(void *ctx, uint32_t reg) {return rd32(reinterpret_cast<uintptr_t>(ctx), reg);}
 void ioWr(void *ctx, uint32_t reg, uint32_t value) {wr32(reinterpret_cast<uintptr_t>(ctx), reg, value);}
@@ -384,7 +405,7 @@ bool setupBuffer() {
     gAudio.dspAddr = pa | 1ull << 32;
     gAudio.bufferVa = reinterpret_cast<uint8_t *>(gAudio.low.va);
     native_audio_pa = gAudio.bufferPa;
-    memset(gAudio.bufferVa, 0, kBufferBytes);
+    zeroDevice(gAudio.bufferVa, kBufferBytes);
     return true;
 }
 
@@ -406,7 +427,7 @@ bool setupPins() {
         resets[i] = pin(kResetPins[i]);
         if (!resets[i]) return false;
         wr32(resets[i], 4, 0);                 // output low
-        wr32(resets[i], 0, 1u << 9 | 7u << 6); // nuwa DTB: GPIO output, 16 mA, no pull
+        wr32(resets[i], 0, 1u << 12 | 1u << 9 | 7u << 6); // nuwa DTB: EGPIO_ENABLE + GPIO output, 16 mA, no pull
     }
     IOSleep(2);
     for (unsigned i = 0; i < 2; ++i) wr32(resets[i], 4, 1u << 1);
@@ -427,7 +448,9 @@ bool setupClocks() {
     if (!mapRegion(kGcc, 0x1000, gAudio.gccLow) || !mapRegion(kGcc + 0x18000, 0x1000, gAudio.gcc18) ||
         !mapRegion(kGcc + 0x1e000, 0x1000, gAudio.gcc1e) || !mapRegion(kGcc + 0x23000, 0x1000, gAudio.gcc23) ||
         !mapRegion(kGcc + 0x52000, 0x1000, gAudio.gccVote)) return false;
-    wr32(gAudio.gccVote.va, TB_GCC_GPLL0_ENABLE & 0xfff, rd32(gAudio.gccVote.va, TB_GCC_GPLL0_ENABLE & 0xfff) | 1u);
+    if (sm8550_gcc_update32) {
+        if (!sm8550_gcc_update32(reinterpret_cast<volatile uint32_t *>(gAudio.gccVote.va + (TB_GCC_GPLL0_ENABLE & 0xfff)), 0, 1u)) return false;
+    } else wr32(gAudio.gccVote.va, TB_GCC_GPLL0_ENABLE & 0xfff, rd32(gAudio.gccVote.va, TB_GCC_GPLL0_ENABLE & 0xfff) | 1u);
     for (unsigned i = 0; i < 10000 && !(rd32(gAudio.gccLow.va, TB_GCC_GPLL0_MODE) & (1u << 31)); ++i) IODelay(10);
 #ifndef NUWA_AUDIO_CS35L41
     wr32(gAudio.gccVote.va, kVote1 & 0xfff, rd32(gAudio.gccVote.va, kVote1 & 0xfff) | kVote1Bits);
@@ -668,10 +691,11 @@ void syncCapture() {
 bool submit(uint64_t n) {
     uint8_t b[GPR_MAX_PACKET];
     const uint32_t slot = (uint32_t)(n % kSlots);
-    int16_t *dst = reinterpret_cast<int16_t *>(gAudio.bufferVa + slot * kPeriodBytes);
+    volatile uint8_t *dst = gAudio.bufferVa + slot * kPeriodBytes;
+    int16_t period[kPeriodFrames * kChannels];
     const uint32_t at = (uint32_t)((n * kPeriodFrames) % kRingFrames), head = kRingFrames - at < kPeriodFrames ? kRingFrames - at : kPeriodFrames;
-    memcpy(dst, gAudio.out + at * kChannels, head * kChannels * 2);
-    if (head < kPeriodFrames) memcpy(dst + head * kChannels, gAudio.out, (kPeriodFrames - head) * kChannels * 2);
+    memcpy(period, gAudio.out + at * kChannels, head * kChannels * 2);
+    if (head < kPeriodFrames) memcpy(period + head * kChannels, gAudio.out, (kPeriodFrames - head) * kChannels * 2);
     if (!gAudio.tone) {
         memset(gAudio.out + at * kChannels, 0, head * kChannels * 2);
         if (head < kPeriodFrames) memset(gAudio.out, 0, (kPeriodFrames - head) * kChannels * 2);
@@ -686,16 +710,17 @@ bool submit(uint64_t n) {
         else if ((gAudio.want & ShengAudioOutputRunning) && gAudio.ctl->out_written >= (n + 1) * kPeriodFrames) {
             uint32_t run = 0, longest = 0, loud = 0;
             for (uint32_t i = 0; i < kPeriodFrames; ++i) {
-                const bool quiet = dst[2 * i] == 0 && dst[2 * i + 1] == 0;
+                const bool quiet = period[2 * i] == 0 && period[2 * i + 1] == 0;
                 run = quiet ? run + 1 : 0;
                 if (run > longest) longest = run;
                 if (!quiet) loud++;
             }
             if (longest >= 64 && loud) gAudio.ctl->out_holes = gAudio.ctl->out_holes + 1;
         }
-        notePeak(dst, kPeriodFrames * kChannels, 0);
+        notePeak(period, kPeriodFrames * kChannels, 0);
     }
-    cacheClean(dst, kPeriodBytes);
+    copyToDevice(dst, period, kPeriodBytes);
+    cacheClean(const_cast<const uint8_t *>(gAudio.bufferVa + slot * kPeriodBytes), kPeriodBytes);
     if (!send(b, ar_write(b, sizeof b, kPort, (uint32_t)n, gAudio.dspAddr + slot * kPeriodBytes, gAudio.handle, kPeriodBytes))) return false;
     native_audio_stats[4] = native_audio_stats[4] + 1;
     gAudio.inFlight++;
@@ -724,8 +749,8 @@ void startOutput() {
     // The DSP plays the first period at once, so it is the period of the timeline that plays now; the ones queued behind it follow in
     // order. (i533 labelled it kLeadFrames later, so every period was taken before the audio server wrote it: gaps, stutter and pops.)
     ShengAudioControl *c = gAudio.ctl;
-    // The plug-in adds each IO context's mix to the ring, so frames left from the last run must not be in it.
-    if (!gAudio.tone) memset(gAudio.out, 0, kRingFrames * kChannels * 2);
+    // The ring is cleared on init, after each consumed period in submit(), and in stopOutput(),
+    // so do not wipe gAudio.out here (clearing on start races with short UI clicks written ahead of Start).
     gAudio.next = gAudio.done = gAudio.first = (framesNow() + kPeriodFrames - 1) / kPeriodFrames;
     c->out_frames = 0;
     gAudio.inFlight = 0;
@@ -741,6 +766,7 @@ void stopOutput() {
     gAudio.running = false;
     graphs(AR_OP_GRAPH_STOP);
     powerDownAmps();
+    if (!gAudio.tone) memset(gAudio.out, 0, kRingFrames * kChannels * 2);
     __atomic_and_fetch(&gAudio.ctl->state, ~ShengAudioOutputRunning, __ATOMIC_ACQ_REL);
     native_audio_stats[14] = native_audio_stats[14] + (1 << 16);
 }

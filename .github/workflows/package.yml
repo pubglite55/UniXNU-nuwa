@@ -28,6 +28,10 @@ on:
         description: "Runner image (macos-15-intel, macos-15 or macos-26); empty uses macos-15"
         type: string
         default: ""
+      usb_debug:
+        description: "Make USB CDC-ACM serial debug log (qcom-usb-debug=1) the default boot entry"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -260,6 +264,26 @@ jobs:
           if not path.is_file() and os.environ.get('INIT_DATA') != 'true':
               raise SystemExit('No saved seed. Supply the ORIGINAL seed for an existing installation, or select init_data for a FIRST installation')
           PY
+      - name: enable usb debug serial mode
+        if: ${{ inputs.usb_debug }}
+        working-directory: device
+        run: |
+          python3 - <<'PY'
+          import pathlib, tomllib
+          p = pathlib.Path('board.toml')
+          text = p.read_text()
+          old = '  "usb=2",\n'
+          new = '  "qcom-usb-debug=1",\n  "qcom-usb-ctl=1",\n'
+          if old not in text:
+              raise SystemExit('Expected "usb=2" in board.toml kernel_args')
+          updated = text.replace(old, new, 1)
+          p.write_text(updated)
+          board = tomllib.loads(updated)
+          cmdline = ' '.join(board['payload']['kernel_args'])
+          print(f'usb_debug enabled: kernel_args={len(cmdline)}/1000 B')
+          if len(cmdline) >= 1000:
+              raise SystemExit(f'kernel_args too long with usb_debug: {len(cmdline)} >= 1000')
+          PY
       - name: package
         working-directory: device
         env:
@@ -296,7 +320,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: logs-${{ steps.vars.outputs.os_profile }}
+          name: logs-${{ steps.vars.outputs.os_profile }}${{ inputs.usb_debug && '-usb-debug' || '' }}
           retention-days: 3
           path: |
             UniXNU/out/nuwa/*/*/logs/*.log
@@ -315,7 +339,7 @@ jobs:
       - name: images
         uses: actions/upload-artifact@v4
         with:
-          name: images-${{ steps.vars.outputs.os_profile }}
+          name: images-${{ steps.vars.outputs.os_profile }}${{ inputs.usb_debug && '-usb-debug' || '' }}
           retention-days: 1
           if-no-files-found: error
           path: |

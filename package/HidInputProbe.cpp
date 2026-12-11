@@ -18,6 +18,8 @@ extern "C" IOService *native_hid_input_allocate(void);
 extern "C" IOService *native_hid_touch_allocate(void);
 extern "C" {
 extern kern_return_t OSKextLoadKextWithIdentifier(const char *);
+extern "C" void nuwa_cpufreq_wake(void);
+extern "C" void nuwa_gpu_dcvs_wake(void);
 volatile uint32_t native_hid_stage,native_hid_resource_found;
 volatile int native_hid_load_status=-1;
 volatile int native_hid_matching_load_status=-1;
@@ -182,10 +184,18 @@ volatile uint64_t *native_touch_report_ring;
 volatile uint32_t native_touch_report_count;
 void native_hid_input_observed(unsigned event,int result) {
     if(event<8){native_hid_input_events[event]=native_hid_input_events[event]+1;native_hid_input_results[event]=result;}
-    if(event==6 && native_touch_report_ring) {
-        const uint32_t n=native_touch_report_count;
-        native_touch_report_ring[n&65535]=mach_absolute_time();
-        native_touch_report_count=n+1;
+    if(event==6) {
+        if(native_touch_report_ring) {
+            const uint32_t n=native_touch_report_count;
+            native_touch_report_ring[n&65535]=mach_absolute_time();
+            native_touch_report_count=n+1;
+        }
+        __atomic_thread_fence(__ATOMIC_SEQ_CST);
+        nuwa_cpufreq_wake();
+        nuwa_gpu_dcvs_wake();
+    } else if(event==4 || event==5) {
+        __atomic_thread_fence(__ATOMIC_SEQ_CST);
+        nuwa_cpufreq_wake();
     }
 }
 __attribute__((noinline)) void native_hid_checkpoint(void) { __asm__ volatile("" ::: "memory"); }

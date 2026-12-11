@@ -2,7 +2,8 @@ CONFIG_XNU_BUILD_ARCHIVES=y
 CONFIG_XNU_CRYPTO_BOOTSTRAP="source"
 CONFIG_XNU_DT_PANIC_REGION=y
 CONFIG_XNU_ARMVIRT_PLATFORM=n
-CONFIG_XNU_EXTRA_LD_ARCHIVES="-Wl,-force_load,{tree}/build/sheng-source-storage/libShengSourceStorage.a"
+CONFIG_XNU_EXTRA_CFLAGS="-Wno-unknown-warning-option -Wno-reserved-identifier -Wno-pre-c11-compat -Wno-missing-designated-field-initializers -Wno-suggest-override -Wno-unnecessary-virtual-specifier -Wno-suggest-destructor-override -Wno-ms-bitfield-padding -I{tree}/refer/QcomXnuUsbDebug/include -DXNU_QCOM_USB_DEBUG=1"
+CONFIG_XNU_EXTRA_LD_ARCHIVES="-Wl,-force_load,{tree}/build/sheng-source-storage/libShengSourceStorage.a -Wl,-force_load,{tree}/build/qcom-usb-debug/libQcomXnuUsbDebug.a"
 CONFIG_XNU_KERNEL_CHAINED_FIXUPS=y
 # The boot image carries the signed policy headers; their hash tables are userdata objects.
 CONFIG_XNU_SOURCE_STORAGE_TABLES="userdata"

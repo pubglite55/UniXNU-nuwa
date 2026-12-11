@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""0004 baseline + 0005/0006 USB/audio gates; no devices or termios."""
+"""0004 baseline + 0006/0007 USB/audio/touch/usb-debug gates; no devices or termios."""
 import argparse
 import ast
 import struct
@@ -29,9 +29,18 @@ def main():
     }
     for name, sha in pins.items():
         assert hashlib.sha256((root/'patches/qcomdwc3'/name).read_bytes()).hexdigest() == sha, name
-    args = tomllib.loads((root/'board.toml').read_text())['payload']['kernel_args']
-    assert len(' '.join(args).encode()) == 995
-    assert {'usb=2', 'log-sys=1', 'log-audio=1', 'charge-auth=0', 'cpufreq-frame-ms=0'} <= set(args)
+    board = tomllib.loads((root/'board.toml').read_text())
+    args = board['payload']['kernel_args']
+    assert 0 < len(' '.join(args).encode()) < 1000
+    assert {'usb=2', 'aks-sls=3', 'log-sys=1', 'log-audio=1', 'charge-auth=0', 'cpufreq-boost-ms=350', 'cpufreq-frame-ms=180'} <= set(args)
+    extra = {e['id']: e for e in board['payload'].get('extra_entries', [])}
+    assert 'xnu-usb-debug' in extra
+    dbg_drop = set(extra['xnu-usb-debug'].get('drop_args', []))
+    dbg_add = list(extra['xnu-usb-debug'].get('add_args', []))
+    dbg_add_names = {x.split('=', 1)[0] for x in dbg_add}
+    dbg_args = [x for x in args if x.split('=', 1)[0] not in (dbg_drop | dbg_add_names)] + dbg_add
+    assert len(' '.join(dbg_args).encode()) < 1000
+    assert {'qcom-usb-debug=1', 'qcom-usb-ctl=1'} <= set(dbg_args) and 'usb=2' not in dbg_args
     cpp = (a.qcom/'QcomDwc3.cpp').read_text()
     assert '#ifdef XDCI_DESIRED_POWER\n    uint32_t XDCI_DESIRED_POWER' in cpp
     assert '[[maybe_unused]] static volatile bool gDeviceStackAllowed' in cpp
@@ -42,7 +51,9 @@ def main():
     assert all(f'transferFailed(amp, b, {i}, act)' in audio for i in (1, 2, 3))
     assert 'transfer(amp, b, address, act, &value)' in audio
     assert 'audio_i2c_publish(words, amp, CS35_AMPS, native_audio_i2c, native_audio_i2c_amp)' in audio
-    assert 'wr32(resets[i], 4, 0);' in audio and 'wr32(resets[i], 0, 1u << 9 | 7u << 6);' in audio
+    assert 'wr32(resets[i], 4, 0);' in audio and 'wr32(resets[i], 0, 1u << 12 | 1u << 9 | 7u << 6);' in audio
+    assert 'zeroDevice(gAudio.bufferVa, kBufferBytes);' in audio and 'copyToDevice(dst, period, kPeriodBytes);' in audio
+    assert 'kLeadFrames = 6 * kPeriodFrames' in audio
     assert 'for (unsigned i = 0; i < 2; ++i) wr32(resets[i], 4, 1u << 1);' in audio
     assert 'if (!setupAmps())' in audio
 
@@ -68,14 +79,27 @@ def main():
     # Negative regression: the rejected cross-OS guesses must NOT match these slots.
     for i, name, suffix in ((177, 'goOnBus', 'b'), (204, 'cableConnect', 'v'), (205, 'cableDisconnect', 'v')):
         assert ns['discriminator'](f'_ZN12AppleUSBXDCI{len(name)}{name}E{suffix}') != int(abi['slots'][i][1], 16)
-    patch = root/'patches/qcomdwc3/0005-usb-standard-bringup.patch'
-    changes = [l for l in patch.read_text().splitlines() if l[:1] in ('+', '-') and not l.startswith(('+++', '---'))]
-    assert changes == ['-        nub->setProperty("configuration-string", (void *)"standardMuxOnly", 16);',
-                       '+        nub->setProperty("configuration-string", (void *)"standardBringup", 16);']
+    assert not (root/'patches/qcomdwc3/0005-usb-standard-bringup.patch').exists()
     assert not (root/'patches/qcomdwc3/0005-usb-gated-cable.patch').exists()
-    assert '"standardBringup", 16' in cpp and '"standardMuxOnly", 16' not in cpp
+    patch7 = root/'patches/qcomdwc3/0007-nuwa-eusb2-repeater-and-usb2-guard.patch'
+    assert patch7.exists()
+    phy = (a.qcom/'QcomEusb2Phy.h').read_text()
+    assert '{0x5b, 0x02}' in phy and '{0x50, 0x00}' in phy
+    assert '"standardMuxOnly", 16' in cpp and '"standardBringup"' not in cpp
+    assert 'if (!gSuperSpeed) return;' in cpp
     assert 'IOReturn cable(bool connected)' in cpp and 'goOnBus(' not in cpp and 'cableConnect(' not in cpp
     assert 'XDCI_DESIRED_POWER' not in abi['macros'].values()
+    assert '#define CS35_MAX_STEPS 56' in (root/'package/ShengCs35l43.h').read_text()
+    assert 'com.apple.fairplayd.H2' in (root/'package/BootWatchdogPolicy.c').read_text()
+    assert 'nuwa_cpufreq_wake' in (root/'package/HidInputProbe.cpp').read_text()
+    assert 'nuwa_cpufreq_wake' in (root/'package/CpuFreqProbe.cpp').read_text()
+    assert 'nuwa_gpu_dcvs_wake' in (root/'package/GpuPowerProbe.cpp').read_text()
+    assert 'keepaliveIntervalAbs' in (root/'package/NuwaFtm5Touch.cpp').read_text()
+    usb_probe = (root/'package/UsbProbe.cpp').read_text()
+    assert 'qcom-usb-debug' in usb_probe and 'com.apple.driver.AppleUSBDeviceMux' in usb_probe
+    series = (root/'patches/xnu-11417/series').read_text().splitlines()
+    assert 'nuwa-qcom-usb-debug.patch' in series
+    assert (root/'scripts/build-nuwa-usb-debug.py').is_file()
     patch6 = root/'patches/qcomdwc3/0006-ucsi-role-debounce.patch'
     assert patch6.exists()
     assert hashlib.sha256(patch6.read_bytes()).hexdigest() == 'cb836fbd140f9587a28c45e6342cfe13b1bd87f91c60250de7cf492b97023ca4'
@@ -169,7 +193,32 @@ int main(void) {
 }
 '''.replace('TAGS', tags).replace('USBROW', rows[0].replace('snprintf', 'checked_snprintf')).replace('AUDIOROWS', '\n'.join(rows[1:]).replace('snprintf', 'checked_snprintf'))
     build_run('bootlog_0004_rows', source, a.cc, 'c11', '.c')
-    print('0001-0004 hashes, 105 XDCI private-slot diversities, rejected ABI regression, single-variable 0005, actual audio failure function (C++17 + gnu++2b) and 995 B args PASS')
+    cs35_test = r'''#include "NuwaCs35l41.c"
+#include <assert.h>
+static int has_step(const Cs35Step *s, unsigned n, uint8_t op, uint32_t reg, uint32_t mask, uint32_t val) {
+    for (unsigned i = 0; i < n; ++i)
+        if (s[i].op == op && s[i].reg == reg && s[i].mask == mask && s[i].value == val) return 1;
+    return 0;
+}
+int main(void) {
+    Cs35Step s[CS35_MAX_STEPS];
+    unsigned n0 = cs35_init_program(s, 0);
+    assert(n0 > 0 && n0 <= CS35_MAX_STEPS);
+    assert(s[0].op == Cs35Read && s[0].reg == 0x00000000u);
+    assert(s[1].op == Cs35Read && s[1].reg == 0x00000004u);
+    assert(has_step(s, n0, Cs35Write, CS41_SFT_RESET, 0, 0x5A000000u));
+    assert(has_step(s, n0, Cs35Write, CS41_TST_FS_MON0, 0, 52u | (84u << 12)));
+    unsigned nup = cs35_power_up_program(s);
+    assert(nup > 0 && nup <= CS35_MAX_STEPS);
+    assert(has_step(s, nup, Cs35Write, CS41_IRQ1_STATUS1, 0, CS41_PUP_DONE));
+    unsigned ndn = cs35_power_down_program(s);
+    assert(ndn > 0 && ndn <= CS35_MAX_STEPS);
+    assert(has_step(s, ndn, Cs35Write, CS41_IRQ1_STATUS1, 0, CS41_PDN_DONE));
+    return 0;
+}
+'''
+    build_run('nuwa_cs35l41_test', cs35_test, a.cc, 'c11', '.c')
+    print('0001-0004/0006/0007 hashes, 105 XDCI private-slot diversities, NuwaCs35l41 host test, actual audio failure function (C++17 + gnu++2b) and board args PASS')
 
 
 if __name__ == '__main__':
