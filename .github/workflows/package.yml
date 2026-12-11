@@ -156,6 +156,7 @@ jobs:
       - name: uefi-nuwa Binaries submodule
         run: git -C uefi-nuwa submodule update --init Binaries
       - name: select Xcode
+        id: xcode
         run: |
           ls -d /Applications/Xcode*.app || true
           if [ "${{ steps.vars.outputs.os_profile }}" = "ios-27.0.1-24A446" ]; then
@@ -169,24 +170,77 @@ jobs:
           fi
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-path
+          XCODE_ID="$(xcodebuild -version | tr '\n' '-' | tr -cs 'A-Za-z0-9._-' '-')"
+          CLANG_HASH="$(xcrun clang --version | shasum -a 256 | awk '{print substr($1,1,12)}')"
+          echo "id=${XCODE_ID}${CLANG_HASH}" >> "$GITHUB_OUTPUT"
+      - name: restore rustup 1.98.0 cache
+        id: rustup-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.rustup/toolchains/1.98.0-*
+            ~/.rustup/settings.toml
+            ~/.rustup/update-hashes
+          key: rustup-1.98.0-v1-${{ runner.os }}-${{ runner.arch }}
       - name: tools
         run: |
+          export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1
           BREW_PREFIX="$(brew --prefix)"
-          brew tap blacktop/tap
-          brew trust blacktop/tap || true
-          brew install --formula dtc llvm lld cmake mtools ninja glslang shaderc spirv-tools bison pkgconf rustup blacktop/tap/ipsw
+          if [ "$(uname -m)" = "x86_64" ]; then
+            mkdir -p "$RUNNER_TEMP/x64-bin" "$RUNNER_TEMP/x64-llvm-raw" "$RUNNER_TEMP/x64-glslang-raw" "$RUNNER_TEMP/x64-ipsw-raw" "$RUNNER_TEMP/x64-dtc"
+            pkgs=(mtools bison shaderc spirv-tools)
+            for dep in cmake ninja pkgconf; do
+              command -v "$dep" >/dev/null 2>&1 || pkgs+=("$dep")
+            done
+            brew install --formula "${pkgs[@]}"
+            curl -fsSL -o "$RUNNER_TEMP/llvm.tar.xz" \
+              "https://github.com/llvm/llvm-project/releases/download/llvmorg-19.1.7/LLVM-19.1.7-macOS-X64.tar.xz"
+            tar -xf "$RUNNER_TEMP/llvm.tar.xz" -C "$RUNNER_TEMP/x64-llvm-raw"
+            LLVM_DIR="$(dirname "$(dirname "$(find "$RUNNER_TEMP/x64-llvm-raw" -name lld-link -type f | head -n 1)")")"
+            mkdir -p "$BREW_PREFIX/opt" 2>/dev/null || sudo mkdir -p "$BREW_PREFIX/opt"
+            ln -sfn "$LLVM_DIR" "$BREW_PREFIX/opt/llvm" 2>/dev/null || sudo ln -sfn "$LLVM_DIR" "$BREW_PREFIX/opt/llvm"
+            ln -sfn "$LLVM_DIR" "$BREW_PREFIX/opt/lld" 2>/dev/null || sudo ln -sfn "$LLVM_DIR" "$BREW_PREFIX/opt/lld"
+            curl -fsSL -o "$RUNNER_TEMP/glslang.tar.gz" \
+              "https://github.com/KhronosGroup/glslang/releases/download/16.7.0/glslang-16.7.0-macos-universal-release.tar.gz"
+            tar -xzf "$RUNNER_TEMP/glslang.tar.gz" -C "$RUNNER_TEMP/x64-glslang-raw"
+            GLSLANG_BIN="$(dirname "$(find "$RUNNER_TEMP/x64-glslang-raw" -name glslangValidator -type f | head -n 1)")"
+            curl -fsSL -o "$RUNNER_TEMP/ipsw.tar.gz" \
+              "https://github.com/blacktop/ipsw/releases/download/v3.1.761/ipsw_3.1.761_macOS_x86_64.tar.gz"
+            tar -xzf "$RUNNER_TEMP/ipsw.tar.gz" -C "$RUNNER_TEMP/x64-ipsw-raw"
+            cp "$(find "$RUNNER_TEMP/x64-ipsw-raw" -name ipsw -type f | head -n 1)" "$RUNNER_TEMP/x64-bin/ipsw"
+            chmod +x "$RUNNER_TEMP/x64-bin/ipsw"
+            curl -fsSL -o "$RUNNER_TEMP/dtc.tar.gz" \
+              "https://www.kernel.org/pub/software/utils/dtc/dtc-1.7.2.tar.gz"
+            tar -xzf "$RUNNER_TEMP/dtc.tar.gz" -C "$RUNNER_TEMP/x64-dtc" --strip-components=1
+            PATH="$BREW_PREFIX/opt/bison/bin:$PATH" make -C "$RUNNER_TEMP/x64-dtc" NO_PYTHON=1 NO_YAML=1 -j"$(sysctl -n hw.ncpu)" dtc fdtget fdtput
+            cp "$RUNNER_TEMP/x64-dtc/dtc" "$RUNNER_TEMP/x64-dtc/fdtget" "$RUNNER_TEMP/x64-dtc/fdtput" "$RUNNER_TEMP/x64-bin/"
+            {
+              echo "$RUNNER_TEMP/x64-bin"
+              echo "$GLSLANG_BIN"
+            } >> "$GITHUB_PATH"
+            export PATH="$RUNNER_TEMP/x64-bin:$GLSLANG_BIN:$PATH"
+          else
+            brew tap blacktop/tap
+            brew trust blacktop/tap || true
+            brew install --formula dtc llvm lld cmake mtools ninja glslang shaderc spirv-tools bison pkgconf blacktop/tap/ipsw
+          fi
           {
             echo "$HOME/.cargo/bin"
-            echo "$BREW_PREFIX/opt/rustup/bin"
             echo "$BREW_PREFIX/opt/llvm/bin"
             echo "$BREW_PREFIX/opt/lld/bin"
             echo "$BREW_PREFIX/opt/bison/bin"
           } >> "$GITHUB_PATH"
-          export PATH="$HOME/.cargo/bin:$BREW_PREFIX/opt/rustup/bin:$BREW_PREFIX/opt/bison/bin:$PATH"
-          rustup toolchain install 1.98.0 --profile minimal --component rust-src
+          export PATH="$HOME/.cargo/bin:$BREW_PREFIX/opt/llvm/bin:$BREW_PREFIX/opt/lld/bin:$BREW_PREFIX/opt/bison/bin:$PATH"
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --no-modify-path --default-toolchain none
+          fi
+          if ! rustup run 1.98.0 cargo --version >/dev/null 2>&1 || \
+             [ ! -d "$(rustup run 1.98.0 rustc --print sysroot 2>/dev/null)/lib/rustlib/src/rust/library" ]; then
+            rustup toolchain install 1.98.0 --profile minimal --component rust-src
+          fi
           ok=1
           for t in clang xcodebuild make git ninja cmake dtc fdtget fdtput aea compression_tool \
-                   mformat mcopy glslangValidator cargo rustup bison ipsw; do
+                   mformat mcopy glslangValidator glslc spirv-val cargo rustup bison ipsw; do
             command -v "$t" >/dev/null || { echo "missing tool: $t"; ok=0; }
           done
           rustup run 1.98.0 cargo --version >/dev/null || { echo "missing rust 1.98.0 cargo"; ok=0; }
@@ -194,6 +248,15 @@ jobs:
             [ -f "$BREW_PREFIX/opt/llvm/bin/$t" ] || [ -f "$BREW_PREFIX/opt/lld/bin/$t" ] || { echo "missing tool: $t"; ok=0; }
           done
           [ "$ok" = 1 ]
+      - name: save rustup 1.98.0 cache
+        if: steps.rustup-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.rustup/toolchains/1.98.0-*
+            ~/.rustup/settings.toml
+            ~/.rustup/update-hashes
+          key: ${{ steps.rustup-cache.outputs.cache-primary-key }}
       - name: platform seed
         env:
           seed: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
@@ -264,6 +327,16 @@ jobs:
           if not path.is_file() and os.environ.get('INIT_DATA') != 'true':
               raise SystemExit('No saved seed. Supply the ORIGINAL seed for an existing installation, or select init_data for a FIRST installation')
           PY
+      - name: restore fileset-reference cache
+        id: fileset-ref-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            UniXNU/out/nuwa/${{ steps.vars.outputs.os_profile }}/${{ steps.vars.outputs.defconfig }}/tree/build/xnu/fileset-reference/mach.release.bcm2837.unstripped.noctf
+            UniXNU/out/nuwa/${{ steps.vars.outputs.os_profile }}/${{ steps.vars.outputs.defconfig }}/tree/build/xnu/fileset-reference/mach.release.bcm2837.unstripped.json
+            UniXNU/out/nuwa/${{ steps.vars.outputs.os_profile }}/${{ steps.vars.outputs.defconfig }}/tree/build/xnu/fileset-reference/source-sha256.json
+            UniXNU/out/nuwa/${{ steps.vars.outputs.os_profile }}/${{ steps.vars.outputs.defconfig }}/tree/build/xnu/fileset-reference/*/source-sha256.json
+          key: fileset-ref-v1-${{ steps.vars.outputs.os_profile }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode.outputs.id }}-${{ hashFiles('device/patches/xnu-11417/**', 'device/unixnu-patches/**', 'device/configs/*_defconfig', 'device/feeds.toml') }}
       - name: enable usb debug serial mode
         if: ${{ inputs.usb_debug }}
         working-directory: device
@@ -307,6 +380,16 @@ jobs:
             UniXNU/out/nuwa/${{ steps.vars.outputs.os_profile }}/${{ steps.vars.outputs.defconfig }}/runtime/data.dbr
             UniXNU/out/nuwa/${{ steps.vars.outputs.os_profile }}/${{ steps.vars.outputs.defconfig }}/runtime/inputs.json
           key: ${{ steps.seed-key.outputs.key }}-${{ steps.vars.outputs.os_profile }}
+      - name: save fileset-reference cache
+        if: always() && steps.fileset-ref-cache.outputs.cache-hit != 'true' && hashFiles(format('UniXNU/out/nuwa/{0}/{1}/tree/build/xnu/fileset-reference/mach.release.bcm2837.unstripped.noctf', steps.vars.outputs.os_profile, steps.vars.outputs.defconfig)) != ''
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            UniXNU/out/nuwa/${{ steps.vars.outputs.os_profile }}/${{ steps.vars.outputs.defconfig }}/tree/build/xnu/fileset-reference/mach.release.bcm2837.unstripped.noctf
+            UniXNU/out/nuwa/${{ steps.vars.outputs.os_profile }}/${{ steps.vars.outputs.defconfig }}/tree/build/xnu/fileset-reference/mach.release.bcm2837.unstripped.json
+            UniXNU/out/nuwa/${{ steps.vars.outputs.os_profile }}/${{ steps.vars.outputs.defconfig }}/tree/build/xnu/fileset-reference/source-sha256.json
+            UniXNU/out/nuwa/${{ steps.vars.outputs.os_profile }}/${{ steps.vars.outputs.defconfig }}/tree/build/xnu/fileset-reference/*/source-sha256.json
+          key: ${{ steps.fileset-ref-cache.outputs.cache-primary-key }}
       - name: installation seed backup
         if: always() && hashFiles(format('UniXNU/out/nuwa/{0}/{1}/runtime/data.dbr', steps.vars.outputs.os_profile, steps.vars.outputs.defconfig)) != ''
         uses: actions/upload-artifact@v4
