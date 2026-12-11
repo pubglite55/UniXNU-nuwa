@@ -269,17 +269,18 @@ diff --git a/osfmk/console/serial_console.c b/osfmk/console/serial_console.c
 index 3a49734..5ba54d0 100644
 --- a/osfmk/console/serial_console.c
 +++ b/osfmk/console/serial_console.c
-@@ -47,6 +47,9 @@
+@@ -47,6 +47,10 @@
  #include <kern/cpu_data.h>
  #include <kern/sched_prim.h>
  #include <libkern/section_keywords.h>
 +#if (DEVELOPMENT || DEBUG) && defined(XNU_QCOM_USB_DEBUG) && XNU_QCOM_USB_DEBUG
 +#include <QcomXnuUsbDebug.h>
++extern bool qcom_usb_debug_kputc_active;
 +#endif
  
  #if __arm64__
  #include <machine/machine_routines.h>
-@@ -525,6 +528,23 @@ console_resume()
+@@ -525,6 +529,23 @@ console_resume()
  void
  console_write(char *str, int size)
  {
@@ -303,13 +304,15 @@ index 3a49734..5ba54d0 100644
  	if (disableConsoleOutput) {
  		return;
  	}
-@@ -610,6 +630,11 @@ console_write(char *str, int size)
+@@ -610,6 +631,13 @@ console_write(char *str, int size)
  void
  console_write_unbuffered(char c)
  {
 +#if (DEVELOPMENT || DEBUG) && defined(XNU_QCOM_USB_DEBUG) && XNU_QCOM_USB_DEBUG
 +	/* Tee raw bytes once, before the selected console's CRLF expansion. */
-+	qcom_usb_debug_putc(c);
++	if (!qcom_usb_debug_kputc_active || console_is_serial()) {
++		qcom_usb_debug_putc(c);
++	}
 +#endif
 +
  	if (disableConsoleOutput) {
@@ -380,41 +383,6 @@ index 80620e9..cbfc403 100644
  	PE_parse_boot_argn("exc-name", sheng_exc_names, sizeof(sheng_exc_names));
  	bool sheng_exc_match = false;
  	if (get_bsdtask_info(task)) {
-diff --git a/osfmk/kern/printf.c b/osfmk/kern/printf.c
-index c5c6da5..6e5723a 100644
---- a/osfmk/kern/printf.c
-+++ b/osfmk/kern/printf.c
-@@ -913,6 +913,10 @@ vprintf(const char *fmt, va_list ap)
- 	return vprintf_internal(fmt, ap, __builtin_return_address(0));
- }
- 
-+#if (DEVELOPMENT || DEBUG) && defined(XNU_QCOM_USB_DEBUG) && XNU_QCOM_USB_DEBUG
-+#include <QcomXnuUsbDebug.h>
-+#endif
-+
- void
- consdebug_putc(char c)
- {
-@@ -921,6 +925,9 @@ consdebug_putc(char c)
- 	debug_putc(c);
- 
- 	if (!console_is_serial() && !disable_serial_output && (PE_kputc != NULL)) {
-+#if (DEVELOPMENT || DEBUG) && defined(XNU_QCOM_USB_DEBUG) && XNU_QCOM_USB_DEBUG
-+		if (PE_kputc != qcom_usb_debug_putc)
-+#endif
- 		PE_kputc(c);
- 	}
- }
-@@ -933,6 +940,9 @@ consdebug_putc_unbuffered(char c)
- 	debug_putc(c);
- 
- 	if (!console_is_serial() && !disable_serial_output && (PE_kputc != NULL)) {
-+#if (DEVELOPMENT || DEBUG) && defined(XNU_QCOM_USB_DEBUG) && XNU_QCOM_USB_DEBUG
-+		if (PE_kputc != qcom_usb_debug_putc)
-+#endif
- 		PE_kputc(c);
- 	}
- }
 diff --git a/pexpert/arm/pe_kprintf.c b/pexpert/arm/pe_kprintf.c
 index ccf75a8..d6e2a25 100644
 --- a/pexpert/arm/pe_kprintf.c
@@ -429,18 +397,20 @@ index ccf75a8..d6e2a25 100644
  
  /* Globals */
  typedef void (*PE_kputc_t)(char);
-@@ -27,6 +30,10 @@ SECURITY_READ_ONLY_LATE(bool) disable_kprintf_output = true;
+@@ -27,6 +30,12 @@ SECURITY_READ_ONLY_LATE(bool) disable_kprintf_output = true;
  SECURITY_READ_ONLY_LATE(bool) disable_iolog_serial_output = false;
  SECURITY_READ_ONLY_LATE(bool) enable_dklog_serial_output = false;
  
 +#if (DEVELOPMENT || DEBUG) && defined(XNU_QCOM_USB_DEBUG) && XNU_QCOM_USB_DEBUG
 +static bool qcom_usb_debug_kprintf_requested;
++extern bool qcom_usb_debug_kputc_active;
++bool qcom_usb_debug_kputc_active;
 +#endif
 +
  static SIMPLE_LOCK_DECLARE(kprintf_lock, 0);
  
  static void serial_putc_crlf(char c);
-@@ -51,6 +58,11 @@ PE_init_kprintf_config(void)
+@@ -51,6 +60,11 @@ PE_init_kprintf_config(void)
  		disable_kprintf_output = false;
  	}
  #endif
@@ -452,7 +422,7 @@ index ccf75a8..d6e2a25 100644
  }
  // Do this early, so other code can depend on whether kprintf is enabled.
  STARTUP(TUNABLES, STARTUP_RANK_LAST, PE_init_kprintf_config);
-@@ -59,7 +71,20 @@ __startup_func
+@@ -59,7 +73,21 @@ __startup_func
  static void
  PE_init_kprintf(void)
  {
@@ -460,6 +430,7 @@ index ccf75a8..d6e2a25 100644
 +#if (DEVELOPMENT || DEBUG) && defined(XNU_QCOM_USB_DEBUG) && XNU_QCOM_USB_DEBUG
 +	if (qcom_usb_debug_init()) {
 +		PE_kputc = qcom_usb_debug_putc;
++		qcom_usb_debug_kputc_active = !disable_serial_output;
 +		disable_kprintf_output = !qcom_usb_debug_kprintf_requested;
 +		return;
 +	}
@@ -474,7 +445,7 @@ index ccf75a8..d6e2a25 100644
  	if (serial_init()) {
  		PE_kputc = serial_putc_crlf;
  	} else {
-@@ -70,6 +95,9 @@ PE_init_kprintf(void)
+@@ -70,6 +98,9 @@ PE_init_kprintf(void)
  		 */
  		PE_kputc = console_write_unbuffered;
  	}
