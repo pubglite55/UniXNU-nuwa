@@ -221,6 +221,12 @@ jobs:
             tar -xzf "$RUNNER_TEMP/dtc.tar.gz" -C "$RUNNER_TEMP/x64-dtc" --strip-components=1
             PATH="$BREW_PREFIX/opt/bison/bin:$PATH" make -C "$RUNNER_TEMP/x64-dtc" NO_PYTHON=1 NO_YAML=1 WARNINGS="-Wall" -j"$(sysctl -n hw.ncpu)" dtc fdtget fdtput
             cp "$RUNNER_TEMP/x64-dtc/dtc" "$RUNNER_TEMP/x64-dtc/fdtget" "$RUNNER_TEMP/x64-dtc/fdtput" "$RUNNER_TEMP/x64-bin/"
+            cp -a "$RUNNER_TEMP/x64-dtc/libfdt"/libfdt*.dylib* "$RUNNER_TEMP/x64-bin/"
+            ln -sfn libfdt.dylib.1.7.2 "$RUNNER_TEMP/x64-bin/libfdt.dylib.1"
+            for b in fdtget fdtput; do
+              install_name_tool -change libfdt.dylib.1 "@executable_path/libfdt.dylib.1" "$RUNNER_TEMP/x64-bin/$b"
+              codesign --force --sign - "$RUNNER_TEMP/x64-bin/$b"
+            done
             {
               echo "$RUNNER_TEMP/x64-bin"
               echo "$GLSLANG_BIN"
