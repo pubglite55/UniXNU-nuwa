@@ -196,18 +196,25 @@ jobs:
             curl -fsSL -o "$RUNNER_TEMP/llvm.tar.xz" \
               "https://github.com/llvm/llvm-project/releases/download/llvmorg-19.1.7/LLVM-19.1.7-macOS-X64.tar.xz"
             tar -xf "$RUNNER_TEMP/llvm.tar.xz" -C "$RUNNER_TEMP/x64-llvm-raw"
-            LLVM_DIR="$(dirname "$(dirname "$(find "$RUNNER_TEMP/x64-llvm-raw" -name lld-link -type f | head -n 1)")")"
+            LLVM_TOOL="$(find "$RUNNER_TEMP/x64-llvm-raw" -name lld-link \( -type f -o -type l \) | head -n 1)"
+            [ -n "$LLVM_TOOL" ] || { echo "lld-link not found in LLVM tarball"; exit 1; }
+            LLVM_DIR="$(dirname "$(dirname "$LLVM_TOOL")")"
             mkdir -p "$BREW_PREFIX/opt" 2>/dev/null || sudo mkdir -p "$BREW_PREFIX/opt"
             ln -sfn "$LLVM_DIR" "$BREW_PREFIX/opt/llvm" 2>/dev/null || sudo ln -sfn "$LLVM_DIR" "$BREW_PREFIX/opt/llvm"
             ln -sfn "$LLVM_DIR" "$BREW_PREFIX/opt/lld" 2>/dev/null || sudo ln -sfn "$LLVM_DIR" "$BREW_PREFIX/opt/lld"
             curl -fsSL -o "$RUNNER_TEMP/glslang.tar.gz" \
               "https://github.com/KhronosGroup/glslang/releases/download/16.7.0/glslang-16.7.0-macos-universal-release.tar.gz"
             tar -xzf "$RUNNER_TEMP/glslang.tar.gz" -C "$RUNNER_TEMP/x64-glslang-raw"
-            GLSLANG_BIN="$(dirname "$(find "$RUNNER_TEMP/x64-glslang-raw" -name glslangValidator -type f | head -n 1)")"
+            GLSLANG_TOOL="$(find "$RUNNER_TEMP/x64-glslang-raw" \( -name glslangValidator -o -name glslang \) \( -type f -o -type l \) | head -n 1)"
+            [ -n "$GLSLANG_TOOL" ] || { echo "glslangValidator not found in glslang tarball"; exit 1; }
+            GLSLANG_BIN="$(dirname "$GLSLANG_TOOL")"
+            [ -e "$GLSLANG_BIN/glslangValidator" ] || ln -sfn "$GLSLANG_BIN/glslang" "$GLSLANG_BIN/glslangValidator"
             curl -fsSL -o "$RUNNER_TEMP/ipsw.tar.gz" \
               "https://github.com/blacktop/ipsw/releases/download/v3.1.761/ipsw_3.1.761_macOS_x86_64.tar.gz"
             tar -xzf "$RUNNER_TEMP/ipsw.tar.gz" -C "$RUNNER_TEMP/x64-ipsw-raw"
-            cp "$(find "$RUNNER_TEMP/x64-ipsw-raw" -name ipsw -type f | head -n 1)" "$RUNNER_TEMP/x64-bin/ipsw"
+            IPSW_BIN="$(find "$RUNNER_TEMP/x64-ipsw-raw" -name ipsw \( -type f -o -type l \) | head -n 1)"
+            [ -n "$IPSW_BIN" ] || { echo "ipsw not found in ipsw tarball"; exit 1; }
+            cp -L "$IPSW_BIN" "$RUNNER_TEMP/x64-bin/ipsw"
             chmod +x "$RUNNER_TEMP/x64-bin/ipsw"
             curl -fsSL -o "$RUNNER_TEMP/dtc.tar.gz" \
               "https://www.kernel.org/pub/software/utils/dtc/dtc-1.7.2.tar.gz"
@@ -243,9 +250,13 @@ jobs:
                    mformat mcopy glslangValidator glslc spirv-val cargo rustup bison ipsw; do
             command -v "$t" >/dev/null || { echo "missing tool: $t"; ok=0; }
           done
+          dtc --version >/dev/null || { echo "dtc failed to run"; ok=0; }
+          fdtget --version >/dev/null || { echo "fdtget failed to run"; ok=0; }
+          fdtput --version >/dev/null || { echo "fdtput failed to run"; ok=0; }
+          [ -x "$(brew --prefix llvm)/bin/llvm-objcopy" ] || { echo "brew --prefix llvm missing llvm-objcopy"; ok=0; }
           rustup run 1.98.0 cargo --version >/dev/null || { echo "missing rust 1.98.0 cargo"; ok=0; }
           for t in lld-link llvm-lib llvm-rc llvm-nm llvm-objcopy; do
-            [ -f "$BREW_PREFIX/opt/llvm/bin/$t" ] || [ -f "$BREW_PREFIX/opt/lld/bin/$t" ] || { echo "missing tool: $t"; ok=0; }
+            [ -e "$BREW_PREFIX/opt/llvm/bin/$t" ] || [ -e "$BREW_PREFIX/opt/lld/bin/$t" ] || { echo "missing tool: $t"; ok=0; }
           done
           [ "$ok" = 1 ]
       - name: save rustup 1.98.0 cache
