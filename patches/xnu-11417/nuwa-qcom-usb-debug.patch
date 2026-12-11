@@ -429,34 +429,18 @@ index ccf75a8..d6e2a25 100644
  
  /* Globals */
  typedef void (*PE_kputc_t)(char);
-@@ -27,6 +30,26 @@ SECURITY_READ_ONLY_LATE(bool) disable_kprintf_output = true;
+@@ -27,6 +30,10 @@ SECURITY_READ_ONLY_LATE(bool) disable_kprintf_output = true;
  SECURITY_READ_ONLY_LATE(bool) disable_iolog_serial_output = false;
  SECURITY_READ_ONLY_LATE(bool) enable_dklog_serial_output = false;
  
 +#if (DEVELOPMENT || DEBUG) && defined(XNU_QCOM_USB_DEBUG) && XNU_QCOM_USB_DEBUG
 +static bool qcom_usb_debug_kprintf_requested;
-+static void
-+qcom_usb_tee(char c)
-+{
-+	/* The fallback console sink performs its own raw USB tee. */
-+	if (PE_kputc == console_write_unbuffered) {
-+		PE_kputc(c);
-+		return;
-+	}
-+	qcom_usb_debug_putc(c);
-+	if (PE_kputc && PE_kputc != qcom_usb_debug_putc) {
-+		PE_kputc(c);
-+	}
-+}
-+#define QCOM_USB_DEBUG_KPRINTF_PUTC qcom_usb_tee
-+#else
-+#define QCOM_USB_DEBUG_KPRINTF_PUTC PE_kputc
 +#endif
 +
  static SIMPLE_LOCK_DECLARE(kprintf_lock, 0);
  
  static void serial_putc_crlf(char c);
-@@ -51,6 +74,11 @@ PE_init_kprintf_config(void)
+@@ -51,6 +58,11 @@ PE_init_kprintf_config(void)
  		disable_kprintf_output = false;
  	}
  #endif
@@ -468,7 +452,7 @@ index ccf75a8..d6e2a25 100644
  }
  // Do this early, so other code can depend on whether kprintf is enabled.
  STARTUP(TUNABLES, STARTUP_RANK_LAST, PE_init_kprintf_config);
-@@ -59,7 +87,20 @@ __startup_func
+@@ -59,7 +71,20 @@ __startup_func
  static void
  PE_init_kprintf(void)
  {
@@ -490,7 +474,7 @@ index ccf75a8..d6e2a25 100644
  	if (serial_init()) {
  		PE_kputc = serial_putc_crlf;
  	} else {
-@@ -70,6 +111,9 @@ PE_init_kprintf(void)
+@@ -70,6 +95,9 @@ PE_init_kprintf(void)
  		 */
  		PE_kputc = console_write_unbuffered;
  	}
@@ -499,22 +483,4 @@ index ccf75a8..d6e2a25 100644
 +#endif
  }
  STARTUP(KPRINTF, STARTUP_RANK_FIRST, PE_init_kprintf);
- 
-@@ -80,7 +124,7 @@ _kprintf(const char *format, ...)
- 	va_list         listp;
- 
- 	va_start(listp, format);
--	_doprnt_log(format, &listp, PE_kputc, 16);
-+	_doprnt_log(format, &listp, QCOM_USB_DEBUG_KPRINTF_PUTC, 16);
- 	va_end(listp);
- }
- #define MP_DEBUG_KPRINTF(x...)  _kprintf(x)
-@@ -123,7 +167,7 @@ kprintf(const char *fmt, ...)
- 			cpu_last_locked = cpu_number();
- 		}
- 
--		_doprnt_log(fmt, &listp, PE_kputc, 16);
-+		_doprnt_log(fmt, &listp, QCOM_USB_DEBUG_KPRINTF_PUTC, 16);
- 
- 		simple_unlock(&kprintf_lock);
  
