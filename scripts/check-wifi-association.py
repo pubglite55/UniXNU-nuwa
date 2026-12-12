@@ -1,12 +1,20 @@
 #!/usr/bin/env python3
 """Exercise WifiNet's production association decoder with fixed wire fixtures."""
+import argparse
+import sys
 from pathlib import Path
 import hashlib
 import json
 import subprocess
 
 root = Path(__file__).resolve().parents[1]
-out = root / 'build/wifi-association'
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument('--work-dir', type=Path, default=root / 'build/wifi-association')
+parser.add_argument('--cxx', default='clang++')
+parser.add_argument('--standard', default='c++17', choices=('c++17', 'gnu++2b'))
+parser.add_argument('--no-sanitize', action='store_true', help='For hosts without sanitizer runtimes; report explicitly')
+args = parser.parse_args()
+out = args.work_dir
 out.mkdir(parents=True, exist_ok=True)
 source = (root / 'package/WifiNet.cpp').read_text()
 
@@ -28,6 +36,7 @@ power = 'int power(apple80211req &rq) {' + section('case kPower: {', 'case kScan
 power_get = 'int power_get(apple80211req &rq) { nw_wifi_status st; visible_status(st); uint32_t w[6]{}; w[0]' + section('case kPower: w[0]', 'case kState:') + '}\n'
 scan = 'int scan(apple80211req &rq, uint32_t type = kScanReq) { struct Out { uint8_t raw[5120]; } out{}; nw_wifi_status st; visible_status(st);' + section('case kScanReq: case kScanReqMultiple: {', 'case kAssociate:')
 auth = 'int auth(apple80211req &rq) { uint32_t w[4]{}; w[0]' + section('case kAuthType: w[0]', 'case kPowerSave:') + '}\n'
+state_get = 'int state_get(apple80211req &rq) { nw_wifi_status st; visible_status(st);' + section('case kState:', 'case kOpMode:') + '}\n'
 
 prefix = r'''
 #include <cassert>
@@ -49,6 +58,8 @@ static uint64_t continuous_ms() { return 100000; }
 static constexpr uint32_t kScanReq = 10, kScanTypeCached = 3;
 static bool gPower = true, gLinkSuppressed, gAssocModern, gJoinPending;
 static int gAssocResult, calls, connect_error;
+static uint32_t gAuthLower, gAuthUpper, gLastAuthLower, gLastAuthUpper;
+static int map_state(unsigned s) { switch (s) {case NW_STA_SCANNING:return 1;case NW_STA_AUTH:return 2;case NW_STA_ASSOC:case NW_STA_KEYS:return 3;case NW_STA_UP:return 4;default:return 0;} }
 static int disconnects;
 static bool disconnect_queued, hold_disconnect;
 static unsigned sleep_ms;
@@ -115,6 +126,9 @@ static int copyin(user_addr_t src, void *dst, size_t size) {
 static int copy_out(const apple80211req &rq, const void *src, size_t size) {
     memcpy(reinterpret_cast<void *>(rq.req_data), src, rq.req_len < size ? rq.req_len : size); return 0;
 }
+static int answer_value(apple80211req &rq, uint32_t value) {
+    memcpy(reinterpret_cast<void *>(rq.req_data), &value, sizeof value); return 0;
+}
 static int nw_wifi_connect_mock(const uint8_t *ssid, size_t length, const uint8_t *bssid,
                            const char *key, size_t key_length) {
     ++calls; seen_ssid_length = length; seen_key_length = key_length;
@@ -134,6 +148,7 @@ static apple80211req fixture(unsigned length, unsigned key_length, unsigned ciph
     memset(wire, 0, sizeof wire); calls = 0; copy_fault = false; connect_error = 0;
     gUserJoin = false; gKeyed = false; gPower = true; gLinkSuppressed = false; gJoinPending = false;
     physical = {}; physical.state = NW_STA_IDLE; sent.clear(); disconnects = 0; if_flags = 0;
+    gAuthLower = gAuthUpper = gLastAuthLower = gLastAuthUpper = 0;
     disconnect_queued = hold_disconnect = false; sleep_ms = 0;
     // Fixed offsets from the legacy wire contract and 24A446 IO80211 disassembly.
     const bool modern = length == 656;
@@ -187,7 +202,19 @@ int main() {
         assert(associate(rq) == EINVAL && calls == 0);
     }
     auto rq = fixture(656, 32, 6);
+    // Duplicate power ON must not reset an active join, keys exchange or live link.
+    uint32_t on_wire[6]={1,1,1}; apple80211req on_request={sizeof on_wire,reinterpret_cast<user_addr_t>(on_wire)};
+    for (unsigned phase : {NW_STA_IDLE,NW_STA_AUTH,NW_STA_KEYS,NW_STA_UP}) {
+        physical.state=phase; gJoinPending=true;
+        const int before=power_calls;
+        assert(power(on_request)==0 && power_calls==before && physical.state==phase && gJoinPending);
+    }
+    gJoinPending=false;physical.state=NW_STA_IDLE;
     assert(associate(rq) == 0);
+    uint32_t state_word=99;apple80211req state_request={sizeof state_word,reinterpret_cast<user_addr_t>(&state_word)};
+    assert(state_get(state_request)==0 && state_word==2);
+    physical.state=NW_STA_IDLE;assert(state_get(state_request)==0 && state_word==2); // accepted request remains joining
+    gLinkSuppressed=true;assert(state_get(state_request)==0 && state_word==0);gLinkSuppressed=false;
     physical.state = NW_STA_UP; physical.ssid_len = 8;
     memcpy(physical.ssid, "test-net", 8);
     memcpy(physical.bssid, "\x02\x11\x22\x33\x44\x55", 6);
@@ -243,9 +270,9 @@ int main() {
     assert(sent.size() == 4 && sent[1].data[32] == 1 && gAssocResult == 2);
     memcpy(&result, sent[1].data.data() + 36, 4); assert(result == 16);
     uint32_t authentication[4] = {}; apple80211req ar = {sizeof authentication, reinterpret_cast<user_addr_t>(authentication)};
-    gKeyed = true; assert(auth(ar) == 0);
+    gAuthLower = 1; gAuthUpper = 0x10; assert(auth(ar) == 0);
     assert(authentication[0] == 1 && authentication[1] == 1 && authentication[2] == 0x10 && authentication[3] == 0);
-    ar.req_len = 12; authentication[3] = 123; gKeyed = false;
+    ar.req_len = 12; authentication[3] = 123; gAuthUpper = 0;
     assert(auth(ar) == 0 && authentication[2] == 0 && authentication[3] == 123);
     gPower = true; gLinkSuppressed = false; physical.state = NW_STA_OFF;
     uint32_t radio[6]{}; apple80211req rr = {sizeof radio, reinterpret_cast<user_addr_t>(radio)};
@@ -263,16 +290,46 @@ int main() {
     assert(sent[1].code == 9 && sent[1].data.size() == 556);
     memcpy(&actual, sent[1].data.data() + 16 + 0x214, 4);
     memcpy(&valid, sent[1].data.data() + 16 + 0x218, 4); assert(actual == 21 && valid == 1);
-    puts("PASS: wire layouts, credentials, real duplicate/switch joins, pending result, full async success/failure events, unauthorized callback rejection and power-off/leave");
+    assert(gAuthLower == 0 && gAuthUpper == 0);
+    // Preserve the request's auth metadata for both observed layouts (not an authentication bypass).
+    for (unsigned length : {592u, 656u}) {
+        rq = fixture(length, 32, 6);
+        if (length == 656) { put32(8, 1); put32(12, 0x20); }
+        else { uint16_t lower = 1, upper = 0x20; memcpy(wire+6, &lower, 2); memcpy(wire+8, &upper, 2); }
+        assert(associate(rq) == 0 && gAuthLower == 1 && gAuthUpper == 0x20);
+        authentication[0] = authentication[1] = authentication[2] = authentication[3] = 99;
+        ar.req_len = 16; assert(auth(ar) == 0 && authentication[1] == 1 && authentication[2] == 0x20);
+        sent.clear(); on_link_lost(7);
+        assert(!gJoinPending && gAssocResult == kAssocFailed && gAuthLower == 0 && gAuthUpper == 0);
+        assert(sent.size() == 5 && sent.back().code == kEvAssocDone);
+        if (length == 656) {
+            memcpy(&actual, sent.back().data.data()+16+0x214,4);
+            memcpy(&valid, sent.back().data.data()+16+0x218,4);
+            assert(actual == kAssocFailed && valid == 1);
+        } else assert(sent.back().data.size() == 16);
+        sent.clear(); on_connect_done(NW_RES_REJECTED); assert(sent.empty());
+        gLinkSuppressed = true; on_link_lost(7); assert(sent.empty());
+    }
+    rq = fixture(656,32,6); put32(8,1);put32(12,0x20);assert(associate(rq)==0);
+    physical.state=NW_STA_UP;on_connect_done(NW_RES_OK);
+    sent.clear();physical.state=NW_STA_IDLE;on_link_lost(8);
+    assert(gAuthLower==0 && gAuthUpper==0 && gLastAuthUpper==0x20);
+    sent.clear();physical.state=NW_STA_UP;on_connect_done(NW_RES_OK);
+    assert(gAuthLower==1 && gAuthUpper==0x20);
+    for(const auto &e:sent)assert(e.code!=kEvAssocDone || e.cls!=6);
+    disconnect_user();assert(gLastAuthLower==0 && gLastAuthUpper==0);
+    puts("PASS: wire layouts, auth metadata, real joins, interrupted-join completion, stale failure suppression, unauthorized callback rejection and power-off/leave");
 }
 '''
-unit = prefix + '#include <initializer_list>\n' + events + types + link_type + assertions + decoder + notifications + callbacks + power + power_get + scan + auth + join + fixtures
+unit = prefix + '#include <initializer_list>\n' + events + types + link_type + assertions + decoder + notifications + callbacks + power + power_get + state_get + scan + auth + join + fixtures
 (out / 'test.cpp').write_text(unit)
-subprocess.run(['clang++', '-std=c++17', '-Wall', '-Wextra', '-Werror', '-O1', '-g',
-                '-fsanitize=address,undefined', '-I', str(root / 'drivers/Ath12kWifi/include'), '-I', str(root / 'package'),
-                str(out / 'test.cpp'), '-o', str(out / 'test')], check=True)
-subprocess.run([str(out / 'test')], check=True)
+exe = out / ('test.exe' if sys.platform == 'win32' else 'test')
+subprocess.run([args.cxx, '-std='+args.standard, '-Wall', '-Wextra', '-Werror', '-O1', '-g',
+                *([] if args.no_sanitize else ['-fsanitize=address,undefined']), '-I', str(root / 'drivers/Ath12kWifi/include'), '-I', str(root / 'package'),
+                str(out / 'test.cpp'), '-o', str(exe)], check=True)
+subprocess.run([str(exe.resolve())], check=True)
 (out / 'report.json').write_text(json.dumps({
     'passed': True, 'source_sha256': hashlib.sha256(source.encode()).hexdigest(),
     'copyin_and_station_substituted': True, 'hardware_verified': False,
+    'sanitizers': not args.no_sanitize, 'standard': args.standard, 'compiler': args.cxx,
 }, indent=2) + '\n')

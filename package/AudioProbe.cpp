@@ -33,6 +33,7 @@ extern "C" {
 #include "AudioI2cDiag.h"
 #ifdef NUWA_AUDIO_CS35L41
 #include "NuwaAudioI2cClock.h"
+#include "NuwaAudioPd.h"
 #endif
 #include "TouchBoard.h"
 #include "SmmuBypass.h"
@@ -62,6 +63,7 @@ extern "C" {volatile uint32_t native_audio_i2c[16];}   // AudioI2cDiag.h: last f
 extern "C" {volatile uint32_t native_audio_i2c_amp[CS35_AMPS][24];} // one failure record per amp
 extern "C" {volatile uint32_t native_audio_i2c_first[CS35_AMPS];} // first CS35L41 DEVID read: valid | success | attempts
 extern "C" {volatile uint32_t native_audio_i2c_clock[16];} // nuwa setup clock contract; valid in word0 bit31
+extern "C" {volatile int32_t native_audio_pd[10];} // stage/up/rx/send/result/ignored/SMMU/PA-low/PA-high/ms
 extern "C" {volatile int32_t native_audio_passed;}   // buffer answers command() passed on to handle()
 // Per amplifier: device id, revision, EINT1, EINT2 while playing.
 extern "C" {volatile uint32_t native_audio_amps[CS35_AMPS][4];}
@@ -200,7 +202,10 @@ struct Audio {
     ShengAudioControl *ctl;
     int16_t *out;
     volatile uint32_t want;            // ShengAudioOutputRunning / ShengAudioInputRunning as the plug-in asks
-    volatile uint32_t serving;         // the service accepts requests
+    volatile uint32_t serving;         // DSP graph service is running
+    volatile uint32_t sharedReady;     // all shared pages and their ABI are initialized
+    volatile uint32_t failed;          // initialization failed; reject new StartIO
+    volatile uint32_t reqSeq;          // interrupt an idle receive wait on Start/Stop
     bool running, statusRead, tone;
     uint64_t next, done, first;        // playback periods: next to send, returned so far, the first of this run (all absolute)
     uint64_t stopAsked;                // ms when the plug-in stopped output; the path stays up kKeepMs longer
@@ -231,8 +236,8 @@ void dspReceive(void *, const uint8_t *data, uint32_t length) {
     IOSimpleLockUnlock(gAudio.ringLock);
     IOLockWakeup(gAudio.lock, &gAudio.ringCount, false);
 }
-// The next answer, waiting up to ms; false on timeout.
-bool nextAnswer(ArAnswer &a, uint32_t ms) {
+// The next answer; a new Start/Stop interrupts only serve()'s idle wait, not a DSP command.
+bool nextAnswer(ArAnswer &a, uint32_t ms, const uint32_t *seenReq = nullptr) {
     const uint64_t end = nowMs() + ms;
     for (;;) {
         uint8_t data[kMessage];
@@ -252,13 +257,16 @@ bool nextAnswer(ArAnswer &a, uint32_t ms) {
             native_audio_stats[12] = (int32_t)a.opcode;
             return true;
         }
+        if (seenReq && __atomic_load_n(&gAudio.reqSeq, __ATOMIC_ACQUIRE) != *seenReq) return false;
         const uint64_t now = nowMs();
         if (now >= end) return false;
         uint64_t deadline;
         clock_interval_to_deadline((uint32_t)(end - now), kMillisecondScale, &deadline);
         IOLockLock(gAudio.lock);
-        if (!gAudio.ringCount) IOLockSleepDeadline(gAudio.lock, &gAudio.ringCount, deadline, THREAD_UNINT);
+        if (!gAudio.ringCount && (!seenReq || __atomic_load_n(&gAudio.reqSeq, __ATOMIC_ACQUIRE) == *seenReq))
+            IOLockSleepDeadline(gAudio.lock, &gAudio.ringCount, deadline, THREAD_UNINT);
         IOLockUnlock(gAudio.lock);
+        if (seenReq && __atomic_load_n(&gAudio.reqSeq, __ATOMIC_ACQUIRE) != *seenReq) return false;
     }
 }
 bool send(const uint8_t *packet, uint32_t length) {return length && sheng_adsp_send(gAudio.channel, packet, length) == 0;}
@@ -550,11 +558,12 @@ void readAmpStatus() {
         native_audio_amps[amp][2] = run.reads[0];
         native_audio_amps[amp][3] = run.reads[1];
 #ifdef NUWA_AUDIO_CS35L41
-        if (run.reads[1] & (1u << 1)) locked |= 1 << amp;
+        if (run.reads[1] & NUWA_CS35L41_PLL_LOCK) locked |= 1 << amp;
+        if (run.reads[0] & NUWA_CS35L41_ERROR_MASK) errors |= 1 << amp;
 #else
         if (run.reads[1] & CS35_EINT2_PLL_LOCK) locked |= 1 << amp;
-#endif
         if (run.reads[0] & CS35_EINT1_ERRORS) errors |= 1 << amp;
+#endif
     }
     native_audio_stats[7] = locked;
     native_audio_stats[8] = errors;
@@ -624,6 +633,7 @@ bool setupShared() {
     c->in_anchor_host = c->out_anchor_host;
     c->version = SHENG_AUDIO_VERSION;
     __atomic_store_n(&c->magic, SHENG_AUDIO_MAGIC, __ATOMIC_RELEASE);
+    __atomic_store_n(&gAudio.sharedReady, 1u, __ATOMIC_RELEASE);
     return true;
 }
 
@@ -854,6 +864,7 @@ void handle(const ArAnswer &a) {
 void serve(uint32_t ms) {
     const uint64_t end = ms ? nowMs() + ms : 0;
     for (;;) {
+        const uint32_t seenReq = __atomic_load_n(&gAudio.reqSeq, __ATOMIC_ACQUIRE);
         const uint32_t want = __atomic_load_n(&gAudio.want, __ATOMIC_ACQUIRE);
         if (!ms) {
             // The path stays up kKeepMs after the plug-in stops: the amplifiers' power-up would cut the start of the next sound.
@@ -864,7 +875,7 @@ void serve(uint32_t ms) {
             if (!(want & ShengAudioInputRunning) && gAudio.capturing) stopInput();
         }
         ArAnswer a;
-        if (nextAnswer(a, gAudio.running || gAudio.capturing ? 100 : 1000)) handle(a);
+        if (nextAnswer(a, gAudio.running || gAudio.capturing ? 100 : 1000, &seenReq)) handle(a);
         if (end && nowMs() >= end) return;
     }
 }
@@ -1220,14 +1231,110 @@ bool publishService() {
     native_audio_service_static_init();
     if (OSMetaClass::postModLoad(handle)) return false;
     sheng_audio_service_start();
+    return native_audio_service[0] == 1;
+}
+
+// NUWA_AUDIO_PD_BEGIN: protocol/transport are tested with host substitutes.
+#ifdef NUWA_AUDIO_CS35L41
+static_assert(kSlots * kPeriodBytes <= NUWA_AUDIO_PD_OFFSET, "RPC page overlaps playback slots");
+static_assert(NUWA_AUDIO_PD_OFFSET + NUWA_AUDIO_PD_BYTES <= kCapOffset, "RPC page overlaps capture slots");
+static_assert(NUWA_AUDIO_PD_OFFSET + NUWA_AUDIO_PD_BYTES <= kBufferBytes, "RPC page outside retained buffer");
+volatile int32_t gPdUp, gPdReply, gPdResult;
+void audioPdState(void *, int up) {
+    __atomic_store_n(&gPdUp, up ? 1 : 0, __ATOMIC_RELEASE);
+    native_audio_pd[1] = up ? 1 : 0;
+}
+void audioPdReceive(void *, const uint8_t *data, uint32_t length) {
+    __atomic_fetch_add(&native_audio_pd[2], 1, __ATOMIC_RELAXED);
+    int32_t result = 0;
+    if (!nuwa_audio_pd_result(data, length, &result)) {
+        __atomic_fetch_add(&native_audio_pd[5], 1, __ATOMIC_RELAXED);
+        return;
+    }
+    __atomic_store_n(&gPdResult, result, __ATOMIC_RELAXED);
+    native_audio_pd[4] = result;
+    __atomic_store_n(&gPdReply, 1, __ATOMIC_RELEASE);
+}
+bool startAudioPd() {
+    const uint64_t began = nowMs();
+    native_audio_pd[0] = 1;
+    if (__atomic_load_n(&gAudio.up, __ATOMIC_ACQUIRE)) { native_audio_pd[0] = 6; return true; }
+    if (!nuwa_audio_pd_window(gAudio.bufferPa, kBufferBytes, kSlots * kPeriodBytes, kCapOffset)) {
+        native_audio_pd[0] = -1; return false;
+    }
+    static const ShengAdspClient client = {audioPdState, audioPdReceive};
+    ShengAdspChannel *channel = sheng_adsp_channel("fastrpcglink-apps-dsp", 2048, 4, 0, &client, nullptr);
+    if (!channel) { native_audio_pd[0] = -2; return false; }
+    native_audio_pd[0] = 2;
+    while (!__atomic_load_n(&gPdUp, __ATOMIC_ACQUIRE)) {
+        if (__atomic_load_n(&gAudio.up, __ATOMIC_ACQUIRE)) { native_audio_pd[0] = 6; return true; }
+        if (nowMs() - began >= 60000) { native_audio_pd[0] = -3; return false; }
+        IOSleep(10);
+    }
+    const uint64_t pa = gAudio.bufferPa + NUWA_AUDIO_PD_OFFSET;
+    native_audio_pd[7] = (int32_t)pa;
+    native_audio_pd[8] = (int32_t)(pa >> 32);
+    native_audio_pd[0] = 3;
+    {
+        AppsSmmuLock guard;
+        if (!guard.ready()) { native_audio_pd[0] = -4; return false; }
+        struct smmu_io io = {reinterpret_cast<void *>(gAudio.smmu.va), smmuRd, smmuWr};
+        static const uint16_t streams[] = {0x1005, 0x1085, 0x1065};
+        for (unsigned i = 0; i < 3; ++i) {
+            struct smmu_bypass_diag diag;
+            struct smmu_plan plan = smmu_plan_bypass_scan(&io, streams[i], pa, NUWA_AUDIO_PD_BYTES, &diag);
+            const char *error = plan.error ? plan.error : smmu_configure_bypass(&io, &plan, streams[i]);
+            if (error) {
+                native_audio_pd[6] = native_audio_pd[6] | (smmuErrorCode(error) << 8);
+                native_audio_pd[0] = -5; return false;
+            }
+            native_audio_pd[6] = native_audio_pd[6] | (1 << i);
+        }
+    }
+    uint8_t *page = static_cast<uint8_t *>(IOMallocData(NUWA_AUDIO_PD_BYTES));
+    if (!page) { native_audio_pd[0] = -6; return false; }
+    NuwaAudioPdMessage message{};
+    const bool encoded = nuwa_audio_pd_encode(page, NUWA_AUDIO_PD_BYTES, pa, &message) != 0;
+    if (encoded) {
+        copyToDevice(reinterpret_cast<volatile uint8_t *>(gAudio.bufferVa + NUWA_AUDIO_PD_OFFSET), page, NUWA_AUDIO_PD_BYTES);
+        __asm__ volatile("dsb sy" ::: "memory");
+    }
+    IOFreeData(page, NUWA_AUDIO_PD_BYTES);
+    if (!encoded) { native_audio_pd[0] = -7; return false; }
+    // The DMA page belongs to gAudio.low for the boot's lifetime, including timeout/late replies.
+    native_audio_pd[0] = 4;
+    const int result = sheng_adsp_send(channel, &message, sizeof message);
+    native_audio_pd[3] = result;
+    if (result) { native_audio_pd[0] = -8; return false; }
+    const uint64_t sent = nowMs();
+    while (!__atomic_load_n(&gPdReply, __ATOMIC_ACQUIRE)) {
+        if (!__atomic_load_n(&gPdUp, __ATOMIC_ACQUIRE)) { native_audio_pd[0] = -9; return false; }
+        if (nowMs() - sent >= 10000) { native_audio_pd[0] = -10; return false; }
+        IOSleep(10);
+    }
+    native_audio_pd[9] = (int32_t)(nowMs() - began);
+    if (__atomic_load_n(&gPdResult, __ATOMIC_ACQUIRE)) { native_audio_pd[0] = -11; return false; }
+    native_audio_pd[0] = 5;
     return true;
 }
+#endif
+// NUWA_AUDIO_PD_END
 
 void audioThread(void *, wait_result_t) {
     thread_set_thread_name(current_thread(), "audio");
     const uint64_t start = nowMs();
     stage(10);
+    // Any initialization exit is visible to the early service; it must not accept Start forever.
+    struct InitGuard { ~InitGuard() {
+        if (!__atomic_load_n(&gAudio.serving, __ATOMIC_ACQUIRE)) {
+            __atomic_store_n(&gAudio.failed, 1u, __ATOMIC_RELEASE);
+            __atomic_store_n(&gAudio.want, 0u, __ATOMIC_RELEASE);
+        }
+    }} initGuard;
     if (!setupBuffer() || !setupShared()) {fail(10); return;}
+#ifdef NUWA_AUDIO_CS35L41
+    if (!publishService()) {fail(58); return;}
+#endif
     if (!setupSmmu()) {fail(11); return;}
     stage(20);
     if (!setupPins()) {fail(20); return;}
@@ -1240,6 +1347,9 @@ void audioThread(void *, wait_result_t) {
     static const ShengAdspClient client = {dspState, dspReceive};
     gAudio.channel = sheng_adsp_channel("adsp_apps", kIntentSize, kIntentCount, 0, &client, nullptr);
     if (!gAudio.channel) {fail(50); return;}
+#ifdef NUWA_AUDIO_CS35L41
+    if (!startAudioPd()) {fail(49); return;}
+#endif
     if (!waitUp(60000)) {fail(51); return;}
     stage(51);
     if (!dspReady()) return;
@@ -1248,7 +1358,9 @@ void audioThread(void *, wait_result_t) {
     stage(56);
     if (gAudio.toneMs) playTone();
     if (gAudio.mode & 4) micBringUp();
+#ifndef NUWA_AUDIO_CS35L41
     if (!publishService()) {fail(58); return;}
+#endif
     __atomic_store_n(&gAudio.ctl->state, gAudio.ctl->state | ShengAudioOutputReady, __ATOMIC_RELEASE);
     __atomic_store_n(&gAudio.serving, 1u, __ATOMIC_RELEASE);
     native_audio_stats[15] = (int32_t)(nowMs() - start);
@@ -1267,7 +1379,7 @@ extern "C" const ShengAudioDiag *sheng_audio_diag(void) {
 }
 
 extern "C" IOBufferMemoryDescriptor *sheng_audio_memory(uint32_t type) {
-    if (!__atomic_load_n(&gAudio.serving, __ATOMIC_ACQUIRE)) return nullptr;
+    if (!__atomic_load_n(&gAudio.sharedReady, __ATOMIC_ACQUIRE)) return nullptr;
     IOBufferMemoryDescriptor *m = type == ShengAudioMemoryControl ? gAudio.control.get() : type == ShengAudioMemoryOutput ? gAudio.outRing.get() :
                                   type == ShengAudioMemoryInput ? gAudio.inRing.get() : nullptr;
     if (m) m->retain();
@@ -1277,7 +1389,8 @@ extern "C" IOBufferMemoryDescriptor *sheng_audio_memory(uint32_t type) {
 // [audio-requests]: the plug-in's last 16 requests, each ms since boot << 4 | selector, oldest first from [16] (the next slot).
 extern "C" {volatile uint64_t native_audio_requests[17];}
 extern "C" int sheng_audio_request(uint32_t selector) {
-    if (!__atomic_load_n(&gAudio.serving, __ATOMIC_ACQUIRE)) return -1;
+    if (!__atomic_load_n(&gAudio.sharedReady, __ATOMIC_ACQUIRE) ||
+        __atomic_load_n(&gAudio.failed, __ATOMIC_ACQUIRE)) return -1;
     const uint64_t slot = __atomic_fetch_add(&native_audio_requests[16], 1, __ATOMIC_RELAXED) % 16;
     native_audio_requests[slot] = nowMs() << 4 | (selector & 15);
     switch (selector) {
@@ -1287,7 +1400,10 @@ extern "C" int sheng_audio_request(uint32_t selector) {
     case ShengAudioStopInput: __atomic_and_fetch(&gAudio.want, ~ShengAudioInputRunning, __ATOMIC_ACQ_REL); break;
     default: return -1;
     }
+    __atomic_fetch_add(&gAudio.reqSeq, 1u, __ATOMIC_ACQ_REL);
+    IOLockLock(gAudio.lock);
     IOLockWakeup(gAudio.lock, &gAudio.ringCount, false);
+    IOLockUnlock(gAudio.lock);
     return 0;
 }
 

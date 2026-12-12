@@ -139,6 +139,8 @@ bool gPower = true;
 bool gLinkSuppressed;   // hide the old station snapshot while an explicit disconnect drains
 bool gKeepJoin;         // wifi-aj=2: the unattended test join owns the association; the wireless daemon's disconnects are not carried out
 bool gKeyed;   // the last join used a passphrase
+uint32_t gAuthLower, gAuthUpper; // preserve the OS-requested authentication type; never infer authorization
+uint32_t gLastAuthLower, gLastAuthUpper; // restore metadata only after a real authorized automatic reconnect
 uint32_t gRxFrames, gRxErrors; int gRxLastError;
 uint32_t gRxNoBuffer, gRxChains, gRxLongest;   // frames dropped for want of a buffer, frames that took a chain, the longest frame
 mbuf_t gRxHead, gRxTail;
@@ -216,6 +218,11 @@ void disconnect_user() {
   if (gKeepJoin) { log(6, "wifi-net: a disconnect request is not carried out (wifi-aj=2)"); return; }
   const bool pending = __atomic_exchange_n(&gJoinPending, false, __ATOMIC_ACQ_REL);
   gUserJoin = true; gLinkSuppressed = true; gAssocResult = kAssocFailed;
+  __atomic_store_n(&gLastAuthLower, 0u, __ATOMIC_RELEASE);
+  __atomic_store_n(&gLastAuthUpper, 0u, __ATOMIC_RELEASE);
+  __atomic_store_n(&gAuthLower, 0u, __ATOMIC_RELEASE);
+  __atomic_store_n(&gAuthUpper, 0u, __ATOMIC_RELEASE);
+  gKeyed = false;
   nw_wifi_disconnect();
   sheng_wifi_wake();
   // A requested disconnect suppresses the station's link_lost callback. Notify
@@ -258,9 +265,28 @@ void on_connect_done(int result) {
   if (result == NW_RES_OK && snapshot.state != NW_STA_UP) {
     log(6, "wifi-net: ignore authorization without an active link"); return;
   }
-  gAssocResult = result == NW_RES_OK ? kAssocOk : result == NW_RES_BAD_KEY ? kAssocBadKey : result == NW_RES_TIMEOUT ? kAssocTimeout : kAssocFailed;
   const bool pending = __atomic_exchange_n(&gJoinPending, false, __ATOMIC_ACQ_REL);
-  log(6, "wifi-net: join finished: module result %d", result);
+  // A late failure after a completed join must not overwrite a newer visible result.
+  if (!pending && result != NW_RES_OK) {
+    log(6, "wifi-net: ignore nonpending join failure: %d", result);
+    return;
+  }
+  gAssocResult = result == NW_RES_OK ? kAssocOk : result == NW_RES_BAD_KEY ? kAssocBadKey : result == NW_RES_TIMEOUT ? kAssocTimeout : kAssocFailed;
+  if (result == NW_RES_OK) {
+    if (!pending && !__atomic_load_n(&gAuthLower, __ATOMIC_ACQUIRE)) {
+      __atomic_store_n(&gAuthLower, __atomic_load_n(&gLastAuthLower, __ATOMIC_ACQUIRE), __ATOMIC_RELEASE);
+      __atomic_store_n(&gAuthUpper, __atomic_load_n(&gLastAuthUpper, __ATOMIC_ACQUIRE), __ATOMIC_RELEASE);
+    }
+    __atomic_store_n(&gLastAuthLower, __atomic_load_n(&gAuthLower, __ATOMIC_ACQUIRE), __ATOMIC_RELEASE);
+    __atomic_store_n(&gLastAuthUpper, __atomic_load_n(&gAuthUpper, __ATOMIC_ACQUIRE), __ATOMIC_RELEASE);
+  } else {
+    __atomic_store_n(&gLastAuthLower, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&gLastAuthUpper, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&gAuthLower, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&gAuthUpper, 0u, __ATOMIC_RELEASE);
+    gKeyed = false;
+  }
+  log(6, "wifi-net: join finished: module result %d code %d raw %u freq %u", result, gAssocResult, snapshot.state, snapshot.freq_mhz);
   post_link(result == NW_RES_OK);
   if (pending) post_association_result();
   if (result == NW_RES_OK) {
@@ -271,9 +297,19 @@ void on_connect_done(int result) {
   }
 }
 void on_link_lost(int reason) {
-  log(6, "wifi-net: link lost: reason %d", reason);
+  if (!gPower || gLinkSuppressed) return;
+  const bool pending = __atomic_exchange_n(&gJoinPending, false, __ATOMIC_ACQ_REL);
+  log(6, "wifi-net: link lost: reason %d pending %d", reason, pending ? 1 : 0);
+  if (pending) {
+    __atomic_store_n(&gLastAuthLower, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&gLastAuthUpper, 0u, __ATOMIC_RELEASE);
+  }
   gAssocResult = kAssocFailed;
+  __atomic_store_n(&gAuthLower, 0u, __ATOMIC_RELEASE);
+  __atomic_store_n(&gAuthUpper, 0u, __ATOMIC_RELEASE);
+  gKeyed = false;
   post_link_down(true, reason);
+  if (pending) post_association_result();
 }
 void on_link_update(const nw_wifi_status *status) {
   if (!gPower || gLinkSuppressed || status->state != NW_STA_UP || status->signal_dbm >= 0) return;
@@ -535,7 +571,7 @@ int copy_in(const apple80211req &rq, void *dst, size_t size) {
   if (rq.req_kernel) { memcpy(dst, reinterpret_cast<const void *>(rq.req_data), n); return 0; }
   return copyin(rq.req_data, dst, n);
 }
-int copy_association(const apple80211req &rq, assoc_parameters &out) {
+int copy_association(const apple80211req &rq, assoc_parameters &out, uint32_t &authLower, uint32_t &authUpper) {
   // Select only an observed wire layout, never infer it from credential contents.
   if (rq.req_len != sizeof(assoc_request) && rq.req_len != sizeof(assoc_request27)) {
     log(4, "wifi-net: unsupported association layout: %u bytes", rq.req_len);
@@ -546,10 +582,12 @@ int copy_association(const apple80211req &rq, assoc_parameters &out) {
   if (!error) {
     if (rq.req_len == sizeof(assoc_request27)) {
       if (wire.current.version != 1) error = EINVAL;
-      else { out = wire.current.network; log(6, "wifi-net: join auth lower %x upper %x", wire.current.auth_lower, wire.current.auth_upper); }
+      else { out = wire.current.network; authLower = wire.current.auth_lower; authUpper = wire.current.auth_upper;
+        log(6, "wifi-net: join auth lower %x upper %x", authLower, authUpper); }
     } else {
       if (wire.legacy.version != 1) error = EINVAL;
-      else { out = wire.legacy.network; log(6, "wifi-net: join auth lower %x upper %x", wire.legacy.auth_lower, wire.legacy.auth_upper); }
+      else { out = wire.legacy.network; authLower = wire.legacy.auth_lower; authUpper = wire.legacy.auth_upper;
+        log(6, "wifi-net: join auth lower %x upper %x", authLower, authUpper); }
     }
   }
   memset(&wire, 0, sizeof wire);
@@ -581,7 +619,23 @@ int apple80211(bool set, apple80211req &rq) {
   uint32_t *w = reinterpret_cast<uint32_t *>(out.raw);
   if (set) {
     switch (type) {
-    case kPower: { uint32_t in[6]; if (copy_in(rq, in, sizeof in)) return EFAULT; gUserJoin = true; gPower = in[2] != 0; log(6, "wifi-net: power set %u", in[2]); if (!gPower) disconnect_user(); nw_wifi_power(gPower); sheng_wifi_wake(); post_event(kEvPowerChanged, nullptr, 0); return 0; }
+    case kPower: {
+      uint32_t in[6]; if (copy_in(rq, in, sizeof in)) return EFAULT;
+      const bool requested = in[2] != 0;
+      nw_wifi_status physical; nw_wifi_status_get(&physical);
+      // Repeating ON during AUTH/KEYS/UP must not call nw_wifi_power(): that API
+      // clears the connection and cancels the pending supplicant request even when
+      // the value has not changed. OFF remains idempotent after its first request.
+      if (requested == gPower && (!requested || physical.state != NW_STA_OFF)) {
+        log(6, "wifi-net: unchanged power %u raw %u (no reset)", requested ? 1u : 0u, physical.state);
+        return 0;
+      }
+      gUserJoin = true; gPower = requested;
+      log(6, "wifi-net: power set %u", in[2]);
+      if (!gPower) disconnect_user();
+      nw_wifi_power(gPower); sheng_wifi_wake(); post_event(kEvPowerChanged, nullptr, 0);
+      return 0;
+    }
     case kScanReq: case kScanReqMultiple: {
       if (!gPower) return ENETDOWN;
       if (gLinkSuppressed) {
@@ -633,8 +687,9 @@ int apple80211(bool set, apple80211req &rq) {
       sheng_wifi_wake(); return 0; }
     case kAssociate: {
       assoc_parameters a{};
+      uint32_t authLower = 0, authUpper = 0;
       struct Clear { assoc_parameters &p; ~Clear() { memset(&p, 0, sizeof p); } } clear{a};
-      int error = copy_association(rq, a); if (error) return error;
+      int error = copy_association(rq, a, authLower, authUpper); if (error) return error;
       if (!a.ssid_length || a.ssid_length > 32 || a.key_length > 64) return EINVAL;
       // The station accepts open networks, WPA passphrases and a 32-byte PMK.
       // Do not silently interpret an unknown cipher as a password or an open network.
@@ -658,12 +713,21 @@ int apple80211(bool set, apple80211req &rq) {
       unsigned keyLength = a.key_length;
       if (hasKey && a.key_cipher == 6 && a.key_length == 32) { static const char hex[] = "0123456789abcdef"; for (int i = 0; i < 32; i++) { pass[2 * i] = hex[a.key[i] >> 4]; pass[2 * i + 1] = hex[a.key[i] & 15]; } keyLength = 64; }
       gAssocResult = kAssocPending; gAssocModern = rq.req_len == sizeof(assoc_request27);
+      __atomic_store_n(&gLastAuthLower, 0u, __ATOMIC_RELEASE);
+      __atomic_store_n(&gLastAuthUpper, 0u, __ATOMIC_RELEASE);
       gUserJoin = true; gLinkSuppressed = false;
+      __atomic_store_n(&gAuthLower, authLower ? authLower : 1u, __ATOMIC_RELEASE);
+      __atomic_store_n(&gAuthUpper, authUpper ? authUpper : (hasKey ? 0x10u : 0u), __ATOMIC_RELEASE);
       __atomic_store_n(&gJoinPending, true, __ATOMIC_RELEASE);
       log(6, "wifi-net: join: layout %u, ssid length %u, bssid given %d, key length %u cipher %u", rq.req_len, a.ssid_length, hasBssid, a.key_length, a.key_cipher);
       gKeyed = hasKey; int r = nw_wifi_connect(a.ssid, a.ssid_length, hasBssid ? a.bssid : nullptr, hasKey ? pass : nullptr, hasKey ? keyLength : 0);
       if (!r) sheng_wifi_wake();
-      else { gAssocResult = kAssocFailed; __atomic_store_n(&gJoinPending, false, __ATOMIC_RELEASE); }
+      else {
+        gAssocResult = kAssocFailed; __atomic_store_n(&gJoinPending, false, __ATOMIC_RELEASE);
+        __atomic_store_n(&gAuthLower, 0u, __ATOMIC_RELEASE); __atomic_store_n(&gAuthUpper, 0u, __ATOMIC_RELEASE);
+        gKeyed = false;
+        log(4, "wifi-net: join submission refused: %d", r);
+      }
       memset(pass, 0, sizeof pass); memset(&a, 0, sizeof a);
       return r ? EINVAL : 0; }
     case kDisassociate: case kDeauth: log(6, "wifi-net: leave"); disconnect_user(); return 0;
@@ -674,9 +738,16 @@ int apple80211(bool set, apple80211req &rq) {
   }
   switch (type) {
   case kPower: w[0] = 1; w[1] = 1; w[2] = gPower && st.state != NW_STA_OFF ? 1 : 0; return copy_out(rq, w, 24);
-  case kState: return answer_value(rq, static_cast<uint32_t>(gPower ? map_state(st.state) : 0));
+  case kState: {
+    unsigned state = gPower && !gLinkSuppressed ? static_cast<unsigned>(map_state(st.state)) : 0u;
+    if (gPower && !gLinkSuppressed && __atomic_load_n(&gJoinPending, __ATOMIC_ACQUIRE) && state < 2u) state = 2u;
+    return answer_value(rq, state);
+  }
   case kOpMode: return answer_value(rq, 1);   // station
-  case kAuthType: w[0] = 1; w[1] = 1; w[2] = gKeyed ? 0x10 : 0; w[3] = 0; return copy_out(rq, w, 16);   // {version, lower: open system, upper: WPA2 personal, extension}
+  case kAuthType: w[0] = 1;
+    w[1] = gPower && !gLinkSuppressed ? __atomic_load_n(&gAuthLower, __ATOMIC_ACQUIRE) : 0u;
+    w[2] = gPower && !gLinkSuppressed ? __atomic_load_n(&gAuthUpper, __ATOMIC_ACQUIRE) : 0u;
+    w[3] = 0; return copy_out(rq, w, 16); // type metadata only; link success still requires NW_STA_UP
   case kPowerSave: return answer_value(rq, 0);
   case kCardCaps: sheng_wifi_caps_fill(out.raw); return answer_bytes(rq, out.raw, SHENG_WIFI_CAPS_BYTES);   // WifiScan.h
   case kPhyMode: w[0] = 1; w[1] = 0x1 | 0x2 | 0x4 | 0x8 | 0x10 | 0x20 | 0x40; w[2] = st.state == NW_STA_UP ? 0x8 : 0; return copy_out(rq, w, 12);

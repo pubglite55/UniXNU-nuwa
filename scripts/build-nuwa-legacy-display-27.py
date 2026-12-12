@@ -813,6 +813,7 @@ sources = [
     KITS / 'AudioI2cDiag.h',
     KITS / 'NuwaAudioI2cClock.h',
     KITS / 'NuwaAudioRetry.h',
+    KITS / 'NuwaAudioPd.h',
     KITS / 'ShengAudioService.cpp',
     KITS / 'ShengAudioAbi.h',
     KITS / 'ShengGpr.c',

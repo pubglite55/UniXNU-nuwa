@@ -256,6 +256,7 @@ extern volatile uint32_t native_ufs_dpu_check[8] __attribute__((weak_import));
 extern uint32_t native_ufs_dpu_live(unsigned reg) __attribute__((weak_import));
 extern volatile int32_t native_adsp_stats[16] __attribute__((weak_import));
 extern volatile int32_t native_audio_stats[16] __attribute__((weak_import));
+extern volatile int32_t native_audio_pd[10] __attribute__((weak_import));
 extern volatile uint32_t native_audio_smmu[16] __attribute__((weak_import));
 extern volatile uint32_t native_audio_i2c[16] __attribute__((weak_import));
 extern volatile uint32_t native_audio_i2c_amp[6][24] __attribute__((weak_import));
@@ -2205,6 +2206,12 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
              native_audio_stats[6], native_audio_stats[7], native_audio_stats[8], native_audio_stats[9], native_audio_stats[10], native_audio_stats[11],
              native_audio_stats[12], native_audio_stats[13], native_audio_stats[14], native_audio_stats[15]);
     at = put(out, at, cap, row, sizeof row);
+    if (&native_audio_pd && native_audio_pd[0]) {
+      const volatile int32_t *p = native_audio_pd;
+      snprintf(row, sizeof row, "[audio-pd] st=%d up=%d rx=%d send=%d result=%d ignored=%d smmu=%x pa=%x:%08x elapsed=%dms",
+               p[0], p[1], p[2], p[3], p[4], p[5], (unsigned)p[6], (unsigned)p[8], (unsigned)p[7], p[9]);
+      at = put(out, at, cap, row, sizeof row);
+    }
     if (&native_audio_smmu) {
       snprintf(row, sizeof row, "[audio-smmu] banks=%u pages=%u sctlr=%x cbar=%x cba2r=%x sharers=%u s0=%x s1=%x s2=%x",
                native_audio_smmu[0] & 0xffu, (native_audio_smmu[0] >> 8) & 0xffu, native_audio_smmu[1], native_audio_smmu[2],

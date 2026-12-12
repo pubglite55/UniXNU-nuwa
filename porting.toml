@@ -19,6 +19,7 @@ procedure = [
   "Run python3 scripts/porting-record.py check --device ../UniXNU-nuwa; on Windows invoke the available Python interpreter explicitly.",
 ]
 findings = [
+  "2026-12-12 enables log-wifi=1 for the audio/Wi-Fi candidate; normal/debug arguments remain 941/967 bytes. No OS switch, seed reset or cache-policy change; manual runner macos-15 ARM64 requested by user.",
   "2026-12-09 hardware follow-up: 61f86bc reached the iOS desktop and Windows 05AC:12A8 enumeration, but host communication and audio still failed. SHLOG 0x1358d559 has USB on=1/irq>0 alongside cable PM ret=8; props=c means configuration-string/cable resource only, and evcount=0 is a pending count. Retained USB resets cluster at 120-151 s and 943 s, not continuously. Slot relative time starts at the log writer; align its absolute timebase before correlating msgbuf. No USB implementation change follows from these observations. See docs/geni-i2c-error-completion.md.",
   "2026-12-08 follow-up: rejected 239bc84 gated-cable ABI guesses; restored all 22G100 XDCI names/signatures to db3f08d and retained original compiler diversity checks. New 0005 changes only configuration-string standardMuxOnly to standardBringup (16 bytes including NUL); PM calls/retries and all 0001-0004 patches stay unchanged for a single-variable USB comparison. Early host gate now checks all 105 private XDCI slot diversities using the builder discriminator. No 0005 device result or keyboard fix exists. See docs/usb-audio-0005-minimal.md.",
   "2026-12-08 USB+audio follow-up: 0003 fixed to use functional-bitfield masked readback (SCTLR.M, CBAR.TYPE, TCR2.PASize, TCR fields, S2CR TYPE/CBNDX) instead of whole-word equality that falsely fails on Qualcomm firmware IMPLDEF/VMID/EAE bits; added configureDwc3Smmu failStep telemetry into native_usb_stats[7] (0xeXYY...) so failures survive msgbuf wrap. AudioProbe.setupSmmu now uses smmu_plan_bypass_scan (share existing valid bypass bank, else allocate highest unused SCTLR.M=0 bank) with per-stream diag in native_audio_smmu[16] and new [audio-smmu] BootLog row. board.toml adds log-audio=1 alongside log-sys=1, drops aks-sls=3 (995 B; default lock state becomes 0, not 3). Host tests: QcomDwc3 smmu_host (masked readback cases) and TouchBoardTests (bypass scan cases) both PASS with -Werror; CI runs both.",
@@ -227,30 +228,32 @@ next_action = ["Build Phase 2 Run 3 in CI with QuartzCore iPhone17,2 sites + GPU
 
 [[area]]
 id = "network"
-status = "planned"
-components = []
-paths = ["dts/nuwa.dts"]
-inputs = ["Qualcomm WCN7850 Wi-Fi/Bluetooth DT nodes in dts/nuwa.dts."]
-configuration = ["wlan and bluetooth DT nodes declared; Ath12kWifi and QcaBluetooth omitted from Stage 1."]
-procedure = ["Add Ath12kWifi and QcaBluetooth in later stages after display and input are verified."]
+status = "implemented"
+components = ["Ath12kWifi"]
+paths = ["dts/nuwa.dts", "package/WifiNet.cpp", "scripts/check-wifi-association.py"]
+inputs = ["Qualcomm WCN7850; Ath12kWifi pinned at 61c3fac. Apple80211 observed legacy/current wire fixtures."]
+configuration = ["iOS18 uses wifi=5, preserved wpa_supplicant and firmware, log-wifi=1; Bluetooth is not yet wired."]
+procedure = ["Run check-wifi-association.py in C++17/gnu++2b with production decoder/callbacks; run ASan/UBSan on macOS CI. No credential or authorization shortcuts."]
 findings = [
+  "2026-12-12 95e9c9d scans networks but user reports joining SSID 902 fails; generic congestion UI is not a root-cause code. Candidate fixes duplicate power-ON resetting lower join state, retains requested authentication metadata, completes interrupted joins once, suppresses nonpending failure duplicates and preserves real authorized automatic reconnect metadata. Raw NW_STA_UP remains required for success. Channel tables and credentials are unchanged; hardware verification pending.",
   "Exporting minimal wlan/bluetooth ADT placeholders avoids early launchd evaluation failures.",
   "Moved board.toml path ownership solely to configuration area; ShengUfs is bound via [kernel.embedded_components] to build-sheng-source-storage.py --policy-dir scripts/policies/ios-27.0.1-24A446.",
 ]
 evidence = []
 completion = ["WCN7850 Wi-Fi and Bluetooth initialize cleanly."]
-limits = ["Wi-Fi and Bluetooth deferred past Stage 1."]
-next_action = ["Add connectivity drivers after core Stage 1/2 milestones."]
+limits = ["Wi-Fi association has not been qualified on 22G100; no logs yet identify the current failed join stage. Bluetooth remains pending."]
+next_action = ["Inspect new Wi-Fi module-result/event logs and test joining, DHCP, traffic and reconnect; implement the separate version-locked Bluetooth adapter afterward."]
 
 [[area]]
 id = "audio"
 status = "implemented"
 components = []
-paths = ["package/NuwaStage1Stubs.cpp", "package/AudioProbe.cpp", "package/GeniI2c.c", "package/GeniI2c.h", "package/AudioI2cDiag.h", "package/AudioI2cDiagTests.c", "package/tests/geni_i2c_host.c", "package/NuwaAudioI2cClock.h", "package/NuwaAudioI2cClockTests.c", "docs/nuwa-audio-i2c-clock.md", "scripts/check-nuwa-audio-clock.py", "docs/geni-i2c-error-completion.md"]
+paths = ["package/NuwaStage1Stubs.cpp", "package/AudioProbe.cpp", "package/GeniI2c.c", "package/GeniI2c.h", "package/AudioI2cDiag.h", "package/AudioI2cDiagTests.c", "package/tests/geni_i2c_host.c", "package/NuwaAudioI2cClock.h", "package/NuwaAudioI2cClockTests.c", "docs/nuwa-audio-i2c-clock.md", "scripts/check-nuwa-audio-clock.py", "docs/geni-i2c-error-completion.md", "package/NuwaAudioPd.h", "scripts/check-nuwa-audio-pd.py", "docs/nuwa-audio-pd-wifi-recovery.md"]
 inputs = ["nuwa SM8550 ADSP/AudioReach, QUP2 SE0 at 0x00880000, CS35L41 at 0x40/0x42, reset GPIO183/182."]
 configuration = ["Current iOS 18 uses NUWA_AUDIO_CS35L41=1, audio=1 and log-audio=1; earlier Stage 1 stub observations below are historical."]
 procedure = ["Compile AudioI2cDiagTests.c with GeniI2c.c and -std=c11 -Wall -Wextra -Werror; retain TouchBoardTests. Build through package.yml with init_data=false; qualify playback separately on hardware."]
 findings = [
+  "2026-12-12 95e9c9d user test: volume slider and buttons work but speakers remain silent. Added nuwa-only FastRPC static audiopd creation after amplifier setup; retain the existing 64KiB audio buffer and use its checked unused 0x6000 page, not an extra hardcoded PA. Validate all stream mappings, response context and real result, bound channel/reply waits; publish [audio-pd] failure stages. Publish shared service early, queue Start/Stop only after shared ABI initialization, reject after init failure, interrupt idle DSP waits with a request sequence. Correct CS35L41 error/PLL masks without changing GPIO/I2C or amplifier power programs. Wire, extracted production transport/service/receive-wait tests pass C++17 and gnu++2b; real DSP/PCM/speaker success is not yet verified.",
   "2026-12-10 CI 48478203129 acquired runner; initial QcomDwc3, SMMU bypass, audio-I2C diagnostic host steps passed. archive-07-build-sheng-source-storage then reported 64 warnings and 5 errors generated in BootLog.c but archived no error-line details. The actual source had conflicting declarations: native_audio_clock was simultaneously uint32_t[16] I2C telemetry and the existing AudioService uint64_t[4] ABI. Renamed only the new I2C array to native_audio_i2c_clock and log tag to [audio-i2c-clock], preserving the existing AudioService native_audio_clock[4] and [audio-clock] row. Added positive coexistence and negative duplicate-ABI compiler checks. No warning suppression; rerun production CI before claiming complete compile.",
   "2026-12-09 nuwa clock candidate: read-only TWRP evidence confirms bus 880000.i2c uses 400 kHz but its CS35L41 nodes are unbound, not a successful hardware reference. AudioProbe previously accepted any nonzero enabled clock without validating CLK_SEL/DFS. NuwaAudioI2cClock now validates 19.2 MHz from existing DFS/current RCG settings, rejects active/wrong-protocol/FIFO-disabled engines before writing, applies Linux v6.12 400 kHz counts 5/12/24 and divider2, checks readback before prepare, and publishes [audio-i2c-clock] diagnostics. Legacy sheng path and GPIO/reset/rails/USB/args unchanged. Actual setupBus regression covers both board paths and C++17/gnu++2b; old production code fails, new code passes. Not yet device-qualified and not proof that the first NACK is resolved.",
   "2026-12-09 SHLOG 0x1358d559: amp0 status=0x40000409 has NACK+CMD_DONE, amp1 status=0x40000400 has NACK+TX_WATERMARK but NO CMD_DONE; both original phases are GeniWriteDone. Fix shared GENI software returning Idle on nonterminal errors: wait for terminal event or existing timeout ladder, preserve the first failure, do not feed FIFO or issue the read half. Baseline-negative/patched-positive host regression and diagnostic poison tests pass. This does not fix the cause of the first amplifier NACK, prove address ACK, or validate sound. Clock/reset/mux/rail/USB changes are not bundled; ASan/UBSan CI runner added but not yet executed.",
@@ -267,8 +270,8 @@ evidence = [
   { kind = "source", reference = "package/AudioI2cDiagTests.c", result = "Read-only snapshot regression cases using the real GENI failure state machine" },
 ]
 completion = ["Audio output works through native AudioHAL."]
-limits = ["61f86bc remains st=-40, amps=0, i2cfail=2 after 16 mA reset; per-amp snapshots now have real hardware evidence. The nonterminal-error lifecycle fix has local host coverage only, not a new macOS kernel build or device result. Original NACK cause, CLK_SEL/DFS clock source and amplifier supply remain unverified. Existing final timeout fallback still releases software ownership even without cancel/abort acknowledgement; hardware quiescence is not guaranteed by this fix."]
-next_action = ["After explicit permission to flash, inspect both [audio-i2c-amp] records including raw GP_LENGTH/IOS and timing; require genuine DEVID/REVID, amps!=0, st>=50 and user-confirmed volume/audio; do not skip setupAmps or infer address ACK from bit10 alone."]
+limits = ["95e9c9d now has working volume UI/buttons but no speaker sound. The audiopd/service timing candidate has host validation only; no 95e9c9d SHLOG establishes the current amp/DSP failure stage. Firmware compatibility, real I2C IDs/PLL, DSP DMA and PCM playback require device testing."]
+next_action = ["After CI and offline gates, test the candidate and inspect [audio-pd], [audio], [audio-service] and HAL mix/peak counters. Require actual external speaker sound, not merely successful StartIO or volume UI."]
 
 [[area]]
 id = "power"
@@ -309,6 +312,7 @@ configuration = [
 ]
 procedure = ["With the original installation seed present, run scripts/package.sh --os ios-18.6.2-22G100 --uefi ../uefi-nuwa. Use --os ios-27.0.1-24A446 only with its matching installation assets. --init-data is only for an explicitly requested first installation, never routine branch migration or boot refresh."]
 findings = [
+  "2026-12-12 added actual audiopd transport/service C++17/gnu++2b gates and Wi-Fi association ASan/UBSan gate. Manual CI uses macos-15 ARM64 per user; architecture-keyed rustup and minimal fileset caches unchanged. New normal/debug args 941/967 bytes include log-wifi=1; no source patch series, seed identity or userdata changes.",
   "2026-12-08 0004 adds pm_host to the existing QcomDwc3 host gate and a separate audio I2C diagnostic gate; new headers enter build-report source hashes. Dispatch one package run with runner=macos-15, os=ios-18.6.2-22G100, init_data=false; commit skip-ci prevents a duplicate push run. No image/device action is implied by host checks.",
   "build-nuwa-legacy-display-27.py builds libNativeLegacyDisplay.late.a for D94AP without sheng-only firmware files (nanosic/MCU_Upgrade.bin or novatek_nt36532).",
   "Aligned NativeHidInput.cpp include precedence in build-nuwa-legacy-display-27.py with build-sheng-source-drivers.py (-I hid-headers/include -idirafter SDK Kernel headers first).",
@@ -343,6 +347,7 @@ inputs = ["panic_screen=true framebuffer text and kernel boot-args (debug=0x14e,
 configuration = ["panic_screen = true, serial=3 omitted because nuwa exposes no wired UART."]
 procedure = ["Inspect on-screen panic output or persistent logs during Stage 1 bring-up."]
 findings = [
+  "2026-12-12 added [audio-pd] under existing log-audio prefix: stage, channel up, RX, send result, actual reply status, ignored replies, mapping mask, physical page and elapsed time. log-wifi=1 enables association failure evidence. Diagnostics are host-checked, not yet device-qualified.",
   "2026-12-08 0004 adds [usb pm] under log-sys and two [audio-i2c] rows under log-audio. PM props bits report property presence only, never assert PMinit; return 8 remains not-initialized evidence. Audio live IRQ status can be zero after poll clears it; latched error_status is retained. New rows are not yet device-verified; historical evidence below does not qualify them. Full check-boot-log-host.py remains unrun on Windows (termios).",
   "Leaving out serial=3 avoids probing an unwired UART console during early boot.",
   "Moved board.toml path ownership solely to configuration area; ShengUfs is now bound via [kernel.embedded_components] in board.toml.",

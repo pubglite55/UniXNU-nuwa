@@ -113,6 +113,7 @@
   "lite=1",
   "log=1",
   "log-audio=1",
+  "log-wifi=1",
   "log-sys=1",
   "smp=1",
   "armcpu-spi-ipi=1",
