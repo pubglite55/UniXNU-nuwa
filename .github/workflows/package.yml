@@ -184,15 +184,13 @@ jobs:
           key: rustup-1.98.0-v1-${{ runner.os }}-${{ runner.arch }}
       - name: tools
         run: |
-          export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1
+          export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_UPGRADE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1
           BREW_PREFIX="$(brew --prefix)"
           if [ "$(uname -m)" = "x86_64" ]; then
             mkdir -p "$RUNNER_TEMP/x64-bin" "$RUNNER_TEMP/x64-glslang-raw" "$RUNNER_TEMP/x64-ipsw-raw" "$RUNNER_TEMP/x64-dtc"
-            pkgs=(mtools bison shaderc spirv-tools)
-            for dep in cmake ninja pkgconf; do
-              command -v "$dep" >/dev/null 2>&1 || pkgs+=("$dep")
-            done
-            brew install --formula "${pkgs[@]}"
+            if ! command -v mformat >/dev/null 2>&1 || ! command -v mcopy >/dev/null 2>&1; then
+              brew install --formula mtools
+            fi
             curl -fsSL -o "$RUNNER_TEMP/micromamba" \
               "https://github.com/mamba-org/micromamba-releases/releases/download/2.10.0-0/micromamba-osx-64"
             chmod +x "$RUNNER_TEMP/micromamba"
@@ -205,6 +203,15 @@ jobs:
             mkdir -p "$BREW_PREFIX/opt" 2>/dev/null || sudo mkdir -p "$BREW_PREFIX/opt"
             ln -sfn "$RUNNER_TEMP/x64-llvm-wrap" "$BREW_PREFIX/opt/llvm" 2>/dev/null || sudo ln -sfn "$RUNNER_TEMP/x64-llvm-wrap" "$BREW_PREFIX/opt/llvm"
             ln -sfn "$RUNNER_TEMP/x64-llvm-wrap" "$BREW_PREFIX/opt/lld" 2>/dev/null || sudo ln -sfn "$RUNNER_TEMP/x64-llvm-wrap" "$BREW_PREFIX/opt/lld"
+            "$RUNNER_TEMP/micromamba" create -y -p "$RUNNER_TEMP/x64-tools" -c conda-forge --override-channels \
+              shaderc spirv-tools bison
+            mkdir -p "$RUNNER_TEMP/x64-tools-wrap/bin"
+            for tool_name in glslc spirv-val spirv-opt spirv-as spirv-dis spirv-link bison m4; do
+              [ -e "$RUNNER_TEMP/x64-tools/bin/$tool_name" ] && ln -sfn "$RUNNER_TEMP/x64-tools/bin/$tool_name" "$RUNNER_TEMP/x64-tools-wrap/bin/$tool_name"
+            done
+            [ -d "$RUNNER_TEMP/x64-tools/share" ] && ln -sfn "$RUNNER_TEMP/x64-tools/share" "$RUNNER_TEMP/x64-tools-wrap/share"
+            [ -d "$RUNNER_TEMP/x64-tools/lib" ] && ln -sfn "$RUNNER_TEMP/x64-tools/lib" "$RUNNER_TEMP/x64-tools-wrap/lib"
+            ln -sfn "$RUNNER_TEMP/x64-tools-wrap" "$BREW_PREFIX/opt/bison" 2>/dev/null || sudo ln -sfn "$RUNNER_TEMP/x64-tools-wrap" "$BREW_PREFIX/opt/bison"
             curl -fsSL -o "$RUNNER_TEMP/glslang.tar.gz" \
               "https://github.com/KhronosGroup/glslang/releases/download/16.7.0/glslang-16.7.0-macos-universal-release.tar.gz"
             tar -xzf "$RUNNER_TEMP/glslang.tar.gz" -C "$RUNNER_TEMP/x64-glslang-raw"
@@ -222,7 +229,7 @@ jobs:
             curl -fsSL -o "$RUNNER_TEMP/dtc.tar.gz" \
               "https://www.kernel.org/pub/software/utils/dtc/dtc-1.7.2.tar.gz"
             tar -xzf "$RUNNER_TEMP/dtc.tar.gz" -C "$RUNNER_TEMP/x64-dtc" --strip-components=1
-            PATH="$BREW_PREFIX/opt/bison/bin:$PATH" make -C "$RUNNER_TEMP/x64-dtc" NO_PYTHON=1 NO_YAML=1 WARNINGS="-Wall" -j"$(sysctl -n hw.ncpu)" dtc fdtget fdtput
+            PATH="$RUNNER_TEMP/x64-tools-wrap/bin:$PATH" make -C "$RUNNER_TEMP/x64-dtc" NO_PYTHON=1 NO_YAML=1 WARNINGS="-Wall" -j"$(sysctl -n hw.ncpu)" dtc fdtget fdtput
             cp "$RUNNER_TEMP/x64-dtc/dtc" "$RUNNER_TEMP/x64-dtc/fdtget" "$RUNNER_TEMP/x64-dtc/fdtput" "$RUNNER_TEMP/x64-bin/"
             cp -a "$RUNNER_TEMP/x64-dtc/libfdt"/libfdt*.dylib* "$RUNNER_TEMP/x64-bin/"
             ln -sfn libfdt.dylib.1.7.2 "$RUNNER_TEMP/x64-bin/libfdt.dylib.1"
@@ -231,10 +238,11 @@ jobs:
               codesign --force --sign - "$RUNNER_TEMP/x64-bin/$b"
             done
             {
+              echo "$RUNNER_TEMP/x64-tools-wrap/bin"
               echo "$RUNNER_TEMP/x64-bin"
               echo "$GLSLANG_BIN"
             } >> "$GITHUB_PATH"
-            export PATH="$RUNNER_TEMP/x64-bin:$GLSLANG_BIN:$PATH"
+            export PATH="$RUNNER_TEMP/x64-tools-wrap/bin:$RUNNER_TEMP/x64-bin:$GLSLANG_BIN:$PATH"
           else
             brew tap blacktop/tap
             brew trust blacktop/tap || true
@@ -262,6 +270,9 @@ jobs:
           dtc --version >/dev/null || { echo "dtc failed to run"; ok=0; }
           fdtget --version >/dev/null || { echo "fdtget failed to run"; ok=0; }
           fdtput --version >/dev/null || { echo "fdtput failed to run"; ok=0; }
+          bison --version | grep -q ' 3\.' || { echo "bison is not GNU Bison 3.x"; ok=0; }
+          glslc --version >/dev/null || { echo "glslc failed to run"; ok=0; }
+          spirv-val --version >/dev/null || { echo "spirv-val failed to run"; ok=0; }
           [ -x "$(brew --prefix llvm)/bin/llvm-objcopy" ] || { echo "brew --prefix llvm missing llvm-objcopy"; ok=0; }
           printf 'define void @f(ptr captures(none) %s) { ret void }\n' '%p' | llvm-as -o /dev/null || { echo "llvm-as lacks LLVM 21 captures(none)"; ok=0; }
           if [ "$(uname -m)" = "x86_64" ]; then
