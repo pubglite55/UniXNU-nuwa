@@ -53,7 +53,13 @@ static void IOFreeData(void *p,size_t){assert(outstanding);--outstanding;std::fr
 static int copyout(const void *src,user_addr_t dst,size_t n){if(copy_fault)return EFAULT;std::memcpy(reinterpret_cast<void*>(dst),src,n);return 0;}
 static uint64_t mach_continuous_time(){return 100000000000ull;}
 static void absolutetime_to_nanoseconds(uint64_t value,uint64_t *out){*out=value;}
-static size_t strlcpy(char *dst,const char *src,size_t n){size_t len=std::strlen(src);if(n){size_t count=len<n-1?len:n-1;std::memcpy(dst,src,count);dst[count]=0;}return len;}
+// Darwin's libc already declares strlcpy. Keep the substitute private; expose
+// the same declaration on Windows so this host catches a future name collision.
+#if defined(_WIN32)
+extern "C" size_t strlcpy(char *,const char *,size_t);
+#endif
+static size_t host_strlcpy(char *dst,const char *src,size_t n){size_t len=std::strlen(src);if(n){size_t count=len<n-1?len:n-1;std::memcpy(dst,src,count);dst[count]=0;}return len;}
+#define strlcpy host_strlcpy
 '''
     types = between(source, '// request types', '\nifnet_t gIf;')
     notifications = between(source, 'void post_event(', '// ---- what the module tells us ----')
