@@ -239,7 +239,10 @@ findings = [
   "Exporting minimal wlan/bluetooth ADT placeholders avoids early launchd evaluation failures.",
   "Moved board.toml path ownership solely to configuration area; ShengUfs is bound via [kernel.embedded_components] to build-sheng-source-storage.py --policy-dir scripts/policies/ios-27.0.1-24A446.",
 ]
-evidence = []
+evidence = [
+  { kind = "source", reference = "package/WifiNet.cpp", result = "Duplicate power-ON guard, auth metadata retention, interrupted-join completion, and nonpending failure suppression; hardware verification pending" },
+  { kind = "source", reference = "scripts/check-wifi-association.py", result = "Production association/callback host regression passes in C++17 and gnu++2b with substituted station; macOS CI runs ASan/UBSan" },
+]
 completion = ["WCN7850 Wi-Fi and Bluetooth initialize cleanly."]
 limits = ["Wi-Fi association has not been qualified on 22G100; no logs yet identify the current failed join stage. Bluetooth remains pending."]
 next_action = ["Inspect new Wi-Fi module-result/event logs and test joining, DHCP, traffic and reconnect; implement the separate version-locked Bluetooth adapter afterward."]
