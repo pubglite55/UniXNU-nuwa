@@ -109,3 +109,4 @@ nuwa-union-one-volume.patch
 nuwa-gear-pict-data.patch
 nuwa-vm-tag-bt-fallback.patch
 nuwa-qcom-usb-debug.patch
+nuwa-audio-hal-nonunion.patch

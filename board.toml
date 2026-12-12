@@ -170,6 +170,7 @@ wallpapers = []
 gpu_addon = true
 audio_tool = "scripts/build-sheng-audio-hal.py"
 audio_target = "arm64e-apple-ios18.0"
+audio_system_plugins = ["BTAudioHALPlugin.driver"]
 wifi_tool = "scripts/build-wifi-userspace.py"
 wifi_target = "ios18"
 wifi_launchd_cache = true
@@ -216,6 +217,12 @@ trust_components = ["StaticTrustCache", "Cryptex1,SystemTrustCache"]
 
 ["adt"."product"."u32"]
 "thin-bezel" = 1
+"artwork-device-subtype" = 2778
+"ui-reachability" = 1
+"ui-pip" = 1
+
+["adt"."product"."audio"."u32"]
+"acoustic-id" = 8004
 
 ["adt"."defaults"]
 
@@ -248,6 +255,29 @@ trust_components = ["StaticTrustCache", "Cryptex1,SystemTrustCache"]
 "ios-27.0.1-24A446" = "nuwa_ios27_defconfig"
 
 # Explicit OS overrides so both --os ios-18.6.2-22G100 and --os ios-27.0.1-24A446 remain self-contained.
+["os_overrides"."ios-18.6.2-22G100"."payload"]
+"text_fixups" = [
+  # D64AP (iPhone 13 Pro Max, 22G100) UIKitCore dictation storm fixes (CommCenter disabled):
+  # -[UIKeyboardInputModeController isDictationLanguageEnabled:] (VA 0x185714b94): tbnz w23,#0,+0x20 -> b +0x20
+  "dyld_shared_cache_arm64e.03,314b94,17010037,08000014",
+  # -[UIDictationController init] (VA 0x18571c34c): cbz w0,+0x258 -> b +0x258 (!isDictationAvailable -> return nil)
+  "dyld_shared_cache_arm64e.03,31c34c,c0120034,96000014",
+  # -[UIDictationController postNotificationName:userInfo:] (VA 0x1858a06f8): tbnz w0,#0,+0x68 -> tbnz w0,#0,+0x2a8 (skip AvailabilityDidChange)
+  "dyld_shared_cache_arm64e.03,4a06f8,40030037,40150037",
+  # D64AP (22G100, AID8004) VirtualAudio built-in speaker route bypasses (no Apple AOP speaker protection):
+  # Playback (0x271340 tbz w20,#0 -> nop), PlaybackAndRecord (0x274558 tbz w8,#0 -> nop, 0x27479c tbnz x0,#32 -> b +0xc0),
+  # Broadcast (0x270494 tbz w0,#0 -> nop), speaker-protection audit terminate guards (0x312884 cbnz w0 -> nop, 0x3128c4 cbz w8 -> nop),
+  # Playback kHardwareOnlyReadOnly precondition (0x271700 b.ne -> nop), and IsVirtualized() MGCopyAnswer("IsVirtualDevice") -> mov x0,#0 (0x21e0b0).
+  "VirtualAudio,271340,94120036,1f2003d5",
+  "VirtualAudio,274558,88120036,1f2003d5",
+  "VirtualAudio,27479c,000600b7,30000014",
+  "VirtualAudio,270494,c0010036,1f2003d5",
+  "VirtualAudio,312884,40120035,1f2003d5",
+  "VirtualAudio,3128c4,c8180034,1f2003d5",
+  "VirtualAudio,271700,81bf0054,1f2003d5",
+  "VirtualAudio,21e0b0,fdee0994,000080d2",
+]
+
 ["os_overrides"."ios-18.6.2-22G100"."kernel"]
 "defconfig" = "nuwa_ios18_defconfig"
 "patch_series" = ["device:patches/xnu-11417/series"]
