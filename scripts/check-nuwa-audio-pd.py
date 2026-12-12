@@ -227,7 +227,7 @@ int main(){ArAnswer a{};uint32_t seen=0;
         run('pd-wake-'+standard,wake_prefix+wait_fn+wake_main,standard,a.cxx)
     thread=audio.split('void audioThread(',1)[1].split('}  // namespace',1)[0]
     assert thread.index('publishService()')<thread.index('startAudioPd()')<thread.index('waitUp(60000)')
-    assert 'if (!startAudioPd()) {fail(49); return;}' in thread
+    assert 'if (!startAudioPd()) {' in thread and 'native_audio_pd[0] = -12' in thread and 'fail(49)' not in thread
     assert 'gAudio.failed, 1u' in thread and 'gAudio.sharedReady, 1u' in audio
     assert 'reqSeq' in audio and 'if (nextAnswer(a, gAudio.running || gAudio.capturing ? 100 : 1000, &seenReq))' in audio
     assert 'NUWA_CS35L41_ERROR_MASK' in audio

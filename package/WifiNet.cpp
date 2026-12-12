@@ -604,6 +604,21 @@ void country(char cc[3]) {
         cc[0] = static_cast<char>(b.ie[o + 2]); cc[1] = static_cast<char>(b.ie[o + 3]); best = b.signal_dbm; break; }
   }
 }
+// The Apple80211 regulatory locale (kLocale) the daemon derives its channel plan from. Same table as the
+// fuxi port's wifi_proto_locale_from_country(), with one deliberate difference: when no access point has
+// advertised an 802.11d Country element yet ("XX"), report ROW instead of UNKNOWN, so a station is not
+// refused a join merely because no AP announced a country.
+uint32_t country_locale(const char cc[2]) {
+  if (cc[0] < 'A' || cc[0] > 'Z' || cc[1] < 'A' || cc[1] > 'Z') return 0;   // unknown
+  if ((cc[0] == 'U' && cc[1] == 'S') || (cc[0] == 'C' && cc[1] == 'A')) return 1;   // FCC
+  if (cc[0] == 'J' && cc[1] == 'P') return 3;   // Japan
+  if (cc[0] == 'K' && cc[1] == 'R') return 4;   // Korea
+  if ((cc[0] == 'C' && cc[1] == 'N') || (cc[0] == 'H' && cc[1] == 'K') || (cc[0] == 'T' && cc[1] == 'W') ||
+      (cc[0] == 'S' && cc[1] == 'G') || (cc[0] == 'A' && cc[1] == 'U')) return 5;   // APAC
+  if ((cc[0] == 'G' && cc[1] == 'B') || (cc[0] == 'D' && cc[1] == 'E') || (cc[0] == 'F' && cc[1] == 'R') ||
+      (cc[0] == 'E' && cc[1] == 'S') || (cc[0] == 'I' && cc[1] == 'T') || (cc[0] == 'N' && cc[1] == 'L')) return 2;   // ETSI
+  return 6;   // ROW (also "XX": no Country element heard yet)
+}
 int map_state(unsigned s) { switch (s) { case NW_STA_SCANNING: return 1; case NW_STA_AUTH: return 2; case NW_STA_ASSOC: case NW_STA_KEYS: return 3; case NW_STA_UP: return 4; default: return 0; } }
 
 int apple80211(bool set, apple80211req &rq) {
@@ -761,11 +776,13 @@ int apple80211(bool set, apple80211req &rq) {
   case kRate: return answer_value(rq, st.state == NW_STA_UP ? st.tx_rate_100kbps / 10 : 0);
   case kTxPower: return answer_value(rq, 15);
   case kDriverVersion: case kHardwareVersion: { const char *v = type == kDriverVersion ? "nativewifi 1" : "WCN7850"; strlcpy(reinterpret_cast<char *>(out.raw), v, 256); return copy_out(rq, out.raw, 256); }
+  case kLocale: { char cc[3]; country(cc); return answer_value(rq, country_locale(cc)); }   // the daemon's channel plan depends on this; EOPNOTSUPP made it refuse before any join
   case kCountryCode: { char cc[3]; country(cc); return answer_bytes(rq, cc, 3); }   // the two letters and a NUL (the daemon asks with a 3-byte buffer)
   case kAssociateResult: return answer_value(rq, static_cast<uint32_t>(gAssocResult));
   case kSupportedChannels: case kHwSupportedChannels: {
     out.chans.version = 1; unsigned n = 0;
-    static const uint16_t known[] = { 2412, 2417, 2422, 2427, 2432, 2437, 2442, 2447, 2452, 2457, 2462, 5180, 5200, 5220, 5240, 5745, 5765, 5785, 5805, 5825 };
+    static const uint16_t known[] = { 2412, 2417, 2422, 2427, 2432, 2437, 2442, 2447, 2452, 2457, 2462, 2467, 2472,
+                                       5180, 5200, 5220, 5240, 5260, 5280, 5300, 5320, 5745, 5765, 5785, 5805, 5825 };
     for (uint16_t f : known) { fill_channel(*reinterpret_cast<channel *>(&out.chans.list[n]), f); out.chans.list[n].flags |= 0x80; n++; }
     out.chans.count = n; return copy_out(rq, &out.chans, sizeof out.chans); }
   case kScanResult: {

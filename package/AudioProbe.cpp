@@ -1348,7 +1348,16 @@ void audioThread(void *, wait_result_t) {
     gAudio.channel = sheng_adsp_channel("adsp_apps", kIntentSize, kIntentCount, 0, &client, nullptr);
     if (!gAudio.channel) {fail(50); return;}
 #ifdef NUWA_AUDIO_CS35L41
-    if (!startAudioPd()) {fail(49); return;}
+    // audiopd INIT_CREATE_STATIC may return a non-zero AEE/FastRPC code even when the
+    // ADSP channel is functional (observed: 0x80000484 on c4cb514). Treat this as a
+    // non-fatal diagnostic, not a hard stop: adsp_apps can still open and the DSP
+    // graph can still be prepared. The result code is preserved in native_audio_pd[4]
+    // for post-mortem analysis.
+    if (!startAudioPd()) {
+        const int32_t pdResult = native_audio_pd[4];
+        IOLog("[nuwa-audio] audiopd INIT_CREATE_STATIC returned %#x (non-fatal), continuing with adsp_apps\n", (unsigned)pdResult);
+        native_audio_pd[0] = -12; // new code: audiopd failed but not fatal
+    }
 #endif
     if (!waitUp(60000)) {fail(51); return;}
     stage(51);
