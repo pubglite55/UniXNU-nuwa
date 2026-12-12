@@ -230,11 +230,12 @@ next_action = ["Build Phase 2 Run 3 in CI with QuartzCore iPhone17,2 sites + GPU
 id = "network"
 status = "implemented"
 components = ["Ath12kWifi"]
-paths = ["dts/nuwa.dts", "package/WifiNet.cpp", "scripts/check-wifi-association.py"]
+paths = ["dts/nuwa.dts", "package/WifiNet.cpp", "scripts/check-wifi-association.py", "scripts/check-country-locale.py", "scripts/check-wifi-request-dispatch.py"]
 inputs = ["Qualcomm WCN7850; Ath12kWifi pinned at 61c3fac. Apple80211 observed legacy/current wire fixtures."]
 configuration = ["iOS18 uses wifi=5, preserved wpa_supplicant and firmware, log-wifi=1; Bluetooth is not yet wired."]
 procedure = ["Run check-wifi-association.py in C++17/gnu++2b with production decoder/callbacks; run ASan/UBSan on macOS CI. No credential or authorization shortcuts."]
 findings = [
+  "2026-12-13 revalidation: c4cb514 SHLOG retains slots 273..781 only, not the entire boot. No join line is retained; this does not prove no join occurred. SSID 902 uses 2437 MHz and 902-5G uses 5220 MHz, both already present in the original 20-channel table. Locale GET and the 26-channel table remain unqualified candidates, not an established root cause. Added full production Apple80211 dispatcher/reply host tests with station and OS substitutes, including negative missing-locale/reversed-reply regressions. Existing simulated association output no longer calls itself real joins.",
   "2026-12-12 95e9c9d scans networks but user reports joining SSID 902 fails; generic congestion UI is not a root-cause code. Candidate fixes duplicate power-ON resetting lower join state, retains requested authentication metadata, completes interrupted joins once, suppresses nonpending failure duplicates and preserves real authorized automatic reconnect metadata. Raw NW_STA_UP remains required for success. Channel tables and credentials are unchanged; hardware verification pending.",
   "Exporting minimal wlan/bluetooth ADT placeholders avoids early launchd evaluation failures.",
   "Moved board.toml path ownership solely to configuration area; ShengUfs is bound via [kernel.embedded_components] to build-sheng-source-storage.py --policy-dir scripts/policies/ios-27.0.1-24A446.",
@@ -244,18 +245,19 @@ evidence = [
   { kind = "source", reference = "scripts/check-wifi-association.py", result = "Production association/callback host regression passes in C++17 and gnu++2b with substituted station; macOS CI runs ASan/UBSan" },
 ]
 completion = ["WCN7850 Wi-Fi and Bluetooth initialize cleanly."]
-limits = ["Wi-Fi association has not been qualified on 22G100; no logs yet identify the current failed join stage. Bluetooth remains pending."]
+limits = ["Wi-Fi association has not been qualified on 22G100. Retained c4cb514 SHLOG proves scanning but does not localize the failed join. Host RF/driver calls are substituted; locale reply mapping and 26-channel table do not prove DHCP or Internet reachability. Bluetooth remains pending."]
 next_action = ["Inspect new Wi-Fi module-result/event logs and test joining, DHCP, traffic and reconnect; implement the separate version-locked Bluetooth adapter afterward."]
 
 [[area]]
 id = "audio"
 status = "implemented"
 components = []
-paths = ["package/NuwaStage1Stubs.cpp", "package/AudioProbe.cpp", "package/GeniI2c.c", "package/GeniI2c.h", "package/AudioI2cDiag.h", "package/AudioI2cDiagTests.c", "package/tests/geni_i2c_host.c", "package/NuwaAudioI2cClock.h", "package/NuwaAudioI2cClockTests.c", "docs/nuwa-audio-i2c-clock.md", "scripts/check-nuwa-audio-clock.py", "docs/geni-i2c-error-completion.md", "package/NuwaAudioPd.h", "scripts/check-nuwa-audio-pd.py", "docs/nuwa-audio-pd-wifi-recovery.md"]
+paths = ["package/NuwaStage1Stubs.cpp", "package/AudioProbe.cpp", "package/GeniI2c.c", "package/GeniI2c.h", "package/AudioI2cDiag.h", "package/AudioI2cDiagTests.c", "package/tests/geni_i2c_host.c", "package/NuwaAudioI2cClock.h", "package/NuwaAudioI2cClockTests.c", "docs/nuwa-audio-i2c-clock.md", "scripts/check-nuwa-audio-clock.py", "docs/geni-i2c-error-completion.md", "package/NuwaAudioPd.h", "scripts/check-nuwa-audio-pd.py", "scripts/check-audio-init-flow.py", "docs/nuwa-audio-pd-wifi-recovery.md"]
 inputs = ["nuwa SM8550 ADSP/AudioReach, QUP2 SE0 at 0x00880000, CS35L41 at 0x40/0x42, reset GPIO183/182."]
 configuration = ["Current iOS 18 uses NUWA_AUDIO_CS35L41=1, audio=1 and log-audio=1; earlier Stage 1 stub observations below are historical."]
 procedure = ["Compile AudioI2cDiagTests.c with GeniI2c.c and -std=c11 -Wall -Wextra -Werror; retain TouchBoardTests. Build through package.yml with init_data=false; qualify playback separately on hardware."]
 findings = [
+  "2026-12-13 c4cb514 SHLOG shows audio stage -49 and audiopd stage -11/result 0x80000484 with all 5 service requests refused. A non-null sheng_adsp_channel is only local registration; remote UP is separate. Keep the nonfatal PD candidate but preserve the original stage/result instead of overwriting all failures with -12. Execute the production audioThread and waitUp in 25 host cases per C++ standard: PD error recovery, remote-not-ready timeout, DSP/graph failures and InitGuard. Old diagnostic overwrite and missing readiness checks are rejected by negative tests; audible speaker output remains unverified.",
   "2026-12-12 95e9c9d user test: volume slider and buttons work but speakers remain silent. Added nuwa-only FastRPC static audiopd creation after amplifier setup; retain the existing 64KiB audio buffer and use its checked unused 0x6000 page, not an extra hardcoded PA. Validate all stream mappings, response context and real result, bound channel/reply waits; publish [audio-pd] failure stages. Publish shared service early, queue Start/Stop only after shared ABI initialization, reject after init failure, interrupt idle DSP waits with a request sequence. Correct CS35L41 error/PLL masks without changing GPIO/I2C or amplifier power programs. Wire, extracted production transport/service/receive-wait tests pass C++17 and gnu++2b; real DSP/PCM/speaker success is not yet verified.",
   "2026-12-10 CI 48478203129 acquired runner; initial QcomDwc3, SMMU bypass, audio-I2C diagnostic host steps passed. archive-07-build-sheng-source-storage then reported 64 warnings and 5 errors generated in BootLog.c but archived no error-line details. The actual source had conflicting declarations: native_audio_clock was simultaneously uint32_t[16] I2C telemetry and the existing AudioService uint64_t[4] ABI. Renamed only the new I2C array to native_audio_i2c_clock and log tag to [audio-i2c-clock], preserving the existing AudioService native_audio_clock[4] and [audio-clock] row. Added positive coexistence and negative duplicate-ABI compiler checks. No warning suppression; rerun production CI before claiming complete compile.",
   "2026-12-09 nuwa clock candidate: read-only TWRP evidence confirms bus 880000.i2c uses 400 kHz but its CS35L41 nodes are unbound, not a successful hardware reference. AudioProbe previously accepted any nonzero enabled clock without validating CLK_SEL/DFS. NuwaAudioI2cClock now validates 19.2 MHz from existing DFS/current RCG settings, rejects active/wrong-protocol/FIFO-disabled engines before writing, applies Linux v6.12 400 kHz counts 5/12/24 and divider2, checks readback before prepare, and publishes [audio-i2c-clock] diagnostics. Legacy sheng path and GPIO/reset/rails/USB/args unchanged. Actual setupBus regression covers both board paths and C++17/gnu++2b; old production code fails, new code passes. Not yet device-qualified and not proof that the first NACK is resolved.",
@@ -273,7 +275,7 @@ evidence = [
   { kind = "source", reference = "package/AudioI2cDiagTests.c", result = "Read-only snapshot regression cases using the real GENI failure state machine" },
 ]
 completion = ["Audio output works through native AudioHAL."]
-limits = ["95e9c9d now has working volume UI/buttons but no speaker sound. The audiopd/service timing candidate has host validation only; no 95e9c9d SHLOG establishes the current amp/DSP failure stage. Firmware compatibility, real I2C IDs/PLL, DSP DMA and PCM playback require device testing."]
+limits = ["c4cb514 still has no audible speaker output; SHLOG localizes a fatal audiopd result but does not explain its DSP-side cause. Nonfatal fallback and host initialization tests are not proof of DSP graphs, PCM DMA or sound. The current candidate requires a new build and hardware playback qualification."]
 next_action = ["After CI and offline gates, test the candidate and inspect [audio-pd], [audio], [audio-service] and HAL mix/peak counters. Require actual external speaker sound, not merely successful StartIO or volume UI."]
 
 [[area]]

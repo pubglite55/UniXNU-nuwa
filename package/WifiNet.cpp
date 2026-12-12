@@ -604,10 +604,9 @@ void country(char cc[3]) {
         cc[0] = static_cast<char>(b.ie[o + 2]); cc[1] = static_cast<char>(b.ie[o + 3]); best = b.signal_dbm; break; }
   }
 }
-// The Apple80211 regulatory locale (kLocale) the daemon derives its channel plan from. Same table as the
-// fuxi port's wifi_proto_locale_from_country(), with one deliberate difference: when no access point has
-// advertised an 802.11d Country element yet ("XX"), report ROW instead of UNKNOWN, so a station is not
-// refused a join merely because no AP announced a country.
+// Apple80211 locale response, based on the fuxi port's mapping. This candidate
+// reports ROW for an unannounced country ("XX"); it does not change the firmware
+// regulatory domain or prove why a user-space join was refused. Validate on-device.
 uint32_t country_locale(const char cc[2]) {
   if (cc[0] < 'A' || cc[0] > 'Z' || cc[1] < 'A' || cc[1] > 'Z') return 0;   // unknown
   if ((cc[0] == 'U' && cc[1] == 'S') || (cc[0] == 'C' && cc[1] == 'A')) return 1;   // FCC
@@ -776,7 +775,7 @@ int apple80211(bool set, apple80211req &rq) {
   case kRate: return answer_value(rq, st.state == NW_STA_UP ? st.tx_rate_100kbps / 10 : 0);
   case kTxPower: return answer_value(rq, 15);
   case kDriverVersion: case kHardwareVersion: { const char *v = type == kDriverVersion ? "nativewifi 1" : "WCN7850"; strlcpy(reinterpret_cast<char *>(out.raw), v, 256); return copy_out(rq, out.raw, 256); }
-  case kLocale: { char cc[3]; country(cc); return answer_value(rq, country_locale(cc)); }   // the daemon's channel plan depends on this; EOPNOTSUPP made it refuse before any join
+  case kLocale: { char cc[3]; country(cc); return answer_value(rq, country_locale(cc)); }   // previously unsupported GET; join impact remains unverified
   case kCountryCode: { char cc[3]; country(cc); return answer_bytes(rq, cc, 3); }   // the two letters and a NUL (the daemon asks with a 3-byte buffer)
   case kAssociateResult: return answer_value(rq, static_cast<uint32_t>(gAssocResult));
   case kSupportedChannels: case kHwSupportedChannels: {

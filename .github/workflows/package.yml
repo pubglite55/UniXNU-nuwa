@@ -98,6 +98,7 @@ jobs:
           python3 ../scripts/check-geni-i2c-host.py
           python3 ../scripts/check-nuwa-audio-clock.py --work-dir "$RUNNER_TEMP/nuwa-audio-clock" --cc clang --cxx clang++
           python3 ../scripts/check-nuwa-audio-pd.py --work-dir "$RUNNER_TEMP/nuwa-audio-pd" --cc clang --cxx clang++
+          python3 ../scripts/check-audio-init-flow.py --work-dir "$RUNNER_TEMP/nuwa-audio-init" --cxx clang++
           xcrun clang -std=c11 -Wall -Wextra -Werror -I. AudioI2cDiagTests.c GeniI2c.c -o "$RUNNER_TEMP/audio_i2c_tests"
           "$RUNNER_TEMP/audio_i2c_tests"
           python3 ../scripts/check-usb-audio-0004.py --qcom ../drivers/QcomDwc3 --work-dir "$RUNNER_TEMP/usb-audio-0004" --cc clang --cxx clang++
@@ -105,7 +106,10 @@ jobs:
       - name: test Wi-Fi association completion
         working-directory: device
         run: |
-          python3 scripts/check-wifi-association.py --work-dir "$RUNNER_TEMP/wifi-association" --cxx clang++
+          for standard in c++17 gnu++2b; do
+            python3 scripts/check-wifi-association.py --work-dir "$RUNNER_TEMP/wifi-association-$standard" --cxx clang++ --standard "$standard"
+            python3 scripts/check-wifi-request-dispatch.py --work-dir "$RUNNER_TEMP/wifi-dispatch-$standard" --cxx clang++ --standard "$standard"
+          done
       - name: apply device Ath12kWifi patches
         working-directory: device/drivers/Ath12kWifi
         run: |

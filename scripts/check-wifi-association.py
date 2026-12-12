@@ -318,7 +318,7 @@ int main() {
     assert(gAuthLower==1 && gAuthUpper==0x20);
     for(const auto &e:sent)assert(e.code!=kEvAssocDone || e.cls!=6);
     disconnect_user();assert(gLastAuthLower==0 && gLastAuthUpper==0);
-    puts("PASS: wire layouts, auth metadata, real joins, interrupted-join completion, stale failure suppression, unauthorized callback rejection and power-off/leave");
+    puts("PASS: wire layouts, auth metadata, simulated joins, interrupted-join completion, stale failure suppression, unauthorized callback rejection and power-off/leave (station substituted; no hardware verification)");
 }
 '''
 unit = prefix + '#include <initializer_list>\n' + events + types + link_type + assertions + decoder + notifications + callbacks + power + power_get + state_get + scan + auth + join + fixtures

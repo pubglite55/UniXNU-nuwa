@@ -1,0 +1,137 @@
+#!/usr/bin/env python3
+"""Exercise the full production Apple80211 dispatcher and reply serialization.
+
+OS copy operations and the Wi-Fi station are substituted. No firmware, RF,
+airportd, DHCP or Internet connectivity is verified by this host gate.
+"""
+import argparse
+import ast
+import hashlib
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def between(text, start, end):
+    return start + text.split(start, 1)[1].split(end, 1)[0]
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--work-dir', type=Path, required=True)
+    p.add_argument('--cxx', default='clang++')
+    p.add_argument('--standard', choices=('c++17', 'gnu++2b'), default='c++17')
+    p.add_argument('--no-sanitize', action='store_true')
+    p.add_argument('--wifi-source', type=Path, default=ROOT/'package/WifiNet.cpp')
+    a = p.parse_args()
+    source = a.wifi_source.read_text(encoding='utf-8')
+    # Reuse only the existing substitute declarations, never execute its runner.
+    tree = ast.parse((ROOT/'scripts/check-wifi-association.py').read_text(encoding='utf-8'))
+    prefix = next(ast.literal_eval(n.value) for n in tree.body if isinstance(n, ast.Assign)
+                  and any(isinstance(t, ast.Name) and t.id == 'prefix' for t in n.targets))
+    prefix = prefix.replace('#include "WifiScanPolicy.h"', '#include "WifiScanPolicy.h"\n#include "WifiScanResult.h"\n#include <cstdlib>\n#include <initializer_list>')
+    request = between(source, 'struct apple80211req {', '\n// request types')
+    prefix = prefix.replace('struct apple80211req { uint32_t req_len; user_addr_t req_data; uint32_t req_kernel = 0; };', request)
+    prefix = prefix.replace('static constexpr uint32_t kScanReq = 10, kScanTypeCached = 3;', '')
+    start = prefix.index('static int map_state(')
+    prefix = prefix[:start] + prefix[prefix.index('\n', start):]
+    prefix = prefix.replace('static int nw_wifi_bss_count_mock() { return 0; }', '''static std::vector<nw_bss_info> bsses;
+static int nw_wifi_bss_count_mock() { return static_cast<int>(bsses.size()); }
+static int nw_wifi_bss_get_mock(int i,nw_bss_info *b){if(i<0 || i>=static_cast<int>(bsses.size()))return -1;*b=bsses[i];return 0;}
+#define nw_wifi_bss_get nw_wifi_bss_get_mock''')
+    start = prefix.index('static int copy_out(')
+    end = prefix.index('static int nw_wifi_connect_mock(', start)
+    prefix = prefix[:start] + prefix[end:]
+    substitutes = r'''
+static bool allocation_failure;
+static unsigned outstanding;
+static void *IOMallocData(size_t n){if(allocation_failure)return nullptr;++outstanding;return std::malloc(n);}
+static void IOFreeData(void *p,size_t){assert(outstanding);--outstanding;std::free(p);}
+static int copyout(const void *src,user_addr_t dst,size_t n){if(copy_fault)return EFAULT;std::memcpy(reinterpret_cast<void*>(dst),src,n);return 0;}
+static uint64_t mach_continuous_time(){return 100000000000ull;}
+static void absolutetime_to_nanoseconds(uint64_t value,uint64_t *out){*out=value;}
+static size_t strlcpy(char *dst,const char *src,size_t n){size_t len=std::strlen(src);if(n){size_t count=len<n-1?len:n-1;std::memcpy(dst,src,count);dst[count]=0;}return len;}
+'''
+    types = between(source, '// request types', '\nifnet_t gIf;')
+    notifications = between(source, 'void post_event(', '// ---- what the module tells us ----')
+    callbacks = between(source, 'void on_connect_done(', '// What the address configuration exchanges')
+    helpers = between(source, 'void fill_channel(', 'unsigned gResultsShown;')
+    dispatch = between(source, '// The regulatory country as', "// if_ioctl's interface argument")
+    test = r'''
+static unsigned cases;
+static apple80211req request(int type,void *data,uint32_t bytes,bool kernel=false){
+ apple80211req r{};r.req_type=type;r.req_len=bytes;r.req_data=reinterpret_cast<user_addr_t>(data);r.req_kernel=kernel?1:0;return r;
+}
+static void checked(bool set,apple80211req &r,int result=0){assert(apple80211(set,r)==result);assert(!outstanding);++cases;}
+static nw_bss_info bss(const char *cc,int rssi){
+ nw_bss_info b{};b.signal_dbm=static_cast<int8_t>(rssi);b.freq_mhz=2437;
+ b.ssid_len=3;std::memcpy(b.ssid,"902",3);b.ie_len=5;b.ie[0]=7;b.ie[1]=3;
+ b.ie[2]=cc[0];b.ie[3]=cc[1];b.ie[4]=' ';return b;
+}
+int main(){
+ physical.state=NW_STA_IDLE;
+ for(bool kernel:{false,true}){
+  bsses={bss("US",-80),bss("CN",-60)};
+  uint32_t value[3]={0,0,0xfeedface};auto r=request(kLocale,value,8,kernel);checked(false,r);
+  assert(value[0]==1 && value[1]==5 && value[2]==0xfeedface);
+  char cc[4]={};r=request(kCountryCode,cc,3,kernel);checked(false,r);assert(!std::memcmp(cc,"CN\0",3) && r.req_len==3 && cc[3]==0);
+  r=request(kLocale,nullptr,0,kernel);checked(false,r);assert(r.req_val==5);
+  value[0]=0;value[1]=0x11223344;r=request(kLocale,value,4,kernel);checked(false,r);
+  assert(value[0]==1 && value[1]==0x11223344); // bounded partial copy
+  copy_fault=true;r=request(kLocale,value,8,kernel);checked(false,r,kernel?0:EFAULT);copy_fault=false;
+  for(int type:{kSupportedChannels,kHwSupportedChannels}){
+   channels_list list{};r=request(type,&list,sizeof list,kernel);checked(false,r);
+   assert(list.version==1 && list.count==26);
+   bool ch6=false,ch44=false,ch13=false;
+   for(unsigned i=0;i<list.count;i++){
+    const auto &c=list.list[i];assert(c.version==1);assert((c.flags&0x80)!=0);
+    ch6|=c.channel==6 && (c.flags&8);ch44|=c.channel==44 && (c.flags&16);ch13|=c.channel==13 && (c.flags&8);
+   }
+   assert(ch6 && ch44 && ch13);
+  }
+ }
+ // Invalid/malformed Country IEs do not override a valid weaker AP.
+ bsses={bss("US",-80),bss("CN",-40)};bsses[1].ie_len=3;
+ auto r=request(kLocale,nullptr,0);checked(false,r);assert(r.req_val==1);
+ bsses.clear();r=request(kLocale,nullptr,0);checked(false,r);assert(r.req_val==6); // current candidate ROW policy only
+ char cc[3]={};r=request(kCountryCode,cc,3);checked(false,r);assert(!std::memcmp(cc,"XX\0",3));
+ // Existing production reply contract, not the earlier value-only substitute.
+ uint32_t state[2]={99,99};r=request(kState,state,sizeof state);checked(false,r);assert(state[0]==1 && state[1]==0);
+ r=request(999,nullptr,0);checked(false,r,EOPNOTSUPP);
+ allocation_failure=true;r=request(kLocale,nullptr,0);checked(false,r,ENOMEM);allocation_failure=false;
+ // Full set dispatch still queues to the substitute station, never claims RF authorization.
+ for(bool kernel:{false,true}){
+  assoc_request join{};join.version=1;join.network.ssid_length=4;std::memcpy(join.network.ssid,"test",4);
+  join.network.key_length=8;join.network.key_cipher=10;std::memcpy(join.network.key,"fixture!",8);
+  physical.state=NW_STA_IDLE;gPower=true;gLinkSuppressed=false;gJoinPending=false;calls=0;
+  r=request(kAssociate,&join,sizeof join,kernel);checked(true,r);assert(calls==1 && gJoinPending && physical.state==NW_STA_AUTH);
+  r=request(kState,state,sizeof state,kernel);checked(false,r);assert(state[0]==1 && state[1]==2);
+  join.network.key_cipher=99;physical.state=NW_STA_IDLE;calls=0;
+  r=request(kAssociate,&join,sizeof join,kernel);checked(true,r,EINVAL);assert(calls==0);
+ }
+ std::printf("PASS: %u production dispatcher cases; locale, country, channels, reply ABI, errors, simulated association (hardware substituted)\n",cases);
+}
+'''
+    unit = prefix + types + substitutes + notifications + callbacks + helpers + dispatch + test
+    a.work_dir.mkdir(parents=True, exist_ok=True)
+    cpp = a.work_dir/'wifi-dispatch.cpp'
+    cpp.write_text(unit, encoding='utf-8')
+    exe = a.work_dir/('wifi-dispatch.exe' if sys.platform=='win32' else 'wifi-dispatch')
+    subprocess.run([a.cxx,'-std='+a.standard,'-Wall','-Wextra','-Werror','-O1','-g',
+                    *([] if a.no_sanitize else ['-fsanitize=address,undefined']),
+                    '-I',str(ROOT/'package'),'-I',str(ROOT/'drivers/Ath12kWifi/include'),str(cpp),'-o',str(exe)],check=True)
+    r = subprocess.run([str(exe.resolve())],capture_output=True,text=True)
+    if r.returncode:
+        print(r.stdout+r.stderr,file=sys.stderr)
+        r.check_returncode()
+    print(r.stdout,end='')
+    (a.work_dir/'report.json').write_text(json.dumps(dict(passed=True,hardware_verified=False,
+        full_dispatcher=True,station_and_os_substituted=True,sanitizers=not a.no_sanitize,standard=a.standard,
+        source_sha256=hashlib.sha256(source.encode()).hexdigest(),output=r.stdout.strip()),indent=2)+'\n',encoding='utf-8')
+
+
+if __name__ == '__main__':
+    main()

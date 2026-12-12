@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
 """Compile and run WifiNet's country_locale() table exactly as written in package/WifiNet.cpp
 
-The daemon asks APPLE80211_IOC_LOCALE (28) before it will pick a channel plan, so the table is
-part of the join path: an EOPNOTSUPP answer here made iOS refuse a join before it ever asked the
-driver to associate. This gate pins the mapping to the fuxi port's wifi_proto_locale_from_country()
-with the deliberate ROW fallback for \"XX\".
+This host gate tests only the candidate mapping table, including its ROW fallback for \"XX\".
+It does not establish that a locale query caused the device's join failure. Production dispatcher
+serialization is covered separately by check-wifi-request-dispatch.py; RF remains unverified.
 """
 import argparse
 import pathlib
