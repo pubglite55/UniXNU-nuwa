@@ -682,6 +682,13 @@
       "original_sha256": "fb9d2c44c9302f913a212c0bcfe0ac881241b255660c12bdd8c735e6e9e971a1",
       "native_symbol": "_cpu_number",
       "evidence": "16B tpidr_el1 cpu_number read (bti c; mrs x8, tpidr_el1; ldrh w0, [x8, #0x150]; ret) immediately between _cpu_to_processor (0x805e18c) and _ml_get_wake_timebase (0x805e1d4), matching REF _cpu_number; resolves 8 callsites in AppleARMPlatform and AppleARMWatchdogTimer."
+    },
+    {
+      "original": "0xfffffff008678814",
+      "original_size": 404,
+      "original_sha256": "46ba55ed4478c1a4995b87e14126c3a0255a8d32d1e69efcc3a88bf4c398e78b",
+      "native_symbol": "_kprintf",
+      "evidence": "Exported kernel kprintf() called by AppleARMPlatform (+0x3b64/+0x3c08/+0x3e04/+0x3f44), AppleARMWatchdogTimer (+0x12f4), ApplePMGR, IOGPUFamily, IOSurface, corecrypto and 7 other kexts (722 B/BL callsites and 13 __DATA_CONST GOT slots); pinned directly so DEVELOPMENT debug/console patches changing pair_data voters cannot unmap _kprintf."
     }
   ],
   "data": [
