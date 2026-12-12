@@ -195,7 +195,24 @@ jobs:
           if [ "$(uname -m)" = "x86_64" ]; then
             mkdir -p "$RUNNER_TEMP/x64-bin" "$RUNNER_TEMP/x64-glslang-raw" "$RUNNER_TEMP/x64-ipsw-raw" "$RUNNER_TEMP/x64-dtc"
             if ! command -v mformat >/dev/null 2>&1 || ! command -v mcopy >/dev/null 2>&1; then
-              brew install --formula mtools
+              # The mtools formula has no x86_64 macOS bottle any more (only arm64_golden_gate,
+              # arm64_tahoe, arm64_sequoia, x86_64_linux), so `brew install` falls back to a source
+              # build whose ftp.gnu.org download times out here. Build the same 4.0.50 tarball from a
+              # GNU mirror into $RUNNER_TEMP instead: no formula, no sudo, about a minute.
+              mtools_ok=0
+              for u in "https://mirrors.kernel.org/gnu/mtools/mtools-4.0.50.tar.gz" \
+                       "https://mirrors.ocf.berkeley.edu/gnu/mtools/mtools-4.0.50.tar.gz" \
+                       "https://ftp.gnu.org/gnu/mtools/mtools-4.0.50.tar.gz"; do
+                if curl -fsSL --retry 2 --connect-timeout 20 -o "$RUNNER_TEMP/mtools.tar.gz" "$u"; then mtools_ok=1; break; fi
+              done
+              [ "$mtools_ok" = 1 ] || { echo "could not download mtools-4.0.50.tar.gz"; exit 1; }
+              tar -xzf "$RUNNER_TEMP/mtools.tar.gz" -C "$RUNNER_TEMP"
+              ( cd "$RUNNER_TEMP/mtools-4.0.50" \
+                  && { ./configure --prefix="$RUNNER_TEMP/x64-mtools" --disable-nls \
+                       || ./configure --prefix="$RUNNER_TEMP/x64-mtools"; } \
+                  && make -j"$(sysctl -n hw.ncpu)" && make install )
+              echo "$RUNNER_TEMP/x64-mtools/bin" >> "$GITHUB_PATH"
+              export PATH="$RUNNER_TEMP/x64-mtools/bin:$PATH"
             fi
             curl -fsSL -o "$RUNNER_TEMP/micromamba" \
               "https://github.com/mamba-org/micromamba-releases/releases/download/2.10.0-0/micromamba-osx-64"
