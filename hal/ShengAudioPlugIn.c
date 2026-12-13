@@ -700,8 +700,31 @@ static OSStatus GetPropertyData(AudioServerPlugInDriverRef d, AudioObjectID o, p
 }
 
 // ---- IO ----------------------------------------------------------------------------------------------------------------------------
+static ShengAudioRoute *audioRoute(void) {
+    return (ShengAudioRoute *)((uint8_t *)gControl + SHENG_AUDIO_ROUTE_OFFSET);
+}
+
+static void noteRoute(AudioObjectID device, UInt32 client, bool start) {
+    if (!gControl) return;
+    ShengAudioRoute *r = audioRoute();
+    const unsigned index = device == kSpeakerDevice ? 0 : device == kMicDevice ? 1 : 2;
+    __atomic_fetch_add(start ? &r->starts[index] : &r->stops[index], 1u, __ATOMIC_RELAXED);
+    if (!start || device != kSpeakerDevice) return;
+    // This page can be shared across plug-in instances. Zero is a valid client ID.
+    const uint64_t tag = (uint64_t)client + 1u;
+    for (unsigned i = 0; i < SHENG_AUDIO_CLIENT_SLOTS; ++i) {
+        uint64_t empty = 0;
+        if (__atomic_compare_exchange_n(&r->client_ids[i], &empty, tag, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
+            __atomic_fetch_add(&r->out_clients, 1u, __ATOMIC_RELAXED);
+            return;
+        }
+        if (empty == tag) return;
+    }
+    r->clients_full = 1;
+}
+
 static OSStatus StartIO(AudioServerPlugInDriverRef d, AudioObjectID o, UInt32 client) {
-    (void)d; (void)client;
+    (void)d;
     if (!isDevice(o)) return kAudioHardwareBadObjectError;
     pthread_mutex_lock(&gLock);
     OSStatus r = 0;
@@ -740,16 +763,18 @@ static OSStatus StartIO(AudioServerPlugInDriverRef d, AudioObjectID o, UInt32 cl
         }
         gActUsers++;
     }
+    if (!r) noteRoute(o, client, true);
     pthread_mutex_unlock(&gLock);
     return r;
 }
 static OSStatus StopIO(AudioServerPlugInDriverRef d, AudioObjectID o, UInt32 client) {
-    (void)d; (void)client;
+    (void)d;
     if (!isDevice(o)) return kAudioHardwareBadObjectError;
     pthread_mutex_lock(&gLock);
     if (o == kSpeakerDevice && gOutUsers && --gOutUsers == 0) call(ShengAudioStopOutput);
     else if (o == kMicDevice && gInUsers && --gInUsers == 0) call(ShengAudioStopInput);
     else if (o == kActuatorDevice && gActUsers) --gActUsers;
+    noteRoute(o, client, false);
     pthread_mutex_unlock(&gLock);
     return 0;
 }
@@ -808,11 +833,47 @@ static void noteThread(ShengAudioDiag *diag) {
     } else diag->io_tc = -1;
     mach_port_deallocate(mach_task_self(), self);
 }
-static inline int16_t toS16(Float32 v) {v *= 32767.0f; return (int16_t)(v > 32767.0f ? 32767 : v < -32768.0f ? -32768 : v);}
+static inline int16_t toS16(Float32 v) {
+    if (!isfinite(v)) return 0;
+    v *= 32767.0f;
+    return (int16_t)(v > 32767.0f ? 32767 : v < -32768.0f ? -32768 : v);
+}
+
+// Distinguish exact silence from sub-LSB samples even with flush-to-zero enabled.
+static UInt32 noteMix(const Float32 *src, UInt32 frames, UInt32 stream, UInt32 client, UInt32 index) {
+    ShengAudioRoute *r = audioRoute();
+    r->last_client = client;
+    r->last_stream = stream;
+    if (index < 8u) {
+        uint32_t bits[8] = {0};
+        const size_t count = frames < 4u ? frames * 2u : 8u;
+        memcpy(bits, src, count * sizeof *bits);
+        os_log_info(OS_LOG_DEFAULT, "ShengAudio: WriteMix #%u client=%u stream=%u frames=%u main=%{private}p bits=%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x",
+                    index, client, stream, frames, (const void *)src, bits[0], bits[1], bits[2], bits[3], bits[4], bits[5], bits[6], bits[7]);
+    }
+    uint32_t top = 0;
+    bool invalid = false;
+    for (size_t i = 0; i < (size_t)frames * 2u; ++i) {
+        uint32_t bits;
+        memcpy(&bits, src + i, sizeof bits);
+        bits &= 0x7fffffffu;
+        if (bits >= 0x7f800000u) invalid = true;
+        else if (bits > top) top = bits;
+    }
+    Float32 peak;
+    memcpy(&peak, &top, sizeof peak);
+    const UInt32 scaled = (UInt32)(fminf(peak, 1.0f) * 32767.0f);
+    if (top > r->peak_bits) r->peak_bits = top;
+    if (invalid) r->invalid_writes++;
+    else if (!top) r->silent_writes++;
+    else if (!scaled) r->tiny_writes++;
+    return scaled;
+}
 static OSStatus DoIOOperation(AudioServerPlugInDriverRef d, AudioObjectID o, AudioObjectID stream, UInt32 client, UInt32 op, UInt32 frames,
                               const AudioServerPlugInIOCycleInfo *info, void *main, void *secondary) {
-    (void)d; (void)o; (void)client; (void)secondary;
-    if (!gControl) return 0;
+    (void)d; (void)o; (void)secondary;
+    if (!gControl || !frames) return 0;
+    if (!main || !info) return kAudioHardwareIllegalOperationError;
     const uint64_t host = mach_absolute_time(), anchor = gControl->out_anchor_host;
     const int64_t nowFrames = host > anchor ? (int64_t)((Float64)(host - anchor) / gHostTicksPerFrame) : 0;
     ShengAudioDiag *diag = (ShengAudioDiag *)((uint8_t *)gControl + SHENG_AUDIO_DIAG_OFFSET);
@@ -829,9 +890,7 @@ static OSStatus DoIOOperation(AudioServerPlugInDriverRef d, AudioObjectID o, Aud
         const Float32 *src = main;
         uint64_t t = (uint64_t)info->mOutputTime.mSampleTime;
         const Float32 g = gain();
-        Float32 peak = 0;
-        for (UInt32 i = 0; i < 2 * frames; ++i) {const Float32 v = fabsf(src[i]); if (v > peak) peak = v;}
-        const UInt32 p = (UInt32)(fminf(peak, 1.0f) * 32767.0f);
+        const UInt32 p = noteMix(src, frames, stream, client, diag->writes - 1u);
         if (p > diag->mix_peak) diag->mix_peak = p;
         if (diag->last_host) {
             const Float64 ms = (Float64)(host - diag->last_host) / gHostTicksPerFrame / (kRate / 1000.0);
@@ -854,8 +913,12 @@ static OSStatus DoIOOperation(AudioServerPlugInDriverRef d, AudioObjectID o, Aud
         if (t > gControl->out_written) gControl->out_written = t;
         gControl->out_written_host = host;
     } else if (op == kAudioServerPlugInIOOperationWriteMix && stream == kActuatorStream) {
-        (void)main;
-        (void)frames;
+        ShengAudioRoute *r = audioRoute();
+        r->actuator_writes++;
+        const Float32 *src = main;
+        for (UInt32 i = 0; i < frames; ++i) {
+            if (isfinite(src[i]) && src[i] != 0.0f) {r->actuator_signal++; break;}
+        }
     } else if (op == kAudioServerPlugInIOOperationReadInput && (stream == kSpeakerTelemetryStream || stream == kSpeakerTapStream)) {
         memset(main, 0, (size_t)frames * 2u * sizeof(Float32));
     } else if (op == kAudioServerPlugInIOOperationReadInput && stream == kInStream) {

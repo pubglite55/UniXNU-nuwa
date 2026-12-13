@@ -12,7 +12,8 @@
 #include "ShengAudioAbi.h"
 
 extern "C" IOBufferMemoryDescriptor *sheng_audio_memory(uint32_t type);   // retained; null when absent
-extern "C" int sheng_audio_request(uint32_t selector);                     // 0 accepted
+extern "C" int sheng_audio_request(uint32_t selector, uint32_t *active);  // 0 accepted
+extern "C" void sheng_audio_release_client(uint32_t *active);
 // [0] service state (1 published; negative: the step that failed), [1] opens, [2] closes, [3] requests, [4] refused requests,
 // [5] memory maps
 extern "C" {volatile int32_t native_audio_service[8];}
@@ -101,6 +102,7 @@ OSDefineMetaClassAndStructors(ShengAudio, IOService)
 class ShengAudioUserClient : public IOUserClient {
     OSDeclareDefaultStructors(ShengAudioUserClient)
     task_t owner = nullptr;
+    uint32_t activeDirections = 0;
 public:
     bool initWithTask(task_t task, void *security, UInt32 type, OSDictionary *properties) override {
         if (!IOUserClient::initWithTask(task, security, type, properties)) return false;
@@ -113,9 +115,7 @@ public:
         return true;
     }
     IOReturn clientClose() override {
-        // The plug-in's process went away or closed: nothing plays from its rings any more.
-        sheng_audio_request(ShengAudioStopOutput);
-        sheng_audio_request(ShengAudioStopInput);
+        sheng_audio_release_client(&activeDirections);
         native_audio_service[2] = native_audio_service[2] + 1;
         terminate();
         return kIOReturnSuccess;
@@ -134,7 +134,7 @@ public:
             return setHostClock(owner, args->scalarInput[0]);
         if (selector > ShengAudioStopInput || args->scalarInputCount || args->structureInputSize) return kIOReturnBadArgument;
         native_audio_service[3] = native_audio_service[3] + 1;
-        if (sheng_audio_request(selector)) {native_audio_service[4] = native_audio_service[4] + 1; return kIOReturnNotReady;}
+        if (sheng_audio_request(selector, &activeDirections)) {native_audio_service[4] = native_audio_service[4] + 1; return kIOReturnNotReady;}
         return kIOReturnSuccess;
     }
 };

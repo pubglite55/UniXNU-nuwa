@@ -1397,23 +1397,45 @@ extern "C" IOBufferMemoryDescriptor *sheng_audio_memory(uint32_t type) {
 
 // [audio-requests]: the plug-in's last 16 requests, each ms since boot << 4 | selector, oldest first from [16] (the next slot).
 extern "C" {volatile uint64_t native_audio_requests[17];}
-extern "C" int sheng_audio_request(uint32_t selector) {
-    if (!__atomic_load_n(&gAudio.sharedReady, __ATOMIC_ACQUIRE) ||
-        __atomic_load_n(&gAudio.failed, __ATOMIC_ACQUIRE)) return -1;
-    const uint64_t slot = __atomic_fetch_add(&native_audio_requests[16], 1, __ATOMIC_RELAXED) % 16;
-    native_audio_requests[slot] = nowMs() << 4 | (selector & 15);
-    switch (selector) {
-    case ShengAudioStartOutput: __atomic_or_fetch(&gAudio.want, ShengAudioOutputRunning, __ATOMIC_ACQ_REL); break;
-    case ShengAudioStopOutput: __atomic_and_fetch(&gAudio.want, ~ShengAudioOutputRunning, __ATOMIC_ACQ_REL); break;
-    case ShengAudioStartInput: __atomic_or_fetch(&gAudio.want, ShengAudioInputRunning, __ATOMIC_ACQ_REL); break;
-    case ShengAudioStopInput: __atomic_and_fetch(&gAudio.want, ~ShengAudioInputRunning, __ATOMIC_ACQ_REL); break;
-    default: return -1;
+// gAudio.lock serializes each connection's directions with the shared counts.
+// The HAL already coalesces multiple StartIO calls on one connection.
+static constexpr uint32_t kAudioClientClosed = 1u << 31;
+static void audioDirectionLocked(uint32_t selector, uint32_t &active) {
+    static unsigned users[2];
+    const bool input = selector == ShengAudioStartInput || selector == ShengAudioStopInput;
+    const bool start = selector == ShengAudioStartOutput || selector == ShengAudioStartInput;
+    const uint32_t bit = input ? ShengAudioInputRunning : ShengAudioOutputRunning;
+    if (start == ((active & bit) != 0)) return;
+    unsigned &count = users[input ? 1 : 0];
+    if (start) {
+        active |= bit;
+        if (++count != 1) return;
+        __atomic_or_fetch(&gAudio.want, bit, __ATOMIC_ACQ_REL);
+    } else {
+        active &= ~bit;
+        if (--count != 0) return;
+        __atomic_and_fetch(&gAudio.want, ~bit, __ATOMIC_ACQ_REL);
     }
+    const uint64_t slot = __atomic_fetch_add(&native_audio_requests[16], 1, __ATOMIC_RELAXED) % 16;
+    native_audio_requests[slot] = nowMs() << 4 | selector;
     __atomic_fetch_add(&gAudio.reqSeq, 1u, __ATOMIC_ACQ_REL);
-    IOLockLock(gAudio.lock);
     IOLockWakeup(gAudio.lock, &gAudio.ringCount, false);
+}
+extern "C" int sheng_audio_request(uint32_t selector, uint32_t *active) {
+    if (selector > ShengAudioStopInput || !__atomic_load_n(&gAudio.sharedReady, __ATOMIC_ACQUIRE)) return -1;
+    IOLockLock(gAudio.lock);
+    const bool ready = !(*active & kAudioClientClosed) && !__atomic_load_n(&gAudio.failed, __ATOMIC_ACQUIRE);
+    if (ready) audioDirectionLocked(selector, *active);
     IOLockUnlock(gAudio.lock);
-    return 0;
+    return ready ? 0 : -1;
+}
+extern "C" void sheng_audio_release_client(uint32_t *active) {
+    // The service is published only after setupShared and lock initialization.
+    IOLockLock(gAudio.lock);
+    audioDirectionLocked(ShengAudioStopOutput, *active);
+    audioDirectionLocked(ShengAudioStopInput, *active);
+    *active = kAudioClientClosed;
+    IOLockUnlock(gAudio.lock);
 }
 
 extern "C" void sheng_audio_probe(void) {

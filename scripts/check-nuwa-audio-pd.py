@@ -153,15 +153,29 @@ static void IOLockWakeup(void*,void*,bool){assert(locks==1);++wakeups;}
 SERVICE_MAIN = r'''
 int main(){
  IOBufferMemoryDescriptor c,o,i;gAudio.control.p=&c;gAudio.outRing.p=&o;gAudio.inRing.p=&i;
- assert(!sheng_audio_memory(0) && sheng_audio_request(0)==-1);
+ uint32_t a=0,b=0,idle=0;
+ assert(!sheng_audio_memory(0) && sheng_audio_request(0,&a)==-1);
  gAudio.sharedReady=1;
  assert(sheng_audio_memory(0)==&c && sheng_audio_memory(1)==&o && sheng_audio_memory(2)==&i);
  assert(!sheng_audio_memory(3) && c.refs==1 && o.refs==1 && i.refs==1);
- assert(!gAudio.serving && !sheng_audio_request(ShengAudioStartOutput));
+ assert(!gAudio.serving && !sheng_audio_request(ShengAudioStartOutput,&a));
  assert(gAudio.want==ShengAudioOutputRunning && gAudio.reqSeq==1 && wakeups==1);
- assert(!sheng_audio_request(ShengAudioStopOutput) && !gAudio.want && wakeups==2);
- assert(sheng_audio_request(99)==-1 && wakeups==2);
- gAudio.failed=1;assert(sheng_audio_request(ShengAudioStartOutput)==-1 && !gAudio.want);
+ assert(!sheng_audio_request(ShengAudioStopOutput,&a) && !gAudio.want && wakeups==2);
+ assert(sheng_audio_request(99,&a)==-1 && wakeups==2);
+ assert(!sheng_audio_request(ShengAudioStartOutput,&a));
+ assert(!sheng_audio_request(ShengAudioStartOutput,&a)); // idempotent
+ assert(!sheng_audio_request(ShengAudioStartOutput,&b));
+ assert(!sheng_audio_request(ShengAudioStartInput,&b));
+ sheng_audio_release_client(&idle);
+ assert(wakeups==4 && gAudio.want==(ShengAudioOutputRunning|ShengAudioInputRunning));
+ assert(!sheng_audio_request(ShengAudioStopInput,&a) && wakeups==4);
+ sheng_audio_release_client(&b);sheng_audio_release_client(&b);
+ assert(wakeups==5 && gAudio.want==ShengAudioOutputRunning);
+ assert(sheng_audio_request(ShengAudioStartInput,&b)==-1);
+ sheng_audio_release_client(&a);
+ assert(!gAudio.want && wakeups==6 && !locks && native_audio_requests[16]==6);
+ uint32_t fresh=0;gAudio.failed=1;
+ assert(sheng_audio_request(ShengAudioStartOutput,&fresh)==-1 && !gAudio.want && !fresh && !locks);
  puts("actual early shared mapping/request/failed-start gates PASS");
 }
 '''
@@ -176,6 +190,8 @@ def main():
     audio=(pkg/'AudioProbe.cpp').read_text();boot=(pkg/'BootLog.c').read_text()
     transport=audio.split('// NUWA_AUDIO_PD_BEGIN:',1)[1].split('\n',1)[1].split('// NUWA_AUDIO_PD_END',1)[0]
     transport=transport.replace('__asm__ volatile("dsb sy" ::: "memory");','/* host: device barrier modeled */')
+    client=(pkg/'ShengAudioService.cpp').read_text()
+    assert 'sheng_audio_release_client(&activeDirections);' in client and 'sheng_audio_request(selector, &activeDirections)' in client
     service=audio.split('extern "C" IOBufferMemoryDescriptor *sheng_audio_memory',1)[1].split('extern "C" void sheng_audio_probe',1)[0]
     service='extern "C" IOBufferMemoryDescriptor *sheng_audio_memory'+service
     cases=[]
@@ -242,7 +258,7 @@ const volatile int32_t *p=values;int n=ROW
 assert(n>0 && n<(int)sizeof row);puts("audio-pd row bounded PASS");}
 '''.replace('ROW',row),'c11',a.cc)
     report=dict(passed=True,hardware_verified=False,transport_substituted=True,cases=cases,
-                source_sha256={n:hashlib.sha256((pkg/n).read_bytes()).hexdigest() for n in ('AudioProbe.cpp','NuwaAudioPd.h','BootLog.c')})
+                source_sha256={n:hashlib.sha256((pkg/n).read_bytes()).hexdigest() for n in ('AudioProbe.cpp','ShengAudioService.cpp','NuwaAudioPd.h','BootLog.c')})
     (a.work_dir/'report.json').write_text(json.dumps(report,indent=2)+'\n')
 
 

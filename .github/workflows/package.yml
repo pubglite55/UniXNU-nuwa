@@ -99,6 +99,7 @@ jobs:
           python3 ../scripts/check-nuwa-audio-clock.py --work-dir "$RUNNER_TEMP/nuwa-audio-clock" --cc clang --cxx clang++
           python3 ../scripts/check-nuwa-audio-pd.py --work-dir "$RUNNER_TEMP/nuwa-audio-pd" --cc clang --cxx clang++
           python3 ../scripts/check-audio-init-flow.py --work-dir "$RUNNER_TEMP/nuwa-audio-init" --cxx clang++
+          python3 ../scripts/check-audio-mix.py --work-dir "$RUNNER_TEMP/nuwa-audio-mix" --cc clang
           xcrun clang -std=c11 -Wall -Wextra -Werror -I. AudioI2cDiagTests.c GeniI2c.c -o "$RUNNER_TEMP/audio_i2c_tests"
           "$RUNNER_TEMP/audio_i2c_tests"
           python3 ../scripts/check-usb-audio-0004.py --qcom ../drivers/QcomDwc3 --work-dir "$RUNNER_TEMP/usb-audio-0004" --cc clang --cxx clang++

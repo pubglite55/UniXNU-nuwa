@@ -2322,6 +2322,15 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
                d->frames_total, d->gaps, d->gap_frames, d->interval[0], d->interval[1], d->interval[2], d->interval[3], d->interval[4],
                d->interval[5], d->skew_min, d->skew_max);
       at = put(out, at, cap, row, sizeof row);
+      const ShengAudioRoute *route = (const ShengAudioRoute *)((const uint8_t *)d - SHENG_AUDIO_DIAG_OFFSET + SHENG_AUDIO_ROUTE_OFFSET);
+      snprintf(row, sizeof row, "[audio-route] speaker=%u/%u mic=%u/%u act=%u/%u out_clients=%u full=%u last=%u/%u",
+               route->starts[0], route->stops[0], route->starts[1], route->stops[1], route->starts[2], route->stops[2],
+               route->out_clients, route->clients_full, route->last_client, route->last_stream);
+      at = put(out, at, cap, row, sizeof row);
+      snprintf(row, sizeof row, "[audio-mix] zero=%u tiny=%u invalid=%u peakbits=%08x act_signal=%u/%u",
+               route->silent_writes, route->tiny_writes, route->invalid_writes, route->peak_bits,
+               route->actuator_signal, route->actuator_writes);
+      at = put(out, at, cap, row, sizeof row);
       snprintf(row, sizeof row, "[audio-thread] pri=%d base=%d min=%d policy=%d tc=%d period=%u comp=%u constraint=%u clock=%u/%d", d->io_pri,
                d->io_base, d->io_pri_min, d->io_policy, d->io_tc, d->io_period, d->io_computation, d->io_constraint, d->host_clock,
                d->host_clock_result);

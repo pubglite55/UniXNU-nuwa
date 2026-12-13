@@ -46,6 +46,19 @@ typedef struct {
 
 /* Second half of the control page: the plug-in records what the audio server asked for and it does not answer (selector, object id
  * << 24 | scope fourcc's first byte), so the kernel log names them without the unified log. */
+/* Previously unused part of the same 4 KiB page. All existing offsets stay fixed.
+ * starts/stops are HAL calls for speaker, microphone and actuator, in that order.
+ * Only output is sampled. Client IDs identify HAL clients, not individual apps. */
+#define SHENG_AUDIO_ROUTE_OFFSET 256u
+#define SHENG_AUDIO_CLIENT_SLOTS 32u
+typedef struct {
+    volatile uint32_t starts[3], stops[3];
+    volatile uint32_t out_clients, clients_full, last_client, last_stream;
+    volatile uint32_t silent_writes, tiny_writes, invalid_writes, peak_bits;
+    volatile uint32_t actuator_writes, actuator_signal;
+    volatile uint64_t client_ids[SHENG_AUDIO_CLIENT_SLOTS];  /* client + 1, zero means unused */
+} ShengAudioRoute;
+
 #define SHENG_AUDIO_DIAG_OFFSET 2048u
 #define SHENG_AUDIO_DIAG_SLOTS 32u
 typedef struct {
@@ -84,5 +97,16 @@ typedef struct {
     volatile uint32_t count;
     volatile uint32_t entry[SHENG_AUDIO_TRACE_SLOTS][2];
 } ShengAudioTrace;
+
+#if defined(__cplusplus)
+#define SHENG_AUDIO_FITS static_assert
+#else
+#define SHENG_AUDIO_FITS _Static_assert
+#endif
+SHENG_AUDIO_FITS(sizeof(ShengAudioControl) <= SHENG_AUDIO_ROUTE_OFFSET, "audio control overlaps route");
+SHENG_AUDIO_FITS(SHENG_AUDIO_ROUTE_OFFSET + sizeof(ShengAudioRoute) <= SHENG_AUDIO_DIAG_OFFSET, "audio route overlaps diagnostics");
+SHENG_AUDIO_FITS(SHENG_AUDIO_DIAG_OFFSET + sizeof(ShengAudioDiag) <= SHENG_AUDIO_TRACE_OFFSET, "audio diagnostics overlap trace");
+SHENG_AUDIO_FITS(SHENG_AUDIO_TRACE_OFFSET + sizeof(ShengAudioTrace) <= 4096u, "audio trace exceeds control page");
+#undef SHENG_AUDIO_FITS
 
 #endif

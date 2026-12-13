@@ -118,7 +118,37 @@ int main(){
   join.network.key_cipher=99;physical.state=NW_STA_IDLE;calls=0;
   r=request(kAssociate,&join,sizeof join,kernel);checked(true,r,EINVAL);assert(calls==0);
  }
- std::printf("PASS: %u production dispatcher cases; locale, country, channels, reply ABI, errors, simulated association (hardware substituted)\n",cases);
+ // 22G100: the daemon submits type 20, then reads type 21 after event 9.
+ for(bool kernel : {false,true}) {
+  for(bool fixed : {false,true}) {
+   assoc_request_900 join{};join.version=1;join.mode=2;join.auth_lower=0x10001;join.auth_upper=0x20010;
+   auto &net=join.network;net.ssid_length=3;std::memcpy(net.ssid,"902",3);
+   const uint8_t ap[6]={2,17,34,51,68,85};if(fixed)std::memcpy(net.bssid,ap,6);
+   net.key_version=1;net.key_length=32;net.key_cipher=6;
+   for(unsigned i=0;i<32;++i)net.key[i]=uint8_t(i);
+   physical={};physical.state=NW_STA_IDLE;gJoinPending=false;calls=0;sent.clear();
+   r=request(kAssociate,&join,900,kernel);
+   if(!kernel){copy_fault=true;checked(true,r,EFAULT);copy_fault=false;assert(!calls && !gJoinPending);}
+   checked(true,r);assert(calls==1 && gJoinPending && gAssocModern && physical.state==NW_STA_AUTH);
+   assert(seen_ssid_length==3 && !std::memcmp(seen_ssid,"902",3) && had_bssid==fixed);
+   assert(!fixed || !std::memcmp(seen_bssid,ap,6));
+   assert(had_key && seen_key_length==64 && !std::memcmp(seen_key,"0001020304050607",16));
+   uint32_t auth[4]{};r=request(kAuthType,auth,sizeof auth,kernel);checked(false,r);
+   assert(auth[0]==1 && auth[1]==0x10001 && auth[2]==0x20010);
+   r=request(kAssociateResult,nullptr,0,kernel);checked(false,r);assert(r.req_val==kAssocPending);
+   net.key_cipher=99;auto bad=request(kAssociate,&join,900,kernel);checked(true,bad,EINVAL);
+   assert(calls==1 && gJoinPending && physical.state==NW_STA_AUTH && sent.empty());
+   std::memcpy(physical.bssid,ap,6);physical.state=fixed?NW_STA_UP:NW_STA_IDLE;
+   on_connect_done(fixed?NW_RES_OK:NW_RES_BAD_KEY);
+   const int result=fixed?kAssocOk:kAssocBadKey;
+   assert(!gJoinPending && sent.size()>=2 && sent[1].code==kEvAssocDone);
+   const auto &data=sent[1].data;assert(data.size()==16+540 && !std::memcmp(data.data()+16+0x10,ap,6));
+   checked(false,r);assert(r.req_val==result);
+   r=request(kAssociateResult,state,sizeof state,kernel);checked(false,r);
+   assert(state[0]==1 && state[1]==static_cast<unsigned>(result));
+  }
+ }
+ std::printf("PASS: %u production dispatcher cases; locale, country, channels, reply ABI, errors, simulated legacy and 900-byte joins with result GET (hardware substituted)\n",cases);
 }
 '''
     unit = prefix + types + substitutes + notifications + callbacks + helpers + dispatch + test

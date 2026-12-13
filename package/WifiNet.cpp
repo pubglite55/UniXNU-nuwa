@@ -119,6 +119,12 @@ struct assoc_request27 {                                                        
   uint32_t version; uint16_t mode, unused; uint32_t auth_lower, auth_upper;
   assoc_parameters network; uint8_t rest[0x290 - 0x8c];
 };
+// 22G100 IO80211 (0x210387ad8): 0x384 bytes. Only the prefix through key[64]
+// is shared with 24A446. The two opaque tails need not have the same layout.
+struct assoc_request_900 {
+  uint32_t version; uint16_t mode, unused; uint32_t auth_lower, auth_upper;
+  assoc_parameters network; uint8_t rest[0x384 - 0x8c];
+};
 struct link_event { uint8_t down, unused0[3]; int32_t rssi; uint16_t snr, noise; uint8_t unused1[4]; uint8_t involuntary, unused2[3]; uint32_t reason, subreason; uint8_t unused3[4]; };
 static_assert(sizeof(scan_result) == SHENG_WIFI_SCAN_RESULT_BYTES && __builtin_offsetof(scan_result, ssid_length) == 0x60 &&
               __builtin_offsetof(scan_result, age_ms) == 0x84 && __builtin_offsetof(scan_result, elements) == SHENG_WIFI_SCAN_ELEMENTS &&
@@ -128,6 +134,11 @@ static_assert(sizeof(assoc_parameters) == 0x7c && __builtin_offsetof(assoc_param
               __builtin_offsetof(assoc_parameters, key_cipher) == 0x34, "association network prefix");
 static_assert(sizeof(assoc_request) == 592 && __builtin_offsetof(assoc_request, network) == 0x0c, "legacy association layout");
 static_assert(sizeof(assoc_request27) == 656 && __builtin_offsetof(assoc_request27, network) == 0x10, "24A446 association layout");
+static_assert(sizeof(assoc_request_900) == 900 && __builtin_offsetof(assoc_request_900, mode) == 4 &&
+              __builtin_offsetof(assoc_request_900, auth_lower) == 8 && __builtin_offsetof(assoc_request_900, auth_upper) == 12 &&
+              __builtin_offsetof(assoc_request_900, network) == 0x10 && __builtin_offsetof(assoc_request_900, rest) == 0x8c &&
+              __builtin_offsetof(assoc_parameters, ssid) == 4 && __builtin_offsetof(assoc_parameters, bssid) == 0x24 &&
+              __builtin_offsetof(assoc_parameters, key_version) == 0x2c, "22G100 association layout");
 static_assert(sizeof(channels_list) == 4824, "channel list layout");
 static_assert(sizeof(link_event) == 32, "link event layout");
 
@@ -155,7 +166,7 @@ bool gRxProfile;
 struct { uint64_t alloc, copy, input; } gRxTime;
 struct { unsigned count, kicks, cleared, longest; bool kicked; } gStall;   // input thread stalls (check_input)   // frames handed to the stack, refused ones and the last refusal
 int gAssocResult = kAssocPending;
-bool gAssocModern;
+bool gAssocModern, gAssoc900;
 bool gJoinPending;
 unsigned gScanCursor, gScanning;
 // When the channels were last scanned on the air and since when the link is up (WifiScanPolicy.h), in ms of the clock that counts sleep.
@@ -208,7 +219,10 @@ void post_association_result() {
   if (gAssocModern) {
     assoc_event27 event{}; event.result = gAssocResult; event.has_result = 1;
     nw_wifi_status current; nw_wifi_status_get(&current);
-    memcpy(event.attempts[0], current.bssid, 6);
+    // For a non-scalar event, 22G100 reads ten 44-byte records at +0x10
+    // (0x210394780), then GETs kAssociateResult (0x210394afc). Keep the
+    // 540-byte envelope and the 24A446 result fields, but place the AP correctly.
+    memcpy(event.attempts[0] + (gAssoc900 ? 0x10 : 0), current.bssid, 6);
     post_event(kEvAssocDone, &event, sizeof event);
   } else post_event(kEvAssocDone, nullptr, 0);
 }
@@ -571,26 +585,80 @@ int copy_in(const apple80211req &rq, void *dst, size_t size) {
   if (rq.req_kernel) { memcpy(dst, reinterpret_cast<const void *>(rq.req_data), n); return 0; }
   return copyin(rq.req_data, dst, n);
 }
+// 22G100 names are length-delimited bytes. Accept printable ASCII, NUL and
+// well-formed UTF-8 without interpreting padding or normalizing the network name.
+bool valid_association_ssid(const uint8_t *bytes, unsigned length) {
+  for (unsigned i = 0; i < length;) {
+    const uint8_t first = bytes[i++];
+    if (first == 0 || (first >= 0x20 && first <= 0x7e)) continue;
+    if (first < 0xc2 || first > 0xf4) return false;
+    const unsigned extra = first < 0xe0 ? 1 : first < 0xf0 ? 2 : 3;
+    if (length - i < extra) return false;
+    // Exclude C1 controls, overlong encodings, surrogates and values above U+10FFFF.
+    if ((first == 0xc2 && bytes[i] < 0xa0) || (first == 0xe0 && bytes[i] < 0xa0) ||
+        (first == 0xed && bytes[i] >= 0xa0) || (first == 0xf0 && bytes[i] < 0x90) ||
+        (first == 0xf4 && bytes[i] >= 0x90)) return false;
+    for (unsigned j = 0; j < extra; ++j) if ((bytes[i++] & 0xc0) != 0x80) return false;
+  }
+  return true;
+}
+const char *association_error(uint32_t version, const assoc_parameters &a, bool ios18) {
+  if (version != 1) return "ver";
+  if (!a.ssid_length || a.ssid_length > sizeof a.ssid) return "slen";
+  if (ios18 && !valid_association_ssid(a.ssid, a.ssid_length)) return "ssid";
+  if (a.key_length > sizeof a.key) return "klen";
+  // Never fall back to open for an unrecognized cipher or missing key.
+  switch (a.key_cipher) {
+  case 0: return a.key_length == 0 ? nullptr : "klen";
+  case 6: return a.key_length == 32 ? nullptr : "klen";
+  case 10: return a.key_length >= 8 && a.key_length <= 63 ? nullptr : "klen";
+  default: return "ciph";
+  }
+}
+// One SHLOG line (pLog keeps 100 characters). In [0,0x90) show only the header
+// through ssid_length and the three key metadata words. ** masks both gaps,
+// including SSID/BSSID, all key material and the start of the opaque tail.
+void log_association_prefix(uint32_t length, const void *wire, const char *error) {
+  const unsigned network = length == sizeof(assoc_request) ? 0x0c : 0x10;
+  const unsigned header = network + __builtin_offsetof(assoc_parameters, ssid);
+  const unsigned meta = network + __builtin_offsetof(assoc_parameters, key_version);
+  const auto *bytes = static_cast<const uint8_t *>(wire);
+  static const char hex[] = "0123456789abcdef";
+  char text[2 * (0x14 + 12) + 1];
+  for (unsigned i = 0; i < header + 12; ++i) {
+    const uint8_t b = bytes[i < header ? i : meta + (i - header)];
+    text[2*i] = hex[b >> 4]; text[2*i+1] = hex[b & 15];
+  }
+  text[2 * (header + 12)] = 0;
+  log(error ? 4 : 6, "wifi-net: a%u %s 00:%.*s ** %02x:%s **", length, error ? error : "ok",
+      static_cast<int>(2 * header), text, meta, text + 2 * header);
+}
 int copy_association(const apple80211req &rq, assoc_parameters &out, uint32_t &authLower, uint32_t &authUpper) {
-  // Select only an observed wire layout, never infer it from credential contents.
-  if (rq.req_len != sizeof(assoc_request) && rq.req_len != sizeof(assoc_request27)) {
+  const bool legacy = rq.req_len == sizeof(assoc_request);
+  const bool ios18 = rq.req_len == sizeof(assoc_request_900);
+  if (!legacy && !ios18 && rq.req_len != sizeof(assoc_request27)) {
     log(4, "wifi-net: unsupported association layout: %u bytes", rq.req_len);
     return EINVAL;
   }
-  union { assoc_request legacy; assoc_request27 current; } wire;
-  int error = copy_in(rq, &wire, sizeof wire);
+  // Read the known prefix once. Neither modern layout needs its opaque tail on the kernel stack.
+  union { assoc_request old; assoc_request27 current; } wire;
+  const size_t prefix = legacy ? __builtin_offsetof(assoc_request, rest) : __builtin_offsetof(assoc_request27, rest);
+  int error = copy_in(rq, &wire, prefix);
   if (!error) {
-    if (rq.req_len == sizeof(assoc_request27)) {
-      if (wire.current.version != 1) error = EINVAL;
-      else { out = wire.current.network; authLower = wire.current.auth_lower; authUpper = wire.current.auth_upper;
-        log(6, "wifi-net: join auth lower %x upper %x", authLower, authUpper); }
-    } else {
-      if (wire.legacy.version != 1) error = EINVAL;
-      else { out = wire.legacy.network; authLower = wire.legacy.auth_lower; authUpper = wire.legacy.auth_upper;
-        log(6, "wifi-net: join auth lower %x upper %x", authLower, authUpper); }
+    const auto &network = legacy ? wire.old.network : wire.current.network;
+    const char *invalid = association_error(legacy ? wire.old.version : wire.current.version, network, ios18);
+    static bool logged900;
+    if (invalid || (ios18 && !__atomic_exchange_n(&logged900, true, __ATOMIC_RELAXED)))
+      log_association_prefix(rq.req_len, &wire, invalid);
+    if (invalid) error = EINVAL;
+    else {
+      out = network;
+      authLower = legacy ? wire.old.auth_lower : wire.current.auth_lower;
+      authUpper = legacy ? wire.old.auth_upper : wire.current.auth_upper;
+      log(6, "wifi-net: join auth lower %x upper %x", authLower, authUpper);
     }
   }
-  memset(&wire, 0, sizeof wire);
+  memset(&wire, 0, prefix);
   return error;
 }
 unsigned gResultsShown;
@@ -704,13 +772,8 @@ int apple80211(bool set, apple80211req &rq) {
       uint32_t authLower = 0, authUpper = 0;
       struct Clear { assoc_parameters &p; ~Clear() { memset(&p, 0, sizeof p); } } clear{a};
       int error = copy_association(rq, a, authLower, authUpper); if (error) return error;
-      if (!a.ssid_length || a.ssid_length > 32 || a.key_length > 64) return EINVAL;
-      // The station accepts open networks, WPA passphrases and a 32-byte PMK.
-      // Do not silently interpret an unknown cipher as a password or an open network.
-      if (a.key_length && !((a.key_cipher == 6 && a.key_length == 32) ||
-                            (a.key_cipher == 10 && a.key_length >= 8 && a.key_length <= 63))) return EINVAL;
       const bool hasBssid = (a.bssid[0] | a.bssid[1] | a.bssid[2] | a.bssid[3] | a.bssid[4] | a.bssid[5]) != 0;
-      const bool hasKey = a.key_length != 0 && a.key_length <= 64;
+      const bool hasKey = a.key_length != 0;
       if (!gPower) return ENETDOWN;
       // Consult the physical snapshot too: a just-requested disconnect may not
       // have drained yet, even though getters already report the link as down.
@@ -726,7 +789,8 @@ int apple80211(bool set, apple80211req &rq) {
       // cipher 6: the daemon already derived the pairwise master key (32 bytes); the module takes it as 64 hex digits
       unsigned keyLength = a.key_length;
       if (hasKey && a.key_cipher == 6 && a.key_length == 32) { static const char hex[] = "0123456789abcdef"; for (int i = 0; i < 32; i++) { pass[2 * i] = hex[a.key[i] >> 4]; pass[2 * i + 1] = hex[a.key[i] & 15]; } keyLength = 64; }
-      gAssocResult = kAssocPending; gAssocModern = rq.req_len == sizeof(assoc_request27);
+      gAssocResult = kAssocPending; gAssocModern = rq.req_len != sizeof(assoc_request);
+      gAssoc900 = rq.req_len == sizeof(assoc_request_900);
       __atomic_store_n(&gLastAuthLower, 0u, __ATOMIC_RELEASE);
       __atomic_store_n(&gLastAuthUpper, 0u, __ATOMIC_RELEASE);
       gUserJoin = true; gLinkSuppressed = false;

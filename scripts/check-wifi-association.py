@@ -44,6 +44,7 @@ prefix = r'''
 #include <cstring>
 #include <cerrno>
 #include <cstdio>
+#include <cstdarg>
 #include <vector>
 #include "nw_abi.h"
 #include "WifiScan.h"
@@ -56,7 +57,7 @@ static sheng_wifi_air gAir;
 static uint64_t gLinkUpMs;
 static uint64_t continuous_ms() { return 100000; }
 static constexpr uint32_t kScanReq = 10, kScanTypeCached = 3;
-static bool gPower = true, gLinkSuppressed, gAssocModern, gJoinPending;
+static bool gPower = true, gLinkSuppressed, gAssocModern, gAssoc900, gJoinPending;
 static int gAssocResult, calls, connect_error;
 static uint32_t gAuthLower, gAuthUpper, gLastAuthLower, gLastAuthUpper;
 static int map_state(unsigned s) { switch (s) {case NW_STA_SCANNING:return 1;case NW_STA_AUTH:return 2;case NW_STA_ASSOC:case NW_STA_KEYS:return 3;case NW_STA_UP:return 4;default:return 0;} }
@@ -118,7 +119,19 @@ static int sheng_kev_post(kev_msg *msg) {
 static uint8_t seen_ssid[32], seen_bssid[6];
 static char seen_key[64];
 static size_t seen_ssid_length, seen_key_length;
-static void log(int, const char *, ...) {}
+static char last_dump[160];
+static unsigned accepted_dumps, rejected_dumps;
+static void log(int level, const char *fmt, ...) {
+    char line[160]; va_list ap; va_start(ap, fmt);
+    int n = vsnprintf(line, sizeof line, fmt, ap); va_end(ap);
+    assert(!strstr(line, "fixture!") && !strstr(line, "6669787475726521"));
+    assert(!strstr(line, "0001020304050607") && !strstr(line, "021122334455"));
+    if (strncmp(line, "wifi-net: a900 ", sizeof("wifi-net: a900 ") - 1)) return;
+    assert(n > 0 && n <= 97);  // allow for the timestamp and level in SHLOG
+    if (level == 6) ++accepted_dumps;
+    else { assert(level == 4); ++rejected_dumps; }
+    memcpy(last_dump, line, n + 1);
+}
 static int copyin(user_addr_t src, void *dst, size_t size) {
     if (copy_fault) return EFAULT;
     memcpy(dst, reinterpret_cast<const void *>(src), size); return 0;
@@ -142,7 +155,7 @@ static int nw_wifi_connect_mock(const uint8_t *ssid, size_t length, const uint8_
 #define nw_wifi_connect nw_wifi_connect_mock
 '''
 fixtures = r'''
-static uint8_t wire[656];
+static uint8_t wire[900];
 static void put32(unsigned offset, uint32_t value) { memcpy(wire + offset, &value, 4); }
 static apple80211req fixture(unsigned length, unsigned key_length, unsigned cipher) {
     memset(wire, 0, sizeof wire); calls = 0; copy_fault = false; connect_error = 0;
@@ -150,8 +163,8 @@ static apple80211req fixture(unsigned length, unsigned key_length, unsigned ciph
     physical = {}; physical.state = NW_STA_IDLE; sent.clear(); disconnects = 0; if_flags = 0;
     gAuthLower = gAuthUpper = gLastAuthLower = gLastAuthUpper = 0;
     disconnect_queued = hold_disconnect = false; sleep_ms = 0;
-    // Fixed offsets from the legacy wire contract and 24A446 IO80211 disassembly.
-    const bool modern = length == 656;
+    // Fixed wire offsets independent of the driver's structure definitions.
+    const bool modern = length == 656 || length == 900;
     put32(0, 1);
     put32(modern ? 0x10 : 0x0c, 8);
     memcpy(wire + (modern ? 0x14 : 0x10), "test-net", 8);
@@ -162,9 +175,58 @@ static apple80211req fixture(unsigned length, unsigned key_length, unsigned ciph
     for (unsigned i = 0; i < 64; ++i) wire[(modern ? 0x4c : 0x48) + i] = uint8_t(i);
     return {length, reinterpret_cast<user_addr_t>(wire)};
 }
+static void check_22g100() {
+    // A bad frame cannot consume the one-time success dump or disturb a live station.
+    auto rq = fixture(900, 0, 99);
+    physical.state = NW_STA_UP;
+    assert(associate(rq) == EINVAL && !calls && !disconnects && !gJoinPending);
+    assert(rejected_dumps == 1 && !accepted_dumps && strstr(last_dump, "a900 ciph"));
+    for (bool fixed : {false, true}) {
+        rq = fixture(900, 8, 10);
+        put32(4, 2); put32(8, 0x12340001); put32(12, 0x56780010);
+        put32(0x10, 3); memset(wire + 0x14, 0, 32); memcpy(wire + 0x14, "902", 3);
+        if (!fixed) memset(wire + 0x34, 0, 6);
+        memcpy(wire + 0x4c, "fixture!", 8);
+        memset(wire + 0x8c, 0xee, sizeof wire - 0x8c);
+        assert(associate(rq) == 0 && calls == 1 && gJoinPending && gAssocModern);
+        assert(gAuthLower == 0x12340001 && gAuthUpper == 0x56780010);
+        assert(seen_ssid_length == 3 && !memcmp(seen_ssid, "902", 3));
+        assert(had_bssid == fixed && (!fixed || !memcmp(seen_bssid, wire + 0x34, 6)));
+        assert(had_key && seen_key_length == 8 && !memcmp(seen_key, "fixture!", 8));
+        assert(accepted_dumps == 1 && !strcmp(last_dump,
+          "wifi-net: a900 ok 00:0100000002000000010034121000785603000000 ** 3c:01000000080000000a000000 **"));
+    }
+    for (unsigned c : {1u, 0x1fu, 0x7fu, 0x80u, 0xffu}) {
+        rq = fixture(900, 32, 6); wire[0x15] = uint8_t(c);
+        unsigned before = rejected_dumps;
+        assert(associate(rq) == EINVAL && !calls && !gUserJoin && !gJoinPending);
+        assert(rejected_dumps == before + 1 && strstr(last_dump, "a900 ssid"));
+    }
+    // Chinese, a two-byte and a four-byte character. Padding is not part of the SSID.
+    const uint8_t name[] = {0xe5,0xae,0xb6,0xe5,0xba,0xad,0xc3,0xa9,0xf0,0x9f,0x93,0xb6};
+    for (unsigned n : {12u,32u}) {
+        rq = fixture(900, 32, 6); put32(0x10, n);
+        memset(wire + 0x14, 0xff, 32); memset(wire + 0x14, 'x', n-sizeof name);
+        memcpy(wire + 0x14 + n-sizeof name, name, sizeof name);
+        assert(associate(rq) == 0 && seen_ssid_length == n && !memcmp(seen_ssid, wire+0x14, n));
+    }
+    for (const char *bad : {"\xc2\x80", "\xc0\x80", "\xe0\x80\x80", "\xe5\xae", "\xe5\xae!",
+                            "\xed\xa0\x80", "\xf0\x8f\xbf\xbf", "\xf4\x90\x80\x80", "\xf5\x80\x80\x80"}) {
+        rq = fixture(900, 32, 6); put32(0x10, static_cast<uint32_t>(strlen(bad)));
+        memcpy(wire + 0x14, bad, strlen(bad));
+        assert(associate(rq) == EINVAL && !calls && !gJoinPending);
+    }
+    for (unsigned n : {1u, 32u}) {
+        rq = fixture(900, 0, 0); put32(0x10, n);
+        memset(wire + 0x14, 0, 32); wire[0x14] = ' '; wire[0x14 + n - 1] = '~';
+        assert(associate(rq) == 0 && seen_ssid_length == n && !had_key);
+    }
+    assert(accepted_dumps == 1);
+}
 int main() {
-    for (unsigned length : {592u, 656u}) {
-        const unsigned shift = length == 656 ? 4 : 0;
+    check_22g100();
+    for (unsigned length : {592u, 656u, 900u}) {
+        const unsigned shift = length == 592 ? 0 : 4;
         auto rq = fixture(length, 32, 6);
         assert(associate(rq) == 0 && calls == 1 && gUserJoin && gKeyed);
         assert(seen_ssid_length == 8 && !memcmp(seen_ssid, "test-net", 8));
@@ -181,12 +243,17 @@ int main() {
         assert(associate(rq) == 0 && calls == 1 && !had_key && !had_bssid && !gKeyed);
         for (unsigned n : {1u, 7u, 64u, 65u}) {
             rq = fixture(length, n, 10); assert(associate(rq) == EINVAL && calls == 0);
+            if (length == 900) assert(strstr(last_dump, "a900 klen"));
+        }
+        for (unsigned cipher : {6u, 10u, 99u}) {
+            rq = fixture(length, 0, cipher); assert(associate(rq) == EINVAL && calls == 0);
         }
         rq = fixture(length, 31, 6); assert(associate(rq) == EINVAL && calls == 0);
         rq = fixture(length, 32, 32); assert(associate(rq) == EINVAL && calls == 0);
         for (unsigned n : {0u, 33u}) {
             rq = fixture(length, 32, 6); put32(0x0c + shift, n);
             assert(associate(rq) == EINVAL && calls == 0);
+            if (length == 900) assert(strstr(last_dump, "a900 slen"));
         }
         rq = fixture(length, 32, 6); put32(0, 2);
         assert(associate(rq) == EINVAL && calls == 0);
@@ -197,7 +264,7 @@ int main() {
         rq = fixture(length, 32, 6); connect_error = -1;
         assert(associate(rq) == EINVAL && calls == 1);
     }
-    for (unsigned n : {0u, 136u, 591u, 593u, 655u, 657u}) {
+    for (unsigned n : {0u, 136u, 591u, 593u, 655u, 657u, 899u, 901u}) {
         auto rq = fixture(656, 32, 6); rq.req_len = n;
         assert(associate(rq) == EINVAL && calls == 0);
     }
@@ -222,6 +289,8 @@ int main() {
     assert(gAssocResult == 1 && (if_flags & IFF_RUNNING));
     assert(sent.size() == 5 && sent[1].cls == 6 && sent[1].code == 9);
     assert(sent[1].data.size() == 556 && !memcmp(sent[1].data.data(), "en0\0", 4));
+    // A 656-byte join after a 900-byte one restores the 24A446 AP record offset.
+    assert(!memcmp(sent[1].data.data() + 16, physical.bssid, 6));
     // Offsets and result mapping are from the actual 24A446 IO80211 consumer.
     uint32_t actual, valid;
     memcpy(&actual, sent[1].data.data() + 16 + 0x214, 4);
@@ -291,10 +360,10 @@ int main() {
     memcpy(&actual, sent[1].data.data() + 16 + 0x214, 4);
     memcpy(&valid, sent[1].data.data() + 16 + 0x218, 4); assert(actual == 21 && valid == 1);
     assert(gAuthLower == 0 && gAuthUpper == 0);
-    // Preserve the request's auth metadata for both observed layouts (not an authentication bypass).
-    for (unsigned length : {592u, 656u}) {
+    // Preserve the request's auth metadata across all three layouts.
+    for (unsigned length : {592u, 656u, 900u}) {
         rq = fixture(length, 32, 6);
-        if (length == 656) { put32(8, 1); put32(12, 0x20); }
+        if (length != 592) { put32(8, 1); put32(12, 0x20); }
         else { uint16_t lower = 1, upper = 0x20; memcpy(wire+6, &lower, 2); memcpy(wire+8, &upper, 2); }
         assert(associate(rq) == 0 && gAuthLower == 1 && gAuthUpper == 0x20);
         authentication[0] = authentication[1] = authentication[2] = authentication[3] = 99;
@@ -302,7 +371,8 @@ int main() {
         sent.clear(); on_link_lost(7);
         assert(!gJoinPending && gAssocResult == kAssocFailed && gAuthLower == 0 && gAuthUpper == 0);
         assert(sent.size() == 5 && sent.back().code == kEvAssocDone);
-        if (length == 656) {
+        if (length != 592) {
+            assert(sent.back().data.size() == 16 + 540);
             memcpy(&actual, sent.back().data.data()+16+0x214,4);
             memcpy(&valid, sent.back().data.data()+16+0x218,4);
             assert(actual == kAssocFailed && valid == 1);
@@ -318,7 +388,8 @@ int main() {
     assert(gAuthLower==1 && gAuthUpper==0x20);
     for(const auto &e:sent)assert(e.code!=kEvAssocDone || e.cls!=6);
     disconnect_user();assert(gLastAuthLower==0 && gLastAuthUpper==0);
-    puts("PASS: wire layouts, auth metadata, simulated joins, interrupted-join completion, stale failure suppression, unauthorized callback rejection and power-off/leave (station substituted; no hardware verification)");
+    assert(accepted_dumps == 1);
+    puts("PASS: 592/656/900-byte layouts, 902, redacted diagnostics, auth metadata, simulated joins, interrupted-join completion, stale failure suppression, unauthorized callback rejection and power-off/leave (station substituted; no hardware verification)");
 }
 '''
 unit = prefix + '#include <initializer_list>\n' + events + types + link_type + assertions + decoder + notifications + callbacks + power + power_get + state_get + scan + auth + join + fixtures
