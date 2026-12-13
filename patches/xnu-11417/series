@@ -110,3 +110,6 @@ nuwa-gear-pict-data.patch
 nuwa-vm-tag-bt-fallback.patch
 nuwa-qcom-usb-debug.patch
 nuwa-audio-hal-nonunion.patch
+nuwa-virtual-timebase-24m.patch
+nuwa-vmm-present-proc-filter.patch
+nuwa-adhoc-appbundles.patch

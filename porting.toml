@@ -10,7 +10,7 @@ summary = "Xiaomi 13 Pro (nuwa, SM8550) Format 2 port maintained on a-track-ios1
 id = "configuration"
 status = "implemented"
 components = []
-paths = ["README.md", "board.toml", "feeds.toml", "configs/**", "patches/**", "unixnu-patches/**", ".gitmodules", ".github/**", ".gitignore"]
+paths = ["README.md", "board.toml", "feeds.toml", "configs/**", "patches/**", "unixnu-patches/**", ".gitmodules", ".github/**", ".gitignore", "package/BootWatchdogPolicy.c"]
 inputs = ["SM8550; default iOS 18.6.2 (22G100, iPhone14,3 D64AP), retained iOS 27.0.1 (24A446, iPhone17,2 D94AP), and pinned UniXNU-sm8550-common feed."]
 configuration = ["board.soc_source = sm8550; board.os_profile = ios-18.6.2-22G100; schema_version = 2; explicit ios-27.0.1-24A446 overrides retain the xnu-12377 baseline."]
 procedure = [
@@ -19,6 +19,7 @@ procedure = [
   "Run python3 scripts/porting-record.py check --device ../UniXNU-nuwa; on Windows invoke the available Python interpreter explicitly.",
 ]
 findings = [
+  "2026-12-13 a5bf52e SHLOG follow-up (audio silence, Wi-Fi 5 GHz/11ax/Open, third-party app launch): added three #if DEVELOPMENT || DEBUG guarded xnu-11417 patches (nuwa-virtual-timebase-24m.patch for 5/4 24 MHz kernel+userspace timebase with verified 22G100 _mach_absolute_time and _mach_continuous_time in-place fixups plus RT quantum clamp; nuwa-vmm-present-proc-filter.patch hiding kern.hv_vmm_present from media/audio/AppStore/AuthKit daemons; nuwa-adhoc-appbundles.patch rescuing /var/containers/Bundle/Application signatures with XML csops entitlements fallback and adding ShengAudioUserClient to native_adreno_connect_granted), added patches/ath12kwifi/0004-open-wifi-control-port.patch gating PAE control_port on WPA/RSN/SAE and omitting 0-byte password TLV on Open joins, and updated BootWatchdogPolicy.c to enable appsync=1 via PE_builtin_boot_args (0 extra cmdline bytes) and disable crash-looping com.apple.lskdd/com.apple.airplayd. FairPlay-encrypted App Store binaries (cryptid=1) remain limited by absent SEP/FairPlay hardware; all fixes await on-device verification.",
   "2026-12-13 package.yml runs check-audio-mix.py as part of the audio tests. This adds synthetic PCM and routing coverage on the selected runner without changing any board, boot, cache or seed parameters.",
   "2026-12-12 enables log-wifi=1 for the audio/Wi-Fi candidate; normal/debug arguments remain 941/967 bytes. No OS switch, seed reset or cache-policy change; manual runner macos-15 ARM64 requested by user.",
   "2026-12-09 hardware follow-up: 61f86bc reached the iOS desktop and Windows 05AC:12A8 enumeration, but host communication and audio still failed. SHLOG 0x1358d559 has USB on=1/irq>0 alongside cable PM ret=8; props=c means configuration-string/cable resource only, and evcount=0 is a pending count. Retained USB resets cluster at 120-151 s and 943 s, not continuously. Slot relative time starts at the log writer; align its absolute timebase before correlating msgbuf. No USB implementation change follows from these observations. See docs/geni-i2c-error-completion.md.",
@@ -153,6 +154,7 @@ inputs = ["UEFI GOP 1440x3200x32 continuous splash framebuffer at 0xb8000000 (si
 configuration = ["CONFIG_XNU_NATIVE_LEGACY_DISPLAY=y with scripts/build-nuwa-legacy-display-27.py (D94AP ABI fixture) and offline-legacy-* args (scale=3); Phase 2 adds fb-gpu=1, fb-bgra=1, vsync=120, vsync-fixed=1, and scaled scanout patches."]
 procedure = ["Build libNativeLegacyDisplay.late.a against iPhone17,2 IOMobileFramebufferLegacy ABI without unported GPU/sensor firmware blobs and test GOP scanout."]
 findings = [
+  "2026-12-13 build integration: track package/WifiProtocol.h in build-nuwa-legacy-display-27.py source_sha256 manifest; no display programming or ABI tables changed.",
   "2026-12-08 0004 build integration: add AudioI2cDiag.h and QcomDwc3Pm.h to build-report source hashes; no display programming or ABI tables changed.",
   "UEFI SimpleFb/DisplayDxe on nuwa runs at 1440x3200 BGRA with splash_region injected via bootimg.dtb_node.",
   "Aligned NativeHidInput.cpp include order in build-nuwa-legacy-display-27.py (-I hid-headers/include -idirafter SDK Kernel headers before XNU flags) with build-sheng-source-drivers.py.",
@@ -231,11 +233,12 @@ next_action = ["Build Phase 2 Run 3 in CI with QuartzCore iPhone17,2 sites + GPU
 id = "network"
 status = "implemented"
 components = ["Ath12kWifi"]
-paths = ["dts/nuwa.dts", "package/WifiNet.cpp", "scripts/check-wifi-association.py", "scripts/check-country-locale.py", "scripts/check-wifi-request-dispatch.py"]
+paths = ["dts/nuwa.dts", "package/WifiNet.cpp", "package/WifiProtocol.h", "scripts/check-wifi-association.py", "scripts/check-country-locale.py", "scripts/check-wifi-request-dispatch.py"]
 inputs = ["Qualcomm WCN7850. Ath12kWifi pinned at 61c3fac. Apple80211 association requests of 592, 656 (24A446) and 900 (22G100) bytes."]
 configuration = ["iOS18 uses wifi=5, preserved wpa_supplicant and firmware, log-wifi=1; Bluetooth is not yet wired."]
 procedure = ["Run check-wifi-association.py and check-wifi-request-dispatch.py under C++17 and gnu++2b. macOS CI enables ASan/UBSan. Keep station authentication and NW_STA_UP checks intact."]
 findings = [
+  "2026-12-13 a5bf52e SHLOG follow-up: 2.4 GHz WPA2/WPA3 works (192.168.1.15, 151k RX / 93k TX, 0 refused), but WCN7850 emitted 'received scan start failure event' on back-to-back scans (dropping 5 GHz results), kPhyMode hardcoded 0x8 (11g) despite live 11ax HE link, and Ath12kWifi unconditionally enabled PAE control_port on Open joins. Added WifiProtocol.h and updated WifiNet.cpp with 80 ms post-hw-scan cooldown, 20 ms kEvScanDone scheduling for kScanTypeCached (type 3), no gAir poisoning on failed scans, HE/VHT/HT IE PHY detection reporting 11ax (0x40) + ifnet_set_baudrate sync, non-zero RSSI on link-down/kCurrentNetwork fallback synthesis, kCountryCode SET persistence, and SIOCDIFADDR; added patches/ath12kwifi/0004-open-wifi-control-port.patch. Hardware verification of 5 GHz scan, Wi-Fi 6 reporting, and Open join remains pending.",
   "2026-12-13 900-byte joins validate printable ASCII, NUL and well-formed UTF-8 over the declared SSID byte length. Forward the original bytes including Chinese names and ignore unused padding. Host tests cover the 32-byte limit and malformed sequences.",
   "2026-12-13 fa830d1 SHLOG boot 13745eb8 captured both attempts to join 902. At 277788 and 281389 ms, type 20 SET with length 900 returned EINVAL in the layout check before any station request. No locale GET appeared in the retained boot.",
   "22G100 IO80211 e21ab28d9d7c315d94b1c1ee68119e76 builds a 900-byte request at 0x210387ad8. SSID length/data at 0x10/0x14, BSSID at 0x34 and key length/cipher/data at 0x40/0x44/0x4c match the 656-byte prefix. Decode only the verified prefix. Log a masked header on the first valid 900-byte decode and on invalid fields.",
@@ -327,6 +330,7 @@ configuration = [
 ]
 procedure = ["With the original installation seed present, run scripts/package.sh --os ios-18.6.2-22G100 --uefi ../uefi-nuwa. Use --os ios-27.0.1-24A446 only with its matching installation assets. --init-data is only for an explicitly requested first installation, never routine branch migration or boot refresh."]
 findings = [
+  "2026-12-13 added package/WifiProtocol.h to build-nuwa-legacy-display-27.py build-report source hashes; no seed, cache key, or deployment profile changes.",
   "2026-12-13 added the C11 production HAL output and log-row host test to the audio step with ASan/UBSan on macOS. The Wi-Fi tests now include 900-byte requests. No changes to deployment profile, cache keys or seed inputs.",
   "2026-12-12 added actual audiopd transport/service C++17/gnu++2b gates and Wi-Fi association ASan/UBSan gate. Manual CI uses macos-15 ARM64 per user; architecture-keyed rustup and minimal fileset caches unchanged. New normal/debug args 941/967 bytes include log-wifi=1; no source patch series, seed identity or userdata changes.",
   "2026-12-08 0004 adds pm_host to the existing QcomDwc3 host gate and a separate audio I2C diagnostic gate; new headers enter build-report source hashes. Dispatch one package run with runner=macos-15, os=ios-18.6.2-22G100, init_data=false; commit skip-ci prevents a duplicate push run. No image/device action is implied by host checks.",
@@ -363,6 +367,7 @@ inputs = ["panic_screen=true framebuffer text and kernel boot-args (debug=0x14e,
 configuration = ["panic_screen = true, serial=3 omitted because nuwa exposes no wired UART."]
 procedure = ["Inspect on-screen panic output or persistent logs during Stage 1 bring-up."]
 findings = [
+  "2026-12-13 extended [timebase] row in BootLog.c with weak_import ml_timebase_user_fixups and native_vmm_hide_hits counters (user=%u vmm-hide=%u) to confirm 24 MHz user timebase fixups and vmm-present process filtering on device without adding extra SHLOG rows.",
   "2026-12-13 added [audio-route] per-device HAL starts/stops and bounded distinct speaker client count, plus [audio-mix] silent, sub-LSB, nonfinite and actuator write counts. Preserve all existing control-page offsets and assert disjoint ranges. The first eight output previews use unified logging. No microphone samples are logged.",
   "2026-12-12 added [audio-pd] under existing log-audio prefix: stage, channel up, RX, send result, actual reply status, ignored replies, mapping mask, physical page and elapsed time. log-wifi=1 enables association failure evidence. Diagnostics are host-checked, not yet device-qualified.",
   "2026-12-08 0004 adds [usb pm] under log-sys and two [audio-i2c] rows under log-audio. PM props bits report property presence only, never assert PMinit; return 8 remains not-initialized evidence. Audio live IRQ status can be zero after poll clears it; latched error_status is retained. New rows are not yet device-verified; historical evidence below does not qualify them. Full check-boot-log-host.py remains unrun on Windows (termios).",

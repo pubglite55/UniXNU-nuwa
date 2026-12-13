@@ -38,7 +38,7 @@ def main():
     prefix = prefix.replace('static constexpr uint32_t kScanReq = 10, kScanTypeCached = 3;', '')
     start = prefix.index('static int map_state(')
     prefix = prefix[:start] + prefix[prefix.index('\n', start):]
-    prefix = prefix.replace('static int nw_wifi_bss_count_mock() { return 0; }', '''static std::vector<nw_bss_info> bsses;
+    prefix = prefix.replace('static int mock_bss_count = 0;\nstatic int nw_wifi_bss_count_mock() { return mock_bss_count; }', '''static std::vector<nw_bss_info> bsses;
 static int nw_wifi_bss_count_mock() { return static_cast<int>(bsses.size()); }
 static int nw_wifi_bss_get_mock(int i,nw_bss_info *b){if(i<0 || i>=static_cast<int>(bsses.size()))return -1;*b=bsses[i];return 0;}
 #define nw_wifi_bss_get nw_wifi_bss_get_mock''')
@@ -148,7 +148,30 @@ int main(){
    assert(state[0]==1 && state[1]==static_cast<unsigned>(result));
   }
  }
- std::printf("PASS: %u production dispatcher cases; locale, country, channels, reply ABI, errors, simulated legacy and 900-byte joins with result GET (hardware substituted)\n",cases);
+ // Wi-Fi 6 (11ax) HE IE detection, kPhyMode active mode, baudrate sync, kCurrentNetwork fallback, kCountryCode SET.
+ {
+  const uint8_t ap6[6]={0x02,0xaa,0xbb,0xcc,0xdd,0xee};
+  nw_bss_info he{}; std::memcpy(he.bssid,ap6,6); he.freq_mhz=5220; he.signal_dbm=-54; he.ssid_len=6; std::memcpy(he.ssid,"wifi6a",6);
+  he.ie[0]=255; he.ie[1]=2; he.ie[2]=35; he.ie[3]=0; he.ie_len=4; // HE Capabilities (EID 255 ext 35)
+  bsses={he};
+  physical={}; physical.state=NW_STA_UP; physical.freq_mhz=5220; physical.signal_dbm=-54; physical.tx_rate_100kbps=9607;
+  physical.ssid_len=6; std::memcpy(physical.ssid,"wifi6a",6); std::memcpy(physical.bssid,ap6,6);
+  gPower=true; gLinkSuppressed=false; gJoinPending=true; gAssocModern=true; gAssoc900=true; gKeyed=false;
+  on_connect_done(NW_RES_OK);
+  uint32_t phy[3]={}; auto pr=request(kPhyMode,phy,sizeof phy); checked(false,pr);
+  assert(phy[0]==1 && phy[1]==WIFI_PHY_SUPPORTED_MASK && phy[2]==WIFI_PHY_11AX);
+  assert(if_baudrate==960700000ULL);
+  // Evict BSS from scan cache: kCurrentNetwork must still serve cached/synthesized record with negative RSSI.
+  bsses.clear(); gConnectedBssValid=false; physical.signal_dbm=0;
+  sheng_wifi_scan_result cur{}; auto cr=request(kCurrentNetwork,&cur,sizeof cur); checked(false,cr);
+  assert(cur.version==1 && cur.rssi==-54 && cur.ch.channel==44 && (cur.ch.flags&SHENG_WIFI_CHANNEL_5GHZ));
+  // Persist country code SET when no BSS announces 802.11d.
+  char setcc[3]="CN"; auto scc=request(kCountryCode,setcc,3); checked(true,scc);
+  char gotcc[3]={}; auto gcc=request(kCountryCode,gotcc,3); checked(false,gcc);
+  assert(!std::memcmp(gotcc,"CN\0",3));
+  gLastCountry[0]=0;
+ }
+ std::printf("PASS: %u production dispatcher cases; locale, country, channels, reply ABI, errors, simulated legacy and 900-byte joins with result GET, 11ax phy, and fallback current-network (hardware substituted)\n",cases);
 }
 '''
     unit = prefix + types + substitutes + notifications + callbacks + helpers + dispatch + test

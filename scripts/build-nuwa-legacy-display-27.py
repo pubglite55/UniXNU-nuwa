@@ -806,6 +806,7 @@ sources = [
     KITS / 'WifiScan.h',
     KITS / 'WifiScanResult.h',
     KITS / 'WifiScanPolicy.h',
+    KITS / 'WifiProtocol.h',
     KITS / 'WcnPower.h',
     KITS / 'MhiBoot.c',
     KITS / 'MhiBoot.h',

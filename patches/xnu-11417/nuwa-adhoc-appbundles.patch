@@ -1,0 +1,99 @@
+Third-party app bundle validation fallback, csops XML entitlements fallback, and
+ShengAudioUserClient kobject map grant (nuwa iOS 18.6.2 22G100).
+Behavioral additions guarded with #if DEVELOPMENT || DEBUG for XnuPrelink RELEASE parity.
+
+diff --git a/bsd/kern/kern_proc.c b/bsd/kern/kern_proc.c
+index 060913a..a385b3e 100644
+--- a/bsd/kern/kern_proc.c
++++ b/bsd/kern/kern_proc.c
+@@ -3532,6 +3532,17 @@ csops_internal(pid_t pid, int ops, user_addr_t uaddr, user_size_t usersize, user
+ 
+ 		void* osent = csblob_os_entitlements_get(blob);
+ 		if (!osent) {
++#if DEVELOPMENT || DEBUG
++			int nuwa_erc = csblob_get_entitlements(blob, &start, &length);
++			if (nuwa_erc == 0 && start != NULL && length > 0) {
++				error = csops_copy_token(start, length, usize, uaddr);
++			} else {
++				static uint32_t nuwa_csops_logs = 0;
++				if (__atomic_fetch_add(&nuwa_csops_logs, 1, __ATOMIC_RELAXED) < 16) {
++					printf("[nuwa-csops] pid=%d xml !osent erc=%d len=%zu\n", proc_getpid(pt), nuwa_erc, length);
++				}
++			}
++#endif /* DEVELOPMENT || DEBUG */
+ 			goto out;
+ 		}
+ 		CS_GenericBlob* xmlblob = NULL;
+@@ -3567,6 +3578,14 @@ csops_internal(pid_t pid, int ops, user_addr_t uaddr, user_size_t usersize, user
+ 
+ 		error = csblob_get_der_entitlements(blob, (const CS_GenericBlob **)&start, &length);
+ 		if (error || start == NULL) {
++#if DEVELOPMENT || DEBUG
++			if (csblob_os_entitlements_get(blob) == NULL) {
++				static uint32_t nuwa_der_logs = 0;
++				if (__atomic_fetch_add(&nuwa_der_logs, 1, __ATOMIC_RELAXED) < 16) {
++					printf("[nuwa-csops] pid=%d der err=%d len=%zu\n", proc_getpid(pt), error, length);
++				}
++			}
++#endif /* DEVELOPMENT || DEBUG */
+ 			if (amfi && csblob_os_entitlements_get(blob)) {
+ 				void* osent = csblob_os_entitlements_get(blob);
+ 
+diff --git a/iokit/Kernel/IOUserClient.cpp b/iokit/Kernel/IOUserClient.cpp
+index e8556b2..e9e0b4d 100644
+--- a/iokit/Kernel/IOUserClient.cpp
++++ b/iokit/Kernel/IOUserClient.cpp
+@@ -4380,7 +4380,8 @@ extern "C" boolean_t
+ native_adreno_connect_granted(io_object_t obj)
+ {
+ 	IOUserClient * client = OSDynamicCast(IOUserClient, (OSObject *) obj);
+-	return client && 0 == strcmp(client->getMetaClass()->getClassName(), "AGXDeviceUserClient");
++	return client && (0 == strcmp(client->getMetaClass()->getClassName(), "AGXDeviceUserClient") ||
++	    0 == strcmp(client->getMetaClass()->getClassName(), "ShengAudioUserClient"));
+ }
+ 
+ kern_return_t
+diff --git a/security/mac_vfs.c b/security/mac_vfs.c
+index f356cc7..71222e4 100644
+--- a/security/mac_vfs.c
++++ b/security/mac_vfs.c
+@@ -72,6 +72,7 @@
+ #include <sys/kauth.h>
+ 
+ #include <sys/file_internal.h>
++#include <sys/codesign.h>
+ #include <sys/imgact.h>
+ #include <sys/namei.h>
+ #include <sys/mount_internal.h>
+@@ -1326,6 +1327,31 @@ mac_vnode_check_signature(struct vnode *vp, struct cs_blob *cs_blob,
+ 	    cs_flags, signer_type, flags, platform, &fatal_failure_desc, &fatal_failure_desc_len);
+ 	VFS_KERNEL_DEBUG_END1(43, vp);
+ 
++#if DEVELOPMENT || DEBUG
++	if (error != 0 && cs_flags != NULL) {
++		char *nuwa_path = zalloc(ZV_NAMEI);
++		int nuwa_plen = MAXPATHLEN;
++		if (nuwa_path != NULL) {
++			if (vn_getpath(vp, nuwa_path, &nuwa_plen) == 0 &&
++			    (strncmp(nuwa_path, "/private/var/containers/Bundle/Application/", 43) == 0 ||
++			     strncmp(nuwa_path, "/var/containers/Bundle/Application/", 35) == 0)) {
++				static uint32_t nuwa_adhoc_logs = 0;
++				if (__atomic_fetch_add(&nuwa_adhoc_logs, 1, __ATOMIC_RELAXED) < 32) {
++					printf("[nuwa-adhoc] rescue sig err=%d path=%s\n", error, nuwa_path);
++				}
++				*cs_flags = (*cs_flags | CS_VALID | CS_SIGNED | CS_PLATFORM_BINARY) & ~CS_REQUIRE_LV;
++				if (signer_type != NULL) {
++					*signer_type = 0;
++				}
++				error = 0;
++				zfree(ZV_NAMEI, nuwa_path);
++				goto out;
++			}
++			zfree(ZV_NAMEI, nuwa_path);
++		}
++	}
++#endif /* DEVELOPMENT || DEBUG */
++
+ 	if (fatal_failure_desc_len) {
+ 		// A fatal code signature validation failure occured, formulate a crash
+ 		// reason.

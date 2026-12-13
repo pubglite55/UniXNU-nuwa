@@ -470,6 +470,8 @@ static int boot_log_started;
 static char boot_log_tag[32];
 extern uint32_t ml_timebase_scale_num __attribute__((weak_import));
 extern uint32_t ml_timebase_scale_den __attribute__((weak_import));
+extern volatile uint32_t ml_timebase_user_fixups __attribute__((weak_import));
+extern volatile uint32_t native_vmm_hide_hits __attribute__((weak_import));
 static uint8_t *boot_log_buffer;   // LogMsgBlocks blocks: the message buffer, then reused for a slot and the header
 static uint8_t *boot_log_panic_buffer;   // LogMsgBlocks blocks for boot_log_panic_flush, which must not touch the writer's buffer
 static uint8_t *boot_log_msg_ring;   // LogMsgBlocks blocks: the medium's message area as the writer last left it (stream ring)
@@ -697,10 +699,12 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
     __asm__ volatile("mrs %0,cntfrq_el0\n\tmrs %1,cntvct_el0" : "=r"(frequency), "=r"(virtual_counter));
     nanoseconds_to_absolutetime(1000000000ULL, &second);
     char row[256];
-    snprintf(row, sizeof row, "[timebase] frequency=%llu physical=%llu virtual=%llu absolute=%llu second=%llu scale=%u/%u",
+    snprintf(row, sizeof row, "[timebase] frequency=%llu physical=%llu virtual=%llu absolute=%llu second=%llu scale=%u/%u user=%u vmm-hide=%u",
              (unsigned long long)frequency, (unsigned long long)log_ticks(), (unsigned long long)virtual_counter,
              (unsigned long long)mach_absolute_time(), (unsigned long long)second,
-             &ml_timebase_scale_num ? ml_timebase_scale_num : 0, &ml_timebase_scale_den ? ml_timebase_scale_den : 0);
+             &ml_timebase_scale_num ? ml_timebase_scale_num : 0, &ml_timebase_scale_den ? ml_timebase_scale_den : 0,
+             &ml_timebase_user_fixups ? (unsigned)ml_timebase_user_fixups : 0u,
+             &native_vmm_hide_hits ? (unsigned)native_vmm_hide_hits : 0u);
     at = put(out, at, cap, row, sizeof row);
   }
   if (&boot_progress_page_text) {

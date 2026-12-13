@@ -49,13 +49,19 @@ prefix = r'''
 #include "nw_abi.h"
 #include "WifiScan.h"
 #include "WifiScanPolicy.h"
+#include "WifiProtocol.h"
 using test_user_addr_t = uintptr_t;
 #define user_addr_t test_user_addr_t
 struct apple80211req { uint32_t req_len; user_addr_t req_data; uint32_t req_kernel = 0; };
 static bool copy_fault, gUserJoin, gKeyed, gKeepJoin, had_bssid, had_key;
 static sheng_wifi_air gAir;
-static uint64_t gLinkUpMs;
-static uint64_t continuous_ms() { return 100000; }
+static uint64_t gLinkUpMs, gLastHwScanDoneMs, mock_now_ms = 100000;
+static bool gHwScanActive, gConnectedBssValid;
+static int32_t gLastRssiDbm = -95;
+static uint32_t gConnectedApPhyCaps = WIFI_PHY_NONE;
+static nw_bss_info gConnectedBss;
+[[maybe_unused]] static char gLastCountry[3];
+static uint64_t continuous_ms() { return mock_now_ms; }
 static constexpr uint32_t kScanReq = 10, kScanTypeCached = 3;
 static bool gPower = true, gLinkSuppressed, gAssocModern, gAssoc900, gJoinPending;
 static int gAssocResult, calls, connect_error;
@@ -73,12 +79,18 @@ static void sheng_wifi_wake() {}
 static unsigned gScanning, gScanCursor, gResultsShown, scan_calls;
 static int scan_error;
 static void *gCachedScan;
+static unsigned cached_scan_scheduled, last_cached_delay_ms;
 static constexpr int kMillisecondScale = 1;
 static void cached_scan_done(void *, void *) {}
 static void *thread_call_allocate(void (*)(void *, void *), void *) { return reinterpret_cast<void *>(1); }
-static void clock_interval_to_deadline(unsigned, int, uint64_t *value) { *value = 1; }
-static void thread_call_enter_delayed(void *, uint64_t) {}
-static int nw_wifi_bss_count_mock() { return 0; }
+static void clock_interval_to_deadline(unsigned ms, int, uint64_t *value) { last_cached_delay_ms = ms; *value = ms; }
+static void thread_call_enter_delayed(void *, uint64_t) { cached_scan_scheduled++; }
+static int mock_bss_count = 0;
+static int nw_wifi_bss_count_mock() { return mock_bss_count; }
+#ifndef nw_wifi_bss_get
+static int nw_wifi_bss_get_mock(int, nw_bss_info *) { return -1; }
+#define nw_wifi_bss_get nw_wifi_bss_get_mock
+#endif
 static int nw_wifi_scan_mock(const uint8_t *, size_t length) { assert(length <= 32); scan_calls++; return scan_error; }
 #define nw_wifi_bss_count nw_wifi_bss_count_mock
 static int nw_wifi_scan_frequencies_mock(const uint8_t *ssid, size_t length, const uint32_t *, size_t) {
@@ -87,6 +99,7 @@ static int nw_wifi_scan_frequencies_mock(const uint8_t *ssid, size_t length, con
 #define nw_wifi_scan_frequencies nw_wifi_scan_frequencies_mock
 static void IOSleep(unsigned ms) {
     sleep_ms += ms;
+    mock_now_ms += ms;
     if (disconnect_queued && !hold_disconnect) { physical.state = NW_STA_IDLE; disconnect_queued = false; }
 }
 #define nw_wifi_status_get nw_wifi_status_get_mock
@@ -98,6 +111,7 @@ static constexpr unsigned IFF_RUNNING = 0x40;
 static constexpr unsigned KEV_VENDOR_APPLE = 1, KEV_NETWORK_CLASS = 1, KEV_DL_SUBCLASS = 2;
 static constexpr unsigned KEV_DL_LINK_ON = 16, KEV_DL_LINK_OFF = 17, IFNET_FAMILY_ETHERNET = 2;
 static unsigned if_flags;
+static uint64_t if_baudrate;
 struct net_event_data { uint32_t if_family, if_unit; char if_name[16]; };
 struct kev_msg {
     uint32_t vendor_code, kev_class, kev_subclass, event_code;
@@ -107,6 +121,9 @@ struct Event { uint32_t cls, code; std::vector<uint8_t> data; };
 static std::vector<Event> sent;
 static int ifnet_set_flags(int, unsigned flags, unsigned mask) {
     if_flags = (if_flags & ~mask) | (flags & mask); return 0;
+}
+static int ifnet_set_baudrate(int, uint64_t bps) {
+    if_baudrate = bps; return 0;
 }
 static int sheng_kev_post(kev_msg *msg) {
     Event event{msg->kev_class, msg->event_code, {}};
@@ -348,8 +365,19 @@ int main() {
     assert(power_get(rr) == 0 && radio[2] == 0);
     physical.state = NW_STA_IDLE; assert(power_get(rr) == 0 && radio[2] == 1);
     uint8_t scan_wire[128]{}; apple80211req sr = {sizeof scan_wire, reinterpret_cast<user_addr_t>(scan_wire)};
-    scan_error = -1; assert(scan(sr) == ENETDOWN && scan_calls == 1 && !gScanning);
-    scan_error = 0; assert(scan(sr) == 0 && scan_calls == 2 && gScanning);
+    gLastHwScanDoneMs = 0; gScanning = 0; mock_bss_count = 0;
+    scan_error = -1; assert(scan(sr) == ENETDOWN && scan_calls == 1 && !gScanning && !gHwScanActive);
+    assert(gAir.every_ms == 0); // failed scan must not poison air-scan cache
+    // Back-to-back 5 GHz scan within 80 ms of last hw scan waits remaining cooldown.
+    gLastHwScanDoneMs = mock_now_ms - 28;
+    const unsigned sleep_before_cd = sleep_ms;
+    scan_error = 0; assert(scan(sr) == 0 && scan_calls == 2 && gScanning && gHwScanActive);
+    assert(sleep_ms - sleep_before_cd == NUWA_WIFI_SCAN_COOLDOWN_MS - 28);
+    // Cached scan (type 3) schedules 20 ms completion event instead of stalling wifid.
+    gScanning = 0; gHwScanActive = false; mock_bss_count = 2; cached_scan_scheduled = 0; last_cached_delay_ms = 0;
+    uint32_t cached_type = kScanTypeCached; memcpy(scan_wire + 0x34, &cached_type, 4);
+    assert(scan(sr) == 0 && scan_calls == 2 && cached_scan_scheduled == 1 && last_cached_delay_ms == 20 && gScanning == 1);
+    memset(scan_wire + 0x34, 0, 4); mock_bss_count = 0; gScanning = 0;
     gPower = false; assert(scan(sr) == ENETDOWN && scan_calls == 2);
     gPower = true; gLinkSuppressed = false; gAssocModern = true; physical.state = NW_STA_IDLE;
     sent.clear(); on_connect_done(NW_RES_OK);
