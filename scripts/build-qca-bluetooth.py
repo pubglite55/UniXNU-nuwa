@@ -4,7 +4,9 @@ import argparse,hashlib,json,os,subprocess,sys
 from pathlib import Path
 p=argparse.ArgumentParser(description=__doc__)
 p.add_argument('component',type=Path);p.add_argument('output',type=Path);p.add_argument('--tree',type=Path,required=True)
+p.add_argument('--external-gcc', action='store_true', help='Reuse the existing SM8550 clock and lock provider in the board archive')
 a=p.parse_args();component=a.component.resolve();tree=a.tree.resolve();out=a.output.resolve();out.mkdir(parents=True,exist_ok=True)
+(out/'report.json').unlink(missing_ok=True)
 subprocess.run([sys.executable,component/'tools/prepare-linux.py'],check=True)
 record=tree/'build/sheng-source-storage/BootDiagExport.command.json'
 base=json.loads(record.read_text());bsd=tree/'build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/bsd/DEVELOPMENT/kern_exec.o.json'
@@ -13,7 +15,9 @@ soc=tree/'kits/Sm8550Platform'
 # The front end the OS's bluetoothd uses: the UART.SK kernel control on iPadOS, the serial device /dev/cu.BLTH on macOS.
 front='src/qbt_tty.c' if os.environ.get('UNIXNU_XNU_TARGET')=='macosx' else 'src/qbt_transport.c'
 sources=[component/f for f in ('src/qbt_core.c','src/qbt_linux.c','src/qbt_geni.c',front,'out/linux/btqca.c')]
-sources += [soc/f for f in ('Sm8550GeniUart.c','Sm8550Gcc.c','Sm8550QupDma.c')]
+sources += [soc/'Sm8550GeniUart.c', soc/'Sm8550QupDma.c']
+if not a.external_gcc:
+    sources.append(soc/'Sm8550Gcc.c')
 objects=[]
 for source in sources:
     obj=out/(source.stem+'.o');cc=list(base);cc[cc.index('-xc')+1]=str(source);cc[cc.index('-o')+1]=str(obj)

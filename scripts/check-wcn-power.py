@@ -1,11 +1,17 @@
 #!/usr/bin/env python3
 """Check production WCN ownership against Wi-Fi/Bluetooth coexistence sequences."""
 from pathlib import Path
-import hashlib,json,subprocess
+import argparse,hashlib,json,subprocess
 root=Path(__file__).resolve().parents[1]
+parser=argparse.ArgumentParser(description=__doc__)
+parser.add_argument('--work-dir',type=Path,default=root/'build/wcn-power-test')
+parser.add_argument('--cxx',default='clang++')
+parser.add_argument('--standard',choices=('c++17','gnu++2b'),default='c++17')
+parser.add_argument('--no-sanitize',action='store_true')
+args=parser.parse_args()
 source=(root/'package/WifiProbe.cpp').read_text()
 body=source[source.index('IOLock *gWcnLock;'):source.index('// The MEM window')]
-out=root/'drivers/QcaBluetooth/out/power-test';out.mkdir(parents=True,exist_ok=True)
+out=args.work_dir.resolve();out.mkdir(parents=True,exist_ok=True)
 prefix=r'''
 #include <cassert>
 #include <cerrno>
@@ -50,7 +56,8 @@ int main(){
 }
 '''
 (out/'power.cpp').write_text(prefix+body+tests)
-subprocess.run(['clang++','-std=c++17','-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-I'+str(root/'package'),str(out/'power.cpp'),'-o',str(out/'power')],check=True)
+flags=[] if args.no_sanitize else ['-fsanitize=address,undefined']
+subprocess.run([args.cxx,'-std='+args.standard,'-Wall','-Wextra','-Werror',*flags,'-I'+str(root/'package'),str(out/'power.cpp'),'-o',str(out/'power')],check=True)
 subprocess.run([out/'power'],check=True)
 (out/'report.json').write_text(json.dumps(dict(passed=True,hardware_verified=False,source_sha256=hashlib.sha256(body.encode()).hexdigest()),indent=2)+'\n')
 print('PASS: independent radio votes, shared supply lifetime, Bluetooth-only PCIe exclusion and power failures')

@@ -36,7 +36,9 @@ int iokit_physical_descriptor_close_notify(void *, void (*)(void *), void *) { r
 const void *sheng_touch_trace_freeze(uint32_t *total) { if (total) *total = 0; return nullptr; }
 
 // Optional LegacyDisplayProbe.cpp board probes.
+#ifndef NUWA_QCA_BLUETOOTH
 void sheng_bluetooth_probe(void) {}
+#endif
 void sheng_board_clock_probe(void) {}
 void sheng_ethernet_probe(void) {}
 void sheng_gpu_pool_probe(void) {}

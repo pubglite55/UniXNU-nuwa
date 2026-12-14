@@ -137,6 +137,9 @@
   "backlight=2",
   "platform-sleep=1",
   "wifi=5",
+  # 2 starts the UART.SK controller with the stock 22G100 services.
+  # Mode 1 also mounts the separate 24A446 userspace adapter.
+  "bluetooth=2",
   "audio=1",
   "charge-auth=0",
   "armcpu-edge=1",
@@ -278,6 +281,15 @@ trust_components = ["StaticTrustCache", "Cryptex1,SystemTrustCache"]
   "VirtualAudio,271700,81bf0054,1f2003d5",
   "VirtualAudio,21e0b0,fdee0994,000080d2",
 ]
+
+[os_overrides."ios-18.6.2-22G100".payload.runtime]
+firmware_tools = ["scripts/stage-bluetooth-firmware.py"]
+
+[os_overrides."ios-18.6.2-22G100".components]
+include = ["ArmDTPlatform", "ArmCpu", "XnuPrelink", "DarwinBoot", "ShengUfs", "RamBlock", "GopFramebuffer", "AppleKeyStoreState", "Adreno740", "AdrenoMetal", "Ath12kWifi", "QcaBluetooth"]
+
+[os_overrides."ios-18.6.2-22G100".kernel.embedded_components]
+QcaBluetooth = "build-nuwa-legacy-display-27.py"
 
 ["os_overrides"."ios-18.6.2-22G100"."kernel"]
 "defconfig" = "nuwa_ios18_defconfig"

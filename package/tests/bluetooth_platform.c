@@ -54,7 +54,8 @@ int main(void) {
     }
     unsigned before=m->writes;assert(sm8550_geni_uart14_source(&clock,123,&hz)==-EINVAL && m->writes==before);
     m->clock_stuck=true;assert(sm8550_geni_uart14_source(&clock,3200000,&hz)==-ETIMEDOUT && m->delays==1000);
-    uint64_t *tables=aligned_alloc(4096,16384);assert(tables);struct sm8550_qup_dma_io io={m,rd,wr,delay,publish};
+    static _Alignas(4096) uint64_t tables[16384 / sizeof(uint64_t)];
+    struct sm8550_qup_dma_io io={m,rd,wr,delay,publish};
     struct sm8550_qup_dma d={0};init(m);
     /* A disabled bank may retain SCTLR configuration bits with M cleared. */
     m->regs[(32+2)*4096/4]=0x00c01020;
@@ -76,6 +77,6 @@ int main(void) {
         d.rejected_cbar==0x1f300 && !m->writes);
     init(m);d=(struct sm8550_qup_dma){0};m->regs[(32+2)*4096/4]=0x00c01021;
     assert(!sm8550_qup_dma_attach(&io,&d,0x423,0x109000000ULL,32768,0x108000000ULL,tables,4) && d.bank==3);
-    free(tables);free(m);
+    free(m);
     puts("PASS: exact UART rates, DFS handoff, bounded clock/TLB timeout, isolated QUP DMA tables, ASID allocation and preserved storage/touch routes");
 }

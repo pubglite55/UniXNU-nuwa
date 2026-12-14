@@ -104,6 +104,10 @@ jobs:
           "$RUNNER_TEMP/audio_i2c_tests"
           python3 ../scripts/check-usb-audio-0004.py --qcom ../drivers/QcomDwc3 --work-dir "$RUNNER_TEMP/usb-audio-0004" --cc clang --cxx clang++
           python3 ../scripts/check-country-locale.py --cxx clang++
+      - name: prepare pinned nuwa Bluetooth firmware
+        if: steps.vars.outputs.os_profile == 'ios-18.6.2-22G100'
+        working-directory: device
+        run: python3 scripts/stage-bluetooth-firmware.py "$RUNNER_TEMP/nuwa-qca" --fetch
       - name: test Wi-Fi association completion
         working-directory: device
         run: |
@@ -441,6 +445,15 @@ jobs:
             args+=(--init-data)
           fi
           scripts/package.sh "${args[@]}"
+      - name: test 22G100 Bluetooth controller and packed firmware
+        if: steps.vars.outputs.os_profile == 'ios-18.6.2-22G100'
+        working-directory: device
+        run: |
+          built=../UniXNU/out/nuwa/ios-18.6.2-22G100/nuwa_ios18
+          python3 scripts/check-nuwa-bluetooth.py --work-dir "$RUNNER_TEMP/nuwa-bt" \
+            --unixnu "$built/tree" --runtime "$built/runtime"
+          python3 "$built/tree/drivers/QcaBluetooth/tools/test-geni.py"
+          python3 "$built/tree/drivers/QcaBluetooth/tools/test-runtime.py"
       - uses: actions/cache/save@v4
         if: always() && steps.data-cache.outputs.cache-hit != 'true' && hashFiles(format('UniXNU/out/nuwa/{0}/{1}/runtime/data.dbr', steps.vars.outputs.os_profile, steps.vars.outputs.defconfig)) != ''
         with:

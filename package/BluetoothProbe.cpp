@@ -10,13 +10,13 @@
 #include <kern/clock.h>
 #include <pexpert/pexpert.h>
 #include <sys/errno.h>
+#include <sys/proc.h>
 #include <stdarg.h>
 #include "qbt.h"
 #include "qbt_geni.h"
 #include "qbt_transport.h"
 #include "Sm8550GeniUart.h"
-#include "SmmuBypass.h"
-#include "AppsSmmuLock.h"
+#include "Sm8550QupDma.h"
 #include "WcnPower.h"
 #include "BluetoothFirmware.h"
 #include "BluetoothHciTrace.h"
@@ -56,8 +56,8 @@ struct Region {IOMemoryMap *map;volatile uint32_t *va;};
 struct Bluetooth {
     Region gcc,uart,wrapper,tlmm,smmu;
     IOService *radio;
-    IOBufferMemoryDescriptor *dma;
-    struct smmu_plan domain;
+    IOBufferMemoryDescriptor *dma, *tables;
+    struct sm8550_qup_dma domain;
     uint64_t dma_address;
     struct qbt_geni geni;
     struct qbt *core;
@@ -71,11 +71,16 @@ struct Bluetooth {
 constexpr unsigned kRx=79,kBtEnable=81,kSwCtrl=82;
 constexpr uint32_t kBtEnableCfg=(7u<<6)|(1u<<9); // bt-en-pins: 16 mA, no bias, output
 constexpr uint32_t kDmaBytes=32768;
+constexpr uint32_t kTablePages=4;
+constexpr uint32_t kTableBytes=kTablePages*4096;
+static_assert(QBT_GENI_TX_SIZE<=4096 && 4096+QBT_GENI_RX_COUNT*QBT_GENI_RX_SIZE<=kDmaBytes,
+              "GENI buffers exceed the UART DMA window");
 bool map(Region &r,uint64_t base,size_t bytes) {
     if(r.va)return true;
     IODeviceMemory *memory=IODeviceMemory::withRange(base,bytes);
     r.map=memory?memory->map(kIOMapAnywhere|kIOMapInhibitCache):nullptr;
-    if(memory)memory->release();r.va=r.map?reinterpret_cast<volatile uint32_t *>(r.map->getVirtualAddress()):nullptr;
+    if(memory)memory->release();
+    r.va=r.map?reinterpret_cast<volatile uint32_t *>(r.map->getVirtualAddress()):nullptr;
     return r.va!=nullptr;
 }
 void barrier(){__asm__ volatile("dsb sy" ::: "memory");}
@@ -95,7 +100,7 @@ void gwr(void *,uint32_t reg,uint32_t value){bt.gcc.va[reg/4]=value;barrier();}
 void delay(void *,unsigned us){IODelay(us);}
 void dmaBarrier(void *){barrier();}
 void dmaSync(void *,const struct qbt_dma_buffer *buffer,size_t bytes,bool device,bool tx) {
-    // Match the board's touch path: cached RAM behind the firmware bypass bank.
+    // Maintain the CPU view of the non-coherent UART buffers.
     if(bytes && (device || !tx)) {
         uint64_t ctr;__asm__ volatile("mrs %0, ctr_el0":"=r"(ctr));
         size_t line=4u<<((ctr>>16)&15);
@@ -125,11 +130,14 @@ void rxIrq(void *) {
     /* Raw status stays on after the wake is disarmed, so every UART start bit latches it again, and each pin of the
      * shared TLMM summary line calls this handler. Only the armed interrupt is a wake. */
     if(!(r[2]&1)){native_bluetooth_ibs[5]=native_bluetooth_ibs[5]+1;return;}
-    r[2]&=~1u;r[3]=0;barrier();
+    r[2]=r[2]&~1u;r[3]=0;barrier();
     native_bluetooth_ibs[7]=native_bluetooth_ibs[7]+1;
     __atomic_store_n(&bt.rx_wake,1u,__ATOMIC_RELEASE);wake(nullptr);
 }
-void disarmRxWake(){bt.tlmm.va[(kRx*4096+8)/4]&=~1u;bt.tlmm.va[(kRx*4096+12)/4]=0;pin(kRx,3u|(1u<<2));}
+void disarmRxWake(){
+    volatile uint32_t *r=bt.tlmm.va+kRx*4096/4;
+    r[2]=r[2]&~1u;r[3]=0;pin(kRx,3u|(1u<<2));
+}
 bool serialClock(bool enabled) {
     if(!sm8550_geni_uart14_vote(bt.gcc.va+0x52010/4,enabled))return false;
     if(!enabled){bt.clocked=false;return true;}
@@ -227,7 +235,8 @@ int setRate(void *,uint32_t baud) {
     e=sm8550_geni_uart14_source(&io,baud,&hz);
     if(!e)e=qbt_geni_set_rate(&bt.geni,baud,hz,16);
     if(!e)e=qbt_geni_resume(&bt.geni);
-    if(!e)bt.baud=baud;return e;
+    if(!e)bt.baud=baud;
+    return e;
 }
 void *allocate(void *,size_t n){return IOMallocData(n);}
 void release(void *,void *p,size_t n){IOFreeData(p,n);}
@@ -286,21 +295,37 @@ int resources() {
     if(!address())return -ENOENT;
     const IOOptionBits options=static_cast<IOOptionBits>(kIODirectionInOut)|static_cast<IOOptionBits>(kIOMemoryPhysicallyContiguous)|static_cast<IOOptionBits>(kIOMemoryMapperNone);
     if(!bt.dma)bt.dma=IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task,options,kDmaBytes,4096);
-    if(!bt.dma)return -ENOMEM;
-    IOByteCount contiguous=0;
-    uint64_t pa=bt.dma->getPhysicalSegment(0,&contiguous,kIOMemoryMapperNone);
-    if(!pa || contiguous<kDmaBytes)return -EIO;
-    AppsSmmuLock guard;if(!guard.ready())return -ENOMEM;
-    struct smmu_io io={nullptr,srd,swr};
-    bt.domain=smmu_plan_bypass(&io,SM8550_QUP2_SID,pa,kDmaBytes);
-    const char *error=bt.domain.error?bt.domain.error:smmu_configure_bypass(&io,&bt.domain,SM8550_QUP2_SID);
-    if(error) {
-        printf("[bluetooth dma] slot=%u bank=%u result=%s\n",bt.domain.slot,bt.domain.bank,error);
-        return -EIO;
-    }
-    bt.dma_address=pa;
-    printf("[bluetooth dma] bypass slot=%u bank=%u pa=%llx bytes=%u\n",bt.domain.slot,bt.domain.bank,pa,kDmaBytes);
+    if(!bt.tables)bt.tables=IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task,options,kTableBytes,4096);
+    if(!bt.dma || !bt.tables)return -ENOMEM;
     bt.resources=true;return 0;
+}
+void publishTables(void *,void *address,size_t length) {
+    const qbt_dma_buffer buffer={static_cast<uint8_t *>(address),0,length};
+    dmaSync(nullptr,&buffer,length,true,true);
+}
+// Called with the engine idle. Keep both allocations for the lifetime of
+// the domain, including after a partial hardware configuration failure.
+int attachDma() {
+    if(bt.domain.poisoned)return -EIO;
+    if(bt.domain.active)return 0;
+    IOByteCount dataLength=0,tableLength=0;
+    uint64_t dataPa=bt.dma->getPhysicalSegment(0,&dataLength,kIOMemoryMapperNone);
+    uint64_t tablePa=bt.tables->getPhysicalSegment(0,&tableLength,kIOMemoryMapperNone);
+    auto *tables=static_cast<uint64_t *>(bt.tables->getBytesNoCopy());
+    if(!tables || !bt.dma->getBytesNoCopy() || !dataPa || !tablePa ||
+       dataLength<kDmaBytes || tableLength<kTableBytes)return -EIO;
+    const sm8550_qup_dma_io io={nullptr,srd,swr,delay,publishTables};
+    if(!sm8550_apps_smmu_lock())return -ENOMEM;
+    int e=sm8550_qup_dma_attach(&io,&bt.domain,SM8550_QUP2_SID,dataPa,kDmaBytes,
+                               tablePa,tables,kTablePages);
+    sm8550_apps_smmu_unlock();
+    if(e || !bt.domain.active) {
+        printf("[bluetooth dma] result=%d stage=%u poisoned=%u\n",e,bt.domain.exhausted,(unsigned)bt.domain.poisoned);
+        return e ? e : -EIO;
+    }
+    bt.dma_address=SM8550_QUP_DMA_IOVA;
+    printf("[bluetooth dma] slot=%u bank=%u bytes=%u\n",bt.domain.slot,bt.domain.bank,kDmaBytes);
+    return 0;
 }
 int stopEngine() {
     irqMask(nullptr,true);uwr(nullptr,0xe1c,0);
@@ -376,6 +401,7 @@ int powerOn() {
     if(bt.wrapper.va[1]<0x20050000)return -ENOTSUP;
     if(((urd(nullptr,0x68)>>8)&255)!=2)return -ENXIO;
     e=stopEngine();if(e)return e;
+    e=attachDma();if(e)return e;
     e=prepareEngine();if(e)return e;
     if(!bt.serial_irq){e=armcpu_spi_attach(SM8550_UART14_INTID,false,serialIrq,nullptr,nullptr,nullptr);if(e)return -EIO;bt.serial_irq=true;irqMask(nullptr,true);}
     if(!bt.wake_irq){e=armcpu_spi_share(240,rxIrq,nullptr);if(e)return -EIO;bt.wake_irq=true;}
@@ -414,7 +440,10 @@ int powerOff() {
     if(bt.clocked && bt.geni.state!=QBT_GENI_OFF){int stopped=quiesce();if(!e)e=stopped;}
     irqMask(nullptr,true);disarmRxWake();pin(kBtEnable,kBtEnableCfg,0);IOSleep(100);
     int retired=bt.clocked?stopEngine():0;if(!e)e=retired;
-    if(!retired)bt.gated=serialClock(false);
+    if(!retired) {
+        bt.gated=serialClock(false);
+        if(!bt.gated && !e)e=-EIO;
+    }
     bt.powered=false;__atomic_store_n(&bt.rx_wake,0u,__ATOMIC_RELEASE);
     int released=sheng_wcn_power_put(SHENG_WCN_BLUETOOTH);if(!e)e=-released;
     return e;
@@ -445,10 +474,18 @@ void worker(void *,wait_result_t) {
         if (trace) ops.trace_hci = traceHci;
         else printf("[bluetooth hci] allocation failed\n");
     }
-    bt.core=qbt_create(&ops);if(!bt.core){native_bluetooth_stats[0]=3;return;}
-    struct qbt_transport_ops transport={nullptr,wake,requestPower};
-    int e=qbt_transport_init(&transport);if(e){native_bluetooth_stats[0]=3;return;}
-    while(native_gpu_addon_stage<1)waitUntil(nullptr,nowNs(nullptr)+10000000ULL);
+    bt.core=qbt_create(&ops);
+    const qbt_transport_ops transport={nullptr,wake,requestPower};
+    const uint64_t limit=nowNs(nullptr)+30000000000ULL;
+    while(bt.core && native_gpu_addon_stage==0 && nowNs(nullptr)<limit)
+        waitUntil(nullptr,nowNs(nullptr)+10000000ULL);
+    int e=!bt.core ? ENOMEM : native_gpu_addon_stage<1 ? ETIMEDOUT : qbt_transport_init(&transport);
+    if(e) {
+        native_bluetooth_stats[0]=3;native_bluetooth_stats[1]=(uint64_t)-(int64_t)e;
+        qbt_transport_boot_result(e,nullptr,0);
+        if(bt.core){qbt_destroy(bt.core);bt.core=nullptr;}
+        return;
+    }
     /* Wi-Fi settles WLAN_EN and the shared supplies first; its failure stage is negative. */
     unsigned wifi=0;PE_parse_boot_argn("wifi",&wifi,sizeof(wifi));
     if(wifi>=2) {
@@ -463,7 +500,12 @@ void worker(void *,wait_result_t) {
     uint64_t health=nowNs(nullptr)+1000000000ULL,closeAt=0;
     for(;;) {
         uint32_t command=__atomic_exchange_n(&bt.power_request,0u,__ATOMIC_ACQ_REL);
-        if(command){e=command==1?powerOn():powerOff();if(e && command==1)(void)powerOff();powerResult(command==1,e);}
+        if(command) {
+            e=command==1?powerOn():powerOff();
+            if(e && command==1)(void)powerOff();
+            if(!bt.powered)closeAt=0;
+            powerResult(command==1,e);
+        }
         if(bt.powered) {
             pump(nullptr);bool active=qbt_transport_active();
             if(active!=bt.service){qbt_set_service(bt.core,active);bt.service=active;closeAt=active?0:nowNs(nullptr)+500000000ULL;}
@@ -517,7 +559,6 @@ extern "C" size_t sheng_bluetooth_hci_dump(char *out, size_t capacity, uint64_t 
 struct proc;
 extern "C" {
 void proc_iterate(unsigned,int (*)(struct proc *,void *),void *,int (*)(struct proc *,void *),void *);
-int proc_pid(struct proc *);
 }
 int processSeen(struct proc *process,void *found) {
     static const char *const names[]={"bluetoothd","BlueTool"};
@@ -539,7 +580,8 @@ void processWatch(void *,wait_result_t) {
 }
 extern "C" void sheng_bluetooth_probe(void) {
     unsigned enabled=0;
-    if(!PE_parse_boot_argn("bluetooth",&enabled,sizeof(enabled)) || !enabled)return;
+    // Mode 2 uses the native UART.SK transport without a userspace overlay.
+    if(!PE_parse_boot_argn("bluetooth",&enabled,sizeof(enabled)) || (enabled!=1 && enabled!=2))return;
     uint32_t expected=0;if(!__atomic_compare_exchange_n(&bt.started,&expected,1u,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))return;
     native_bluetooth_stats[0]=1;
     if(!address()){native_bluetooth_stats[0]=3;native_bluetooth_stats[1]=(uint64_t)(int64_t)-ENOENT;return;}

@@ -1,8 +1,5 @@
 #!/usr/bin/env python3
-"""Stage 1 owned GOP display, KeyStore, HID, and SPMI button archive for nuwa on iOS 27.0.1 (24A446 / D94AP).
-
-Derived from build-gop-legacy-display-27.py without pulling sheng keyboard/touch/wifi/bt/iris/adreno blobs.
-"""
+"""Build the nuwa display and peripheral archive for 22G100/D64AP or 24A446/D94AP."""
 import hashlib
 import importlib.util
 import json
@@ -503,7 +500,38 @@ wifi_objects = [
 ]
 hw_objects += wifi_objects
 
-compile_cpp(KITS / 'NuwaStage1Stubs.cpp', OUT / 'NuwaStage1Stubs.o')
+# QcaBluetooth is an embedded component in the assembled 22G100 tree.
+# USB builds the shared clock/lock provider, storage builds BluetoothFirmware.c.
+bt_sources = []
+stub_flags = ()
+if BUILD == '22G100':
+    qca = ROOT / 'drivers/QcaBluetooth'
+    soc = ROOT / 'kits/Sm8550Platform'
+    bt_out = OUT / 'qca-bluetooth'
+    builder = ROOT / 'scripts/build-qca-bluetooth.py'
+    require((qca / 'include/qbt.h').is_file(), 'missing resolved QcaBluetooth component')
+    # Linux sources may need fetching on the first build. Preserve diagnostics in the archive log.
+    subprocess.run([sys.executable, builder, qca, bt_out, '--tree', ROOT, '--external-gcc'],
+                   check=True, timeout=600)
+    report = json.loads((bt_out / 'report.json').read_text())
+    required = {'qbt_core.o', 'qbt_linux.o', 'qbt_geni.o', 'qbt_transport.o', 'btqca.o',
+                'Sm8550GeniUart.o', 'Sm8550QupDma.o'}
+    require(report['built'] and set(report['objects']) == required, 'incomplete Bluetooth controller object set')
+    for name, digest in report['objects'].items():
+        require(sha(bt_out / name) == digest, f'Bluetooth object mismatch: {name}')
+        hw_objects.append(bt_out / name)
+    compile_cpp(KITS / 'BluetoothProbe.cpp', OUT / 'BluetoothProbe.o',
+                ('-I', str(KITS), '-I', str(qca / 'include'), '-I', str(soc)))
+    hw_objects.append(OUT / 'BluetoothProbe.o')
+    stub_flags = ('-DNUWA_QCA_BLUETOOTH=1',)
+    bt_sources = [builder, qca / 'tools/source-lock.json', qca / 'tools/prepare-linux.py',
+                  KITS / 'BluetoothProbe.cpp', KITS / 'BluetoothFirmware.h', KITS / 'BluetoothHciTrace.h',
+                  soc / 'Sm8550GeniUart.h', soc / 'Sm8550QupDma.h']
+    bt_sources += [Path(path) for path in report['source']]
+    for directory in ('include', 'src', 'shim', 'out/linux'):
+        bt_sources += sorted((qca / directory).rglob('*.h'))
+
+compile_cpp(KITS / 'NuwaStage1Stubs.cpp', OUT / 'NuwaStage1Stubs.o', stub_flags)
 
 hid_abi = json.loads(abi_fixture('hid-device').read_text())
 hid_slots = [(int(t, 16), int(d, 16)) for t, d in hid_abi['slots']]
@@ -749,7 +777,15 @@ run(['xcrun', 'ar', 'rcs', archive, late, OUT / 'original-bindings.o', OUT / 'or
      OUT / 'ButtonProbe.o', OUT / 'NuwaFtm5Touch.o', OUT / 'CpuFreqProbe.o',
      OUT / 'ThermalProbe.o', OUT / 'NuwaPanelProbe.o', OUT / 'GpuPowerProbe.o', OUT / 'NuwaStage1Stubs.o', *adsp_objects, *hw_objects, *usb_objects])
 
+if BUILD == '22G100':
+    symbols = run(['xcrun', 'nm', '-gU', archive], text=True).splitlines()
+    for symbol in ('_sheng_bluetooth_probe', '_qbt_boot', '_qbt_transport_init', '_qbt_geni_prepare',
+                   '_sm8550_geni_uart14_source', '_sm8550_gcc_update32', '_sm8550_qup_dma_attach'):
+        require(sum(line.split()[-2:] == ['T', symbol] for line in symbols) == 1,
+                f'missing or duplicate Bluetooth archive definition: {symbol}')
+
 sources = [
+    *bt_sources,
     ROOT / 'drivers/GopFramebuffer/NativeLegacyDisplay.cpp',
     ROOT / 'drivers/GopFramebuffer/NativeLegacyRequest.h',
     ROOT / 'drivers/GopFramebuffer/NativeGOPPresenter.cpp',
