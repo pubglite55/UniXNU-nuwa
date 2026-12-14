@@ -127,6 +127,10 @@ struct assoc_request_900 {
   assoc_parameters network; uint8_t rest[0x384 - 0x8c];
 };
 struct link_event { uint8_t down, unused0[3]; int32_t rssi; uint16_t snr, noise; uint8_t unused1[4]; uint8_t involuntary, unused2[3]; uint32_t reason, subreason; uint8_t unused3[4]; };
+// 22G100 CoreWiFi (CWFXPCRequestProxy.m:2257) requires a 24-byte APPLE80211_M_BSSID_CHANGED
+// payload and reads BSSIDChangedReason (uint32_t) at offset +0x14.
+struct bssid_changed_event { uint32_t version; uint8_t bssid[6]; uint8_t reserved[10]; uint32_t reason; };
+static_assert(sizeof(bssid_changed_event) == 24 && __builtin_offsetof(bssid_changed_event, reason) == 0x14, "22G100 bssid changed event");
 static_assert(sizeof(scan_result) == SHENG_WIFI_SCAN_RESULT_BYTES && __builtin_offsetof(scan_result, ssid_length) == 0x60 &&
               __builtin_offsetof(scan_result, age_ms) == 0x84 && __builtin_offsetof(scan_result, elements) == SHENG_WIFI_SCAN_ELEMENTS &&
               __builtin_offsetof(scan_result, timestamp) == SHENG_WIFI_SCAN_TIMESTAMP, "scan result layout");
@@ -237,7 +241,9 @@ void post_link_down(bool involuntary, int reason) {
   gConnectedBssValid = false;
   gConnectedApPhyCaps = WIFI_PHY_NONE;
   post_event(kEvLinkChanged, &ev, sizeof ev);
-  post_event(kEvSsidChanged, nullptr, 0); post_event(kEvBssidChanged, nullptr, 0);
+  post_event(kEvSsidChanged, nullptr, 0);
+  bssid_changed_event bev{}; bev.version = 1; bev.reason = static_cast<uint32_t>(reason);
+  post_event(kEvBssidChanged, &bev, sizeof bev);
 }
 void post_association_result() {
   if (gAssocModern) {
@@ -330,7 +336,8 @@ void on_connect_done(int result) {
     __atomic_store_n(&gLastAuthUpper, __atomic_load_n(&gAuthUpper, __ATOMIC_ACQUIRE), __ATOMIC_RELEASE);
     gConnectedBssValid = false;
     gConnectedApPhyCaps = WIFI_PHY_NONE;
-    nw_bss_info matched{};
+    static nw_bss_info matched;
+    memset(&matched, 0, sizeof matched);
     for (int i = 0, n = nw_wifi_bss_count(); i < n; ++i) {
       if (!nw_wifi_bss_get(i, &matched) && !memcmp(matched.bssid, snapshot.bssid, 6)) {
         gConnectedBss = matched;
@@ -359,7 +366,9 @@ void on_connect_done(int result) {
   post_link(result == NW_RES_OK);
   if (pending) post_association_result();
   if (result == NW_RES_OK) {
-    post_event(kEvSsidChanged, nullptr, 0); post_event(kEvBssidChanged, nullptr, 0);
+    post_event(kEvSsidChanged, nullptr, 0);
+    bssid_changed_event bev{}; bev.version = 1; memcpy(bev.bssid, snapshot.bssid, 6);
+    post_event(kEvBssidChanged, &bev, sizeof bev);
     link_event ev; memset(&ev, 0, sizeof ev);
     ev.rssi = liveRssi; ev.noise = static_cast<uint16_t>(-95); ev.snr = wifi_proto_snr_from_rssi(liveRssi, -95);
     post_event(kEvLinkChanged, &ev, sizeof ev);
@@ -573,6 +582,9 @@ void on_rx_packet(void *context, size_t length, nw_packet_reader reader) {
   note_frame(frame, held, false);
   if (gRxProfile) note_order(frame, held);
   mbuf_pkthdr_setlen(m, length); mbuf_pkthdr_setrcvif(m, gIf);
+#if !SHENG_WIFI_ETHERNET
+  bpf_tap_in(gIf, DLT_EN10MB, m, nullptr, 0);
+#endif
   mbuf_pkthdr_setheader(m, mbuf_data(m)); mbuf_adj(m, 14);   // the stack wants the Ethernet header apart from the payload
   mbuf_setnextpkt(m, nullptr);
   if (gRxTail) mbuf_setnextpkt(gRxTail, m); else gRxHead = m;
@@ -592,6 +604,9 @@ errno_t if_output(ifnet_t, mbuf_t m) {
     // The frame's kind, read in place when its first buffer holds all of it (an acknowledgement does).
     if (mbuf_len(m) >= length) note_frame(static_cast<const uint8_t *>(mbuf_data(m)), length, true);
     else note_packet(m, length, mbuf_read, true);
+#if !SHENG_WIFI_ETHERNET
+    if (gIf) bpf_tap_out(gIf, DLT_EN10MB, m, nullptr, 0);
+#endif
     // A refused frame is counted (the traffic line shows the count); the first ones are also written out.
     if (nw_wifi_tx_packet(m, length, mbuf_read, mbuf_release)) { if (gTxRefused++ < 8) log(6, "wifi-net: a frame was dropped (queue full)"); }
     else {ifnet_stat_increment_out(gIf, 1, static_cast<uint32_t>(length), 0); sheng_wifi_wake(); return 0;}
@@ -614,7 +629,8 @@ void fill_result(scan_result &r, const nw_bss_info &b, uint32_t requestBytes) {
   memset(&r, 0, sizeof r); r.version = 1; fill_channel(r.ch, b.freq_mhz); r.noise_known = 1; r.noise = -95; r.rssi = b.signal_dbm; r.snr = b.signal_dbm + 95;
   r.beacon_interval = b.beacon_int; r.capability = b.caps; memcpy(r.bssid, b.bssid, 6); r.ssid_length = b.ssid_len; memcpy(r.ssid, b.ssid, 32);
   uint64_t now = 0; absolutetime_to_nanoseconds(mach_continuous_time(), &now);
-  sheng_wifi_scan_result_stamp(&r, b.ie, b.ie_len, b.age_ms, now, requestBytes);
+  const size_t cleanIe = wifi_proto_clean_ie_len(b.ie, b.ie_len, sheng_wifi_scan_elements_room(requestBytes));
+  sheng_wifi_scan_result_stamp(&r, b.ie, cleanIe, b.age_ms, now, requestBytes);
   r.rate_count = 0;
 }
 int copy_out(const apple80211req &rq, const void *src, size_t size) {
@@ -722,11 +738,11 @@ int copy_association(const apple80211req &rq, assoc_parameters &out, uint32_t &a
 unsigned gResultsShown;
 // The regulatory country as the access points announce it (802.11d: the Country element, id 7, of the strongest network that has one),
 // falling back to a country persisted via kCountryCode SET, else "XX".
-void country(char cc[3]) {
+void country(char cc[3], nw_bss_info &b) {
   cc[0] = gLastCountry[0] ? gLastCountry[0] : 'X';
   cc[1] = gLastCountry[0] ? gLastCountry[1] : 'X';
   cc[2] = 0;
-  int best = -200; nw_bss_info b;
+  int best = -200;
   for (int i = 0, n = nw_wifi_bss_count(); i < n; ++i) {
     if (nw_wifi_bss_get(i, &b) || b.signal_dbm <= best) continue;
     for (unsigned o = 0; o + 2 <= b.ie_len && o + 2 + b.ie[o + 1] <= b.ie_len; o += 2 + b.ie[o + 1])
@@ -753,8 +769,8 @@ int map_state(unsigned s) { switch (s) { case NW_STA_SCANNING: return 1; case NW
 int apple80211(bool set, apple80211req &rq) {
   nw_wifi_status st; visible_status(st);
   const int type = rq.req_type;
-  // (not on the stack: the largest answer is 4824 bytes)
-  union Out { uint8_t raw[5120]; channels_list chans; scan_result res; };
+  // (not on the stack: the largest answer is 4824 bytes and nw_bss_info holds full Wi-Fi 6/7 IEs)
+  struct Out { union { uint8_t raw[5120]; channels_list chans; scan_result res; }; nw_bss_info bss; };
   Out *outp = static_cast<Out *>(IOMallocData(sizeof(Out)));
   if (!outp) return ENOMEM;
   memset(outp, 0, sizeof(Out));
@@ -802,7 +818,7 @@ int apple80211(bool set, apple80211req &rq) {
         // behind the channels read.
         const uint32_t copied = SHENG_WIFI_SCAN_MULTIPLE_CHANNELS + SHENG_WIFI_SCAN_CHANNELS_READ * SHENG_WIFI_SCAN_CHANNEL_ENTRY;
         static_assert(0x600 >= SHENG_WIFI_SCAN_MULTIPLE_CHANNELS + SHENG_WIFI_SCAN_CHANNELS_READ * SHENG_WIFI_SCAN_CHANNEL_ENTRY &&
-                      0x600 + sizeof(sheng_wifi_scan_multiple) <= sizeof(Out), "parsed names fit behind the request");
+                      0x600 + sizeof(sheng_wifi_scan_multiple) <= sizeof(out.raw), "parsed names fit behind the request");
         if (copy_in(rq, out.raw, copied)) return EFAULT;
         sheng_wifi_scan_multiple *names = reinterpret_cast<sheng_wifi_scan_multiple *>(out.raw + 0x600);
         const uint32_t held = rq.req_len < copied ? rq.req_len : copied;
@@ -944,8 +960,8 @@ int apple80211(bool set, apple80211req &rq) {
   case kRate: return answer_value(rq, st.state == NW_STA_UP ? st.tx_rate_100kbps / 10 : 0);
   case kTxPower: return answer_value(rq, 15);
   case kDriverVersion: case kHardwareVersion: { const char *v = type == kDriverVersion ? "nativewifi 1" : "WCN7850"; strlcpy(reinterpret_cast<char *>(out.raw), v, 256); return copy_out(rq, out.raw, 256); }
-  case kLocale: { char cc[3]; country(cc); return answer_value(rq, country_locale(cc)); }   // previously unsupported GET; join impact remains unverified
-  case kCountryCode: { char cc[3]; country(cc); return answer_bytes(rq, cc, 3); }   // the two letters and a NUL (the daemon asks with a 3-byte buffer)
+  case kLocale: { char cc[3]; country(cc, out.bss); return answer_value(rq, country_locale(cc)); }   // previously unsupported GET; join impact remains unverified
+  case kCountryCode: { char cc[3]; country(cc, out.bss); return answer_bytes(rq, cc, 3); }   // the two letters and a NUL (the daemon asks with a 3-byte buffer)
   case kAssociateResult: return answer_value(rq, static_cast<uint32_t>(gAssocResult));
   case kSupportedChannels: case kHwSupportedChannels: {
     out.chans.version = 1; unsigned n = 0;
@@ -955,7 +971,7 @@ int apple80211(bool set, apple80211req &rq) {
     out.chans.count = n; return copy_out(rq, &out.chans, sizeof out.chans); }
   case kScanResult: {
     // A held network that has not been heard for a minute is passed over (WifiScanPolicy.h).
-    nw_bss_info b; const int count = nw_wifi_bss_count();
+    nw_bss_info &b = out.bss; const int count = nw_wifi_bss_count();
     do {
       if (gScanCursor >= static_cast<unsigned>(count) || nw_wifi_bss_get(static_cast<int>(gScanCursor), &b)) { gScanCursor = 0; return EIO; }   // after the last record
       gScanCursor++;
@@ -970,7 +986,7 @@ int apple80211(bool set, apple80211req &rq) {
       if (bssRssi < 0) return static_cast<int16_t>(bssRssi);
       return static_cast<int16_t>(gLastRssiDbm < 0 ? gLastRssiDbm : -60);
     };
-    nw_bss_info b; const int count = nw_wifi_bss_count();
+    nw_bss_info &b = out.bss; const int count = nw_wifi_bss_count();
     for (int i = 0; i < count; i++) if (!nw_wifi_bss_get(i, &b) && !memcmp(b.bssid, st.bssid, 6)) {
       gConnectedBss = b;
       gConnectedBssValid = true;
@@ -1255,9 +1271,12 @@ void autoJoin(void *, wait_result_t) {
     nw_wifi_status st; nw_wifi_status_get(&st);
     if (st.state == NW_STA_UP) continue;   // the traffic thread logs the address and the packets
     if (st.state >= NW_STA_AUTH) continue;
-    bool found = false; nw_bss_info b;
-    for (int i = 0, n = nw_wifi_bss_count(); i < n; ++i)
-      if (!nw_wifi_bss_get(i, &b) && b.ssid_len == sl && !memcmp(b.ssid, ssid, sl)) { found = true; break; }
+    bool found = false;
+    if (nw_bss_info *b = static_cast<nw_bss_info *>(IOMallocData(sizeof *b))) {
+      for (int i = 0, n = nw_wifi_bss_count(); i < n; ++i)
+        if (!nw_wifi_bss_get(i, b) && b->ssid_len == sl && !memcmp(b->ssid, ssid, sl)) { found = true; break; }
+      IOFreeData(b, sizeof *b);
+    }
     log(6, "wifi-net: auto join round %u: %d networks seen, wanted one %s", round, nw_wifi_bss_count(), found ? "found" : "not found");
     if (found) { gKeyed = hasPsk; const int r = nw_wifi_connect(reinterpret_cast<const uint8_t *>(ssid), sl, nullptr, hasPsk ? psk : nullptr, hasPsk ? pl : 0); log(6, "wifi-net: auto join requested: %d", r); }
     else nw_wifi_scan(nullptr, 0);

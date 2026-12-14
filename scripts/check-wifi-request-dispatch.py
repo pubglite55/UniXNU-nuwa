@@ -170,6 +170,19 @@ int main(){
   char gotcc[3]={}; auto gcc=request(kCountryCode,gotcc,3); checked(false,gcc);
   assert(!std::memcmp(gotcc,"CN\0",3));
   gLastCountry[0]=0;
+  // kCardCaps advertises WPA3-SAE (bit 75 = byte 9 bit 3) for 22G100 IO80211.
+  uint8_t caps[19]={}; auto capr=request(kCardCaps,caps,sizeof caps); checked(false,capr);
+  assert(capr.req_len==SHENG_WIFI_CAPS_BYTES && (caps[9]&0x08)!=0);
+  // kScanResult clips torn trailing IE TLVs while keeping all complete preceding IEs.
+  nw_bss_info torn{}; std::memcpy(torn.bssid,ap6,6); torn.freq_mhz=5220; torn.signal_dbm=-50;
+  torn.ssid_len=6; std::memcpy(torn.ssid,"wifi6t",6);
+  torn.ie[0]=0; torn.ie[1]=6; std::memcpy(torn.ie+2,"wifi6t",6); // 8B SSID IE
+  torn.ie[8]=255; torn.ie[9]=2; torn.ie[10]=35; torn.ie[11]=0;   // 4B HE Cap IE -> offset 12
+  torn.ie[12]=221; torn.ie[13]=40; torn.ie[14]=0xaa;             // truncated vendor IE (declares 40B, only 1B left)
+  torn.ie_len=15;
+  bsses={torn}; gScanCursor=0; gResultsShown=24;
+  sheng_wifi_scan_result sr{}; auto sreq=request(kScanResult,&sr,sizeof sr); checked(false,sreq);
+  assert(sr.elements_length==12 && wifi_proto_detect_ie_phy_caps(sr.elements,sr.elements_length)==WIFI_PHY_11AX);
  }
  std::printf("PASS: %u production dispatcher cases; locale, country, channels, reply ABI, errors, simulated legacy and 900-byte joins with result GET, 11ax phy, and fallback current-network (hardware substituted)\n",cases);
 }

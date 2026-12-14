@@ -20,14 +20,16 @@ static void caps_allow_named_scans(void)
     sheng_wifi_caps_fill(caps);
     CHECK(has_bit(caps, SHENG_WIFI_CAP_NAMED_SCAN));
     CHECK(caps[2] & 0x40);
-    // the scan-done event the framework waits for (byte 5 bit 6), and the rest as before
+    // the scan-done event the framework waits for (byte 5 bit 6), WPA3-SAE (byte 9 bit 3), and the rest as before
     CHECK(has_bit(caps, SHENG_WIFI_CAP_SCAN_DONE_EVENT));
     CHECK(caps[5] & 0x40);
+    CHECK(has_bit(caps, SHENG_WIFI_CAP_SAE));
+    CHECK(caps[9] & 0x08);
     static const unsigned before[] = {2, 3, 6, 9, 10, 14, 17, 19, 46};
     unsigned set = 0;
     for (unsigned b = 0; b < SHENG_WIFI_CAPS_BYTES * 8; ++b) set += (unsigned)has_bit(caps, b);
     for (unsigned i = 0; i < sizeof before / sizeof before[0]; ++i) CHECK(has_bit(caps, before[i]));
-    CHECK(set == sizeof before / sizeof before[0] + 1);
+    CHECK(set == sizeof before / sizeof before[0] + 2);
 }
 
 // The request __getScanData fills: 0x8 the number of SSID entries, one more than the names given (the last, zeroed, is the wildcard);

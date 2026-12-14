@@ -111,6 +111,9 @@ jobs:
             python3 scripts/check-wifi-association.py --work-dir "$RUNNER_TEMP/wifi-association-$standard" --cxx clang++ --standard "$standard"
             python3 scripts/check-wifi-request-dispatch.py --work-dir "$RUNNER_TEMP/wifi-dispatch-$standard" --cxx clang++ --standard "$standard"
           done
+          xcrun clang -std=c11 -Wall -Wextra -Werror -Ipackage package/tests/wifi_scan_host.c -o "$RUNNER_TEMP/wifi_scan_host"
+          "$RUNNER_TEMP/wifi_scan_host"
+          python3 scripts/check-ath12k-reg-5ghz.py --work-dir "$RUNNER_TEMP/ath12k-reg-5ghz" --cc clang
       - name: apply device Ath12kWifi patches
         working-directory: device/drivers/Ath12kWifi
         run: |

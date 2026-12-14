@@ -306,6 +306,8 @@ int main() {
     assert(gAssocResult == 1 && (if_flags & IFF_RUNNING));
     assert(sent.size() == 5 && sent[1].cls == 6 && sent[1].code == 9);
     assert(sent[1].data.size() == 556 && !memcmp(sent[1].data.data(), "en0\0", 4));
+    assert(sent[3].cls == 6 && sent[3].code == 3 && sent[3].data.size() == 16 + 24);
+    assert(!memcmp(sent[3].data.data() + 16 + 4, physical.bssid, 6));
     // A 656-byte join after a 900-byte one restores the 24A446 AP record offset.
     assert(!memcmp(sent[1].data.data() + 16, physical.bssid, 6));
     // Offsets and result mapping are from the actual 24A446 IO80211 consumer.
@@ -355,6 +357,8 @@ int main() {
     gLinkSuppressed = false; sent.clear(); on_link_lost(16);
     assert(sent.size() == 4 && sent[1].data[32] == 1 && gAssocResult == 2);
     memcpy(&result, sent[1].data.data() + 36, 4); assert(result == 16);
+    assert(sent[3].cls == 6 && sent[3].code == 3 && sent[3].data.size() == 16 + 24);
+    uint32_t bssid_reason = 0; memcpy(&bssid_reason, sent[3].data.data() + 16 + 0x14, 4); assert(bssid_reason == 16);
     uint32_t authentication[4] = {}; apple80211req ar = {sizeof authentication, reinterpret_cast<user_addr_t>(authentication)};
     gAuthLower = 1; gAuthUpper = 0x10; assert(auth(ar) == 0);
     assert(authentication[0] == 1 && authentication[1] == 1 && authentication[2] == 0x10 && authentication[3] == 0);

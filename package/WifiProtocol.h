@@ -64,6 +64,20 @@ static inline uint16_t wifi_proto_snr_from_rssi(int32_t rssi_dbm, int32_t noise_
   return (uint16_t)(diff > 95 ? 95 : diff);
 }
 
+// Return the longest complete 802.11 IE TLV prefix fitting within both ie_len and max_bytes.
+// Prevents delivering a torn trailing TLV to CoreWiFi when a Wi-Fi 6/7 beacon is clipped.
+static inline size_t wifi_proto_clean_ie_len(const uint8_t *ie, size_t ie_len, size_t max_bytes) {
+  if (!ie) return 0u;
+  const size_t limit = ie_len < max_bytes ? ie_len : max_bytes;
+  size_t kept = 0u;
+  while (kept + 2u <= limit) {
+    const size_t step = 2u + (size_t)ie[kept + 1u];
+    if (kept + step > limit) break;
+    kept += step;
+  }
+  return kept;
+}
+
 // Parse standard 802.11 HT (45), VHT (191), and HE (255 ext 35) capability IEs from a beacon/probe-response.
 static inline uint32_t wifi_proto_detect_ie_phy_caps(const uint8_t *ie, size_t ie_len) {
   if (!ie) return WIFI_PHY_NONE;

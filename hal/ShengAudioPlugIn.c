@@ -114,7 +114,9 @@ static inline bool isInputStream(AudioObjectID o) {
 }
 static inline UInt32 streamChannels(AudioObjectID o) {
     if (o == kInStream) return kMicChannels;
-    return (o == kOutStream || o == kSpeakerTelemetryStream || o == kSpeakerTapStream) ? 2u : 1u;
+    // D64AP AID8004 speaker_*.dspg hardwires inTelemetry to 48000 4i (4ch interleaved Float32).
+    if (o == kSpeakerTelemetryStream) return 4u;
+    return (o == kOutStream || o == kSpeakerTapStream) ? 2u : 1u;
 }
 
 // ---- Kernel service ------------------------------------------------------------------------------------------------------------
@@ -447,7 +449,7 @@ static OSStatus propertyData(AudioObjectID o, const AudioObjectPropertyAddress *
     case kSpeakerDevice:
     case kMicDevice:
     case kActuatorDevice: {
-        const UInt32 devCh = (o == kSpeakerDevice) ? ((a->mScope == kAudioObjectPropertyScopeInput) ? 4u : 2u) :
+        const UInt32 devCh = (o == kSpeakerDevice) ? ((a->mScope == kAudioObjectPropertyScopeInput) ? 6u : 2u) :
                              (o == kMicDevice) ? kMicChannels : 1u;
         const bool running = (o == kSpeakerDevice) ? (gOutUsers > 0) : (o == kMicDevice) ? (gInUsers > 0) : (gActUsers > 0);
         switch (s) {
@@ -593,7 +595,7 @@ static OSStatus propertyData(AudioObjectID o, const AudioObjectPropertyAddress *
             REPLY(UInt32, o == kInStream ? kAudioStreamTerminalTypeMicrophone :
                           (o == kSpeakerTelemetryStream || o == kSpeakerTapStream) ? kAudioStreamTerminalTypeUnknown :
                           kAudioStreamTerminalTypeSpeaker);
-        case kAudioStreamPropertyStartingChannel: REPLY(UInt32, o == kSpeakerTapStream ? 3u : 1u);
+        case kAudioStreamPropertyStartingChannel: REPLY(UInt32, o == kSpeakerTapStream ? 5u : 1u);
         case kAudioStreamPropertyLatency: REPLY(UInt32, 0);
         case kAudioStreamPropertyVirtualFormat:
         case kAudioStreamPropertyPhysicalFormat: REPLY(AudioStreamBasicDescription, format(channels));
@@ -920,7 +922,7 @@ static OSStatus DoIOOperation(AudioServerPlugInDriverRef d, AudioObjectID o, Aud
             if (isfinite(src[i]) && src[i] != 0.0f) {r->actuator_signal++; break;}
         }
     } else if (op == kAudioServerPlugInIOOperationReadInput && (stream == kSpeakerTelemetryStream || stream == kSpeakerTapStream)) {
-        memset(main, 0, (size_t)frames * 2u * sizeof(Float32));
+        memset(main, 0, (size_t)frames * streamChannels(stream) * sizeof(Float32));
     } else if (op == kAudioServerPlugInIOOperationReadInput && stream == kInStream) {
         const uint64_t inAnchor = gControl->in_anchor_host;
         const int64_t inNowFrames = host > inAnchor ? (int64_t)((Float64)(host - inAnchor) / gHostTicksPerFrame) : 0;

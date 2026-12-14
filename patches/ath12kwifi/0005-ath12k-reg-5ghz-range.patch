@@ -1,0 +1,74 @@
+diff --git a/tools/apply-ath12k-patches.py b/tools/apply-ath12k-patches.py
+index e5bacd9..bf0d170 100644
+--- a/tools/apply-ath12k-patches.py
++++ b/tools/apply-ath12k-patches.py
+@@ -10,7 +10,8 @@ tree = root / "out/ath12k-src"
+ subprocess.run(["python3", str(root / "tools/fetch-sources.py"), "--check"], check=True)
+ records = []
+ patches = [("ath12k-vht-rx-mcs.patch", ["dp_rx.c"]),
+-           ("ath12k-encrypted-eapol.patch", ["dp_tx.c", "dp_tx.h", "wifi7/dp_tx.c"])]
++           ("ath12k-encrypted-eapol.patch", ["dp_tx.c", "dp_tx.h", "wifi7/dp_tx.c"]),
++           ("ath12k-reg-5ghz-range.patch", ["reg.c"])]
+ for name, targets in patches:
+     patch = root / "tools/patches" / name
+     inputs = {}
+diff --git a/tools/patches/ath12k-reg-5ghz-range.patch b/tools/patches/ath12k-reg-5ghz-range.patch
+new file mode 100644
+index 0000000..70c357a
+--- /dev/null
++++ b/tools/patches/ath12k-reg-5ghz-range.patch
+@@ -0,0 +1,54 @@
++From: nuwa iOS 18 port <nuwa@unixnu.local>
++Subject: wifi: ath12k: preserve 5 GHz freq_range on single_pdev_only chips without 6 GHz reg rules
++
++--- a/reg.c
+++++ b/reg.c
++@@ -300,33 +300,42 @@ int ath12k_regd_update(struct ath12k *ar, bool init)
++ 
++ 	if (supported_bands & WMI_HOST_WLAN_2GHZ_CAP) {
++ 		if (ab->hw_params->single_pdev_only) {
++-			phy_id = ar->pdev->cap.band[WMI_HOST_WLAN_2GHZ_CAP].phy_id;
+++			phy_id = ar->pdev->cap.band[NL80211_BAND_2GHZ].phy_id;
++ 			reg_cap = &ab->hal_reg_cap[phy_id];
++ 		}
++ 
++ 		freq_low = max(reg_cap->low_2ghz_chan, ab->reg_freq_2ghz.start_freq);
++ 		freq_high = min(reg_cap->high_2ghz_chan, ab->reg_freq_2ghz.end_freq);
++ 
++-		ath12k_mac_update_freq_range(ar, freq_low, freq_high);
+++		if (freq_low <= freq_high)
+++			ath12k_mac_update_freq_range(ar, freq_low, freq_high);
++ 	}
++ 
++-	if (supported_bands & WMI_HOST_WLAN_5GHZ_CAP && !ar->supports_6ghz) {
+++	if (supported_bands & WMI_HOST_WLAN_5GHZ_CAP &&
+++	    (ab->hw_params->single_pdev_only || !ar->supports_6ghz)) {
++ 		if (ab->hw_params->single_pdev_only) {
++-			phy_id = ar->pdev->cap.band[WMI_HOST_WLAN_5GHZ_CAP].phy_id;
+++			phy_id = ar->pdev->cap.band[NL80211_BAND_5GHZ].phy_id;
++ 			reg_cap = &ab->hal_reg_cap[phy_id];
++ 		}
++ 
++ 		freq_low = max(reg_cap->low_5ghz_chan, ab->reg_freq_5ghz.start_freq);
++ 		freq_high = min(reg_cap->high_5ghz_chan, ab->reg_freq_5ghz.end_freq);
++ 
++-		ath12k_mac_update_freq_range(ar, freq_low, freq_high);
+++		if (freq_low <= freq_high)
+++			ath12k_mac_update_freq_range(ar, freq_low, freq_high);
++ 	}
++ 
++ 	if (supported_bands & WMI_HOST_WLAN_5GHZ_CAP && ar->supports_6ghz) {
+++		if (ab->hw_params->single_pdev_only) {
+++			phy_id = ar->pdev->cap.band[NL80211_BAND_5GHZ].phy_id;
+++			reg_cap = &ab->hal_reg_cap[phy_id];
+++		}
+++
++ 		freq_low = max(reg_cap->low_5ghz_chan, ab->reg_freq_6ghz.start_freq);
++ 		freq_high = min(reg_cap->high_5ghz_chan, ab->reg_freq_6ghz.end_freq);
++ 
++-		ath12k_mac_update_freq_range(ar, freq_low, freq_high);
+++		if (freq_low <= freq_high)
+++			ath12k_mac_update_freq_range(ar, freq_low, freq_high);
++ 	}
++ 
++ 	/* If one of the radios within ah has already updated the regd for

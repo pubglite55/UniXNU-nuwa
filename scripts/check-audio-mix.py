@@ -72,9 +72,14 @@ int main(void){
     assert(previews==8 && diag->writes==13 && r->silent_writes==9 && r->peak_bits==0x3f800000u);
     assert(!writeBlock(block,1,kActuatorStream,0) && r->actuator_signal==1 && r->actuator_writes==1);
     assert(diag->writes==13 && gOut[0]==32767);
-    float tap[]={1,1};
+    float tap[]={1,1,7.5f};
+    assert(streamChannels(kSpeakerTelemetryStream)==4u && streamChannels(kSpeakerTapStream)==2u && streamChannels(kOutStream)==2u);
     assert(!DoIOOperation(NULL,2,kSpeakerTapStream,42,kAudioServerPlugInIOOperationReadInput,1,&info,tap,NULL));
-    assert(!tap[0] && !tap[1] && diag->writes==13 && previews==8);
+    assert(!tap[0] && !tap[1] && tap[2]==7.5f && diag->writes==13 && previews==8);
+    float telem[]={1,2,3,4,5,6,7,8,9.25f};
+    assert(!DoIOOperation(NULL,2,kSpeakerTelemetryStream,42,kAudioServerPlugInIOOperationReadInput,2,&info,telem,NULL));
+    for(unsigned i=0;i<8;i++) assert(telem[i]==0.0f);
+    assert(telem[8]==9.25f && diag->writes==13 && previews==8);
     char row[240]; const ShengAudioRoute *route=r;
     memset(r,0xff,sizeof *r);
     LOG_ROWS
@@ -90,15 +95,18 @@ def main():
     args = parser.parse_args()
     hal = (ROOT/'hal/ShengAudioPlugIn.c').read_text(encoding='utf-8')
     boot = (ROOT/'package/BootLog.c').read_text(encoding='utf-8')
+    channels_fn = hal[hal.index('static inline UInt32 streamChannels('):hal.index('// ---- Kernel service')]
     routes = hal[hal.index('static ShengAudioRoute *audioRoute('):hal.index('static OSStatus StartIO(')]
     callback = hal[hal.index('static inline int16_t toS16('):hal.index('static OSStatus EndIOOperation(')]
     rows = re.findall(r'snprintf\(row, sizeof row, "\[audio-(?:route|mix)\].*?\);', boot, re.S)
     assert len(rows) == 2
     checks = '\n'.join('assert((size_t)' + row[:-1] + ' < sizeof row);' for row in rows)
     assert 'if (!r) noteRoute(o, client, true);' in hal and 'noteRoute(o, client, false);' in hal
+    assert '(a->mScope == kAudioObjectPropertyScopeInput) ? 6u : 2u' in hal
+    assert 'o == kSpeakerTapStream ? 5u : 1u' in hal
     args.work_dir.mkdir(parents=True, exist_ok=True)
     source = args.work_dir/'hal-mix.c'
-    source.write_text(DECL + routes + callback + TEST.replace('LOG_ROWS', checks), encoding='utf-8')
+    source.write_text(DECL + channels_fn + routes + callback + TEST.replace('LOG_ROWS', checks), encoding='utf-8')
     binary = source.with_suffix('.exe' if sys.platform == 'win32' else '')
     flags = [] if sys.platform == 'win32' else ['-fsanitize=address,undefined']
     subprocess.run([args.cc, '-std=c11', '-O1', '-Wall', '-Wextra', '-Werror', *flags,
