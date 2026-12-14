@@ -47,13 +47,28 @@ SERVICES = {
 def verify_native_services(files):
     entries = {name: (mode, body) for name, mode, body in files}
     require(len(entries) == len(files), 'duplicate addon path')
-    require(not any(name.startswith(('bluetooth-bin/', 'bluetooth-lib/')) for name in entries),
-            'unexpected Bluetooth userspace overlay')
 
     def member(path, expected_mode=0o644):
         mode, body = entries.get(path, (None, None))
         require(mode == expected_mode and body, 'missing, empty or wrong mode: ' + path)
         return body
+
+    # Verify 22G100 Bluetooth userspace adapter, Apple ID compat layer, and AppSync overlay.
+    member('bluetooth-bin/BlueTool', 0o755)
+    member('bluetooth-bin/bluetoothd', 0o755)
+    member('bluetooth-bin/QcaBluetooth.runtime', 0o644)
+    member('bluetooth-lib/QcaBTType0.dylib', 0o755)
+    member('bluetooth-lib/libFuxiAppleID.dylib', 0o755)
+    member('wifi-bin/fuxi-anisetted', 0o755)
+    member('daemons/org.unixnu.fuxi.anisetted.plist', 0o644)
+    member('appsync/lib/UniXNUAppSync.dylib', 0o755)
+    member('appsync/lib/libunixnu-ldid.dylib', 0o755)
+    member('appsync/libexec/installd', 0o755)
+    member('appsync/libexec/unixnu-appinst', 0o755)
+    member('appsync/helper/com.apple.MobileInstallationHelperService', 0o755)
+    member('appsync/helper/UniXNUAppSync.runtime', 0o644)
+    member('appsync/coreservices/SpringBoard.app/SpringBoard', 0o755)
+    member('appsync/coreservices/SpringBoard.app/UniXNUAppSync.runtime', 0o644)
 
     cache = member('xpc/launchd.plist')
     member('xpc/launchd.plist.sig')
@@ -64,18 +79,22 @@ def verify_native_services(files):
         job = jobs.get(SYSTEM + 'LaunchDaemons/' + label + '.plist', {})
         require(job.get('Label') == label and labels.count(label) == 1, 'missing or duplicate ' + label)
         require(not job.get('Disabled') and job.get('MachServices'), 'inactive launchd job ' + label)
-        user = '_installd' if name == 'mobile.installd' else 'mobile'
+        user = '_installd' if name == 'mobile.installd' else ('root' if name == 'BlueTool' else 'mobile')
         require(job.get('UserName') == user, 'unexpected launch user for ' + label)
         argv = job.get('ProgramArguments')
         require(isinstance(argv, list) and argv[:1] == [path] and job.get('Program', path) == path,
                 'unexpected executable for ' + label)
+    ani_job = jobs.get(SYSTEM + 'LaunchDaemons/org.unixnu.fuxi.anisetted.plist', {})
+    require(ani_job.get('Label') == 'org.unixnu.fuxi.anisetted' and ani_job.get('UserName') == 'root' and
+            ani_job.get('ProgramArguments', [])[:1] == ['/usr/libexec/fuxi-anisetted'],
+            'missing or invalid org.unixnu.fuxi.anisetted launchd job')
     plugin = 'audio/BTAudioHALPlugin.driver/'
     info = plistlib.loads(member(plugin + 'Info.plist'))
     require(info.get('CFBundleIdentifier') == 'com.apple.audio.BTAudioHALPlugin' and
             info.get('CFBundleExecutable') == 'BTAudioHALPlugin', 'invalid Bluetooth audio plugin')
     member(plugin + 'BTAudioHALPlugin', 0o755)
     member(plugin + '_CodeSignature/CodeResources')
-    print(f'PASS: {len(SERVICES)} native job definitions and Bluetooth audio bundle (packaging only)')
+    print(f'PASS: {len(SERVICES)} native job definitions, 22G100 Bluetooth/AppSync/AppleID overlays and audio bundle (packaging only)')
     return dict(launchd_sha256=hashlib.sha256(cache).hexdigest(), checked_jobs=sorted(SERVICES))
 
 
@@ -139,22 +158,29 @@ def verify_board(unixnu):
         if enabled:
             require(effective['kernel']['archives'].count(owner) == 1, 'Bluetooth build owner')
             require('BTAudioHALPlugin.driver' in runtime['audio_system_plugins'], 'missing system BT audio plugin')
-            require(not runtime.get('bluetooth_tool'), 'unsupported 24A446 userspace on 22G100')
-        require(('scripts/stage-bluetooth-firmware.py' in runtime.get('firmware_tools', [])) == enabled,
-                name + ' firmware selection')
+            require(runtime.get('bluetooth_tool') == 'scripts/build-bluetooth-userspace.py' and
+                    runtime.get('bluetooth_target') == 'ios18', 'missing 22G100 Bluetooth userspace builder')
+            require(runtime.get('appleid_tool') == 'scripts/build-appleid-userspace.py' and
+                    runtime.get('appleid_target') == 'ios18', 'missing 22G100 Apple ID userspace builder')
+            require(runtime.get('appsync') is True and runtime.get('appsync_tool') == 'scripts/build-appsync.py',
+                    'missing 22G100 AppSync userspace builder')
+        else:
+            require(not runtime.get('bluetooth_tool'), name + ' unexpected Bluetooth tool')
+            require(not runtime.get('appleid_tool'), name + ' unexpected Apple ID tool')
+            require(not runtime.get('appsync'), name + ' unexpected AppSync flag')
         base = payload['kernel_args']
-        require([arg for arg in base if arg.startswith('bluetooth=')] == (['bluetooth=2'] if enabled else []),
+        require([arg for arg in base if arg.startswith('bluetooth=')] == (['bluetooth=1'] if enabled else []),
                 name + ' boot mode')
-        require(not any(arg.startswith('nuwa-ids=') for arg in base), 'IDS must be opt-in')
+        require(not any(arg.startswith('nuwa-ids=') for arg in base), 'default boot leaves IDS active')
         extras = payload.get('extra_entries', [])
         ids = [entry for entry in extras if entry['id'] == 'xnu-ids']
-        require(len(ids) == int(enabled), name + ' account test menu')
+        require(len(ids) == int(enabled), name + ' IDS isolation menu')
         for entry in extras:
             opts = [arg for arg in entry['add_args'] if arg.startswith('nuwa-ids=')]
-            require(opts == (['nuwa-ids=1'] if entry in ids else []), name + ' IDS selection')
+            require(opts == (['nuwa-ids=0'] if entry in ids else []), name + ' IDS selection')
         if enabled:
-            require('lite=1' in base and ids[0]['add_args'] == ['nuwa-ids=1'] and not ids[0]['drop_args'],
-                    'native account test must preserve every other boot option')
+            require('lite=1' in base and ids[0]['add_args'] == ['nuwa-ids=0'] and not ids[0]['drop_args'],
+                    'IDS isolation entry must preserve every other boot option')
             lines = [base, base + payload['install']['confirm_args']]
             for entry in extras:
                 drop = set(entry['drop_args']) | {a.split('=', 1)[0] for a in entry['add_args']}

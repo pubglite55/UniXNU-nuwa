@@ -32,6 +32,10 @@ on:
         description: "Make USB CDC-ACM serial debug log (qcom-usb-debug=1) the default boot entry"
         type: boolean
         default: false
+      absinthe_relay:
+        description: "Optional Mac/PC Absinthe relay host[:port] written to etc/absinthe-relay.txt"
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -104,10 +108,14 @@ jobs:
           "$RUNNER_TEMP/audio_i2c_tests"
           python3 ../scripts/check-usb-audio-0004.py --qcom ../drivers/QcomDwc3 --work-dir "$RUNNER_TEMP/usb-audio-0004" --cc clang --cxx clang++
           python3 ../scripts/check-country-locale.py --cxx clang++
-      - name: test 22G100 native account service policy
+      - name: test 22G100 native account, Bluetooth adapter and Redwood HTTP host logic
         if: steps.vars.outputs.os_profile == 'ios-18.6.2-22G100'
         working-directory: device
-        run: python3 scripts/check-boot-watchdog-policy.py --work-dir "$RUNNER_TEMP/nuwa-ids"
+        run: |
+          python3 scripts/check-boot-watchdog-policy.py --work-dir "$RUNNER_TEMP/nuwa-ids"
+          python3 scripts/test-native-ios18-bt.py --cc clang
+          xcrun clang -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Ipackage package/tests/anisetted_http_host.c -o "$RUNNER_TEMP/anisetted_http_host"
+          "$RUNNER_TEMP/anisetted_http_host"
       - name: prepare pinned nuwa Bluetooth firmware
         if: steps.vars.outputs.os_profile == 'ios-18.6.2-22G100'
         working-directory: device
@@ -442,6 +450,7 @@ jobs:
           OS_PROFILE: ${{ steps.vars.outputs.os_profile }}
           DEFCONFIG_STEM: ${{ steps.vars.outputs.defconfig }}
           UNIXNU_SEED_FIRST_BOOT_MIGRATION: "1"
+          NUWA_ABSINTHE_RELAY: ${{ inputs.absinthe_relay || '' }}
         run: |
           args=(--os "$OS_PROFILE" --uefi ../uefi-nuwa)
           seed="../UniXNU/out/nuwa/${OS_PROFILE}/${DEFCONFIG_STEM}/runtime/data.dbr"

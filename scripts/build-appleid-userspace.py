@@ -1,0 +1,184 @@
+#!/usr/bin/env python3
+"""Build and stage libFuxiAppleID.dylib (+ Redwood fuxi-anisetted / optional Absinthe relay) for nuwa iOS."""
+import argparse
+import hashlib
+import json
+import os
+import plistlib
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+DEVICE = Path(__file__).resolve().parents[1]
+
+MOBILE_GESTALT_TBD = """--- !tapi-tbd
+tbd-version:     4
+targets:         [ arm64-ios, arm64e-ios ]
+install-name:    '/usr/lib/libMobileGestalt.dylib'
+exports:
+  - targets:         [ arm64-ios, arm64e-ios ]
+    symbols:         [ _MGCopyAnswer ]
+...
+"""
+
+
+def cdhash_of(binary: Path) -> str:
+    detail = subprocess.run(
+        ['codesign', '--display', '--verbose=4', str(binary)],
+        check=True, capture_output=True, text=True,
+    ).stderr
+    match = re.search(r'^CDHash=([0-9a-f]{40})$', detail, re.M)
+    if not match:
+        raise SystemExit(f'signed binary has no CDHash: {binary}')
+    return match.group(1)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('output', type=Path)
+    parser.add_argument('target', choices=('ios18', 'ios27', 'ios', 'macos27'))
+    parser.add_argument('--absinthe-relay', default='',
+                        help='Optional Mac/PC Absinthe relay host[:port] written to etc/absinthe-relay.txt')
+    parser.add_argument('--anisetted-bin', type=Path, default=None,
+                        help='Prebuilt arm64e fuxi-anisetted executable (Redwood pure C++20 apple-auth)')
+    parser.add_argument('--build-anisetted', action='store_true',
+                        help='Build Redwood pure C++20 fuxi-anisetted automatically if --anisetted-bin is omitted')
+    args = parser.parse_args()
+
+    out = args.output.resolve()
+    if out.exists():
+        shutil.rmtree(out)
+    out.mkdir(parents=True, exist_ok=True)
+
+    if args.target == 'macos27':
+        (out / 'report.json').write_text(json.dumps({'built': False, 'target': args.target, 'directories': {}}, indent=2) + '\n')
+        return
+
+    src = DEVICE / 'package/FuxiAppleID.mm'
+    if not src.is_file():
+        raise SystemExit(f'Missing {src}')
+
+    clang_target = 'arm64e-apple-ios18.0' if args.target == 'ios18' else 'arm64e-apple-ios27.0'
+    sdk = subprocess.check_output(['xcrun', '--sdk', 'iphoneos', '--show-sdk-path'], text=True).strip()
+    tbd = out / 'libMobileGestalt.tbd'
+    tbd.write_text(MOBILE_GESTALT_TBD)
+
+    lib_dir = out / 'lib'
+    lib_dir.mkdir(parents=True, exist_ok=True)
+    dylib = lib_dir / 'libFuxiAppleID.dylib'
+
+    subprocess.run([
+        'xcrun', 'clang++',
+        '-target', clang_target,
+        '-isysroot', sdk,
+        '-dynamiclib', '-O2', '-g0',
+        '-Wall', '-Wextra', '-Wno-unused-function', '-Wno-unused-variable', '-Wno-deprecated-declarations',
+        '-fobjc-arc',
+        '-Wl,-not_for_dyld_shared_cache',
+        '-install_name', '/usr/lib/libFuxiAppleID.dylib',
+        str(src), str(tbd),
+        '-framework', 'Foundation',
+        '-framework', 'Security',
+        '-o', str(dylib),
+    ], check=True)
+    dylib.chmod(0o755)
+    subprocess.run([
+        'codesign', '--force', '--sign', '-', '--pagesize', '4096',
+        '--identifier', 'org.unixnu.fuxi.appleid',
+        str(dylib),
+    ], check=True)
+    subprocess.run(['codesign', '--verify', '--strict', str(dylib)], check=True)
+    dylib_cdhash = cdhash_of(dylib)
+
+    # Merged into bluetooth-lib/ -> union-mounted over /usr/lib by sheng-bluetooth-runtime.patch (bluetooth=1).
+    directories = {'bluetooth-lib': 'lib'}
+    files = {'lib/libFuxiAppleID.dylib': hashlib.sha256(dylib.read_bytes()).hexdigest()}
+    cdhashes = {'libFuxiAppleID.dylib': dylib_cdhash}
+
+    relay = (args.absinthe_relay or os.environ.get('NUWA_ABSINTHE_RELAY', '')).strip()
+    if relay:
+        etc_dir = out / 'etc'
+        etc_dir.mkdir(parents=True, exist_ok=True)
+        relay_file = etc_dir / 'absinthe-relay.txt'
+        relay_file.write_text(relay + '\n')
+        directories['etc'] = 'etc'
+        files['etc/absinthe-relay.txt'] = hashlib.sha256(relay_file.read_bytes()).hexdigest()
+
+    ani_bin = args.anisetted_bin
+    if ani_bin is None and args.build_anisetted:
+        ani_bin = out / 'build/fuxi-anisetted'
+        ani_target = 'ios18' if args.target == 'ios18' else 'ios27'
+        subprocess.run([
+            sys.executable, str(DEVICE / 'scripts/build-fuxi-redwood-anisetted.py'),
+            '--target', ani_target,
+            '--output', str(ani_bin),
+        ], check=True)
+
+    if ani_bin is not None:
+        ani_src = ani_bin.expanduser().resolve()
+        if not ani_src.is_file():
+            raise SystemExit(f'Missing fuxi-anisetted binary: {ani_src}')
+        bin_dir = out / 'bin'
+        bin_dir.mkdir(parents=True, exist_ok=True)
+        ani_dst = bin_dir / 'fuxi-anisetted'
+        shutil.copy2(ani_src, ani_dst)
+        ani_dst.chmod(0o755)
+        ani_ent = out / 'anisetted-entitlements.plist'
+        ani_ent.write_bytes(plistlib.dumps({
+            'com.apple.private.security.no-container': True,
+        }))
+        subprocess.run([
+            'codesign', '--force', '--sign', '-', '--pagesize', '4096',
+            '--identifier', 'org.unixnu.fuxi.anisetted',
+            '--entitlements', str(ani_ent),
+            str(ani_dst),
+        ], check=True)
+        subprocess.run(['codesign', '--verify', '--strict', str(ani_dst)], check=True)
+        cdhashes['fuxi-anisetted'] = cdhash_of(ani_dst)
+        directories['wifi-bin'] = 'bin'
+        files['bin/fuxi-anisetted'] = hashlib.sha256(ani_dst.read_bytes()).hexdigest()
+
+        daemons_dir = out / 'daemons'
+        daemons_dir.mkdir(parents=True, exist_ok=True)
+        job = {
+            'Label': 'org.unixnu.fuxi.anisetted',
+            'ProgramArguments': [
+                '/usr/libexec/fuxi-anisetted',
+                '--state-dir', '/private/var/db/fuxi-redwood-adi',
+            ],
+            'RunAtLoad': True,
+            'KeepAlive': True,
+            'EnablePressuredExit': False,
+            'ProcessType': 'Adaptive',
+            'JetsamProperties': {
+                'ActiveSoftMemoryLimit': 48,
+                'InactiveHardMemoryLimit': 32,
+                'JetsamMemoryLimit': 48,
+                'JetsamPriority': 100,
+            },
+            'ThrottleInterval': 3,
+            'UserName': 'root',
+        }
+        job_path = daemons_dir / 'org.unixnu.fuxi.anisetted.plist'
+        job_path.write_bytes(plistlib.dumps(job))
+        directories['daemons'] = 'daemons'
+        files['daemons/org.unixnu.fuxi.anisetted.plist'] = hashlib.sha256(job_path.read_bytes()).hexdigest()
+
+    report = {
+        'built': True,
+        'target': args.target,
+        'clang_target': clang_target,
+        'hardware_verified': False,
+        'cdhashes': cdhashes,
+        'directories': directories,
+        'files': files,
+        'absinthe_relay': relay,
+    }
+    (out / 'report.json').write_text(json.dumps(report, indent=2) + '\n')
+    print(f'Staged Apple ID compatibility runtime ({clang_target}): {out}; libFuxiAppleID CDHash {dylib_cdhash}')
+
+
+if __name__ == '__main__':
+    main()

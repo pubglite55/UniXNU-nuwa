@@ -113,3 +113,4 @@ nuwa-audio-hal-nonunion.patch
 nuwa-virtual-timebase-24m.patch
 nuwa-vmm-present-proc-filter.patch
 nuwa-adhoc-appbundles.patch
+nuwa-appleid-compat-inject.patch

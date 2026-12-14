@@ -1,0 +1,196 @@
+Inject /usr/lib/libFuxiAppleID.dylib into Apple ID / Activation / AMS / Preferences
+on nuwa iOS 18.6.2 (xnu-11417.140.69).
+All behavioral additions are guarded with #if DEVELOPMENT || DEBUG for XnuPrelink RELEASE parity.
+
+diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+index e5a9563..a1d2c90 100644
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -1333,6 +1333,56 @@ grade:
+ 	}
+ #endif
+ 
++#if DEVELOPMENT || DEBUG
++	{
++		static int fuxi_appleid_off = -1;
++		int off = __atomic_load_n(&fuxi_appleid_off, __ATOMIC_RELAXED);
++		if (off < 0) {
++			uint32_t v = 0;
++			off = (PE_parse_boot_argn("fuxi-no-appleid-fix", &v, sizeof(v)) && v != 0) ? 1 : 0;
++			__atomic_store_n(&fuxi_appleid_off, off, __ATOMIC_RELAXED);
++		}
++		imgp->ip_fuxi_compat = NULL;
++		if (!off && imgp->ip_vp != NULL &&
++		    !((imgp->ip_vattr->va_mode | imgp->ip_origvattr->va_mode) & (VSUID | VSGID))) {
++			char *fpath = zalloc(ZV_NAMEI);
++			int flen = MAXPATHLEN;
++			if (fpath != NULL) {
++				if (vn_getpath(imgp->ip_vp, fpath, &flen) == 0) {
++					static const char *const fuxi_appleid_targets[] = {
++						"/usr/libexec/mobileactivationd",
++						"/System/Library/PrivateFrameworks/AuthKit.framework/akd",
++						"/System/Library/Frameworks/Accounts.framework/accountsd",
++						"/System/Library/PrivateFrameworks/AppleAccount.framework/Support/appleaccountd",
++						"/System/Library/PrivateFrameworks/AppStoreDaemon.framework/Support/appstored",
++						"/System/Library/PrivateFrameworks/iTunesStore.framework/Support/itunesstored",
++						"/System/Library/PrivateFrameworks/AppleMediaServices.framework/amsaccountsd",
++						"/Applications/Preferences.app/Preferences",
++						"/System/Applications/Preferences.app/Preferences",
++						"/Applications/AppStore.app/AppStore",
++					};
++					for (size_t i = 0; i < sizeof(fuxi_appleid_targets) / sizeof(fuxi_appleid_targets[0]); ++i) {
++						if (strcmp(fpath, fuxi_appleid_targets[i]) == 0) {
++							imgp->ip_fuxi_compat = "/usr/lib/libFuxiAppleID.dylib";
++							break;
++						}
++					}
++					if (imgp->ip_fuxi_compat == NULL &&
++					    (strncmp(fpath, "/private/var/containers/Bundle/Application/", 43) == 0 ||
++					     strncmp(fpath, "/var/containers/Bundle/Application/", 35) == 0)) {
++						size_t nlen = strlen(fpath);
++						if ((nlen > 22 && strcmp(fpath + nlen - 22, "/AppStore.app/AppStore") == 0) ||
++						    (nlen > 28 && strcmp(fpath + nlen - 28, "/Preferences.app/Preferences") == 0)) {
++							imgp->ip_fuxi_compat = "/usr/lib/libFuxiAppleID.dylib";
++						}
++					}
++				}
++				zfree(ZV_NAMEI, fpath);
++			}
++		}
++	}
++#endif /* DEVELOPMENT || DEBUG */
++
+ 	/* Copy in arguments/environment from the old process */
+ 	error = exec_extract_strings(imgp);
+ 	if (error) {
+@@ -6100,6 +6150,52 @@ exec_extract_strings(struct image_params *imgp)
+ 		imgp->ip_envc++;
+ 	}
+ 
++#if DEVELOPMENT || DEBUG
++	if (imgp->ip_fuxi_compat != NULL) {
++		const char *library = imgp->ip_fuxi_compat;
++		static const char prefix[] = "DYLD_INSERT_LIBRARIES=";
++		const size_t capacity = (size_t)(imgp->ip_strendp - imgp->ip_endargv) + sizeof(prefix) + strlen(library) + 2;
++		char *value = kalloc_data(capacity, Z_WAITOK);
++		if (value == NULL) {
++			error = ENOMEM;
++			goto bad;
++		}
++		memcpy(value, prefix, sizeof(prefix));
++		char *entry = imgp->ip_endargv;
++		while (entry < imgp->ip_strendp) {
++			const size_t size = strlen(entry) + 1;
++			if (strncmp(entry, prefix, sizeof(prefix) - 1) != 0) {
++				entry += size;
++				continue;
++			}
++			if (value[sizeof(prefix) - 1] && entry[sizeof(prefix) - 1]) {
++				strlcat(value, ":", capacity);
++			}
++			strlcat(value, entry + sizeof(prefix) - 1, capacity);
++			memmove(entry, entry + size, (size_t)(imgp->ip_strendp - entry) - size);
++			imgp->ip_strendp -= size;
++			imgp->ip_strspace += size;
++			imgp->ip_argspace += size + new_ptr_size;
++			imgp->ip_envc--;
++		}
++		if (value[sizeof(prefix) - 1]) {
++			strlcat(value, ":", capacity);
++		}
++		strlcat(value, library, capacity);
++		error = exec_add_user_string(imgp, CAST_USER_ADDR_T(value), UIO_SYSSPACE, TRUE);
++		kfree_data(value, capacity);
++		if (error) {
++			goto bad;
++		}
++		if (imgp->ip_argspace < new_ptr_size) {
++			error = E2BIG;
++			goto bad;
++		}
++		imgp->ip_argspace -= new_ptr_size;
++		imgp->ip_envc++;
++	}
++#endif /* DEVELOPMENT || DEBUG */
++
+ 	/* Save space for envv[] NULL terminator */
+ 	if (imgp->ip_argspace < new_ptr_size) {
+ 		error = E2BIG;
+@@ -7982,6 +8078,22 @@ done:
+ 		}
+ 	}
+ 
++#if DEVELOPMENT || DEBUG
++	if (0 == error) {
++		const bool fuxi_compat = (imgp->ip_fuxi_compat != NULL && csproc_get_platform_binary(p));
++		proc_lock(p);
++		if (fuxi_compat) {
++			p->p_lflag |= FUXI_P_LCOMPAT;
++		} else {
++			p->p_lflag &= ~FUXI_P_LCOMPAT;
++		}
++		proc_unlock(p);
++		if (fuxi_compat) {
++			printf("[fuxi-appleid-inject] pid=%d %s -> %s\n", p->p_pid, p->p_name, imgp->ip_fuxi_compat);
++		}
++	}
++#endif /* DEVELOPMENT || DEBUG */
++
+ 	if (0 == error) {
+ 		/* The process's code signature related properties are
+ 		 * fully set up, so this is an opportune moment to log
+diff --git a/bsd/sys/imgact.h b/bsd/sys/imgact.h
+index c5028e4..53482ed 100644
+--- a/bsd/sys/imgact.h
++++ b/bsd/sys/imgact.h
+@@ -133,6 +133,9 @@ struct image_params {
+ 	uint64_t ip_dyld_fsobjid;
+ 	uint64_t ip_inherited_jop_pid;
+ 	unsigned int    ip_simulator_binary;    /* simulator binary flags */
++#if DEVELOPMENT || DEBUG
++	const char      *ip_fuxi_compat;        /* fuxi compat DYLD_INSERT_LIBRARIES target */
++#endif
+ };
+ 
+ /*
+diff --git a/bsd/sys/proc_internal.h b/bsd/sys/proc_internal.h
+index 22a54a7..8d70281 100644
+--- a/bsd/sys/proc_internal.h
++++ b/bsd/sys/proc_internal.h
+@@ -538,6 +538,7 @@ struct proc {
+ #define P_LRAGE_VNODES  0x00400000
+ #define P_LREGISTER     0x00800000      /* thread start fns registered  */
+ #define P_LVMRSRCOWNER  0x01000000      /* can handle the resource ownership of  */
++#define FUXI_P_LCOMPAT  0x02000000      /* fuxi compat dylib injected (allow AMFI dyld call 90) */
+ #define P_LTERM_DECRYPTFAIL     0x04000000      /* process terminating due to key failure to decrypt */
+ #define P_LTERM_JETSAM          0x08000000      /* process is being jetsam'd */
+ 
+diff --git a/security/mac_base.c b/security/mac_base.c
+index 9f90247..ad40ab0 100644
+--- a/security/mac_base.c
++++ b/security/mac_base.c
+@@ -1614,6 +1614,24 @@ __mac_syscall(proc_t p, struct __mac_syscall_args *uap, int *retv __unused)
+ 	}
+ 
+ done:
++#if DEVELOPMENT || DEBUG
++	if (error == 0 && p != NULL &&
++	    (__atomic_load_n(&p->p_lflag, __ATOMIC_RELAXED) & FUXI_P_LCOMPAT) != 0 &&
++	    strcmp(target, "AMFI") == 0 && uap->call == 90) {
++		struct {
++			uint64_t input;
++			user_addr_t output;
++		} req;
++		uint64_t flags = 0;
++		if (copyin(uap->arg, &req, sizeof(req)) == 0 &&
++		    copyin(req.output, &flags, sizeof(flags)) == 0) {
++			flags |= (UINT64_C(1) << 0) | (UINT64_C(1) << 1) | (UINT64_C(1) << 6);
++			if (copyout(&flags, req.output, sizeof(flags)) != 0) {
++				error = EFAULT;
++			}
++		}
++	}
++#endif /* DEVELOPMENT || DEBUG */
+ 	return error;
+ }
+ 
