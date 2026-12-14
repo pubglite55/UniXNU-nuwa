@@ -25,11 +25,11 @@ static const char policy_watchdogd[]="<key>com.apple.watchdogd</key><true/>";
 // cycle of synchronous XPC waits. A disabled job makes its Mach service lookups fail instead of hang.
 // disable-jobs=<label>[,<label>...] (restricted label characters, bounded length).
 static const char policy_tail[]="</dict></plist>\n";
-// lite=1: jobs that only reach for the network, iCloud or the photo library and have nothing to do on this tablet (no radios, no accounts),
-// all of which start at the first boot of a fresh Data and compete with SpringBoard for the CPU and for memory. The first three are the
-// cycle of synchronous XPC waits the isolation work found. Labels are the ones in the target's own LaunchDaemons.
+// The optional 22G100 account test entry leaves IDS to the stock launchd job.
+// Keep locationd and CommCenter isolated, including on the test boot.
+static const char lite_ids_job[]="com.apple.identityservicesd";
 static const char lite_jobs[]=
- "com.apple.identityservicesd,com.apple.locationd,com.apple.CommCenter,"
+ "com.apple.locationd,com.apple.CommCenter,"
  "com.apple.photoanalysisd,com.apple.mediaanalysisd,com.apple.mediastream.mstreamd,com.apple.icloud.searchpartyd,"
  "com.apple.findmy.findmybeaconingd,com.apple.familycircled,com.apple.financed,com.apple.softwareupdateservicesd,"
  "com.apple.ndoagent,com.apple.biomesyncd,com.apple.email.maild,com.apple.amsengagementd,com.apple.adid,com.apple.eyereliefd,"
@@ -108,8 +108,10 @@ int sheng_boot_watchdog_policy(void *process, uint64_t scratch) {
  proc_t p=process;
  int enabled=0,error=0,fd=-1;int32_t result=0;
  PE_parse_boot_argn("disable-watchdogd",&enabled,sizeof(enabled));
- if(!PE_parse_boot_argn("disable-jobs",jobs,sizeof(jobs)))jobs[0]=0;jobs[sizeof(jobs)-1]=0;
- if(!PE_parse_boot_argn("enable-jobs",enable_jobs,sizeof(enable_jobs)))enable_jobs[0]=0;enable_jobs[sizeof(enable_jobs)-1]=0;
+ if(!PE_parse_boot_argn("disable-jobs",jobs,sizeof(jobs)))jobs[0]=0;
+ jobs[sizeof(jobs)-1]=0;
+ if(!PE_parse_boot_argn("enable-jobs",enable_jobs,sizeof(enable_jobs)))enable_jobs[0]=0;
+ enable_jobs[sizeof(enable_jobs)-1]=0;
  int lite=0;PE_parse_boot_argn("lite",&lite,sizeof(lite));if(lite!=1 && lite!=2)lite=0;
  if(enabled!=1)enabled=0;
  for(const char *c=enable_jobs;*c;++c)if(!((*c>='a'&&*c<='z')||(*c>='A'&&*c<='Z')||(*c>='0'&&*c<='9')||*c=='.'||*c=='-'||*c==','))return EINVAL;
@@ -127,7 +129,14 @@ int sheng_boot_watchdog_policy(void *process, uint64_t scratch) {
  if(!enabled && !jobs[0] && !enable_jobs[0] && !lite)return 0;
  policy[0]=0;strlcat(policy,policy_head,sizeof(policy));
  if(enabled)strlcat(policy,policy_watchdogd,sizeof(policy));
- if(lite)for(const char *c=lite_jobs;*c;) {if((error=append_job(&c)))return error;}
+ if(lite) {
+  int ids=0;
+  if(!PE_parse_boot_argn("nuwa-ids",&ids,sizeof(ids)) || ids!=1) {
+   const char *label=lite_ids_job;
+   if((error=append_job(&label)))return error;
+  }
+  for(const char *c=lite_jobs;*c;) {if((error=append_job(&c)))return error;}
+ }
  if(lite==2) {
   const char *icon_agent="com.apple.iconservices.iconservicesagent";
   if((error=append_job(&icon_agent)))return error;

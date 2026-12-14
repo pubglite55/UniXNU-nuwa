@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import importlib.util
 import json
+import plistlib
 import subprocess
 import sys
 import tempfile
@@ -24,6 +25,60 @@ def run(*args):
     subprocess.run([str(a) for a in args], check=True)
 
 
+# Paths and launch users from the 22G100 launchd cache. This only checks
+# packaging. The kernel's per-boot lite policy is tested separately.
+SYSTEM = '/System/Library/'
+PRIVATE = SYSTEM + 'PrivateFrameworks/'
+SERVICES = {
+    'bluetoothd': '/usr/sbin/bluetoothd',
+    'BlueTool': '/usr/sbin/BlueTool',
+    'bluetoothuserd': '/usr/libexec/bluetoothuserd',
+    'mobile.installd': '/usr/libexec/installd',
+    'appstored': PRIVATE + 'AppStoreDaemon.framework/Support/appstored',
+    'storekitd': SYSTEM + 'Frameworks/StoreKit.framework/Support/storekitd',
+    'identityservicesd': PRIVATE + 'IDS.framework/identityservicesd.app/identityservicesd',
+    'accountsd': SYSTEM + 'Frameworks/Accounts.framework/accountsd',
+    'akd': PRIVATE + 'AuthKit.framework/akd',
+    'cloudd': PRIVATE + 'CloudKitDaemon.framework/Support/cloudd',
+    'bird': PRIVATE + 'iCloudDriveCore.framework/bird',
+}
+
+
+def verify_native_services(files):
+    entries = {name: (mode, body) for name, mode, body in files}
+    require(len(entries) == len(files), 'duplicate addon path')
+    require(not any(name.startswith(('bluetooth-bin/', 'bluetooth-lib/')) for name in entries),
+            'unexpected Bluetooth userspace overlay')
+
+    def member(path, expected_mode=0o644):
+        mode, body = entries.get(path, (None, None))
+        require(mode == expected_mode and body, 'missing, empty or wrong mode: ' + path)
+        return body
+
+    cache = member('xpc/launchd.plist')
+    member('xpc/launchd.plist.sig')
+    jobs = plistlib.loads(cache)['LaunchDaemons']
+    labels = [job.get('Label') for job in jobs.values()]
+    for name, path in SERVICES.items():
+        label = 'com.apple.' + name
+        job = jobs.get(SYSTEM + 'LaunchDaemons/' + label + '.plist', {})
+        require(job.get('Label') == label and labels.count(label) == 1, 'missing or duplicate ' + label)
+        require(not job.get('Disabled') and job.get('MachServices'), 'inactive launchd job ' + label)
+        user = '_installd' if name == 'mobile.installd' else 'mobile'
+        require(job.get('UserName') == user, 'unexpected launch user for ' + label)
+        argv = job.get('ProgramArguments')
+        require(isinstance(argv, list) and argv[:1] == [path] and job.get('Program', path) == path,
+                'unexpected executable for ' + label)
+    plugin = 'audio/BTAudioHALPlugin.driver/'
+    info = plistlib.loads(member(plugin + 'Info.plist'))
+    require(info.get('CFBundleIdentifier') == 'com.apple.audio.BTAudioHALPlugin' and
+            info.get('CFBundleExecutable') == 'BTAudioHALPlugin', 'invalid Bluetooth audio plugin')
+    member(plugin + 'BTAudioHALPlugin', 0o755)
+    member(plugin + '_CodeSignature/CodeResources')
+    print(f'PASS: {len(SERVICES)} native job definitions and Bluetooth audio bundle (packaging only)')
+    return dict(launchd_sha256=hashlib.sha256(cache).hexdigest(), checked_jobs=sorted(SERVICES))
+
+
 def verify_firmware(unixnu, work, runtime):
     spec = importlib.util.spec_from_file_location('addon', unixnu / 'scripts/addon-add-dir.py')
     addon = importlib.util.module_from_spec(spec)
@@ -38,6 +93,8 @@ def verify_firmware(unixnu, work, runtime):
     directory = output / report['directory']
     require(directory == output / prefix, 'firmware_tools directory mismatch')
     if runtime:
+        request = json.loads((runtime / 'request.json').read_text())
+        require((request['target'], request['build']) == ('ios18', '22G100'), 'wrong runtime profile')
         packed = Path(json.loads((runtime / 'generated.json').read_text())['gpu_addon'])
     else:
         original, packed = work / 'before.bin', work / 'after.bin'
@@ -63,6 +120,7 @@ def verify_firmware(unixnu, work, runtime):
                             capture_output=True, text=True)
     require(result.returncode and 'identity mismatch' in result.stderr and not (output / 'report.json').exists(),
             'corrupt firmware not rejected cleanly')
+    return verify_native_services(files) if runtime else None
 
 
 def verify_board(unixnu):
@@ -87,10 +145,20 @@ def verify_board(unixnu):
         base = payload['kernel_args']
         require([arg for arg in base if arg.startswith('bluetooth=')] == (['bluetooth=2'] if enabled else []),
                 name + ' boot mode')
+        require(not any(arg.startswith('nuwa-ids=') for arg in base), 'IDS must be opt-in')
+        extras = payload.get('extra_entries', [])
+        ids = [entry for entry in extras if entry['id'] == 'xnu-ids']
+        require(len(ids) == int(enabled), name + ' account test menu')
+        for entry in extras:
+            opts = [arg for arg in entry['add_args'] if arg.startswith('nuwa-ids=')]
+            require(opts == (['nuwa-ids=1'] if entry in ids else []), name + ' IDS selection')
         if enabled:
+            require('lite=1' in base and ids[0]['add_args'] == ['nuwa-ids=1'] and not ids[0]['drop_args'],
+                    'native account test must preserve every other boot option')
             lines = [base, base + payload['install']['confirm_args']]
-            for entry in payload.get('extra_entries', []):
-                lines.append([a for a in base if a.split('=')[0] not in entry['drop_args']] + entry['add_args'])
+            for entry in extras:
+                drop = set(entry['drop_args']) | {a.split('=', 1)[0] for a in entry['add_args']}
+                lines.append([a for a in base if a.split('=', 1)[0] not in drop] + entry['add_args'])
             require(all(len(' '.join(line).encode()) < 1000 for line in lines), 'kernel argument overflow')
 
 
@@ -121,7 +189,7 @@ def main():
     source = (PKG / 'BluetoothProbe.cpp').read_text()
     with tempfile.TemporaryDirectory(dir=a.work_dir) as td:
         work = Path(td)
-        verify_firmware(tree, work, a.runtime)
+        services = verify_firmware(tree, work, a.runtime)
         for name, sources in [('platform', [soc / 'Sm8550GeniUart.c', soc / 'Sm8550QupDma.c',
                                             smmu / 'ArmSmmu4K.c', PKG / 'tests/bluetooth_platform.c']),
                               ('trace', [PKG / 'tests/bluetooth_hci_trace.c'])]:
@@ -142,7 +210,7 @@ def main():
             run(sys.executable, ROOT / 'scripts/check-wcn-power.py', '--cxx', a.cxx, '--standard', std,
                 '--work-dir', work / ('power-' + std), *(['--no-sanitize'] if a.no_sanitize else []))
     report.write_text(json.dumps(dict(passed=True, hardware_verified=False, sanitizers=not a.no_sanitize,
-                                      built_addon_checked=bool(a.runtime),
+                                      built_addon_checked=bool(a.runtime), native_services=services,
                                       probe_sha256=hashlib.sha256(source.encode()).hexdigest()), indent=2)+'\n')
     print('PASS: 22G100 controller, 24A446 isolation, QCA firmware and addon')
 

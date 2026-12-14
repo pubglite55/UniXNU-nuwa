@@ -104,6 +104,10 @@ jobs:
           "$RUNNER_TEMP/audio_i2c_tests"
           python3 ../scripts/check-usb-audio-0004.py --qcom ../drivers/QcomDwc3 --work-dir "$RUNNER_TEMP/usb-audio-0004" --cc clang --cxx clang++
           python3 ../scripts/check-country-locale.py --cxx clang++
+      - name: test 22G100 native account service policy
+        if: steps.vars.outputs.os_profile == 'ios-18.6.2-22G100'
+        working-directory: device
+        run: python3 scripts/check-boot-watchdog-policy.py --work-dir "$RUNNER_TEMP/nuwa-ids"
       - name: prepare pinned nuwa Bluetooth firmware
         if: steps.vars.outputs.os_profile == 'ios-18.6.2-22G100'
         working-directory: device
@@ -445,7 +449,7 @@ jobs:
             args+=(--init-data)
           fi
           scripts/package.sh "${args[@]}"
-      - name: test 22G100 Bluetooth controller and packed firmware
+      - name: test 22G100 Bluetooth controller, packed firmware and native services
         if: steps.vars.outputs.os_profile == 'ios-18.6.2-22G100'
         working-directory: device
         run: |

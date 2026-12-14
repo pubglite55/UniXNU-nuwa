@@ -158,6 +158,13 @@
 "drop_args" = ["usb"]
 "add_args" = ["qcom-usb-debug=1", "qcom-usb-ctl=1"]
 
+# Opt in to the stock IDS daemon without changing the normal lite boot.
+[[payload.extra_entries]]
+id = "xnu-ids"
+title = "Boot (Native Account Services Test)"
+drop_args = []
+add_args = ["nuwa-ids=1"]
+
 ["payload"."install"]
 "title" = "Install and boot"
 "confirm" = "ERASE all iOS user data and install again?"
@@ -435,6 +442,13 @@ QcaBluetooth = "build-nuwa-legacy-display-27.py"
   "wallpaper-freeze=1",
   "m2v-inline=0",
 ]
+
+# Arrays replace the board defaults. Keep the original 24A446 menu.
+[[os_overrides."ios-27.0.1-24A446".payload.extra_entries]]
+id = "xnu-usb-debug"
+title = "Boot (USB Debug Serial)"
+drop_args = ["usb"]
+add_args = ["qcom-usb-debug=1", "qcom-usb-ctl=1"]
 
 ["os_overrides"."ios-27.0.1-24A446"."payload"."runtime"]
 tool = "scripts/build-boot-runtime.py"

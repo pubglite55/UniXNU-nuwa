@@ -162,10 +162,11 @@ size_t rxBytes(void *,const uint8_t *bytes,size_t n) {
             uint8_t c=bytes[i];
             if(c>=32 && c<127 && runLength<sizeof(run)-1){run[runLength++]=(char)c;continue;}
             if(runLength>=12 && memchr(run,' ',runLength)) {
-                uint32_t at=native_bluetooth_boot_text_length;
-                if(native_bluetooth_boot_text && at+runLength+1<8192) {
-                    memcpy(native_bluetooth_boot_text+at,run,runLength);native_bluetooth_boot_text[at+runLength]='|';
-                    __atomic_store_n(&native_bluetooth_boot_text_length,at+runLength+1,__ATOMIC_RELEASE);
+                const uint32_t textOffset=native_bluetooth_boot_text_length;
+                if(native_bluetooth_boot_text && textOffset+runLength+1<8192) {
+                    memcpy(native_bluetooth_boot_text+textOffset,run,runLength);
+                    native_bluetooth_boot_text[textOffset+runLength]='|';
+                    __atomic_store_n(&native_bluetooth_boot_text_length,textOffset+runLength+1,__ATOMIC_RELEASE);
                 }
             }
             runLength=0;
