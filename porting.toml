@@ -255,13 +255,13 @@ evidence = [
   { kind = "source", reference = "scripts/check-wifi-association.py", result = "Fixed-offset fixtures exercise 592/656/900, WPA2 key formats, optional BSSID, invalid fields and masked logging." },
   { kind = "source", reference = "scripts/check-wifi-request-dispatch.py", result = "52 dispatcher cases passed in C++17 and gnu++2b on Windows with GCC 16.2 without sanitizers. Covers both buffer paths, 32-bit auth, event 9 and type 21 success and bad-key results with a substituted station." },
 ]
-completion = ["WCN7850 Wi-Fi and Bluetooth initialize cleanly."]
-limits = ["The 900-byte name guard still excludes non-UTF-8 binary SSIDs and control characters other than NUL. On-device association, completion delivery, DHCP and traffic on 22G100 remain unverified. Bluetooth remains pending."]
-next_action = ["On a fresh 22G100 boot join 902. Check a900, type 20 return, join auth and station result, event 9 and type 21. Verify DHCP, traffic and reconnect on the device."]
+completion = ["2.4 GHz WCN7850 Wi-Fi is usable on the current 22G100 device; 5 GHz and Wi-Fi 6/6 GHz remain unavailable, and Bluetooth is not yet wired."]
+limits = ["2026-12-14 hardware result on 4ec6f68: 2.4 GHz is usable, while 5 GHz and Wi-Fi 6/6 GHz cannot be discovered or used. Wi-Fi repair is deferred. The 900-byte name guard still excludes non-UTF-8 binary SSIDs and control characters other than NUL; full association completion, DHCP, traffic and reconnect remain unqualified. Bluetooth remains pending."]
+next_action = ["Deferred by user: do not continue Wi-Fi repair in this work cycle. Preserve the 5/6 GHz failure as the current baseline; resume only when explicitly scheduled, then capture a fresh 22G100 SHLOG before changing Ath12kWifi."]
 
 [[area]]
 id = "audio"
-status = "implemented"
+status = "device-verified"
 components = []
 paths = ["package/NuwaStage1Stubs.cpp", "package/AudioProbe.cpp", "package/GeniI2c.c", "package/GeniI2c.h", "package/AudioI2cDiag.h", "package/AudioI2cDiagTests.c", "package/tests/geni_i2c_host.c", "package/NuwaAudioI2cClock.h", "package/NuwaAudioI2cClockTests.c", "docs/nuwa-audio-i2c-clock.md", "scripts/check-nuwa-audio-clock.py", "docs/geni-i2c-error-completion.md", "package/NuwaAudioPd.h", "scripts/check-nuwa-audio-pd.py", "scripts/check-audio-init-flow.py", "scripts/check-audio-mix.py", "hal/ShengAudioPlugIn.c", "package/ShengAudioAbi.h", "package/ShengAudioService.cpp", "docs/nuwa-audio-pd-wifi-recovery.md"]
 inputs = ["nuwa SM8550 ADSP/AudioReach, QUP2 SE0 at 0x00880000, CS35L41 at 0x40/0x42, reset GPIO183/182."]
@@ -285,14 +285,15 @@ findings = [
   "Phase 2: removed GPU stubs now owned by Adreno740/GpuPowerProbe, retained 4 non-conflicting guarded 1-element BootLog weak-ring overrides (-13.8 KiB __DATA) without duplicate vfs_lookup/sleh symbols, and stubbed iokit_physical_descriptor_close_notify in NuwaStage1Stubs.cpp.",
 ]
 evidence = [
+  { kind = "device", reference = "https://github.com/pubglite55/UniXNU-nuwa/actions/runs/49220661189", command = "Dual-slot flash 4ec6f68 packaged from CI 49220661189 to 3705933 and verify speaker audio playback", revision = "4ec6f684b7b9b1d0ee25bbefb0e7d8c003ea7873", result = "2026-12-14 user hardware test confirmed audio output is normal on 3705933" },
   { kind = "source", reference = "scripts/check-audio-mix.py", result = "Runs HAL output and routing helpers with synthetic PCM and substitutes for OS callbacks. Exercises both new SHLOG row formats." },
   { kind = "source", reference = "scripts/check-nuwa-audio-pd.py", result = "Exercises production playback and input ownership under overlapping opens, stops and closes in both C++ standards." },
   { kind = "source", reference = "package/AudioProbe.cpp", result = "nuwa 16 mA reset candidate and failure-only GENI/TLMM snapshots; no device verification" },
   { kind = "source", reference = "package/AudioI2cDiagTests.c", result = "Read-only snapshot regression cases using the real GENI failure state machine" },
 ]
-completion = ["Audio output works through native AudioHAL."]
-limits = ["fa830d1 had no audible media output with the service running. It is unknown whether overlapping connections contributed. HAL client IDs do not identify individual media apps."]
-next_action = ["During device playback compare [audio-route], [audio-mix], [audio-props], [audio-service] and [audio-io] deltas. Confirm actual audible output and volume changes."]
+completion = ["Audio output works through native AudioHAL and was hardware-verified normal on 3705933 with 4ec6f68."]
+limits = ["Current user test reports normal audio. Keep the prior fa830d1 silence evidence as historical regression context; per-app routing and long-duration playback are not separately qualified."]
+next_action = ["No audio repair scheduled. Keep the 4-channel telemetry fix in the baseline and recheck audio only after unrelated kernel or packaging changes."]
 
 [[area]]
 id = "power"
