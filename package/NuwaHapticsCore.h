@@ -99,10 +99,10 @@ enum {
     NUWA_HAP_TLRA_MAX_US = 20475u,
     NUWA_HAP_LRA_PERIOD_US = 7692u,      /* nuwa DTS qcom,lra-period-us = 7692 (~130.0 Hz, 0x0602) */
     NUWA_HAP_TAP_PERIOD_US = 7692u,      /* resonant 130 Hz PATTERN1 period (8 samples = 61.5 ms) */
-    NUWA_HAP_NOMINAL_VMAX_MV = 1650u,    /* nuwa DTS qcom,vmax-mv = 1650 (33 * 50 mV) */
-    NUWA_HAP_MAX_DIRECT_VMAX_MV = 1650u, /* continuous direct-play cap matching nuwa DTS */
-    NUWA_HAP_MAX_STREAM_VMAX_MV = 1650u, /* real-time CoreHaptics/Actuator stream cap matching nuwa DTS */
-    NUWA_HAP_MAX_TAP_VMAX_MV = 2400u,    /* short 61 ms PATTERN1 transient tap ceiling */
+    NUWA_HAP_NOMINAL_VMAX_MV = 1650u,    /* nuwa DTS qcom,vmax-mv = 1650 RMS baseline */
+    NUWA_HAP_MAX_DIRECT_VMAX_MV = 2800u, /* continuous direct-play HV peak cap (56 * 50 mV, 1.70x DTS RMS, well below 5 V clamp) */
+    NUWA_HAP_MAX_STREAM_VMAX_MV = 2800u, /* real-time CoreHaptics/Actuator stream HV peak cap (crisp non-buzzing level on 1010 LRA) */
+    NUWA_HAP_MAX_TAP_VMAX_MV = 3600u,    /* short 61 ms PATTERN1 transient tap ceiling (matches factory 0xe10 peak) */
     NUWA_HAP_MAX_SINE_AMP = 0x7Fu,       /* 2's complement signed 8-bit positive max for WF_SINE */
     NUWA_HAP_MIN_DURATION_MS = 10u,
     NUWA_HAP_MAX_DURATION_MS = 2000u,
@@ -224,7 +224,7 @@ static inline int nuwa_hap_wait_brake_done(nuwa_hap_dev_t *d) {
     return nuwa_hap_toggle_enable(d);
 }
 
-/* Probe revisions, verify HAP525_HV (PM8550B), and apply nuwa 130 Hz / 1650 mV LRA + brake + PATTERN1 configuration.
+/* Probe revisions, verify HAP525_HV (PM8550B), and apply nuwa 130 Hz / 2800 mV LRA + brake + PATTERN1 configuration.
  * Leaves module disabled (HAPTICS_EN = 0) on return so standby current is zero. */
 static inline int nuwa_hap_probe_and_init(nuwa_hap_dev_t *d) {
     if (!d || !d->bus.read8 || !d->bus.write8 || !d->bus.sleep_us) return -22;
@@ -274,8 +274,8 @@ static inline int nuwa_hap_probe_and_init(nuwa_hap_dev_t *d) {
     rc = d->bus.write8(d->bus.ctx, NUWA_HAP_BLK_CFG, NUWA_HAP_CFG_FAULT_CLR, NUWA_HAP_FAULT_CLR_ALL);
     if (rc) return -110;
 
-    /* Nominal VMAX = 1650 mV (nuwa DTS qcom,vmax-mv = 1650 -> 33 * 50 mV). */
-    rc = nuwa_hap_set_vmax(d, NUWA_HAP_NOMINAL_VMAX_MV, NUWA_HAP_MAX_DIRECT_VMAX_MV);
+    /* Default operating VMAX = 2800 mV HV peak (56 * 50 mV; 1.70x nuwa 1650 mV RMS baseline). */
+    rc = nuwa_hap_set_vmax(d, NUWA_HAP_MAX_DIRECT_VMAX_MV, NUWA_HAP_MAX_DIRECT_VMAX_MV);
     if (rc) return -111;
 
     /* Sine drive waveform in 2's complement format. */
@@ -418,7 +418,7 @@ static inline void nuwa_hap_read_diag(nuwa_hap_dev_t *d, nuwa_hap_diag_t *out) {
     }
 }
 
-/* Arbitrary duration DIRECT_PLAY buzz (strength_milli: 1..1000, duration_ms clamped 10..2000 ms, hard VMAX <= 1650 mV). */
+/* Arbitrary duration DIRECT_PLAY buzz (strength_milli: 1..1000, duration_ms clamped 10..2000 ms, hard VMAX <= 2800 mV). */
 static inline int nuwa_hap_play_direct_diag(nuwa_hap_dev_t *d, uint32_t strength_milli, uint32_t duration_ms, nuwa_hap_diag_t *mid_diag) {
     if (!d || !d->initialized) return -19;
     if (strength_milli == 0u) return 0;
@@ -466,7 +466,7 @@ static inline int nuwa_hap_play_direct(nuwa_hap_dev_t *d, uint32_t strength_mill
     return nuwa_hap_play_direct_diag(d, strength_milli, duration_ms, NULL);
 }
 
-/* Non-blocking real-time DIRECT_PLAY stream start or live amplitude update (amp: 1..0x7F, 1650 mV HV-LRA). */
+/* Non-blocking real-time DIRECT_PLAY stream start or live amplitude update (amp: 1..0x7F, 2800 mV HV-LRA). */
 static inline int nuwa_hap_stream_start_or_update(nuwa_hap_dev_t *d, uint8_t amp) {
     if (!d || !d->initialized) return -19;
     if (amp == 0u) return 0;

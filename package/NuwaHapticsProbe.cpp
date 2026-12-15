@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Xiaomi 13 Pro (nuwa, SM8550) PM8550B High-Voltage Haptics (qcom,hv-haptics / HAP525_HV) kernel driver.
-// Drives the 130 Hz / 1650 mV X-axis LRA over SM8550 SPMI PMIC Arbiter v7 (spmi@c400000, EE 0, SID 7: PPID 0x7f0/0x7f1/0x7f2).
+// Drives the 130 Hz / 2800 mV X-axis LRA over SM8550 SPMI PMIC Arbiter v7 (spmi@c400000, EE 0, SID 7: PPID 0x7f0/0x7f1/0x7f2).
 // Default boot-arg: haptics=1 (probe + init ready for iOS CoreHaptics/Actuator, silent at boot; haptics=0 disables, haptics=2 runs boot confirmation taps).
 #include <IOKit/IOLib.h>
 #include <IOKit/IOLocks.h>
@@ -141,7 +141,7 @@ void workerThread(void *, wait_result_t) {
     if (rc) { fail(5, rc); return; }
 
     native_haptics_stats[0] = 3;
-    printf("[nuwa-haptics] PM8550B HAP525_HV ready (130Hz/1650mV): apid=(%d,%d,%d) rev=(%u.%u,ptn=%u,hbst=%#x) hv=%u clamp5v=%u fault=%#x\n",
+    printf("[nuwa-haptics] PM8550B HAP525_HV ready (130Hz/2800mV): apid=(%d,%d,%d) rev=(%u.%u,ptn=%u,hbst=%#x) hv=%u clamp5v=%u fault=%#x\n",
            gApid[0], gApid[1], gApid[2], gDev.cfg_rev2, gDev.cfg_rev1, gDev.ptn_rev2,
            gDev.hbst_rev, gDev.is_hv, gDev.clamp_5v, gDev.last_fault);
 

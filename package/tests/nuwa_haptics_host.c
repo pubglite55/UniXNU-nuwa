@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
-/* Host ASan+UBSan unit test suite for package/NuwaHapticsCore.h (nuwa PM8550B 130 Hz / 1650 mV HAP525_HV). */
+/* Host ASan+UBSan unit test suite for package/NuwaHapticsCore.h (nuwa PM8550B 130 Hz / 2800 mV HAP525_HV). */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -79,15 +79,15 @@ static void init_mock(MockPm8550b *m, nuwa_hap_dev_t *d) {
 }
 
 int main(void) {
-    /* 1. nuwa 130 Hz / 1650 mV encoding helpers & safety clamps. */
+    /* 1. nuwa 130 Hz / 2800 mV encoding helpers & safety clamps. */
     CHECK(nuwa_hap_encode_tlra(7692u) == 0x0602u, "nuwa 7692 us -> 1538 (0x0602)");
     CHECK(nuwa_hap_encode_tlra(0u) == 1u, "min TLRA clamp");
     CHECK(nuwa_hap_encode_tlra(99999u) == 0x0FFFu, "max TLRA clamp");
 
-    CHECK(nuwa_hap_encode_vmax(1650u, 1650u, 1u, 1u) == 33u, "1650 mV HV = 33 * 50 mV");
-    CHECK(nuwa_hap_encode_vmax(9000u, 1650u, 1u, 1u) == 33u, "continuous VMAX hard-capped at 1650 mV");
-    CHECK(nuwa_hap_encode_vmax(3600u, 2400u, 1u, 1u) == 48u, "tap VMAX hard-capped at 2400 mV");
-    CHECK(nuwa_hap_encode_vmax(1650u, 1650u, 0u, 0u) == 51u, "1650 mV MV = 51 * 32 mV");
+    CHECK(nuwa_hap_encode_vmax(2800u, 2800u, 1u, 1u) == 56u, "2800 mV HV = 56 * 50 mV");
+    CHECK(nuwa_hap_encode_vmax(9000u, 2800u, 1u, 1u) == 56u, "continuous VMAX hard-capped at 2800 mV");
+    CHECK(nuwa_hap_encode_vmax(5000u, 3600u, 1u, 1u) == 72u, "tap VMAX hard-capped at 3600 mV");
+    CHECK(nuwa_hap_encode_vmax(2800u, 2800u, 0u, 0u) == 87u, "2800 mV MV = 87 * 32 mV");
 
     CHECK(nuwa_hap_clamp_duration_ms(0u) == 10u, "duration min 10 ms");
     CHECK(nuwa_hap_clamp_duration_ms(50u) == 50u, "duration passthrough");
@@ -118,7 +118,7 @@ int main(void) {
     CHECK(m.regs[NUWA_HAP_BLK_CFG][NUWA_HAP_CFG_EN_CTL] == 0u, "idle HAPTICS_EN == 0 after init");
     CHECK(m.regs[NUWA_HAP_BLK_CFG][NUWA_HAP_CFG_SWR_ACCESS] == 0u, "SWR_ACCESS cleared on init");
     CHECK((m.regs[NUWA_HAP_BLK_CFG][NUWA_HAP_CFG_TRIG_PRIORITY] & NUWA_HAP_SWR_IGNORE_BIT) != 0u, "SWR_IGNORE enabled on init");
-    CHECK(m.regs[NUWA_HAP_BLK_CFG][NUWA_HAP_CFG_VMAX] == 33u, "init VMAX == 1650 mV (nuwa DTS)");
+    CHECK(m.regs[NUWA_HAP_BLK_CFG][NUWA_HAP_CFG_VMAX] == 56u, "init VMAX == 2800 mV (56 * 50 mV)");
     CHECK((m.regs[NUWA_HAP_BLK_CFG][NUWA_HAP_CFG_DRV_WF_SEL] & NUWA_HAP_DRV_WF_MASK) == NUWA_HAP_WF_SINE, "WF_SINE");
     CHECK(m.regs[NUWA_HAP_BLK_CFG][NUWA_HAP_CFG_BRAKE_MODE_CFG] == (NUWA_HAP_BRAKE_CL | NUWA_HAP_WF_SINE), "CL_BRAKE + SINE");
     CHECK(m.regs[NUWA_HAP_BLK_PTN][NUWA_HAP_PTN_BRAKE_AMP] == 0xFFu &&
@@ -137,7 +137,7 @@ int main(void) {
     CHECK(nuwa_hap_play_tap(&d, 750u) == 0, "PATTERN1 tap succeeds");
     CHECK(m.fault_clr_seen == 1u, "faults cleared before tap");
     CHECK(m.play_seen_en == 1u && m.play_last_on == (NUWA_HAP_PLAY_EN_BIT | NUWA_HAP_PAT_SRC_PATTERN1), "SPMI_PLAY PATTERN1 triggered");
-    CHECK(m.regs[NUWA_HAP_BLK_CFG][NUWA_HAP_CFG_VMAX] == 36u, "750/1000 * 2400 = 1800 mV -> 36 * 50 mV");
+    CHECK(m.regs[NUWA_HAP_BLK_CFG][NUWA_HAP_CFG_VMAX] == 54u, "750/1000 * 3600 = 2700 mV -> 54 * 50 mV");
     CHECK((m.regs[NUWA_HAP_BLK_CFG][NUWA_HAP_CFG_AUTORES_CFG] & NUWA_HAP_AUTORES_EN_BIT) == 0u, "autores disabled for tap");
     CHECK(m.regs[NUWA_HAP_BLK_CFG][NUWA_HAP_CFG_SPMI_PLAY] == NUWA_HAP_PAT_SRC_PATTERN1, "PLAY_EN cleared after tap");
     CHECK(m.regs[NUWA_HAP_BLK_CFG][NUWA_HAP_CFG_EN_CTL] == 0u, "HAPTICS_EN == 0 after tap");
@@ -148,7 +148,7 @@ int main(void) {
     CHECK(nuwa_hap_play_direct(&d, 800u, 5000u) == 0, "DIRECT_PLAY succeeds with clamped duration");
     CHECK(m.play_seen_en == 1u && m.play_last_on == (NUWA_HAP_PLAY_EN_BIT | NUWA_HAP_BRAKE_EN_BIT | NUWA_HAP_PAT_SRC_DIRECT),
           "SPMI_PLAY DIRECT_PLAY + BRAKE triggered");
-    CHECK(m.regs[NUWA_HAP_BLK_CFG][NUWA_HAP_CFG_VMAX] == 33u, "DIRECT_PLAY VMAX == 1650 mV");
+    CHECK(m.regs[NUWA_HAP_BLK_CFG][NUWA_HAP_CFG_VMAX] == 56u, "DIRECT_PLAY VMAX == 2800 mV");
     CHECK(m.regs[NUWA_HAP_BLK_PTN][NUWA_HAP_PTN_DIRECT_PLAY] == 102u, "800/1000 -> amp 102 (0x66)");
     CHECK((m.regs[NUWA_HAP_BLK_CFG][NUWA_HAP_CFG_AUTORES_CFG] & NUWA_HAP_AUTORES_EN_BIT) != 0u, "autores enabled for DIRECT_PLAY");
     CHECK(m.total_sleep_us >= 2000000u && m.total_sleep_us < 2050000u, "duration clamped to 2000 ms + brake poll");
@@ -183,13 +183,13 @@ int main(void) {
     /* 8. Zero-strength no-op. */
     CHECK(nuwa_hap_play_tap(&d, 0u) == 0 && nuwa_hap_play_direct(&d, 0u, 100u) == 0, "strength 0 is no-op");
 
-    /* 9. Real-time non-blocking DIRECT_PLAY streaming (1650 mV, live amp update, closed-loop brake stop). */
+    /* 9. Real-time non-blocking DIRECT_PLAY streaming (2800 mV, live amp update, closed-loop brake stop). */
     m.regs[NUWA_HAP_BLK_CFG][NUWA_HAP_CFG_HPWR_INTF] = NUWA_HAP_HPWR_DISABLED;
     m.play_seen_en = 0; m.total_sleep_us = 0;
     const uint32_t pulses_before = d.pulses_ok;
     CHECK(nuwa_hap_stream_start_or_update(&d, 0x55u) == 0, "stream start succeeds");
     CHECK(d.streaming == 1u && d.cur_amp == 0x55u && d.pulses_ok == pulses_before + 1u, "stream state active");
-    CHECK(m.regs[NUWA_HAP_BLK_CFG][NUWA_HAP_CFG_VMAX] == 33u, "stream VMAX == 1650 mV (33 * 50 mV)");
+    CHECK(m.regs[NUWA_HAP_BLK_CFG][NUWA_HAP_CFG_VMAX] == 56u, "stream VMAX == 2800 mV (56 * 50 mV)");
     CHECK(m.regs[NUWA_HAP_BLK_PTN][NUWA_HAP_PTN_DIRECT_PLAY] == 0x55u, "stream initial amp written");
     CHECK(m.total_sleep_us == 0u, "stream start does not sleep/block");
     const uint32_t writes_after_start = m.write_count;
