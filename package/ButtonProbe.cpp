@@ -107,7 +107,7 @@ void buttonsIrq(void *) {
     for (uint32_t word = 0; word * 32 < gApids; ++word) {
         uint32_t pending = gIntr.va[word];
         while (pending) {
-            const int apid = (int)(word * 32 + __builtin_ctz(pending));
+            const int apid = (int)(word * 32u + (uint32_t)__builtin_ctz(pending));
             pending &= pending - 1;
             if (apid != gPon && apid != gGpio) {
                 *apidReg(apid, kIrqClear) = 0xff;
@@ -239,7 +239,7 @@ void buttonsThread(void *, wait_result_t) {
                 nuwa_cpufreq_display_power(true);
                 nuwa_gpu_display_power(true);
             }
-            gMissed += __builtin_popcount(missed);
+            gMissed += (uint32_t)__builtin_popcount(missed);
             void (*sink)(void *, uint32_t) = __atomic_load_n(&gSink, __ATOMIC_ACQUIRE);
             if (sink) {
                 sink(gSinkContext, last | missed);
@@ -286,7 +286,7 @@ extern "C" int sheng_buttons_sleep_check(void) {
     for (uint32_t word = 0; word * 32 < gApids; ++word) {
         uint32_t pending = gIntr.va[word];
         while (pending) {
-            const int apid = (int)(word * 32 + __builtin_ctz(pending));
+            const int apid = (int)(word * 32u + (uint32_t)__builtin_ctz(pending));
             pending &= pending - 1;
             if (apid != gPon && apid != gGpio) {
                 *apidReg(apid, kIrqClear) = 0xff;

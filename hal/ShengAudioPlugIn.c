@@ -3,7 +3,7 @@
 //   - "Speaker"    (Device_Speaker_Aspen, BuiltIn): stereo 48 kHz output stream (dual CS35L41) + output volume control
 //                  + 2 stereo 48 kHz silence input streams (Telemetry idx 0, Tap idx 1 with 'taps'=1) required by VirtualAudio
 //   - "DigitalMic" (Device_DigitalMic_Aspen, BuiltIn): mono 48 kHz input stream + DataSource & Mute controls
-//   - "Actuator"   (Actuator_Aspen,          BuiltIn): mono 48 kHz haptic output stream (silently consumed; skips 8s wait)
+//   - "Actuator"   (Actuator_Aspen,          BuiltIn): mono 48 kHz haptic output stream -> ShengAudioSetHaptic -> PM8550B HAP525_HV LRA
 // Samples move through rings shared with the kernel service ShengAudio (package/ShengAudioAbi.h); the service feeds the audio DSP.
 // Objects: plug-in (1), Speaker (2), out stream (3), in stream (4), volume (5), DigitalMic (6), Actuator (7), actuator stream (8),
 // speaker telemetry stream (9), speaker tap stream (10), mic data source control (11), mic mute control (12).
@@ -948,6 +948,11 @@ static OSStatus DoIOOperation(AudioServerPlugInDriverRef d, AudioObjectID o, Aud
             if (amp > 0x7fu) amp = 0x7fu;
             UInt32 dur_ms = (UInt32)(((uint64_t)frames * 1000ULL + SHENG_AUDIO_RATE - 1ULL) / SHENG_AUDIO_RATE) + 4u;
             if (dur_ms < 8u) dur_ms = 8u;
+            static atomic_uint actLogCount = 0;
+            const unsigned n = atomic_fetch_add(&actLogCount, 1u);
+            if (n < 8u) {
+                os_log_error(OS_LOG_DEFAULT, "ShengAudio: Actuator haptic #%u frames=%u amp=%u dur=%ums", n, (unsigned)frames, (unsigned)amp, (unsigned)dur_ms);
+            }
             sendHaptic(amp, dur_ms);
         } else if (gActStreaming) {
             gActSilentFrames += frames;

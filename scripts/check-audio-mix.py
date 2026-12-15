@@ -41,6 +41,7 @@ static bool gActStreaming;
 static UInt32 gActSilentFrames, haptic_calls, haptic_last_amp, haptic_last_dur;
 static inline void sendHaptic(uint32_t amp, uint32_t dur_ms){haptic_calls++; haptic_last_amp=amp; haptic_last_dur=dur_ms;}
 #define os_log_info(...) ((void)++previews)
+#define os_log_error(...) ((void)0)
 '''
 
 TEST = r'''

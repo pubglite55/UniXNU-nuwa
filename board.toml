@@ -240,6 +240,13 @@ trust_components = ["StaticTrustCache", "Cryptex1,SystemTrustCache"]
 ["adt"."product"."audio"."u32"]
 "acoustic-id" = 8004
 
+# /product/haptics so MobileGestalt answers DeviceSupportsHaptics=true and
+# CoreHaptics/VirtualAudio routes UI feedback and ringtones to Actuator (PM8550B HAP525_HV).
+["adt"."product"."haptics"."u32"]
+"closed-loop" = 1
+"supports-3rd-party-haptics" = 1
+"power-control-features" = 2
+
 ["adt"."defaults"]
 
 ["adt"."defaults"."u32"]

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
 /* Dual Cirrus Logic CS35L41 speaker amplifiers on Xiaomi 13 Pro (nuwa):
- * QUP2 SE0 I2C (0x00880000, gpio0/gpio1), 0x40 (bottom, reset gpio183, slot 0) and 0x42 (top, reset gpio182, slot 1).
+ * QUP2 SE0 I2C (0x00880000, gpio0/gpio1), 0x40 (bottom, cirrus,right-channel-amp, reset gpio183, slot 1 / right)
+ * and 0x42 (top/receiver, reset gpio182, slot 0 / left).
  * 16-bit stereo I2S from SECONDARY_MI2S_RX as clock slave with the internal DSP bypassed. Registers and values are 32-bit big-endian. */
 #include "ShengCs35l43.h"
 

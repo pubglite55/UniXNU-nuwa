@@ -35,6 +35,46 @@ def main():
     assert 'nuwa_cs35_first_read_retry' in audio and 'retryFirstId' in audio
     assert 'IOSleep(10); // let both CS35L41 parts settle after reset release' in audio
     assert 'native_audio_i2c_first[amp] = 0x80000000u | (ok ? 0x40000000u : 0) | attempts;' in audio
+    assert 'const unsigned slot = amp == 0 ? 1u : 0u;' in audio
+    board_text = (root/'board.toml').read_text(encoding='utf-8')
+    assert '["adt"."product"."haptics"."u32"]' in board_text
+    assert '"closed-loop" = 1' in board_text and '"supports-3rd-party-haptics" = 1' in board_text and '"power-control-features" = 2' in board_text
+    run('nuwa_cs35l41_slots', r'''#include "ShengCs35l43.h"
+#include <assert.h>
+#include <stdint.h>
+static uint32_t run_slot(unsigned slot) {
+    Cs35Step steps[CS35_MAX_STEPS];
+    const unsigned n = cs35_init_program(steps, slot);
+    assert(n > 0 && n <= CS35_MAX_STEPS);
+    Cs35Run r;
+    cs35_run_start(&r, steps, n);
+    uint32_t rx_slot_reg = 0x00000100u; /* CS35L41 reset default: RX2=1, RX1=0 */
+    for (;;) {
+        Cs35Action a;
+        const int k = cs35_run_next(&r, &a);
+        if (k == Cs35Finished) break;
+        if (k == Cs35Wait) continue;
+        const uint32_t reg = ((uint32_t)a.bytes[0] << 24) | ((uint32_t)a.bytes[1] << 16) |
+                             ((uint32_t)a.bytes[2] << 8) | a.bytes[3];
+        if (a.read_length) {
+            cs35_run_result(&r, reg == 0x00004820u ? rx_slot_reg : 0u);
+        } else {
+            const uint32_t val = ((uint32_t)a.bytes[4] << 24) | ((uint32_t)a.bytes[5] << 16) |
+                                 ((uint32_t)a.bytes[6] << 8) | a.bytes[7];
+            if (reg == 0x00004820u) rx_slot_reg = val;
+            cs35_run_result(&r, 0u);
+        }
+    }
+    return rx_slot_reg;
+}
+int main(void) {
+    /* Top speaker (0x42, left channel): slot 0 keeps ASP_RX1_SLOT=0, ASP_RX2_SLOT=1 intact. */
+    assert((run_slot(0u) & 0x3fu) == 0u && ((run_slot(0u) >> 8) & 0x3fu) == 1u);
+    /* Bottom speaker (0x40, cirrus,right-channel-amp): slot 1 writes ASP_RX1_SLOT=1, preserving ASP_RX2_SLOT=1. */
+    assert((run_slot(1u) & 0x3fu) == 1u && ((run_slot(1u) >> 8) & 0x3fu) == 1u);
+    return 0;
+}
+''', 'c11', a.cc, [pkg/'NuwaCs35l41.c'])
     function = re.search(r'bool setupBus\(unsigned b\) \{.*?\n}', audio, re.S).group(0)
     source = r'''#include "NuwaAudioI2cClock.h"
 #include <assert.h>

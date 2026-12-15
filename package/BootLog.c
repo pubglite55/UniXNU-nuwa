@@ -266,6 +266,8 @@ extern volatile uint32_t native_audio_amps[6][4] __attribute__((weak_import));
 extern volatile int32_t native_adsp_audio[8] __attribute__((weak_import));
 extern volatile int32_t native_mic_stats[16] __attribute__((weak_import));
 extern volatile int32_t native_audio_service[8] __attribute__((weak_import));
+extern volatile int32_t native_ahs_notifier_state __attribute__((weak_import));
+extern volatile int32_t native_haptics_stats[10] __attribute__((weak_import));
 extern volatile uint64_t native_audio_clock[4] __attribute__((weak_import));
 extern volatile int32_t native_audio_sync[5] __attribute__((weak_import));
 extern volatile uint64_t native_audio_requests[17] __attribute__((weak_import));
@@ -2367,6 +2369,15 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
       at = put(out, at, cap, row, sizeof row);
     }
   }
+  if (&native_haptics_stats && native_haptics_stats[0]) {
+    char row[220];
+    snprintf(row, sizeof row, "[haptics] st=%d ahs=%d apid=%d/%d/%d rev=%x hv=%x taps=%d pulses=%d err=%d rc=%d",
+             native_haptics_stats[0], &native_ahs_notifier_state ? native_ahs_notifier_state : -99,
+             native_haptics_stats[1], native_haptics_stats[2], native_haptics_stats[3],
+             (unsigned)native_haptics_stats[4], (unsigned)native_haptics_stats[5], native_haptics_stats[6],
+             native_haptics_stats[7], native_haptics_stats[8], native_haptics_stats[9]);
+    at = put(out, at, cap, row, sizeof row);
+  }
   // The microphone path (AudioProbe.cpp micBringUp): stage, PRM status, rail, TX SoundWire version, link, device status, device id,
   // codec efuse, codec SCP id, TX/VA MCLK control, interrupt status, component parameters, read timeouts, ms.
   if (&native_mic_stats && native_mic_stats[0]) {
@@ -2814,7 +2825,7 @@ static const struct {const char *prefix; uint8_t group;} log_tags[] = {
   {"bo ", LogGpu}, {"maint", LogGpu}, {"submit us", LogGpu}, {"vm ", LogGpu}, {"import", LogGpu}, {"walk", LogGpu}, {"coherence", LogGpu},
   {"display", LogDisplay}, {"direct scanout", LogDisplay}, {"scanout", LogDisplay}, {"dpu", LogDisplay}, {"swap", LogDisplay},
   {"wifi", LogWifi}, {"qrtr", LogWifi},
-  {"audio", LogAudio}, {"mic", LogAudio}, {"amps", LogAudio}, {"adsp", LogAudio},
+  {"audio", LogAudio}, {"mic", LogAudio}, {"amps", LogAudio}, {"adsp", LogAudio}, {"haptics", LogAudio},
   {"touch", LogInput}, {"hid", LogInput},
   {"video", LogVideo},
   {"thermal", LogPower}, {"board clock", LogPower}, {"battery", LogPower}, {"charger", LogPower}, {"clocks", LogPower}, {"cpu", LogPower},

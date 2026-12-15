@@ -529,7 +529,9 @@ bool setupAmps() {
     int32_t found = 0;
     for (unsigned amp = 0; amp < kAmpCount; ++amp) {
 #ifdef NUWA_AUDIO_CS35L41
-        const unsigned slot = amp == 0 ? 0u : 1u;
+        // nuwa-sm8550.dtsi: 0x40 (amp 0, B/bottom) carries cirrus,right-channel-amp -> I2S slot 1 (Right);
+        //                   0x42 (amp 1, T/top) is the left-channel amp -> I2S slot 0 (Left).
+        const unsigned slot = amp == 0 ? 1u : 0u;
 #else
         const unsigned slot = cs35_slot(amp);
 #endif
