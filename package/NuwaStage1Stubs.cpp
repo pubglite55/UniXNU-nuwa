@@ -44,7 +44,6 @@ void sheng_ethernet_probe(void) {}
 void sheng_gpu_pool_probe(void) {}
 void sheng_keyboard_probe(void) {}
 void sheng_software_aes_probe(void) {}
-void sheng_thermal_level_probe(void) {}
 void sheng_video_probe(void) {}
 
 // Single-element strong overrides for unused BootLog.c weak rings (BootLogDefaults.o);

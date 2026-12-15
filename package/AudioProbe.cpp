@@ -956,6 +956,17 @@ bool micRail() {
     send(res.address, 1800);
     send(res.address + 4, 1);
     native_mic_stats[2] = 3;
+#ifdef NUWA_AUDIO_CS35L41
+    // Xiaomi 13 Pro (nuwa) DTBO routes BOB1 (bobb1, 3.30..3.96 V) to wcd938x-codec:cdc-vdd-mic-bias-supply.
+    // Without bobb1 enabled, WCD9385 MICBIAS1..4 have no input supply and ADC capture only returns noise floor.
+    QcomRpmhResource bob;
+    if (!qcom_cmd_db_find(db, kDbSize, "bobb1", &bob)) {
+        send(bob.address + 8, 6);   // PMIC5_BOB_MODE_AUTO = 6 (PASS=2, PFM=4, AUTO=6, PWM=7)
+        send(bob.address, 3300);    // 3.30 V
+        send(bob.address + 4, 1);   // enable
+        native_mic_stats[2] = 7;
+    }
+#endif
     return true;
 }
 
@@ -1039,6 +1050,37 @@ bool micStream(uint8_t dev, uintptr_t tx, uintptr_t m) {
     ok = ok && swrUpdate(dev, 0x308f, 0x01, 0);
     if (!ok) {capStage(-1); return false;}
     capStage(2);
+#ifdef NUWA_AUDIO_CS35L41
+    // Xiaomi 13 Pro (nuwa) bottom main microphone (identical WCD9385 routing to fuxi per nuwa-audio-mtp.dtsi):
+    // MICBIAS1 (0x3022) at 2.75 V (0x23, matching qcom,cdc-micbias1-mv = 2750), then enabled (0x40);
+    // AMIC1 analog select (0x345a bit 0 = 1: 1=AMIC, 0=DMIC); TX analog & div2 clocks (0x3408);
+    // ADC1 normal mode (0x3457 FS_RATE_4P8, 0x300f bit 6 HPF1_INIT pulse, 0x3410 bits 3:0 TXD0_MODE = 3,
+    // 0x3409 bit 4 TXD0_CLK_EN); ADC1 gain 16 (+24 dB) in ANA_TX_CH1 (0x300e).
+    ok = swrUpdate(dev, 0x3022, 0x3f, 0x23) && swrUpdate(dev, 0x3409, 0xf0, 0xf0) && swrUpdate(dev, 0x3408, 0x10, 0x10) &&
+         swrUpdate(dev, 0x3417, 0x01, 0x01) && swrUpdate(dev, 0x3022, 0xc0, 0x40) && swrUpdate(dev, 0x345a, 0x01, 0x01) &&
+         swrUpdate(dev, 0x3408, 0x18, 0x18) && swrUpdate(dev, 0x3457, 0x03, 0x02) && swrUpdate(dev, 0x300f, 0x40, 0x40) &&
+         swrUpdate(dev, 0x3410, 0x0f, 0x03) && swrUpdate(dev, 0x3409, 0x10, 0x10) && swrUpdate(dev, 0x300f, 0x40, 0) &&
+         swrUpdate(dev, 0x300e, 0x1f, 16);
+    if (!ok) {capStage(-2); return false;}
+    capStage(3);
+    // Slave data port 1 (ADC1/ADC2), channel 1 (BIT(0) = ADC1), both banks: lane 2, sample interval 2, horizontal 0..15.
+    for (uint16_t bank = 0; bank <= 0x10 && ok; bank += 0x10)
+        ok = swrWrite(dev, (uint16_t)(0x122 + bank), 1) && swrWrite(dev, (uint16_t)(0x123 + bank), 0) && swrWrite(dev, (uint16_t)(0x124 + bank), 0) &&
+             swrWrite(dev, (uint16_t)(0x125 + bank), 0) && swrWrite(dev, (uint16_t)(0x126 + bank), 0xff) && swrWrite(dev, (uint16_t)(0x128 + bank), 2);
+    ok = ok && swrWrite(dev, 0x102, 0) && swrWrite(dev, 0x103, 0) && swrWrite(dev, 0x105, 0x01);
+    for (uint16_t bank = 0; bank <= 0x10 && ok; bank += 0x10) ok = swrWrite(dev, (uint16_t)(0x120 + bank), 0x01);
+    if (!ok) {capStage(-3); return false;}
+    // Master data port 2 in both banks: sample interval 1, channel 1 enabled (BIT(0) << 24), lane 2, horizontal 0..15.
+    for (uint32_t bank = 0; bank < 2; ++bank) {
+        wr32(m, 0x1224 + 0x40 * bank, 0x01u | 0x01u << 24);
+        wr32(m, 0x1228 + 0x40 * bank, 0x02);
+        wr32(m, 0x1234 + 0x40 * bank, 0xf0);
+    }
+    wr32(m, 0x122c, 0);
+    capStage(4);
+    // TX macro decimator 0: SWR_MIC0 (index 1, Master DP2 CH1) through SWR_MIC, 48 kHz, 150 Hz high-pass, clock on, muted until settling.
+    wr32(tx, 0x100, (rd32(tx, 0x100) & ~0xfu) | 1);
+#else
     // Micbias 3 at 2.75 V, then on; ADC2 from INP3 (AMIC3); the ADC clocks; ADC2 request in normal mode; ADC2 gain 18 (of 20; recordings
     // at 10 were quiet, i533).
     ok = swrUpdate(dev, 0x3025, 0x3f, 0x23) && swrUpdate(dev, 0x3409, 0xf0, 0xf0) && swrUpdate(dev, 0x3408, 0x10, 0x10) &&
@@ -1067,6 +1109,7 @@ bool micStream(uint8_t dev, uintptr_t tx, uintptr_t m) {
     capStage(4);
     // TX macro decimator 0: SWR_MIC1 through SWR_MIC, 48 kHz, 150 Hz high-pass, clock on, muted until the analog path settles.
     wr32(tx, 0x100, (rd32(tx, 0x100) & ~0xfu) | 2);
+#endif
     wr32(tx, 0x104, (rd32(tx, 0x104) & ~3u) | 1);
     wr32(tx, 0x404, (rd32(tx, 0x404) & ~(3u << 5 | 3u << 1)) | 2u << 5);
     wr32(tx, 0x400, (rd32(tx, 0x400) & ~0x3fu) | 4 | 0x10);

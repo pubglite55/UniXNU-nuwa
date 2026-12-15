@@ -57,6 +57,8 @@ static const UInt32 kZeroPeriod = SHENG_AUDIO_RING_FRAMES;
 static uint64_t gOutZeroOrigin, gOutZeroSeed;
 static uint64_t gInZeroOrigin, gInZeroSeed;
 static uint64_t gActAnchorHost, gActZeroOrigin, gActZeroSeed;
+static bool gActStreaming;
+static UInt32 gActSilentFrames;
 
 enum {
     kShengDevicePropertyDataSource = 'ssrc',
@@ -146,6 +148,11 @@ static int connectService(void) {
     return 0;
 }
 static kern_return_t call(uint32_t selector) {return gConnect ? IOConnectCallScalarMethod(gConnect, selector, NULL, 0, NULL, NULL) : KERN_FAILURE;}
+static inline void sendHaptic(uint32_t amp, uint32_t dur_ms) {
+    if (!gConnect) return;
+    uint64_t args[2] = { amp, dur_ms };
+    IOConnectCallScalarMethod(gConnect, ShengAudioSetHaptic, args, 2, NULL, NULL);
+}
 
 // CoreAudio's host clock frequency is 24 MHz; sync it to kernel ticks_per_frame if booted at 19.2 MHz.
 static void setHostClock(void) {
@@ -761,6 +768,8 @@ static OSStatus StartIO(AudioServerPlugInDriverRef d, AudioObjectID o, UInt32 cl
             gActAnchorHost = mach_absolute_time();
             gActZeroOrigin = 0;
             gActZeroSeed++;
+            gActStreaming = false;
+            gActSilentFrames = 0u;
             os_log_error(OS_LOG_DEFAULT, "ShengAudio: StartIO Actuator");
         }
         gActUsers++;
@@ -775,7 +784,11 @@ static OSStatus StopIO(AudioServerPlugInDriverRef d, AudioObjectID o, UInt32 cli
     pthread_mutex_lock(&gLock);
     if (o == kSpeakerDevice && gOutUsers && --gOutUsers == 0) call(ShengAudioStopOutput);
     else if (o == kMicDevice && gInUsers && --gInUsers == 0) call(ShengAudioStopInput);
-    else if (o == kActuatorDevice && gActUsers) --gActUsers;
+    else if (o == kActuatorDevice && gActUsers && --gActUsers == 0) {
+        gActStreaming = false;
+        gActSilentFrames = 0u;
+        sendHaptic(0, 0);
+    }
     noteRoute(o, client, false);
     pthread_mutex_unlock(&gLock);
     return 0;
@@ -918,8 +931,31 @@ static OSStatus DoIOOperation(AudioServerPlugInDriverRef d, AudioObjectID o, Aud
         ShengAudioRoute *r = audioRoute();
         r->actuator_writes++;
         const Float32 *src = main;
+        Float32 peak = 0.0f;
+        bool hasSignal = false;
         for (UInt32 i = 0; i < frames; ++i) {
-            if (isfinite(src[i]) && src[i] != 0.0f) {r->actuator_signal++; break;}
+            if (!isfinite(src[i])) continue;
+            const Float32 v = fabsf(src[i]);
+            if (v > 0.0f) hasSignal = true;
+            if (v > peak) peak = v;
+        }
+        if (hasSignal) r->actuator_signal++;
+        if (peak > 0.015f) {
+            gActSilentFrames = 0u;
+            gActStreaming = true;
+            const Float32 norm = sqrtf(fminf(peak, 1.0f));
+            UInt32 amp = 36u + (UInt32)(norm * 91.0f + 0.5f);
+            if (amp > 0x7fu) amp = 0x7fu;
+            UInt32 dur_ms = (UInt32)(((uint64_t)frames * 1000ULL + SHENG_AUDIO_RATE - 1ULL) / SHENG_AUDIO_RATE) + 4u;
+            if (dur_ms < 8u) dur_ms = 8u;
+            sendHaptic(amp, dur_ms);
+        } else if (gActStreaming) {
+            gActSilentFrames += frames;
+            if (gActSilentFrames >= 192u) {
+                gActStreaming = false;
+                gActSilentFrames = 0u;
+                sendHaptic(0, 0);
+            }
         }
     } else if (op == kAudioServerPlugInIOOperationReadInput && (stream == kSpeakerTelemetryStream || stream == kSpeakerTapStream)) {
         memset(main, 0, (size_t)frames * streamChannels(stream) * sizeof(Float32));

@@ -414,6 +414,7 @@ compile_cpp(KITS / 'NuwaFtm5Touch.cpp', OUT / 'NuwaFtm5Touch.o', ('-I', str(KITS
 compile_cpp(KITS / 'CpuFreqProbe.cpp', OUT / 'CpuFreqProbe.o', ('-I', str(KITS)))
 compile_cpp(KITS / 'ThermalProbe.cpp', OUT / 'ThermalProbe.o', ('-I', str(KITS)))
 compile_cpp(KITS / 'NuwaPanelProbe.cpp', OUT / 'NuwaPanelProbe.o', ('-I', str(KITS)))
+compile_cpp(KITS / 'NuwaHapticsProbe.cpp', OUT / 'NuwaHapticsProbe.o', ('-I', str(KITS)))
 gpu_includes = tuple(
     x for d in (
         'kits/sheng',
@@ -482,6 +483,7 @@ for stem, extra in (
     hw_objects.append(OUT / (stem + '.o'))
 for stem, extra in (
     ('AppleARMBacklight', ('-I', str(KITS))),
+    ('ThermalLevel', ('-I', str(KITS))),
     ('WifiNet', ('-I', str(KITS), '-I', str(WIFI / 'include'))),
     ('ShengAudioService', ('-I', str(KITS))),
 ):
@@ -776,7 +778,7 @@ run(['xcrun', 'ar', 'rcs', archive, late, OUT / 'original-bindings.o', OUT / 'or
      OUT / 'KeyStoreProbe.o', keyevents_late,
      hid_late, OUT / 'hid-bindings.o', OUT / 'hid-addresses.o', OUT / 'HidInputProbe.o',
      OUT / 'ButtonProbe.o', OUT / 'NuwaFtm5Touch.o', OUT / 'CpuFreqProbe.o',
-     OUT / 'ThermalProbe.o', OUT / 'NuwaPanelProbe.o', OUT / 'GpuPowerProbe.o', OUT / 'NuwaStage1Stubs.o', *adsp_objects, *hw_objects, *usb_objects])
+     OUT / 'ThermalProbe.o', OUT / 'NuwaPanelProbe.o', OUT / 'NuwaHapticsProbe.o', OUT / 'GpuPowerProbe.o', OUT / 'NuwaStage1Stubs.o', *adsp_objects, *hw_objects, *usb_objects])
 
 if BUILD == '22G100':
     symbols = run(['xcrun', 'nm', '-gU', archive], text=True).splitlines()
@@ -806,11 +808,18 @@ sources = [
     KITS / 'ButtonProbe.cpp',
     KITS / 'NuwaFtm5Touch.cpp',
     KITS / 'NuwaFtm5Core.h',
+    KITS / 'AppsSmmuLock.h',
     KITS / 'CpuFreqProbe.cpp',
+    KITS / 'CpuFreqSnapshot.h',
+    KITS / 'ThermalPolicy.h',
     KITS / 'ThermalProbe.cpp',
     KITS / 'ThermalProbe.h',
+    KITS / 'ThermalLevel.cpp',
+    KITS / 'ThermalLevel.h',
     KITS / 'NuwaPanelProbe.cpp',
     KITS / 'NuwaPanelCore.h',
+    KITS / 'NuwaHapticsProbe.cpp',
+    KITS / 'NuwaHapticsCore.h',
     KITS / 'GpuPowerProbe.cpp',
     KITS / 'GpuPowerBoard.h',
     KITS / 'NuwaStage1Stubs.cpp',

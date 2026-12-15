@@ -52,10 +52,13 @@ volatile uint32_t native_thermal_lmh[3][8];
 // no such sample), [7] the lowest running frequency in a limited sample (kHz).
 volatile int32_t native_thermal_limit[3][8];
 // Idle time of a CPU since boot in mach units (the kernel helper the governor uses).
-uint64_t sheng_cpu_idle_mach(int cpu) __attribute__((weak_import));
+uint64_t sheng_cpu_idle_mach(int cpu);
+extern volatile uint32_t sheng_thermal_pressure_level;
+void sheng_thermal_level_tick(void);
 void sheng_thermal_probe(void);
 void sheng_thermal_sample(void);
 unsigned sheng_thermal_row(unsigned index, char *row, unsigned size);
+bool sheng_thermal_boost_snapshot(ShengThermalBoostSnapshot *out);
 }
 
 namespace {
@@ -120,7 +123,6 @@ void sampleTemperatures() {
 
 // The busiest CPU of each domain over the time since the last sample, in per mille; false when there is no interval to measure over.
 bool busyShares(unsigned busy[3]) {
-    if (!sheng_cpu_idle_mach) return false;
     const uint64_t t = mach_absolute_time(), dt = t - gLastAbs;
     const bool measured = gLastAbs != 0 && dt != 0;
     gLastAbs = t;
@@ -174,28 +176,76 @@ void sampleDomains() {
     }
 }
 
+IOLock *gBoostLock = nullptr;
+IOLock *gBoostSnapLock = nullptr; // Release-published after gBoostLock is initialized and the first sample is published.
+ShengThermalBoostSnapshot gBoostSnap = {};
+
+void publishBoostSnapshot(uint32_t sampleCount) {
+    if (!gBoostLock) return;
+    uint64_t doneNs = 0;
+    absolutetime_to_nanoseconds(mach_absolute_time(), &doneNs);
+    IOLockLock(gBoostLock);
+    gBoostSnap.sample_ns = doneNs;
+    gBoostSnap.period_ms = gPeriodMs;
+    gBoostSnap.sample_count = sampleCount;
+    gBoostSnap.over_any = (native_thermal_over[0] | native_thermal_over[1] | native_thermal_over[2]) != 0 ? 1u : 0u;
+    for (unsigned d = 0; d < 3; ++d) {
+        gBoostSnap.cpu_mc[d] = native_thermal_now[THERMAL_GROUP_CPU_D0 + d];
+        gBoostSnap.lmh_pending[d] = native_thermal_lmh[d][7];
+    }
+    gBoostSnap.gpu_mc = native_thermal_now[THERMAL_GROUP_GPU];
+    gBoostSnap.mem_mc = native_thermal_mc[1][9];
+    gBoostSnap.pressure_level = __atomic_load_n(&sheng_thermal_pressure_level, __ATOMIC_ACQUIRE);
+    IOLockUnlock(gBoostLock);
+}
+
 void samplerThread(void *, wait_result_t) {
+    unsigned tickAccumMs = 500u;
     for (;;) {
         IOSleep(gPeriodMs);
         sheng_thermal_sample();
+        tickAccumMs += gPeriodMs;
+        if (tickAccumMs >= 500u) {
+            tickAccumMs = 0u;
+            sheng_thermal_level_tick();
+        }
     }
 }
 
 }  // namespace
 
+extern "C" bool sheng_thermal_boost_snapshot(ShengThermalBoostSnapshot *out) {
+    if (!out) return false;
+    IOLock *lock = __atomic_load_n(&gBoostSnapLock, __ATOMIC_ACQUIRE);
+    if (!lock) return false;
+    IOLockLock(lock);
+    const ShengThermalBoostSnapshot copy = gBoostSnap;
+    IOLockUnlock(lock);
+    if (copy.sample_count == 0 || copy.sample_ns == 0) return false;
+    *out = copy;
+    return true;
+}
+
 extern "C" void sheng_thermal_sample(void) {
     if (!gReady || __atomic_test_and_set(&gBusy, __ATOMIC_ACQUIRE)) return;
     sampleTemperatures();
     sampleDomains();
-    native_thermal_info[1] = native_thermal_info[1] + 1;
+    const uint32_t count = native_thermal_info[1] + 1;
+    native_thermal_info[1] = count;
     native_thermal_info[0] = 2;
+    publishBoostSnapshot(count);
     __atomic_clear(&gBusy, __ATOMIC_RELEASE);
 }
 
 extern "C" void sheng_thermal_probe(void) {
-    unsigned mode = 0, periodMs = 0;
-    PE_parse_boot_argn("thermal", &mode, sizeof(mode));
+    unsigned mode = 0, periodMs = 0, cpufreqBoost = 0;
+    const bool hasThermal = PE_parse_boot_argn("thermal", &mode, sizeof(mode)) != 0;
     PE_parse_boot_argn("thermal-ms", &periodMs, sizeof(periodMs));
+    if (!hasThermal && PE_parse_boot_argn("cpufreq-boost", &cpufreqBoost, sizeof(cpufreqBoost)) && cpufreqBoost)
+        mode = 1;
+    // Always run periodic TSENS sampling when thermal=1 so live temperature monitoring and cpufreq thermal gating stay active
+    // even without an explicit thermal-ms boot argument.
+    if (mode && !periodMs) periodMs = 200;
     if (!mode || gReady || native_thermal_info[0]) return;
     native_thermal_info[2] = (mode & 0xff) | periodMs << 8;
     for (unsigned c = 0; c < THERMAL_CONTROLLERS; ++c) {
@@ -213,11 +263,17 @@ extern "C" void sheng_thermal_probe(void) {
         for (unsigned i = 2; i < 7; ++i) native_thermal_limit[d][i] = THERMAL_NONE;
     }
     mapWindow(gGicd, kGicd);
+    gBoostLock = IOLockAlloc();
+    if (periodMs) gPeriodMs = periodMs < 10 ? 10 : periodMs;   // a sample is about seventy register reads; faster than this measures the probe
     native_thermal_info[0] = 1;
     gReady = true;
     sheng_thermal_sample();
+    if (gBoostLock) __atomic_store_n(&gBoostSnapLock, gBoostLock, __ATOMIC_RELEASE);
+    {
+        char row[256];
+        if (sheng_thermal_row(0, row, sizeof(row))) printf("[nuwa-thermal] %s (period=%u ms)\n", row, gPeriodMs);
+    }
     if (periodMs) {
-        gPeriodMs = periodMs < 10 ? 10 : periodMs;   // a sample is about seventy register reads; faster than this measures the probe
         thread_t thread = nullptr;
         if (kernel_thread_start(samplerThread, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);
     }

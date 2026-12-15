@@ -83,9 +83,18 @@ uint32_t sheng_battmgr_enable_request(uint8_t out[SHENG_BATTMGR_ENABLE_BYTES])
     return SHENG_BATTMGR_ENABLE_BYTES;
 }
 
+static int skip_field(unsigned cursor)
+{
+    /* Xiaomi 13 Pro (nuwa) is single-cell (no dual fuel gauges or tablet keyboard cover); skip sheng-tablet-only board fields
+     * so unsupported properties do not stall refresh cycles with 2 s timeouts. */
+    return cursor == BmGauge1Remaining || cursor == BmGauge1Full ||
+           cursor == BmGauge2Remaining || cursor == BmGauge2Full ||
+           cursor == BmSlaveAuthentic;
+}
+
 static void skip_to_wanted(ShengBattmgr *b)
 {
-    while (b->cursor < BmFields && kFields[b->cursor].slow && !b->slow_due) b->cursor++;
+    while (b->cursor < BmFields && (skip_field(b->cursor) || (kFields[b->cursor].slow && !b->slow_due))) b->cursor++;
 }
 
 static void advance(ShengBattmgr *b)
@@ -280,14 +289,17 @@ void sheng_battmgr_snapshot(const ShengBattmgr *b, ShengBatterySnapshot *s)
     s->time_to_empty_min = HAS(BmTimeToEmpty) && V(BmTimeToEmpty) > 0 && V(BmTimeToEmpty) < 100 * 3600 ? V(BmTimeToEmpty) / 60 : -1;
     s->time_to_full_min = HAS(BmTimeToFull) && V(BmTimeToFull) > 0 && V(BmTimeToFull) < 100 * 3600 ? V(BmTimeToFull) / 60 : -1;
     if (s->external) {
-        const int adapter = HAS(BmUsbAdapter) && V(BmUsbAdapter) > 0 ? V(BmUsbAdapter) : HAS(BmUsbType) ? V(BmUsbType) : 0;
+        int adapter = HAS(BmUsbAdapter) && V(BmUsbAdapter) > 0 ? V(BmUsbAdapter) : HAS(BmUsbType) ? V(BmUsbType) : 0;
+        if (adapter < 6 && HAS(BmRealType) && V(BmRealType) >= 6 && V(BmRealType) <= 8) adapter = V(BmRealType);
         s->adapter_family = family(adapter);
         s->adapter_mv = HAS(BmUsbVoltage) ? V(BmUsbVoltage) / 1000 : 0;
         s->adapter_ma = HAS(BmUsbMax) && V(BmUsbMax) > 0 ? V(BmUsbMax) / 1000 : HAS(BmUsbCurrent) ? V(BmUsbCurrent) / 1000 : 0;
         if (s->adapter_mv < 0) s->adapter_mv = 0;
         if (s->adapter_ma < 0) s->adapter_ma = -s->adapter_ma;
-        s->adapter_watts = HAS(BmPowerMax) && V(BmPowerMax) > 0 ? V(BmPowerMax) :
-            (int)(((int64_t)s->adapter_mv * s->adapter_ma + 500000) / 1000000);
+        const int measured_watts = (int)(((int64_t)s->adapter_mv * s->adapter_ma + 500000) / 1000000);
+        const int verified_pd = adapter >= 6 && adapter <= 8 && HAS(BmPdVerified) && V(BmPdVerified) != 0;
+        s->adapter_watts = HAS(BmPowerMax) && V(BmPowerMax) > 0 && (verified_pd || measured_watts <= 0)
+            ? V(BmPowerMax) : measured_watts;
     } else {
         s->adapter_family = 0;
         s->adapter_mv = s->adapter_ma = s->adapter_watts = 0;

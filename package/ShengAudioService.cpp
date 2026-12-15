@@ -14,9 +14,10 @@
 extern "C" IOBufferMemoryDescriptor *sheng_audio_memory(uint32_t type);   // retained; null when absent
 extern "C" int sheng_audio_request(uint32_t selector, uint32_t *active);  // 0 accepted
 extern "C" void sheng_audio_release_client(uint32_t *active);
+extern "C" int nuwa_haptics_set(uint32_t amp, uint32_t duration_ms);      // 0 accepted
 // [0] service state (1 published; negative: the step that failed), [1] opens, [2] closes, [3] requests, [4] refused requests,
 // [5] memory maps
-extern "C" {volatile int32_t native_audio_service[8];}
+extern "C" {volatile int32_t native_audio_service[8]; volatile int32_t native_ahs_notifier_state;}
 extern "C" vm_offset_t phystokv(uint64_t pa);
 extern "C" uint64_t pmap_find_pa(void *pmap, uint64_t va);
 // [audio-clock]: the last host clock request: the step it stopped at (0 done, 1 address, 2 prepare, 3 read through the caller, 4 physical
@@ -132,6 +133,8 @@ public:
                             void *reference) override {
         if (selector == ShengAudioSetHostClock && args->scalarInputCount == 1 && !args->structureInputSize)
             return setHostClock(owner, args->scalarInput[0]);
+        if (selector == ShengAudioSetHaptic && args->scalarInputCount == 2 && !args->structureInputSize)
+            return nuwa_haptics_set((uint32_t)args->scalarInput[0], (uint32_t)args->scalarInput[1]) ? kIOReturnNotReady : kIOReturnSuccess;
         if (selector > ShengAudioStopInput || args->scalarInputCount || args->structureInputSize) return kIOReturnBadArgument;
         native_audio_service[3] = native_audio_service[3] + 1;
         if (sheng_audio_request(selector, &activeDirections)) {native_audio_service[4] = native_audio_service[4] + 1; return kIOReturnNotReady;}
@@ -139,6 +142,16 @@ public:
     }
 };
 OSDefineMetaClassAndStructors(ShengAudioUserClient, IOUserClient)
+
+class AHSFirmwareReadyNotifier : public IOService {
+    OSDeclareDefaultStructors(AHSFirmwareReadyNotifier)
+public:
+    bool startNotifier() {
+        registerService();
+        return true;
+    }
+};
+OSDefineMetaClassAndStructors(AHSFirmwareReadyNotifier, IOService)
 
 // Called by AudioProbe.cpp once the speaker path is ready and this file's classes are registered.
 extern "C" void sheng_audio_service_start(void) {
@@ -156,4 +169,22 @@ extern "C" void sheng_audio_service_start(void) {
     }
     native_audio_service[0] = 1;
     audio->release();   // the platform's attachment keeps it
+
+    // Publish AHSFirmwareReadyNotifier so iOS AVHapticServer (com.apple.audio.hapticd) initializes cleanly;
+    // PM8550B HAP525_HV serves the Actuator stream via ShengAudioSetHaptic.
+    AHSFirmwareReadyNotifier *ahs = OSTypeAlloc(AHSFirmwareReadyNotifier);
+    if (!ahs || !ahs->init() || !ahs->attach(IOService::getPlatform())) {
+        if (ahs) ahs->release();
+        native_ahs_notifier_state = -1;
+        return;
+    }
+    if (!ahs->start(IOService::getPlatform()) || !ahs->startNotifier()) {
+        native_ahs_notifier_state = -2;
+        ahs->detach(IOService::getPlatform());
+        ahs->release();
+        return;
+    }
+    native_ahs_notifier_state = 1;
+    ahs->release();
+    IOLog("[nuwa-haptics] AHSFirmwareReadyNotifier published\n");
 }

@@ -30,8 +30,9 @@ constexpr uint32_t kDsiCtrlEnable = 1u << 0;
 constexpr uint32_t kDsiCtrlVideo = 1u << 1;
 constexpr uint32_t kDsiCtrlCommand = 1u << 2;
 
-constexpr uint32_t kPanelMaxLevel = 2047u;
-constexpr uint32_t kPanelDefaultLevel = 1024u;
+// Samsung E6 OLED (m2-38-0c-0a) DCS 0x51 is 12-bit linear DBV (0..0xfff, HBM above 0x7ff); cap normal slider at 0xbff (3071).
+constexpr uint32_t kPanelMaxLevel = 0xbffu;
+constexpr uint32_t kPanelDefaultLevel = 0x5ffu;
 
 // MDSS (0xae00000) -> MDP (0xae01000) -> INTF_1 (DSI0) = 0xae36000.
 constexpr uint64_t kIntf1Base = 0x0ae36000ull;
@@ -101,7 +102,7 @@ inline unsigned packDcsWords(const DcsCmd &cmd, uint32_t *outWords, unsigned max
 // Enable backlight dimming block control (WRCTRLD 0x53 = 0x20, BCTRL=1) per panel-m2-38-0c-0a.dtsi.
 inline constexpr DcsCmd kWrctrldOn = {0x15, 2, {0x53, 0x20}};
 
-// Build Samsung E6 MIPI DCS Write Display Brightness (0x51, big-endian 11-bit DBV 0..2047).
+// Build Samsung E6 MIPI DCS Write Display Brightness (0x51, big-endian 12-bit DBV 0..0xbff).
 inline DcsCmd makeBrightnessCmd(uint32_t level) {
     const uint32_t clamped = level > kPanelMaxLevel ? kPanelMaxLevel : level;
     return {0x39, 3, {0x51, uint8_t((clamped >> 8) & 0xffu), uint8_t(clamped & 0xffu)}};

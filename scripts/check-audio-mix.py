@@ -37,6 +37,9 @@ static Float32 gVolume=1;
 static Float32 gain(void){return gVolume;}
 static uint64_t mach_absolute_time(void){return 400000;}
 static void noteThread(ShengAudioDiag *d){(void)d;}
+static bool gActStreaming;
+static UInt32 gActSilentFrames, haptic_calls, haptic_last_amp, haptic_last_dur;
+static inline void sendHaptic(uint32_t amp, uint32_t dur_ms){haptic_calls++; haptic_last_amp=amp; haptic_last_dur=dur_ms;}
 #define os_log_info(...) ((void)++previews)
 '''
 
@@ -71,6 +74,9 @@ int main(void){
     for(unsigned i=0;i<8;i++) assert(!writeBlock(zero,1,kOutStream,100+i));
     assert(previews==8 && diag->writes==13 && r->silent_writes==9 && r->peak_bits==0x3f800000u);
     assert(!writeBlock(block,1,kActuatorStream,0) && r->actuator_signal==1 && r->actuator_writes==1);
+    assert(haptic_calls==1 && haptic_last_amp>36u && haptic_last_amp<=0x7fu && haptic_last_dur>=8u);
+    float act_silent[192]={0};
+    assert(!writeBlock(act_silent,192,kActuatorStream,1) && haptic_calls==2 && haptic_last_amp==0u && haptic_last_dur==0u);
     assert(diag->writes==13 && gOut[0]==32767);
     float tap[]={1,1,7.5f};
     assert(streamChannels(kSpeakerTelemetryStream)==4u && streamChannels(kSpeakerTapStream)==2u && streamChannels(kOutStream)==2u);

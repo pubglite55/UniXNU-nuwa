@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Fuxi iOS 27 Apple ID / Activation / Keychain / AMS / Absinthe compatibility dylib.
 // Injected into mobileactivationd, akd, accountsd, appleaccountd, appstored, itunesstored,
-// amsaccountsd, Preferences, and AppStore via kernel FUXI_P_LCOMPAT (DYLD_INSERT_LIBRARIES).
+// amsaccountsd, jetpackassetd, Preferences, AppStore, MobileStore, and Podcasts via kernel FUXI_P_LCOMPAT.
 #import <Foundation/Foundation.h>
 #import <Security/Security.h>
 #include <arpa/inet.h>
@@ -10,7 +10,9 @@
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <poll.h>
+#include <pthread.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <unistd.h>
 #include <mach-o/dyld.h>
 #include <objc/message.h>
@@ -30,8 +32,9 @@ enum : unsigned {
     kRoleBagShim    = 1u << 2,
     kRoleFairPlayUA = 1u << 3,
     kRoleAbsinthe   = 1u << 4,
-    kRoleAnisette   = 1u << 5,
-    kRoleMescal     = 1u << 6,
+    kRoleAnisette     = 1u << 5,
+    kRoleMescal       = 1u << 6,
+    kRoleStoreCatalog = 1u << 7,
 };
 
 static unsigned gRoles = kRoleNone;
@@ -1878,16 +1881,43 @@ static id fuxi_mescal_sess_sign(id self, SEL _cmd, id data, id bag, NSError **er
     return ((id (*)(id, SEL, id, id, NSError **))gOrigMescalSessSign)(self, _cmd, data, bag, err);
 }
 
-static id fuxi_mescal_fp_init(id self, SEL _cmd, id type, id logKey, NSError **err) {
-    NSError *e = nil;
-    id res = ((id (*)(id, SEL, id, id, NSError **))gOrigMescalFpInit)(self, _cmd, type, logKey, &e);
-    if (res) {
-        if (err) *err = e;
-        return res;
+static IMP gOrigMescalFpExchange, gOrigMescalFpVerifySig, gOrigMescalFpVerifyPrime;
+static BOOL gHookedMescalFpExchange, gHookedMescalFpVerifySig, gHookedMescalFpVerifyPrime;
+static const void *kFuxiFpStubKey = &kFuxiFpStubKey;
+
+typedef id (*FuxiFpInitFn)(__attribute__((ns_consumed)) id, SEL, NSInteger, id, NSError *__autoreleasing *) __attribute__((ns_returns_retained));
+typedef id (*FuxiObjcAllocFn)(id, SEL) __attribute__((ns_returns_retained));
+
+__attribute__((ns_returns_retained))
+static id fuxi_mescal_fp_init(__attribute__((ns_consumed)) id self, SEL _cmd, NSInteger type, id logKey, NSError *__autoreleasing *err) {
+    if (gOrigMescalFpInit) {
+        NSError *e = nil;
+        id res = ((FuxiFpInitFn)gOrigMescalFpInit)(self, _cmd, type, logKey, &e);
+        if (res) {
+            if (err) *err = e;
+            return res;
+        }
     }
     if (err) *err = nil;
-    os_log(gLog, "FuxiAppleID: AMSMescalFairPlay init failed -> bare signer for sapd");
-    Class cls = objc_getClass("AMSMescalFairPlay"); return cls ? ((id (*)(id, SEL))objc_msgSend)((id)cls, sel_registerName("alloc")) : nil;
+    os_log(gLog, "FuxiAppleID: AMSMescalFairPlay init failed -> bare stub signer");
+    Class cls = objc_getClass("AMSMescalFairPlay");
+    if (!cls) return nil;
+    id stub = ((FuxiObjcAllocFn)objc_msgSend)((id)cls, sel_registerName("alloc"));
+    if (stub) {
+        objc_setAssociatedObject(stub, kFuxiFpStubKey, @YES, OBJC_ASSOCIATION_RETAIN);
+    }
+    return stub;
+}
+
+static id fuxi_mescal_fp_exchange(id self, SEL _cmd, id data, NSError *__autoreleasing *err) {
+    if (objc_getAssociatedObject(self, kFuxiFpStubKey) != nil) {
+        if (err) {
+            *err = [NSError errorWithDomain:@"AMSErrorDomain" code:204
+                                   userInfo:@{ NSLocalizedDescriptionKey: @"sapd loopback unavailable" }];
+        }
+        return nil;
+    }
+    return gOrigMescalFpExchange ? ((id (*)(id, SEL, id, NSError *__autoreleasing *))gOrigMescalFpExchange)(self, _cmd, data, err) : nil;
 }
 
 static BOOL fuxi_mescal_fp_complete(id self, SEL _cmd) {
@@ -1896,7 +1926,23 @@ static BOOL fuxi_mescal_fp_complete(id self, SEL _cmd) {
     return YES;
 }
 
-static id fuxi_mescal_fp_sign(id self, SEL _cmd, id data, NSError **err) {
+static BOOL fuxi_mescal_fp_verify_sig(id self, SEL _cmd, id sig, id data, NSError *__autoreleasing *err) {
+    if (objc_getAssociatedObject(self, kFuxiFpStubKey) != nil) {
+        if (err) *err = nil;
+        return YES;
+    }
+    return gOrigMescalFpVerifySig ? ((BOOL (*)(id, SEL, id, id, NSError *__autoreleasing *))gOrigMescalFpVerifySig)(self, _cmd, sig, data, err) : NO;
+}
+
+static BOOL fuxi_mescal_fp_verify_prime(id self, SEL _cmd, id sig, NSError *__autoreleasing *err) {
+    if (objc_getAssociatedObject(self, kFuxiFpStubKey) != nil) {
+        if (err) *err = nil;
+        return YES;
+    }
+    return gOrigMescalFpVerifyPrime ? ((BOOL (*)(id, SEL, id, NSError *__autoreleasing *))gOrigMescalFpVerifyPrime)(self, _cmd, sig, err) : NO;
+}
+
+static id fuxi_mescal_fp_sign(id self, SEL _cmd, id data, NSError *__autoreleasing *err) {
     NSData *sig = [data isKindOfClass:NSData.class] ? fuxi_sapd_sign((NSData *)data) : nil;
     if (sig.length > 0) {
         if (err) *err = nil;
@@ -1904,7 +1950,14 @@ static id fuxi_mescal_fp_sign(id self, SEL _cmd, id data, NSError **err) {
                (unsigned long)[(NSData *)data length], (unsigned long)sig.length);
         return sig;
     }
-    return ((id (*)(id, SEL, id, NSError **))gOrigMescalFpSign)(self, _cmd, data, err);
+    if (objc_getAssociatedObject(self, kFuxiFpStubKey) != nil) {
+        if (err) {
+            *err = [NSError errorWithDomain:@"AMSErrorDomain" code:204
+                                   userInfo:@{ NSLocalizedDescriptionKey: @"sapd loopback unavailable" }];
+        }
+        return nil;
+    }
+    return gOrigMescalFpSign ? ((id (*)(id, SEL, id, NSError *__autoreleasing *))gOrigMescalFpSign)(self, _cmd, data, err) : nil;
 }
 
 static id fuxi_mescal_sess_sign_bag(id self, SEL _cmd, id data, id bag) {
@@ -1948,8 +2001,435 @@ static void fuxi_pat_fetch(id self, SEL _cmd, dispatch_queue_t queue, id handler
 }
 
 // ============================================================================
+// 5. App Store Catalog / Storefront / Deadlock Guards (Redwood-aligned)
+// ============================================================================
+static NSString *fuxi_storefront(void) {
+    static NSString *sStorefront = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        const char *paths[] = {
+            "/private/var/ngpu/storefront.txt",
+            "/private/var/hakios_sapd/storefront.txt",
+        };
+        for (size_t i = 0; i < sizeof(paths) / sizeof(paths[0]); ++i) {
+            NSString *raw = [NSString stringWithContentsOfFile:@(paths[i]) encoding:NSUTF8StringEncoding error:nil];
+            if (raw.length > 0) {
+                NSString *trimmed = [raw stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+                if (trimmed.length >= 6 && trimmed.length <= 32) {
+                    sStorefront = trimmed;
+                    break;
+                }
+            }
+        }
+        if (!sStorefront) {
+            sStorefront = @"143465-19,29"; /* CN zh-Hans default */
+        }
+    });
+    return sStorefront;
+}
+
+static bool fuxi_is_appstore_proc(void) {
+    const char *p = getprogname();
+    return p && !strcmp(p, "AppStore");
+}
+
+static bool fuxi_is_accountsd_proc(void) {
+    const char *p = getprogname();
+    return p && !strcmp(p, "accountsd");
+}
+
+static pthread_mutex_t gApiTokenMu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t gApiTokenCv = PTHREAD_COND_INITIALIZER;
+static char gApiToken[1536] = "";
+
+static int64_t fuxi_monotonic_ms(void) {
+    struct timespec ts = {};
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000LL + (int64_t)(ts.tv_nsec / 1000000L);
+}
+
+static void fuxi_capture_api_token(NSData *data) {
+    if (!data || data.length < 48 || data.length > 512u * 1024u) return;
+    NSString *str = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+    const char *body = str.UTF8String;
+    if (!body) return;
+    char best[1536] = "";
+    size_t bestLen = 0;
+    for (const char *p = body; *p != '\0'; ++p) {
+        if (*p == '"') {
+            const char *end = strchr(p + 1, '"');
+            if (!end) break;
+            size_t len = (size_t)(end - p - 1);
+            if (len > bestLen && len < sizeof(best)) {
+                bestLen = len;
+                memcpy(best, p + 1, len);
+                best[len] = '\0';
+            }
+            p = end;
+        }
+    }
+    if (bestLen > 40) {
+        pthread_mutex_lock(&gApiTokenMu);
+        bool changed = (strcmp(gApiToken, best) != 0);
+        if (changed) {
+            strlcpy(gApiToken, best, sizeof(gApiToken));
+            pthread_cond_broadcast(&gApiTokenCv);
+        }
+        pthread_mutex_unlock(&gApiTokenMu);
+        if (changed) {
+            os_log(gLog, "FuxiAppleID: captured storefront apiToken (%zu chars)", bestLen);
+        }
+    }
+}
+
+static id fuxi_make_media_token(void) {
+    Class tokCls = objc_getClass("AMSMediaToken");
+    if (!tokCls) return nil;
+    char buf[1536] = "";
+    pthread_mutex_lock(&gApiTokenMu);
+    strlcpy(buf, gApiToken, sizeof(buf));
+    pthread_mutex_unlock(&gApiTokenMu);
+    NSString *tokStr = buf[0] ? [NSString stringWithUTF8String:buf] : @"fuxi-media-token";
+    NSDate *exp = [NSDate dateWithTimeIntervalSinceNow:36000.0];
+    typedef id (*FuxiMediaTokInitFn)(__attribute__((ns_consumed)) id, SEL, id, id, double, BOOL) __attribute__((ns_returns_retained));
+    id alloc = ((FuxiObjcAllocFn)objc_msgSend)((id)tokCls, sel_registerName("alloc"));
+    if (!alloc) return nil;
+    return ((FuxiMediaTokInitFn)objc_msgSend)(alloc, sel_registerName("initWithString:expirationDate:lifetime:valid:"),
+                                              tokStr, exp, 36000.0, YES);
+}
+
+static IMP gOrigStorefront, gOrigStorefrontMedia, gOrigCachedStorefront;
+static IMP gOrigBagSfFixed, gOrigBagSfActive, gOrigSharedFpDevType;
+static IMP gOrigAcctForMedia, gOrigUpdateSf, gOrigAddCookies4;
+static IMP gOrigMReqInitURL, gOrigMReqSetURL, gOrigSessCreate;
+static IMP gOrigFetchMediaToken, gOrigResultData, gOrigShimBagValPriv;
+static IMP gOrigReversePushEnabled, gOrigShouldEnableRP;
+static BOOL gHookedStorefront, gHookedStorefrontMedia, gHookedCachedStorefront;
+static BOOL gHookedBagSfFixed, gHookedBagSfActive, gHookedSharedFpDevType;
+static BOOL gHookedAcctForMedia, gHookedUpdateSf, gHookedAddCookies4;
+static BOOL gHookedMReqInitURL, gHookedMReqSetURL, gHookedSessCreate;
+static BOOL gHookedFetchMediaToken, gHookedResultData, gHookedShimBagValPriv;
+static BOOL gHookedRemoteSignDef, gHookedRemoteSignEnc;
+static BOOL gHookedReversePushEnabled, gHookedShouldEnableRP;
+
+static id fuxi_store_ams_storefront(id self, SEL _cmd) {
+    id was = gOrigStorefront ? ((id (*)(id, SEL))gOrigStorefront)(self, _cmd) : nil;
+    return was ?: fuxi_storefront();
+}
+static id fuxi_store_ams_storefront_media(id self, SEL _cmd, id mediaType) {
+    id was = gOrigStorefrontMedia ? ((id (*)(id, SEL, id))gOrigStorefrontMedia)(self, _cmd, mediaType) : nil;
+    return was ?: fuxi_storefront();
+}
+static id fuxi_store_cached_storefront(id self, SEL _cmd) {
+    id was = gOrigCachedStorefront ? ((id (*)(id, SEL))gOrigCachedStorefront)(self, _cmd) : nil;
+    return was ?: fuxi_storefront();
+}
+static id fuxi_store_bag_sf_fixed(id self, SEL _cmd, id mediaType) {
+    id was = gOrigBagSfFixed ? ((id (*)(id, SEL, id))gOrigBagSfFixed)(self, _cmd, mediaType) : nil;
+    return was ?: fuxi_storefront();
+}
+static id fuxi_store_bag_sf_active(id self, SEL _cmd, id mediaType) {
+    id was = gOrigBagSfActive ? ((id (*)(id, SEL, id))gOrigBagSfActive)(self, _cmd, mediaType) : nil;
+    return was ?: fuxi_storefront();
+}
+static id fuxi_store_shared_fp_devtype(id self, SEL _cmd) {
+    (void)self;
+    (void)_cmd;
+    return fuxi_is_accountsd_proc() ? nil : @"FUXI-STORE-CLIENT";
+}
+static BOOL fuxi_store_no_remote_signing(id self, SEL _cmd) {
+    (void)self;
+    (void)_cmd;
+    return NO;
+}
+static NSInteger fuxi_store_reverse_push_enabled(id self, SEL _cmd) {
+    (void)self;
+    (void)_cmd;
+    return 0;
+}
+static id fuxi_store_should_enable_rp(id self, SEL _cmd, id task) {
+    Class promiseCls = objc_getClass("AMSPromise");
+    Class boolCls = objc_getClass("AMSBoolean");
+    if (promiseCls && boolCls) {
+        id noObj = ((id (*)(id, SEL, BOOL))objc_msgSend)((id)boolCls, sel_registerName("booleanWithBool:"), NO);
+        id p = noObj ? ((id (*)(id, SEL, id))objc_msgSend)((id)promiseCls, sel_registerName("promiseWithResult:"), noObj) : nil;
+        if (p) return p;
+    }
+    return gOrigShouldEnableRP ? ((id (*)(id, SEL, id))gOrigShouldEnableRP)(self, _cmd, task) : nil;
+}
+
+static id fuxi_acct_continue_block(id self, SEL _cmd, id block) {
+    (void)_cmd;
+    if (block) {
+        void (^cb)(id, id) = (void (^)(id, id))block;
+        cb(self, nil);
+    }
+    Class promiseCls = objc_getClass("AMSPromise");
+    return promiseCls ? ((id (*)(id, SEL, id))objc_msgSend)((id)promiseCls, sel_registerName("promiseWithResult:"), nil) : nil;
+}
+
+static void fuxi_teach_account_promise(void) {
+    static int done = 0;
+    if (__atomic_load_n(&done, __ATOMIC_ACQUIRE)) return;
+    Class acctCls = objc_getClass("ACAccount");
+    if (!acctCls) return;
+    if (__atomic_exchange_n(&done, 1, __ATOMIC_ACQ_REL) != 0) return;
+    if (!class_getInstanceMethod(acctCls, sel_registerName("continueWithBlock:"))) {
+        class_addMethod(acctCls, sel_registerName("continueWithBlock:"), (IMP)fuxi_acct_continue_block, "@@:@?");
+    }
+    if (!class_getInstanceMethod(acctCls, sel_registerName("thenWithBlock:"))) {
+        class_addMethod(acctCls, sel_registerName("thenWithBlock:"), (IMP)fuxi_acct_continue_block, "@@:@?");
+    }
+}
+
+static id fuxi_store_acct_for_media(id self, SEL _cmd, id mediaType, BOOL updateSf) {
+    fuxi_teach_account_promise();
+    SEL localSel = sel_registerName("ams_localiTunesAccount");
+    id local = [self respondsToSelector:localSel] ? ((id (*)(id, SEL))objc_msgSend)(self, localSel) : nil;
+    Class promiseCls = objc_getClass("AMSPromise");
+    if (local && promiseCls) {
+        return ((id (*)(id, SEL, id))objc_msgSend)((id)promiseCls, sel_registerName("promiseWithResult:"), local);
+    }
+    return gOrigAcctForMedia ? ((id (*)(id, SEL, id, BOOL))gOrigAcctForMedia)(self, _cmd, mediaType, updateSf) : nil;
+}
+
+static id fuxi_store_update_sf(id self, SEL _cmd, id account) {
+    Class bpCls = objc_getClass("AMSBinaryPromise");
+    if (bpCls) {
+        return ((id (*)(id, SEL))objc_msgSend)((id)bpCls, sel_registerName("promiseWithSuccess"));
+    }
+    return gOrigUpdateSf ? ((id (*)(id, SEL, id))gOrigUpdateSf)(self, _cmd, account) : nil;
+}
+
+static void fuxi_store_add_cookies4(id self, SEL _cmd, id account, id client, id bag, BOOL cleanup) {
+    if (!account) return;
+    SEL localSel = sel_registerName("ams_isLocalAccount");
+    if ([account respondsToSelector:localSel] && ((BOOL (*)(id, SEL))objc_msgSend)(account, localSel)) {
+        return;
+    }
+    if (gOrigAddCookies4) {
+        ((void (*)(id, SEL, id, id, id, BOOL))gOrigAddCookies4)(self, _cmd, account, client, bag, cleanup);
+    }
+}
+
+static void fuxi_apply_store_req_flags(id req, NSURL *url) {
+    if (!req) return;
+    SEL ssoSel = sel_registerName("set_preventsAppSSO:");
+    if ([req respondsToSelector:ssoSel]) {
+        ((void (*)(id, SEL, BOOL))objc_msgSend)(req, ssoSel, YES);
+    }
+    NSString *host = url.host;
+    if (host && ([host containsString:@"amp-api"] || [host containsString:@"mzstatic.com"])) {
+        SEL h3Sel = sel_registerName("setAssumesHTTP3Capable:");
+        if ([req respondsToSelector:h3Sel]) {
+            ((void (*)(id, SEL, BOOL))objc_msgSend)(req, h3Sel, NO);
+        }
+    }
+}
+
+typedef id (*FuxiMReqInitFn)(__attribute__((ns_consumed)) id, SEL, NSURL *, NSURLRequestCachePolicy, NSTimeInterval) __attribute__((ns_returns_retained));
+
+__attribute__((ns_returns_retained))
+static id fuxi_store_mreq_init_url(__attribute__((ns_consumed)) id self, SEL _cmd, NSURL *url,
+                                   NSURLRequestCachePolicy policy, NSTimeInterval timeout) {
+    id r = gOrigMReqInitURL ? ((FuxiMReqInitFn)gOrigMReqInitURL)(self, _cmd, url, policy, timeout) : nil;
+    fuxi_apply_store_req_flags(r, url);
+    return r;
+}
+
+static void fuxi_store_mreq_set_url(id self, SEL _cmd, NSURL *url) {
+    if (gOrigMReqSetURL) {
+        ((void (*)(id, SEL, NSURL *))gOrigMReqSetURL)(self, _cmd, url);
+    }
+    fuxi_apply_store_req_flags(self, url);
+}
+
+static void fuxi_store_sess_create(id self, SEL _cmd, id req, unsigned long long sp, id activity, id h1, id h2) {
+    NSURL *u = [req respondsToSelector:@selector(URL)] ? ((NSURL *(*)(id, SEL))objc_msgSend)(req, @selector(URL)) : nil;
+    NSString *us = u.absoluteString;
+    bool wantApiTok = (us && [us containsString:@"apiToken"]);
+    if (wantApiTok && h2) {
+        void (^origDone)(id, id) = [(void (^)(id, id))h2 copy];
+        void (^wrapped)(id, id) = ^(id result, id error) {
+            if (result && [result respondsToSelector:sel_registerName("data")]) {
+                NSData *d = ((NSData *(*)(id, SEL))objc_msgSend)(result, sel_registerName("data"));
+                fuxi_capture_api_token(d);
+            }
+            origDone(result, error);
+        };
+        if (gOrigSessCreate) {
+            ((void (*)(id, SEL, id, unsigned long long, id, id, id))gOrigSessCreate)(self, _cmd, req, sp, activity, h1, wrapped);
+        }
+        return;
+    }
+    if (gOrigSessCreate) {
+        ((void (*)(id, SEL, id, unsigned long long, id, id, id))gOrigSessCreate)(self, _cmd, req, sp, activity, h1, h2);
+    }
+}
+
+static id fuxi_store_fetch_media_token(id self, SEL _cmd) {
+    if (!gOrigFetchMediaToken) return nil;
+    if (!fuxi_is_appstore_proc()) {
+        return ((id (*)(id, SEL))gOrigFetchMediaToken)(self, _cmd);
+    }
+    Class mutCls = objc_getClass("AMSMutablePromise");
+    id ours = mutCls ? [[mutCls alloc] init] : nil;
+    id real = ((id (*)(id, SEL))gOrigFetchMediaToken)(self, _cmd);
+    if (!ours || !real || ![real respondsToSelector:sel_registerName("addFinishBlock:")]) {
+        return real;
+    }
+    void (^finishBlock)(id, id) = ^(id result, id error) {
+        SEL finSel = sel_registerName("isFinished");
+        if ([ours respondsToSelector:finSel] && ((BOOL (*)(id, SEL))objc_msgSend)(ours, finSel)) return;
+        if (result) {
+            ((void (*)(id, SEL, id))objc_msgSend)(ours, sel_registerName("finishWithResult:"), result);
+        } else {
+            dispatch_async(dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^{
+                int64_t endMs = fuxi_monotonic_ms() + 12000LL;
+                pthread_mutex_lock(&gApiTokenMu);
+                while (gApiToken[0] == '\0') {
+                    int64_t remMs = endMs - fuxi_monotonic_ms();
+                    if (remMs <= 0LL) break;
+                    struct timespec rel = { (time_t)(remMs / 1000LL), (long)((remMs % 1000LL) * 1000000LL) };
+                    if (pthread_cond_timedwait_relative_np(&gApiTokenCv, &gApiTokenMu, &rel) != 0) break;
+                }
+                pthread_mutex_unlock(&gApiTokenMu);
+                if (!([ours respondsToSelector:finSel] && ((BOOL (*)(id, SEL))objc_msgSend)(ours, finSel))) {
+                    id made = fuxi_make_media_token();
+                    if (made) {
+                        ((void (*)(id, SEL, id))objc_msgSend)(ours, sel_registerName("finishWithResult:"), made);
+                    } else if ([ours respondsToSelector:sel_registerName("finishWithError:")]) {
+                        NSError *ferr = [error isKindOfClass:NSError.class]
+                            ? (NSError *)error
+                            : [NSError errorWithDomain:@"AMSErrorDomain" code:301
+                                              userInfo:@{ NSLocalizedDescriptionKey: @"media token unavailable" }];
+                        ((void (*)(id, SEL, id))objc_msgSend)(ours, sel_registerName("finishWithError:"), ferr);
+                    }
+                }
+            });
+        }
+    };
+    ((void (*)(id, SEL, id))objc_msgSend)(real, sel_registerName("addFinishBlock:"), finishBlock);
+    return ours;
+}
+
+static int fuxi_fix_icons_walk(id obj, int depth) {
+    if (!obj || depth >= 32) return 0;
+    int changed = 0;
+    if ([obj isKindOfClass:NSDictionary.class]) {
+        static NSString *const iconKeys[4] = {
+            @"iconArtwork", @"customIconArtwork", @"circularIconArtwork", @"ovalIconArtwork"
+        };
+        static NSString *const artKeys[4] = {
+            @"artwork", @"customArtwork", @"circularArtwork", @"ovalArtwork"
+        };
+        NSDictionary *dict = (NSDictionary *)obj;
+        for (int i = 0; i < 4; ++i) {
+            id ia = dict[iconKeys[i]];
+            id aw = dict[artKeys[i]];
+            if ([ia isKindOfClass:NSMutableDictionary.class] && [aw isKindOfClass:NSDictionary.class]) {
+                id iau = ((NSDictionary *)ia)[@"url"];
+                id awu = ((NSDictionary *)aw)[@"url"];
+                if ([iau isKindOfClass:NSString.class] && [awu isKindOfClass:NSString.class] &&
+                    [(NSString *)iau containsString:@"Placeholder.mill"] &&
+                    ![(NSString *)awu containsString:@"Placeholder.mill"]) {
+                    ((NSMutableDictionary *)ia)[@"url"] = awu;
+                    changed++;
+                }
+            }
+        }
+        for (id val in dict.allValues) {
+            changed += fuxi_fix_icons_walk(val, depth + 1);
+        }
+    } else if ([obj isKindOfClass:NSArray.class]) {
+        for (id item in (NSArray *)obj) {
+            changed += fuxi_fix_icons_walk(item, depth + 1);
+        }
+    }
+    return changed;
+}
+
+static id fuxi_store_result_data(id self, SEL _cmd) {
+    if (!gOrigResultData) return nil;
+    id raw = ((id (*)(id, SEL))gOrigResultData)(self, _cmd);
+    if (!fuxi_is_appstore_proc() || ![raw isKindOfClass:NSData.class]) return raw;
+    NSData *data = (NSData *)raw;
+    static char kIconCacheKey;
+    id cached = objc_getAssociatedObject(self, &kIconCacheKey);
+    if (cached) return (cached == NSNull.null) ? data : cached;
+    id resp = [self respondsToSelector:@selector(response)] ? ((id (*)(id, SEL))objc_msgSend)(self, @selector(response)) : nil;
+    NSURL *u = [resp respondsToSelector:@selector(URL)] ? ((NSURL *(*)(id, SEL))objc_msgSend)(resp, @selector(URL)) : nil;
+    NSString *us = u.absoluteString;
+    NSData *patched = nil;
+    if (us && [us containsString:@"amp-api"] &&
+        data.length >= 16u && data.length <= 4u * 1024u * 1024u &&
+        memmem(data.bytes, data.length, "Placeholder.mill", 16u) != NULL) {
+        NSError *err = nil;
+        id root = [NSJSONSerialization JSONObjectWithData:data options:NSJSONReadingMutableContainers error:&err];
+        if (root && fuxi_fix_icons_walk(root, 0) > 0) {
+            patched = [NSJSONSerialization dataWithJSONObject:root options:0 error:&err];
+        }
+    }
+    objc_setAssociatedObject(self, &kIconCacheKey, patched ? (id)patched : NSNull.null, OBJC_ASSOCIATION_RETAIN);
+    return patched ?: data;
+}
+
+static id fuxi_bag_value_for_key_priv(id self, SEL _cmd, id key, NSUInteger valueType) {
+    id r = gOrigShimBagValPriv ? ((id (*)(id, SEL, id, NSUInteger))gOrigShimBagValPriv)(self, _cmd, key, valueType) : nil;
+    if (valueType == 0 && [key isKindOfClass:NSString.class] && [key isEqualToString:@"absinthe-requests"] && fuxi_bag_missing(r)) {
+        id frozen = fuxi_frozen_bag_value(key, valueType);
+        if (frozen) return frozen;
+    }
+    return r;
+}
+
+// ============================================================================
 // Helper + Hook installer
 // ============================================================================
+static void fuxi_swizzle_any(Class cls, const char *selName, IMP replacement, IMP *origOut, BOOL *flag, const char *label) {
+    if (!cls || *flag) return;
+    SEL sel = sel_registerName(selName);
+    Method m = class_getInstanceMethod(cls, sel);
+    if (!m) return;
+    IMP cur = method_getImplementation(m);
+    if (cur == replacement) {
+        *flag = YES;
+        return;
+    }
+    if (origOut) *origOut = cur;
+    Class sup = class_getSuperclass(cls);
+    if (sup && m == class_getInstanceMethod(sup, sel)) {
+        if (!class_addMethod(cls, sel, replacement, method_getTypeEncoding(m))) return;
+    } else {
+        method_setImplementation(m, replacement);
+    }
+    *flag = YES;
+    os_log(gLog, "FuxiAppleID: hooked %{public}s", label);
+}
+
+static void fuxi_swizzle_class(Class cls, const char *selName, IMP replacement, IMP *origOut, BOOL *flag, const char *label) {
+    if (!cls || *flag) return;
+    SEL sel = sel_registerName(selName);
+    Method m = class_getClassMethod(cls, sel);
+    if (!m) return;
+    Class meta = object_getClass((id)cls);
+    if (!meta) return;
+    IMP cur = method_getImplementation(m);
+    if (cur == replacement) {
+        *flag = YES;
+        return;
+    }
+    if (origOut) *origOut = cur;
+    Class supMeta = class_getSuperclass(meta);
+    if (supMeta && m == class_getInstanceMethod(supMeta, sel)) {
+        if (!class_addMethod(meta, sel, replacement, method_getTypeEncoding(m))) return;
+    } else {
+        method_setImplementation(m, replacement);
+    }
+    *flag = YES;
+    os_log(gLog, "FuxiAppleID: hooked %{public}s", label);
+}
+
 static void fuxi_swizzle(Class cls, const char *selName, IMP replacement, IMP *origOut, BOOL *flag, const char *label) {
     if (!cls || *flag) return;
     SEL sel = sel_registerName(selName);
@@ -2003,12 +2483,14 @@ static void fuxi_install_hooks(void) {
         if (shim) {
             fuxi_swizzle(shim, "arrayForKey:", (IMP)fuxi_bag_array_for_key, &gOrigBagArray, &gHookedBagArray, "-[ISAMSBagShim arrayForKey:]");
             fuxi_swizzle(shim, "bagValueForKey:valueType:", (IMP)fuxi_bag_value_for_key, &gOrigBagValue, &gHookedBagValue, "-[ISAMSBagShim bagValueForKey:valueType:]");
+            fuxi_swizzle_any(shim, "_bagValueForKey:valueType:", (IMP)fuxi_bag_value_for_key_priv, &gOrigShimBagValPriv, &gHookedShimBagValPriv, "-[ISAMSBagShim _bagValueForKey:valueType:]");
         }
     }
 
     if (gRoles & kRoleFairPlayUA) {
         Class ua = objc_getClass("AMSUserAgent");
         fuxi_swizzle(ua, "_iOSComponentFairPlayDeviceType", (IMP)fuxi_fp_device_type, NULL, &gHookedFpUA, "-[AMSUserAgent _iOSComponentFairPlayDeviceType]");
+        fuxi_swizzle_any(ua, "_sharedComponentFairPlayDeviceType", (IMP)fuxi_store_shared_fp_devtype, &gOrigSharedFpDevType, &gHookedSharedFpDevType, "-[AMSUserAgent _sharedComponentFairPlayDeviceType]");
     }
 
     if (gRoles & kRoleAbsinthe) {
@@ -2116,8 +2598,11 @@ static void fuxi_install_hooks(void) {
         fuxi_swizzle(msess, "signData:bag:", (IMP)fuxi_mescal_sess_sign_bag, &gOrigMescalSessSignBag, &gHookedMescalSessSignBag, "-[AMSMescalSession signData:bag:]");
         Class mfp = objc_getClass("AMSMescalFairPlay");
         fuxi_swizzle(mfp, "initWithMescalType:logKey:error:", (IMP)fuxi_mescal_fp_init, &gOrigMescalFpInit, &gHookedMescalFpInit, "-[AMSMescalFairPlay initWithMescalType:logKey:error:]");
+        fuxi_swizzle_any(mfp, "exchangeData:error:", (IMP)fuxi_mescal_fp_exchange, &gOrigMescalFpExchange, &gHookedMescalFpExchange, "-[AMSMescalFairPlay exchangeData:error:]");
         fuxi_swizzle(mfp, "isComplete", (IMP)fuxi_mescal_fp_complete, &gOrigMescalFpComplete, &gHookedMescalFpComplete, "-[AMSMescalFairPlay isComplete]");
         fuxi_swizzle(mfp, "signData:error:", (IMP)fuxi_mescal_fp_sign, &gOrigMescalFpSign, &gHookedMescalFpSign, "-[AMSMescalFairPlay signData:error:]");
+        fuxi_swizzle_any(mfp, "verifySignature:forData:error:", (IMP)fuxi_mescal_fp_verify_sig, &gOrigMescalFpVerifySig, &gHookedMescalFpVerifySig, "-[AMSMescalFairPlay verifySignature:forData:error:]");
+        fuxi_swizzle_any(mfp, "verifyPrimeSignature:error:", (IMP)fuxi_mescal_fp_verify_prime, &gOrigMescalFpVerifyPrime, &gHookedMescalFpVerifyPrime, "-[AMSMescalFairPlay verifyPrimeSignature:error:]");
         Class pat = objc_getClass("NSPPrivateAccessTokenFetcher");
         fuxi_swizzle(pat, "fetchTokenWithQueue:completionHandler:", (IMP)fuxi_pat_fetch, &gOrigPatFetch, &gHookedPatFetch, "-[NSPPrivateAccessTokenFetcher fetchTokenWithQueue:completionHandler:]");
         Class mp = objc_getClass("AMSMutablePromise");
@@ -2143,6 +2628,45 @@ static void fuxi_install_hooks(void) {
         if (prog && !strcmp(prog, "accountsd")) {
             Class nsSess = objc_getClass("NSURLSession");
             fuxi_swizzle(nsSess, "dataTaskWithRequest:", (IMP)fuxi_ns_sess_data_task_auth, &gOrigNsSessDataTaskAuth, &gHookedNsSessDataTaskAuth, "-[NSURLSession dataTaskWithRequest:] (auth_native->fast)");
+        }
+    }
+
+    if (gRoles & kRoleStoreCatalog) {
+        Class amsDef = objc_getClass("AMSDefaults");
+        fuxi_swizzle_class(amsDef, "enableRemoteSecuritySigning", (IMP)fuxi_store_no_remote_signing, NULL, &gHookedRemoteSignDef, "+[AMSDefaults enableRemoteSecuritySigning]");
+        fuxi_swizzle_class(amsDef, "reversePushEnabled", (IMP)fuxi_store_reverse_push_enabled, &gOrigReversePushEnabled, &gHookedReversePushEnabled, "+[AMSDefaults reversePushEnabled]");
+        Class reqEnc = objc_getClass("AMSURLRequestEncoder");
+        fuxi_swizzle_any(reqEnc, "enableRemoteSecuritySigning", (IMP)fuxi_store_no_remote_signing, NULL, &gHookedRemoteSignEnc, "-[AMSURLRequestEncoder enableRemoteSecuritySigning]");
+        Class protoH = objc_getClass("AMSURLProtocolHandler");
+        fuxi_swizzle_any(protoH, "shouldEnableReversePushForTask:", (IMP)fuxi_store_should_enable_rp, &gOrigShouldEnableRP, &gHookedShouldEnableRP, "-[AMSURLProtocolHandler shouldEnableReversePushForTask:]");
+
+        if (!fuxi_is_accountsd_proc()) {
+            Class mutReq = objc_getClass("NSMutableURLRequest");
+            fuxi_swizzle_any(mutReq, "initWithURL:cachePolicy:timeoutInterval:", (IMP)fuxi_store_mreq_init_url, &gOrigMReqInitURL, &gHookedMReqInitURL, "-[NSMutableURLRequest initWithURL:cachePolicy:timeoutInterval:]");
+            fuxi_swizzle_any(mutReq, "setURL:", (IMP)fuxi_store_mreq_set_url, &gOrigMReqSetURL, &gHookedMReqSetURL, "-[NSMutableURLRequest setURL:]");
+            fuxi_swizzle_any(mutReq, "ams_addCookiesForAccount:clientInfo:bag:cleanupGlobalCookies:", (IMP)fuxi_store_add_cookies4, &gOrigAddCookies4, &gHookedAddCookies4, "-[NSMutableURLRequest ams_addCookiesForAccount:...]");
+
+            Class acctCls = objc_getClass("ACAccount");
+            fuxi_swizzle_any(acctCls, "ams_storefront", (IMP)fuxi_store_ams_storefront, &gOrigStorefront, &gHookedStorefront, "-[ACAccount ams_storefront]");
+            fuxi_swizzle_any(acctCls, "ams_storefrontForMediaType:", (IMP)fuxi_store_ams_storefront_media, &gOrigStorefrontMedia, &gHookedStorefrontMedia, "-[ACAccount ams_storefrontForMediaType:]");
+
+            Class bagDs = objc_getClass("AMSBagNetworkDataSource");
+            fuxi_swizzle_any(bagDs, "cachedStorefront", (IMP)fuxi_store_cached_storefront, &gOrigCachedStorefront, &gHookedCachedStorefront, "-[AMSBagNetworkDataSource cachedStorefront]");
+            Class bagFix = objc_getClass("AMSBagFixedAccountProvider");
+            fuxi_swizzle_any(bagFix, "bagStorefrontForAccountMediaType:", (IMP)fuxi_store_bag_sf_fixed, &gOrigBagSfFixed, &gHookedBagSfFixed, "-[AMSBagFixedAccountProvider bagStorefrontForAccountMediaType:]");
+            Class bagAct = objc_getClass("AMSBagActiveAccountProvider");
+            fuxi_swizzle_any(bagAct, "bagStorefrontForAccountMediaType:", (IMP)fuxi_store_bag_sf_active, &gOrigBagSfActive, &gHookedBagSfActive, "-[AMSBagActiveAccountProvider bagStorefrontForAccountMediaType:]");
+
+            Class acctStore = objc_getClass("ACAccountStore");
+            fuxi_swizzle_any(acctStore, "_ams_localiTunesAccountForAccountMediaType:updateStorefront:", (IMP)fuxi_store_acct_for_media, &gOrigAcctForMedia, &gHookedAcctForMedia, "-[ACAccountStore _ams_localiTunesAccountForAccountMediaType:updateStorefront:]");
+            fuxi_swizzle_any(acctStore, "_updateStorefrontInLocalAccount:", (IMP)fuxi_store_update_sf, &gOrigUpdateSf, &gHookedUpdateSf, "-[ACAccountStore _updateStorefrontInLocalAccount:]");
+
+            Class amsSess = objc_getClass("AMSURLSession");
+            fuxi_swizzle_any(amsSess, "createDataTaskWithRequest:signpostID:activity:dataTaskCreationCompletionHandler:requestCompletionHandler:", (IMP)fuxi_store_sess_create, &gOrigSessCreate, &gHookedSessCreate, "-[AMSURLSession createDataTaskWithRequest:...] (apiToken)");
+            Class tokSvc = objc_getClass("AMSMediaTokenService");
+            fuxi_swizzle_any(tokSvc, "fetchMediaToken", (IMP)fuxi_store_fetch_media_token, &gOrigFetchMediaToken, &gHookedFetchMediaToken, "-[AMSMediaTokenService fetchMediaToken]");
+            Class urlRes = objc_getClass("AMSURLResult");
+            fuxi_swizzle_any(urlRes, "data", (IMP)fuxi_store_result_data, &gOrigResultData, &gHookedResultData, "-[AMSURLResult data] (iconArtwork)");
         }
     }
 
@@ -2266,10 +2790,12 @@ __attribute__((constructor)) static void fuxi_appleid_init(void) {
         gRoles = kRoleKeychain | kRoleAnisette;
         fuxi_install_akd_aps_hook();
     } else if (!strcmp(prog, "accountsd")) {
-        gRoles = kRoleKeychain | kRoleAbsinthe | kRoleBagShim | kRoleFairPlayUA | kRoleAnisette | kRoleMescal;
+        gRoles = kRoleKeychain | kRoleAbsinthe | kRoleBagShim | kRoleFairPlayUA | kRoleAnisette | kRoleMescal | kRoleStoreCatalog;
     } else if (!strcmp(prog, "appstored") || !strcmp(prog, "itunesstored") ||
-               !strcmp(prog, "amsaccountsd") || !strcmp(prog, "AppStore")) {
-        gRoles = kRoleKeychain | kRoleBagShim | kRoleFairPlayUA | kRoleAnisette | kRoleMescal;
+               !strcmp(prog, "amsaccountsd") || !strcmp(prog, "AppStore") ||
+               !strcmp(prog, "jetpackassetd") || !strcmp(prog, "MobileStore") ||
+               !strcmp(prog, "Podcasts")) {
+        gRoles = kRoleKeychain | kRoleBagShim | kRoleFairPlayUA | kRoleAnisette | kRoleMescal | kRoleStoreCatalog;
     } else if (!strcmp(prog, "appleaccountd")) {
         gRoles = kRoleKeychain | kRoleAbsinthe | kRoleAnisette;
     } else if (!strcmp(prog, "Preferences")) {

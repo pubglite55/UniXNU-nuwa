@@ -140,12 +140,13 @@
   # Mode 1 starts the UART.SK controller and mounts the 22G100 userspace adapter
   # (BlueTool + patched bluetoothd + QcaBTType0.dylib + libFuxiAppleID.dylib).
   "bluetooth=1",
-  "audio=1",
+  "audio=5",
   "charge-auth=0",
   "armcpu-edge=1",
+  "edge-prime-cpu=7",
+  "cpufreq-boost=1",
   "cpufreq-boost-ms=350",
   "cpufreq-frame-ms=180",
-  "gpu-dcvs-min=8",
   "gpu-preempt=1",
   "tu-autotune=0",
   "m2v-inline=0",
@@ -231,6 +232,10 @@ trust_components = ["StaticTrustCache", "Cryptex1,SystemTrustCache"]
 "artwork-device-subtype" = 2778
 "ui-reachability" = 1
 "ui-pip" = 1
+
+["adt"."product"."bytes"]
+# Xiaomi 13 Pro (nuwa) physical rounded corner radius: 140px @ 1440px width -> ~125px @ 1284px -> 42 pt (42/1).
+"display-corner-radius" = "2a00000001000000"
 
 ["adt"."product"."audio"."u32"]
 "acoustic-id" = 8004

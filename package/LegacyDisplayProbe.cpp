@@ -584,6 +584,7 @@ extern "C" void sheng_software_aes_probe(void) __attribute__((weak_import));   /
 extern void sheng_adsp_probe(void);
 extern void sheng_battery_probe(void);
 extern void sheng_audio_probe(void);
+extern void nuwa_haptics_probe(void);
 extern void sheng_buttons_probe(void);
 extern void sheng_backlight_probe(void);
 extern "C" void sheng_keyboard_probe(void) __attribute__((weak_import));
@@ -682,6 +683,7 @@ void native_legacy_display_late_probe(void) {
     sheng_adsp_probe();
     sheng_battery_probe();
     sheng_audio_probe();
+    nuwa_haptics_probe();
     sheng_buttons_probe();
     sheng_backlight_probe();
     if (sheng_keyboard_probe) sheng_keyboard_probe();

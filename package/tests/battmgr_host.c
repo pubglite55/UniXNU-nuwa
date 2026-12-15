@@ -17,7 +17,8 @@ static uint32_t keyboard_set_count, keyboard_set_value, keyboard_set_result;
 static uint32_t failing_usb = 0xffffffffu;
 static int board_answers;  /* 0: the firmware refuses the board properties */
 static uint32_t failing_battery = 0xffffffffu;
-static unsigned asked_battery[24], asked_usb[8];
+static unsigned asked_battery[24], asked_usb[8], asked_board[256];
+enum { kFullFields = BmFields - 5, kFastFields = BmFields - 9 };
 static uint32_t answer(const uint8_t *request, uint8_t *out)
 {
     CHECK(le32(request) == SHENG_BATTMGR_OWNER && le32(request + 4) == SHENG_BATTMGR_TYPE_REQUEST && le32(request + 12) == 0);
@@ -30,6 +31,7 @@ static uint32_t answer(const uint8_t *request, uint8_t *out)
         put32(out + 16, (uint32_t)battery[property]); put32(out + 20, property == failing_battery);
     } else if (opcode == SHENG_BATTMGR_OP_BOARD_GET) {
         CHECK(property < 256);
+        asked_board[property]++;
         put32(out + 16, (uint32_t)board[property]); put32(out + 20, !board_answers);
     } else if (opcode == SHENG_BATTMGR_OP_BOARD_SET) {
         CHECK(property == SHENG_BATTMGR_KEYBOARD_PLUGIN);
@@ -82,21 +84,22 @@ int main(void)
     usb[0] = 0;
     sheng_battmgr_init(&b);
     CHECK(sheng_battmgr_next(&b, request) == 0);  /* no cycle yet */
-    sheng_battmgr_refresh(&b, 0);                  /* the first cycle reads the slow fields anyway */
-    CHECK(run_cycle(&b) == BmFields && b.cycles_done == 1);
+    sheng_battmgr_refresh(&b, 0);                  /* the first cycle reads the slow fields anyway (minus 5 dual-cell fields) */
+    CHECK(run_cycle(&b) == kFullFields && b.cycles_done == 1);
+    CHECK(!asked_board[0x8a] && !asked_board[0x8b] && !asked_board[0xa6] && !asked_board[0xa7] && !asked_board[0xa5]);
     sheng_battmgr_snapshot(&b, &s);
     CHECK(s.present && !s.external && !s.charging && !s.fully_charged && !s.critical);
     CHECK(s.percent == 88 && s.charge_known && s.voltage_mv == 3950 && s.current_ma == -812 && s.temperature == 2950 && s.temperature_valid);
     CHECK(s.raw_mah == 3200 && s.full_mah == 8600 && s.design_mah == 8800 && s.cycles == 37);
     CHECK(s.time_to_empty_min == 360 && s.time_to_full_min == -1 && s.adapter_family == 0 && s.adapter_watts == 0);
 
-    /* A plain refresh skips full, design, cycles and the authentication of both cells. */
+    /* A plain refresh skips full, design, cycles, authentic and the 5 single-cell skipped fields. */
     memset(asked_battery, 0, sizeof asked_battery);
     sheng_battmgr_refresh(&b, 0);
-    CHECK(run_cycle(&b) == BmFields - 5 && !asked_battery[16] && !asked_battery[17] && !asked_battery[18]);
+    CHECK(run_cycle(&b) == kFastFields && !asked_battery[16] && !asked_battery[17] && !asked_battery[18]);
     CHECK(asked_battery[13] && asked_battery[15] && asked_battery[20] && asked_battery[21] && !asked_battery[19] && !asked_battery[14]);
     sheng_battmgr_refresh(&b, 1);
-    CHECK(run_cycle(&b) == BmFields);
+    CHECK(run_cycle(&b) == kFullFields);
 
     /* On a PD charger, charging: 9 V at 2.6 A in, 23 W; then full. */
     battery[0] = 1; usb[0] = 1; usb[6] = 6; usb[1] = 9000000; usb[3] = -2600000; battery[9] = -2400000; battery[20] = 1800;
@@ -125,11 +128,11 @@ int main(void)
 
     /* A failing property is an error and stays invalid; the cycle goes on. */
     failing_battery = 13;
-    const uint32_t errors_before = b.errors;  /* the eight board properties this firmware refuses count too */
+    const uint32_t errors_before = b.errors;  /* the four active fast board properties this firmware refuses count too */
     sheng_battmgr_refresh(&b, 0);
     run_cycle(&b);
     sheng_battmgr_snapshot(&b, &s);
-    CHECK(b.errors == errors_before + 9 && s.temperature == 0 && !((b.valid >> BmTemperature) & 1));
+    CHECK(b.errors == errors_before + 5 && s.temperature == 0 && !((b.valid >> BmTemperature) & 1));
     failing_battery = 0xffffffffu;
 
     /* The fixed out-of-range temperature the firmware answers without a reading is no temperature. */
@@ -145,41 +148,42 @@ int main(void)
     CHECK(!s.temperature_valid);
     battery[13] = 2950;
 
-    /* The capacity property is the state of charge whenever the firmware answers it (hundredths of a percent), as Android
-     * reads it: on nuwa the second gauge reports an unused cell (0 mAh of 1001 mAh), whose full charge inflated the gauge
-     * sum's denominator (17 % against the firmware's 23 %). The gauges answer for it when a cycle could not read it. */
+    /* On single-cell nuwa, BmCapacity is always primary and dual-gauge board queries are skipped; verify BmRealType PD
+     * fallback and BmPdVerified adapter watts gating, plus snapshot fallback when gauge bits are already populated. */
     board_answers = 1;
-    board[0x8a] = 1000; board[0x8b] = 5000; board[0xa6] = 0; board[0xa7] = 1001;
     battery[4] = 2300;
+    usb[0] = 1; usb[6] = 5; usb[7] = 5; usb[1] = 9000000; usb[3] = -2000000;
+    board[0x07] = 6; board[0x33] = 120; board[0x18] = 0;  /* unverified PD: prefer measured 18 W over board max 120 W */
     sheng_battmgr_refresh(&b, 0);
     run_cycle(&b);
     sheng_battmgr_snapshot(&b, &s);
     CHECK(s.percent == 23 && s.charge_known && !s.critical);
-    /* Without the property the gauges answer: (1000 + 1000) / (5000 + 4800) = 20 %. */
-    board[0xa6] = 1000; board[0xa7] = 4800;
+    CHECK(s.adapter_family == 0xe000400au && s.adapter_watts == 18);
+    board[0x18] = 1;  /* verified PD: use firmware adapter watts (120 W) */
+    sheng_battmgr_refresh(&b, 0);
+    run_cycle(&b);
+    sheng_battmgr_snapshot(&b, &s);
+    CHECK(s.adapter_family == 0xe000400au && s.adapter_watts == 120);
+    /* Snapshot gauge fallback still works if BmCapacity is absent and gauge bits are populated. */
+    usb[0] = 0; battery[0] = 2;
     sheng_battmgr_refresh(&b, 0);
     run_cycle(&b);
     b.valid &= ~(1u << BmCapacity);
     b.charge_known &= ~(1u << BmCapacity);
+    b.valid |= (1u << BmGauge1Remaining) | (1u << BmGauge1Full) | (1u << BmGauge2Remaining) | (1u << BmGauge2Full);
+    b.value[BmGauge1Remaining] = 1000; b.value[BmGauge1Full] = 5000;
+    b.value[BmGauge2Remaining] = 1000; b.value[BmGauge2Full] = 4800;
     sheng_battmgr_snapshot(&b, &s);
     CHECK(s.percent == 20 && s.charge_known && !s.critical);
-    board[0xa6] = 4800;  /* rounds: 5800 * 100 / 9800 = 59.18 */
-    sheng_battmgr_refresh(&b, 0);
-    run_cycle(&b);
-    b.valid &= ~(1u << BmCapacity);
-    b.charge_known &= ~(1u << BmCapacity);
+    b.value[BmGauge2Remaining] = 4800;  /* rounds: 5800 * 100 / 9800 = 59.18 */
     sheng_battmgr_snapshot(&b, &s);
     CHECK(s.percent == 59);
-    board[0x8a] = 5000; board[0xa6] = 4900;  /* more than full reads 100 */
-    sheng_battmgr_refresh(&b, 0);
-    run_cycle(&b);
-    b.valid &= ~(1u << BmCapacity);
-    b.charge_known &= ~(1u << BmCapacity);
+    b.value[BmGauge1Remaining] = 5000; b.value[BmGauge2Remaining] = 4900;  /* more than full reads 100 */
     sheng_battmgr_snapshot(&b, &s);
     CHECK(s.percent == 100);
-    /* A cycle that cannot read the gauges keeps the property's answer. */
+    b.valid &= ~((1u << BmGauge1Remaining) | (1u << BmGauge1Full) | (1u << BmGauge2Remaining) | (1u << BmGauge2Full));
     board_answers = 0;
-    board[0x8a] = 0; board[0x8b] = 0; board[0xa6] = 0; board[0xa7] = 0;
+    board[0x07] = 0; board[0x33] = 0; board[0x18] = 0;
     sheng_battmgr_refresh(&b, 0);
     run_cycle(&b);
     sheng_battmgr_snapshot(&b, &s);
@@ -220,8 +224,8 @@ int main(void)
     /* A timeout on the last field ends the cycle. */
     sheng_battmgr_init(&b);
     sheng_battmgr_refresh(&b, 1);
-    for (unsigned i = 0; i < BmFields; ++i) {CHECK(sheng_battmgr_next(&b, request) == 24); sheng_battmgr_timeout(&b);}
-    CHECK(b.cycles_done == 1 && b.timeouts == BmFields && sheng_battmgr_next(&b, request) == 0);
+    for (unsigned i = 0; i < kFullFields; ++i) {CHECK(sheng_battmgr_next(&b, request) == 24); sheng_battmgr_timeout(&b);}
+    CHECK(b.cycles_done == 1 && b.timeouts == kFullFields && sheng_battmgr_next(&b, request) == 0);
     sheng_battmgr_snapshot(&b, &s);
     CHECK(!s.present && !s.external && s.percent == 0 && s.time_to_empty_min == -1);
 
@@ -264,10 +268,10 @@ int main(void)
         sheng_battmgr_timeout(&b);
     }
     CHECK(b.keyboard_tries == 3 && b.keyboard_result == -60);
-    CHECK(run_cycle(&b) == BmFields && b.keyboard_acked == -1);
+    CHECK(run_cycle(&b) == kFullFields && b.keyboard_acked == -1);
     keyboard_set_result = 1;
     sheng_battmgr_refresh(&b, 0);
-    CHECK(run_cycle(&b) == BmFields - 5 + 3 && b.keyboard_tries == 3 && b.keyboard_result == 1);
+    CHECK(run_cycle(&b) == kFastFields + 3 && b.keyboard_tries == 3 && b.keyboard_result == 1);
     keyboard_set_result = 0;
     sheng_battmgr_refresh(&b, 0); run_cycle(&b); run_cycle(&b);
     CHECK(b.keyboard_acked == 1 && b.keyboard_sets == 1);
@@ -307,7 +311,7 @@ int main(void)
     sheng_battmgr_init(&b);
     usb[0] = 1; usb[6] = 1; usb[7] = 1; usb[5] = 100000; usb_set_count = 0; usb_set_result = 0;
     sheng_battmgr_refresh(&b, 1);
-    CHECK(run_cycle(&b) == BmFields && b.limit_due == 900000);
+    CHECK(run_cycle(&b) == kFullFields && b.limit_due == 900000);
     CHECK(sheng_battmgr_next(&b, request) == 24 && le32(request + 8) == SHENG_BATTMGR_OP_USB_SET && le32(request + 16) == 5);
     CHECK(le32(request + 20) == 900000 && sheng_battmgr_next(&b, reply) == 0);  /* one in flight */
     answer(request, reply);

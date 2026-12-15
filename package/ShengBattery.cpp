@@ -210,6 +210,8 @@ class ShengBattery : public IOPMPowerSource {
         if (s.external_known) {
             setExternalConnected(s.external);
             setExternalChargeCapable(s.external);
+            // powerd reads AppleRawExternalConnected to decide whether displayed capacity may rise while charging.
+            flag("AppleRawExternalConnected", s.external);
         }
         if (s.external_known && s.status_known) setIsCharging(s.charging);
         setAtCriticalLevel(s.critical);
@@ -254,6 +256,9 @@ class ShengBattery : public IOPMPowerSource {
             published = true;
             registerService();
             native_battery_stats[0] = 4;
+            printf("[nuwa-battery] published: pct=%d%% mv=%d ma=%d ext=%d chg=%d full=%d cap=%d/%d temp=%d(%d)\n",
+                   s.percent, s.voltage_mv, s.current_ma, s.external, s.charging, s.fully_charged,
+                   s.full_mah, s.design_mah, s.temperature, s.temperature_valid);
         }
         updateStatus();
     }
@@ -395,7 +400,7 @@ class ShengBattery : public IOPMPowerSource {
 public:
     bool startBattery() {
         sheng_battmgr_init(&bm);
-        uint32_t authentication = 1;
+        uint32_t authentication = 0;  // nuwa: pure read-only battmgr by default; opt-in via charge-auth=1
         PE_parse_boot_argn("charge-auth", &authentication, sizeof authentication);
         chargeAuthEnabled = authentication != 0;
         sheng_charge_auth_init(&auth, chargeAuthEnabled ? &kChargeCrypto : nullptr);

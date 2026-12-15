@@ -108,6 +108,18 @@ jobs:
           "$RUNNER_TEMP/audio_i2c_tests"
           python3 ../scripts/check-usb-audio-0004.py --qcom ../drivers/QcomDwc3 --work-dir "$RUNNER_TEMP/usb-audio-0004" --cc clang --cxx clang++
           python3 ../scripts/check-country-locale.py --cxx clang++
+      - name: test thermal, haptics and battery host logic
+        working-directory: device
+        run: |
+          xcrun clang -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Ipackage package/tests/thermal_policy_host.c -o "$RUNNER_TEMP/thermal_policy_host"
+          "$RUNNER_TEMP/thermal_policy_host"
+          xcrun clang -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Ipackage package/tests/thermallevel_host.c -o "$RUNNER_TEMP/thermallevel_host"
+          "$RUNNER_TEMP/thermallevel_host"
+          xcrun clang -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Ipackage package/tests/thermal_host.c -o "$RUNNER_TEMP/thermal_host"
+          "$RUNNER_TEMP/thermal_host"
+          xcrun clang -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Ipackage package/tests/nuwa_haptics_host.c -o "$RUNNER_TEMP/nuwa_haptics_host"
+          "$RUNNER_TEMP/nuwa_haptics_host"
+          python3 scripts/check-battery-host.py --cc clang
       - name: test 22G100 native account, Bluetooth adapter and Redwood HTTP host logic
         if: steps.vars.outputs.os_profile == 'ios-18.6.2-22G100'
         working-directory: device

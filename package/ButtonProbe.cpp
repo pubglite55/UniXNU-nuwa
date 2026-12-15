@@ -12,6 +12,7 @@
 #include <IOKit/IOMemoryDescriptor.h>
 #include <IOKit/IODeviceMemory.h>
 #include <kern/thread.h>
+#include <kern/clock.h>
 #include <pexpert/pexpert.h>
 #if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
 #include <IOKit/IOService.h>
@@ -23,6 +24,8 @@ extern "C" {
 }
 
 extern "C" int armcpu_spi_attach(uint32_t, bool, void (*)(void *), void *, uint32_t *, uint64_t *) __attribute__((weak_import));
+extern "C" void nuwa_cpufreq_display_power(bool on);
+extern "C" void nuwa_gpu_display_power(bool on);
 // [0] stage (1 mapped, 2 configured, 3 armed, -9 masked after an interrupt storm, other negatives: the step that failed), [1] interrupts, [2] reports, [3] pressed mask,
 // [4] power APID, [5] GPIO APID, [6] interrupts of other APIDs cleared, [7] PDC version, [8] last error, [9] spurious interrupts
 extern "C" {volatile int32_t native_buttons_stats[10];}
@@ -43,6 +46,10 @@ br_arbiter gArb;
 int gPon = -1, gGpio = -1;
 uint32_t gApids;
 volatile uint32_t gEvents;
+// Report bits of the buttons whose interrupt fired since the thread last looked (both edges), so a press released before the thread
+// runs is still reported under load.
+volatile uint32_t gEdges;
+uint32_t gMissed;
 void (*volatile gSink)(void *, uint32_t);
 // Set by sheng_buttons_sleep_check when the power key woke the system: the thread then reports neither that press nor its release.
 int gSwallowPower;
@@ -110,6 +117,10 @@ void buttonsIrq(void *) {
             const uint32_t status = *apidReg(apid, kIrqStatus);
             *apidReg(apid, kIrqClear) = status;
             if (status) br_write8(gChn.va, apid, kLatchedClr, (uint8_t)status);
+            uint32_t edges = 0;
+            if (apid == gPon) {if (status & kPowerBit) edges |= kReportPower; if (status & kResinBit) edges |= kReportVolumeDown;}
+            else if (status & kGpioBit) edges |= kReportVolumeUp;
+            __atomic_fetch_or(&gEdges, edges, __ATOMIC_RELEASE);
             ours = true;
         }
     }
@@ -181,15 +192,27 @@ bool setup() {
     }
     if (rc) {fail(6, rc); return false;}
     native_buttons_stats[0] = 3;
+    printf("[nuwa-buttons] armed: arbiter=0x%x apids=%u pon_apid=%d gpio_apid=%d pdc=0x%x initial=0x%x\n",
+           version, gApids, gPon, gGpio, (unsigned)native_buttons_stats[7], pressed());
     return true;
+}
+
+uint64_t nowNs() {
+    uint64_t ns = 0;
+    absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
+    return ns;
 }
 
 void buttonsThread(void *, wait_result_t) {
     thread_set_thread_name(current_thread(), "buttons");
     if (!setup()) return;
     uint32_t seen = gEvents, last = 0;
+    uint64_t lastReleaseNs[4] = {};
+    constexpr uint64_t kBounceGuardNs = 40000000ULL;    // 40 ms guard so release contact bounce does not synthesize a phantom missed click.
     for (;;) {
+        const uint64_t now = nowNs();
         uint32_t mask = pressed();
+        uint32_t edges = __atomic_exchange_n(&gEdges, 0u, __ATOMIC_ACQUIRE);
 #if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
         if (__atomic_exchange_n(&gWakeUserActive, 0, __ATOMIC_ACQ_REL)) {
             if (IOPMrootDomain *root = IOService::getPMRootDomain()) root->requestUserActive(root, "sheng power key");
@@ -197,10 +220,50 @@ void buttonsThread(void *, wait_result_t) {
 #endif
         int swallow = __atomic_load_n(&gSwallowPower, __ATOMIC_ACQUIRE);
         if (swallow) {
-            if (!sheng_sleep_swallow(&swallow, (mask & kReportPower) != 0)) mask &= ~kReportPower;
+            if (!sheng_sleep_swallow(&swallow, (mask & kReportPower) != 0)) {
+                mask &= ~kReportPower;
+                edges &= ~kReportPower;
+            }
             __atomic_store_n(&gSwallowPower, swallow, __ATOMIC_RELEASE);
         }
+        // A button released before and after but with an interrupt in between was a whole click the level read missed: report it,
+        // unless that same button was just released within the contact-bounce window.
+        uint32_t missed = edges & ~mask & ~last;
+        for (unsigned bit = 1; bit < 4; ++bit) {
+            if ((missed & (1u << bit)) && lastReleaseNs[bit] && (now - lastReleaseNs[bit] < kBounceGuardNs)) {
+                missed &= ~(1u << bit);
+            }
+        }
+        if (missed) {
+            if (missed & kReportPower) {
+                nuwa_cpufreq_display_power(true);
+                nuwa_gpu_display_power(true);
+            }
+            gMissed += __builtin_popcount(missed);
+            void (*sink)(void *, uint32_t) = __atomic_load_n(&gSink, __ATOMIC_ACQUIRE);
+            if (sink) {
+                sink(gSinkContext, last | missed);
+                IOSleep(10);
+                sink(gSinkContext, last);
+                native_buttons_stats[2] = native_buttons_stats[2] + 2;
+            }
+            const uint64_t done = nowNs();
+            for (unsigned bit = 1; bit < 4; ++bit) {
+                if (missed & (1u << bit)) lastReleaseNs[bit] = done;
+            }
+            printf("[nuwa-buttons] missed click 0x%x reported (missed=%u)\n", missed, gMissed);
+        }
         if (mask != last) {
+            const uint32_t newlyPressed = mask & ~last;
+            const uint32_t released = last & ~mask;
+            for (unsigned bit = 1; bit < 4; ++bit) {
+                if (newlyPressed & (1u << bit)) lastPressNs[bit] = now;
+                if (released & (1u << bit)) lastReleaseNs[bit] = now;
+            }
+            if (newlyPressed & kReportPower) {
+                nuwa_cpufreq_display_power(true);
+                nuwa_gpu_display_power(true);
+            }
             last = mask;
             native_buttons_stats[3] = (int32_t)mask;
             void (*sink)(void *, uint32_t) = __atomic_load_n(&gSink, __ATOMIC_ACQUIRE);
