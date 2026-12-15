@@ -257,7 +257,6 @@ void buttonsThread(void *, wait_result_t) {
             const uint32_t newlyPressed = mask & ~last;
             const uint32_t released = last & ~mask;
             for (unsigned bit = 1; bit < 4; ++bit) {
-                if (newlyPressed & (1u << bit)) lastPressNs[bit] = now;
                 if (released & (1u << bit)) lastReleaseNs[bit] = now;
             }
             if (newlyPressed & kReportPower) {

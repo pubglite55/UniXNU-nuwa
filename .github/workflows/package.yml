@@ -149,6 +149,7 @@ jobs:
             echo "apply $p"
             git apply "$p"
           done
+          python3 tests/source_fetch_test.py -v
       - uses: actions/checkout@v4
         with:
           repository: UniXNU/UniXNU

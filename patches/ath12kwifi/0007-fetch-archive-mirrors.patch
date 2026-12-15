@@ -1,0 +1,156 @@
+diff --git a/tests/source_fetch_test.py b/tests/source_fetch_test.py
+index 2ee57af..46b394e 100644
+--- a/tests/source_fetch_test.py
++++ b/tests/source_fetch_test.py
+@@ -1,10 +1,13 @@
+ #!/usr/bin/env python3
+-"""Verify cone-mode sparse paths for directory and individual-file source locks."""
++"""Verify sparse paths and locked supplicant downloads without network access."""
++import hashlib
+ import importlib.util
++from io import BytesIO
+ from pathlib import Path
+ import tempfile
+ import unittest
+ from unittest.mock import patch
++from urllib.error import HTTPError, URLError
+ 
+ spec = importlib.util.spec_from_file_location('fetch_sources', Path(__file__).resolve().parents[1] / 'tools/fetch-sources.py')
+ fetch = importlib.util.module_from_spec(spec)
+@@ -28,5 +31,63 @@ class SourceFetchTest(unittest.TestCase):
+                                                      '--skip-checks', 'include', 'net/core/skbuff.c'])
+ 
+ 
++class SupplicantFetchTest(unittest.TestCase):
++    def setUp(self):
++        tmp = tempfile.TemporaryDirectory()
++        self.addCleanup(tmp.cleanup)
++        root = Path(tmp.name)
++        (root / 'deps').mkdir()
++        self.archive = root / 'deps/wpa_supplicant-2.12.tar.gz'
++        self.source = {'url': 'https://example.invalid/' + self.archive.name,
++                       'sha256': hashlib.sha256(b'locked').hexdigest(), 'archive': self.archive.name}
++        root_patch = patch.object(fetch, 'ROOT', root)
++        root_patch.start()
++        self.addCleanup(root_patch.stop)
++        url_patch = patch.object(fetch.urllib.request, 'urlopen')
++        self.open = url_patch.start()
++        self.addCleanup(url_patch.stop)
++
++    def test_timeout_and_interrupted_read_try_next_source(self):
++        class BrokenStream(BytesIO):
++            def read(self, size):
++                chunk = super().read(size)
++                if not chunk:
++                    raise ConnectionResetError()
++                return chunk
++        self.open.side_effect = [URLError(TimeoutError()), BrokenStream(b'partial'), BytesIO(b'locked')]
++        fetch.download_supplicant(self.source, self.archive)
++        self.assertEqual(self.archive.read_bytes(), b'locked')
++        self.assertEqual([call.args[0] for call in self.open.call_args_list], [
++            self.source['url'], 'https://sources.buildroot.net/wpa_supplicant/' + self.archive.name,
++            'https://downloads.yoctoproject.org/mirror/sources/' + self.archive.name])
++
++    def test_mismatched_digest_is_never_installed(self):
++        self.open.side_effect = [TimeoutError(), BytesIO(b'wrong')]
++        with self.assertRaisesRegex(SystemExit, 'hash mismatch'):
++            fetch.resolve_archive(self.source, False)
++        self.assertEqual(list(self.archive.parent.iterdir()), [])
++
++    def test_all_unreachable(self):
++        self.open.side_effect = TimeoutError()
++        with self.assertRaisesRegex(SystemExit, 'all 3 sources'):
++            fetch.resolve_archive(self.source, False)
++        self.assertEqual(self.open.call_count, 3)
++        self.assertEqual(list(self.archive.parent.iterdir()), [])
++
++    def test_check_and_invalid_cache_stay_offline(self):
++        with self.assertRaisesRegex(SystemExit, 'missing source'):
++            fetch.resolve_archive(self.source, True)
++        self.archive.write_bytes(b'wrong')
++        with self.assertRaisesRegex(SystemExit, 'hash mismatch'):
++            fetch.resolve_archive(self.source, False)
++        self.open.assert_not_called()
++
++    def test_access_errors_are_not_retried(self):
++        self.open.side_effect = HTTPError(self.source['url'], 403, 'Forbidden', {}, None)
++        with self.assertRaises(HTTPError):
++            fetch.resolve_archive(self.source, False)
++        self.open.assert_called_once()
++
++
+ if __name__ == '__main__':
+     unittest.main()
+diff --git a/tools/fetch-sources.py b/tools/fetch-sources.py
+index 6425a8d..afdb120 100644
+--- a/tools/fetch-sources.py
++++ b/tools/fetch-sources.py
+@@ -2,10 +2,15 @@
+ """Resolve one locked source version for ath12k, mac80211 and cfg80211."""
+ import argparse
+ import hashlib
++from http.client import IncompleteRead
+ import json
+ from pathlib import Path
++import ssl
+ import subprocess
++import sys
+ import tarfile
++import tempfile
++import urllib.error
+ import urllib.request
+ 
+ ROOT = Path(__file__).resolve().parents[1]
+@@ -46,22 +51,41 @@ def resolve(name, source, check_only):
+     return {"revision": revision, "files_sha256": hashes}
+ 
+ 
++def download_supplicant(source, archive):
++    # Use the same locked release on every host. Only publish a verified file.
++    urls = (source['url'],
++            f"https://sources.buildroot.net/wpa_supplicant/{source['archive']}",
++            f"https://downloads.yoctoproject.org/mirror/sources/{source['archive']}")
++    with tempfile.TemporaryDirectory(dir=archive.parent) as staging:
++        temporary = Path(staging) / archive.name
++        for url in urls:
++            print(f'Fetching {url}', file=sys.stderr, flush=True)
++            digest = hashlib.sha256()
++            try:
++                with urllib.request.urlopen(url, timeout=25) as response, temporary.open('wb') as output:
++                    while chunk := response.read(1024 * 1024):
++                        digest.update(chunk)
++                        output.write(chunk)
++            except (urllib.error.URLError, TimeoutError, ConnectionError, IncompleteRead) as exc:
++                if isinstance(exc, urllib.error.HTTPError) and exc.code not in (408, 500, 502, 503, 504):
++                    raise
++                if isinstance(getattr(exc, 'reason', None), ssl.SSLCertVerificationError):
++                    raise
++                print(f'{url}: {exc}', file=sys.stderr, flush=True)
++                continue
++            if digest.hexdigest() != source['sha256']:
++                raise SystemExit(f'supplicant archive hash mismatch from {url}')
++            temporary.replace(archive)
++            return
++    raise SystemExit(f"failed to fetch {archive.name} from all {len(urls)} sources")
++
++
+ def resolve_archive(source, check_only):
+     archive = ROOT / "deps" / source["archive"]
+     if not archive.exists():
+         if check_only:
+             raise SystemExit(f"missing source archive: {archive}")
+-        temporary = archive.with_suffix(".part")
+-        with urllib.request.urlopen(source["url"], timeout=45) as response, temporary.open("wb") as output:
+-            while True:
+-                chunk = response.read(1024 * 1024)
+-                if not chunk:
+-                    break
+-                output.write(chunk)
+-        if hashlib.sha256(temporary.read_bytes()).hexdigest() != source["sha256"]:
+-            temporary.unlink()
+-            raise SystemExit("supplicant archive hash mismatch")
+-        temporary.replace(archive)
++        download_supplicant(source, archive)
+     if hashlib.sha256(archive.read_bytes()).hexdigest() != source["sha256"]:
+         raise SystemExit("supplicant archive hash mismatch")
+     directory = ROOT / "deps" / source["directory"]
