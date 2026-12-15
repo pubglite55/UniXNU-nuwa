@@ -1,0 +1,178 @@
+diff --git a/scripts/build-adreno-metal-bridge.py b/scripts/build-adreno-metal-bridge.py
+index 920cf23..13ebcf6 100644
+--- a/scripts/build-adreno-metal-bridge.py
++++ b/scripts/build-adreno-metal-bridge.py
+@@ -16,10 +16,9 @@ import tempfile
+ 
+ ROOT = Path(__file__).resolve().parents[1]
+ PIN = json.loads((ROOT / 'scripts/data/gpu-metal-vulkan-inputs.json').read_text())['translator']['commit']
+-SOURCE = ROOT / '.cache/gpu-reference/metal2vulkan'
+ parser = argparse.ArgumentParser(description=__doc__)
+ parser.add_argument('--target', choices=['ios', 'ios18', 'ios27', 'macos27', 'host'], default='ios')
+-parser.add_argument('--source', type=Path, default=SOURCE, help='Use an exact pinned translator checkout and reuse its Cargo cache')
++parser.add_argument('--source', type=Path, help='Use an exact pinned translator checkout and reuse its Cargo cache')
+ parser.add_argument('--manifest-only', action='store_true',
+                     help='write build/adreno-metal-bridge/Cargo.toml (patched source, fixtures) and stop before cargo, for `cargo fetch`')
+ parser.add_argument('--check-only', action='store_true', help='type-check the selected target without linking a plugin or packaging an image')
+@@ -28,7 +27,9 @@ parser.add_argument('--check-runtime-draws', action='store_true', help='enable r
+ args = parser.parse_args()
+ if args.manifest_only and args.check_only:
+     parser.error('--manifest-only and --check-only are mutually exclusive')
+-SOURCE = args.source.resolve()
++# Keep iOS 18's recorded patch stack out of other targets' translator checkout.
++source_name = 'metal2vulkan-nuwa-ios18' if args.target == 'ios18' else 'metal2vulkan'
++SOURCE = (args.source or ROOT / '.cache/gpu-reference' / source_name).resolve()
+ if subprocess.check_output(['git', '-C', str(SOURCE), 'rev-parse', 'HEAD'], text=True).strip() != PIN:
+     raise SystemExit('Translator revision differs from the qualified source pin')
+ PATCHES = [ROOT / 'drivers/AdrenoMetal/bridge/patches' / name for name in [
+@@ -48,6 +49,8 @@ PATCHES = [ROOT / 'drivers/AdrenoMetal/bridge/patches' / name for name in [
+     '0014-runtime-m65-compact-descriptor-pool-and-slabs.patch',
+     '0096-consumer-worker-start.patch',
+ ]]
++if args.target == 'ios18':
++    PATCHES.append(ROOT / 'scripts/data/nuwa-ios18-metal-buffer-4b-alignment.patch')
+ 
+ 
+ def git_tree(*steps):
+diff --git a/scripts/build-boot-runtime.py b/scripts/build-boot-runtime.py
+index d6302e7..c241443 100644
+--- a/scripts/build-boot-runtime.py
++++ b/scripts/build-boot-runtime.py
+@@ -101,7 +101,8 @@ def make_prime_list(request, work, os_root):
+ 
+ def build_plugin(target):
+     translator = json.loads((ROOT / 'scripts/data/gpu-metal-vulkan-inputs.json').read_text())['translator']
+-    checkout(ROOT / '.cache/gpu-reference/metal2vulkan', translator)
++    source_name = 'metal2vulkan-nuwa-ios18' if target == 'ios18' else 'metal2vulkan'
++    checkout(ROOT / '.cache/gpu-reference' / source_name, translator)
+     script('build-adreno-metal-bridge.py', '--target', target, '--manifest-only')
+     pins = json.loads((ROOT / 'scripts/data/adreno-compiler-inputs.json').read_text())
+     mesa = ROOT / '.cache/mesa-work'
+diff --git a/scripts/data/nuwa-ios18-metal-buffer-4b-alignment.patch b/scripts/data/nuwa-ios18-metal-buffer-4b-alignment.patch
+new file mode 100644
+index 0000000..1eb81a7
+--- /dev/null
++++ b/scripts/data/nuwa-ios18-metal-buffer-4b-alignment.patch
+@@ -0,0 +1,122 @@
++From: fuxi-port <fuxi@unixnu.local>
++Subject: [PATCH] memory/plan: cap production iOS buffer base alignment at 4 bytes
++
++Adapt the fuxi buffer alignment change for the nuwa iOS 18 target. Do not change
++threadgroup, global or private allocation roots. Cover the cap and weaker
++guarantees with an IR-builder unit test and update the shader fixture expectations.
++
++diff --git a/crates/metal2vulkan/src/memory/plan.rs b/crates/metal2vulkan/src/memory/plan.rs
++index 6f78f26..8ff936c 100644
++--- a/crates/metal2vulkan/src/memory/plan.rs
+++++ b/crates/metal2vulkan/src/memory/plan.rs
++@@ -424,12 +424,9 @@ impl MemoryPlan {
++     /// The base-2 logarithm of a power of two (at most `ALIGN_LOG_CAP`) that divides the byte
++     /// offset of root `r`'s first byte in the word memory an access of it reaches:
++     ///
++-    /// - a buffer parameter's, its descriptor view's residual, which is congruent to the bind
++-    ///   offset modulo 16 (`memory::views::BASE_ALIGNMENT`): Metal binds a buffer at an offset that
++-    ///   is a multiple of the alignment of the data its function consumes, which AIR states as
++-    ///   `air.arg_type_align_size` (Metal's API validation fails a `float4 *` buffer bound at
++-    ///   offset 4: "must be a multiple of 16", `probes/vector_access_placement.m` in the
++-    ///   conformance crate);
+++    /// - a buffer parameter's descriptor-view residual. In production QuartzCore, the bound
+++    ///   subrange can begin on a word boundary even when AIR declares aligned vector data.
+++    ///   Prove at most 4-byte alignment for the buffer base, and retain weaker AIR guarantees;
++     /// - a `[[threadgroup(n)]]` region's, its region's alignment;
++     /// - an arena object's or a blob constant's, its offset;
++     /// - the null root's, the cap: nothing is accessed there;
++@@ -443,7 +440,7 @@ impl MemoryPlan {
++                     .abi
++                     .binding(e, p)
++                     .and_then(|b| b.ty.align)
++-                    .map_or(0, |a| twos(i128::from(a))),
+++                    .map_or(0, |a| twos(i128::from(a)).min(2)),
++             },
++             Root::Global(g) => {
++                 let object = ArenaObject::Global(g);
++diff --git a/crates/metal2vulkan/src/memory/plan/tests.rs b/crates/metal2vulkan/src/memory/plan/tests.rs
++index 91fab4f..9487e09 100644
++--- a/crates/metal2vulkan/src/memory/plan/tests.rs
+++++ b/crates/metal2vulkan/src/memory/plan/tests.rs
++@@ -242,6 +242,29 @@ fn refused_feature(r: Result<MemoryPlan, Error>) -> Feature {
++ 
++ /// A store at a constant offset: one slot, its window the stored bytes, the pointer a
++ /// static-slot fat pointer (the walking skeleton's shape).
+++#[test]
+++fn ios18_buffer_bases_cap_air_alignment_without_strengthening_it() {
+++    let mut k = Kernel::new();
+++    k.param(AddrSpace::Device, buffer(0, AddrSpace::Device, None));
+++    k.param(AddrSpace::Constant, buffer(1, AddrSpace::Constant, None));
+++    k.param(AddrSpace::Device, buffer(2, AddrSpace::Device, None));
+++    let mut e = k.build(|fb| {
+++        let i32t = fb.module().int(32);
+++        let _ = load(fb, i32t, fb.arg(0));
+++        let _ = load(fb, i32t, fb.arg(1));
+++        let _ = load(fb, i32t, fb.arg(2));
+++        fb.ret(None);
+++    });
+++    e.ep.params[0].ty.align = Some(16);
+++    e.ep.params[1].ty.align = Some(2);
+++    let plan = ok(&e);
+++    for (param, log, bytes) in [(0, 2, 4), (1, 1, 2), (2, 0, 1)] {
+++        assert_eq!(plan.base_twos(&e, Root::Param(param)), log);
+++        let arg = Value::Arg(crate::air::ir::ArgIdx::new(param));
+++        assert_eq!(plan.proven_align(&e, arg), bytes);
+++    }
+++}
+++
++ #[test]
++ fn a_constant_offset_store_is_a_static_slot_with_its_bytes_as_window() {
++     let mut k = Kernel::new();
++@@ -857,6 +880,8 @@ fn the_threadgroup_arena_is_exact() {
++         Some(32)
++     );
++     assert_eq!(plan.tg_arena.dynamic.len(), 1);
+++    assert_eq!(plan.base_twos(&e, Root::Param(0)), 4);
+++    assert!(plan.base_twos(&e, Root::Global(g0)) >= 4);
++     assert_eq!(plan.repr(a1), Some(Repr::TgPtr));
++ }
++ 
++diff --git a/crates/metal2vulkan/src/tests/engine_word_phases.rs b/crates/metal2vulkan/src/tests/engine_word_phases.rs
++index c7e5c97..0e5dd14 100644
++--- a/crates/metal2vulkan/src/tests/engine_word_phases.rs
+++++ b/crates/metal2vulkan/src/tests/engine_word_phases.rs
++@@ -6,7 +6,8 @@
++ //! one of 16, whatever the `align 16` its AIR states (`memory::leaf`'s placement). So no
++ //! device-address load or store claims more alignment than the translator proves for its address
++ //! (`MemoryPlan::proven_align`): 4 through `vwp_words`'s `uint` buffers, which Metal binds at any
++-//! multiple of 4, and 16 through `vwp_vec16`'s `float4` ones. A form that took the AIR's `align`
+++//! multiple of 4, and 4 through `vwp_vec16`'s `float4` ones in this production iOS build.
+++//! A form that took the AIR's `align`
++ //! fails here without a GPU. On the CPU interpreter, which traps a physical access whose address
++ //! its `Aligned` operand does not divide, both kernels answer Metal's words with `vwp_words`'s
++ //! buffers bound at offsets 0, 4, 8 and 12 (`metal2vulkan_devtools::vector_word_phases`).
++@@ -156,8 +157,8 @@ pub(super) fn device_alignments(words: &[u32]) -> Vec<u32> {
++ /// Every device-address load and store of the two kernels claims at most the alignment the
++ /// translator proves for its address: 4 where the buffer is a `uint` one Metal binds at any
++ /// multiple of 4, whatever the `align 16` of the AIR's `uint4` and `float4` accesses through it,
++-/// and 16 where it is a `float4` one, where the access is one `uvec4`: a slot held to at least 4
++-/// is reached from its address as it is, whatever its window. Each argument states its alignment
+++/// and 4 where it is a `float4` one bound with the production iOS policy. A slot held to at least
+++/// 4 is reached from its address as it is, whatever its window. Each argument states its alignment
++ /// (`RuntimeFact::AddressAlignment`). Each module passes L3.
++ #[test]
++ fn device_accesses_claim_at_most_the_proven_alignment() {
++@@ -177,7 +178,7 @@ fn device_accesses_claim_at_most_the_proven_alignment() {
++         );
++     }
++     for (stem, p) in &profiles {
++-        for (name, align) in [(WORDS, 4), (VEC16, 16)] {
+++        for (name, align) in [(WORDS, 4), (VEC16, 4)] {
++             let what = format!("{name} on {stem}");
++             assert_eq!(
++                 proven(&bc, name, p),
++@@ -192,7 +193,7 @@ fn device_accesses_claim_at_most_the_proven_alignment() {
++                 claimed.iter().all(|&c| (4..=align).contains(&u64::from(c))),
++                 "{what}: claimed {claimed:?}, proven {align}"
++             );
++-            // A `float4` access at an offset proven a multiple of 16 is one `uvec4` access.
+++            // The emitted accesses use the proven word alignment.
++             assert_eq!(
++                 claimed.iter().max().copied().map(u64::from),
++                 Some(align),
