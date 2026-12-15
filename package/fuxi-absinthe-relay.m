@@ -83,6 +83,13 @@ int main(void) {
                     if (headerEnd != NSNotFound && buf.length >= headerEnd + contentLen) break;
                 }
                 if (headerEnd != NSNotFound) {
+                    NSString *hdrPrefix = [[NSString alloc] initWithBytes:buf.bytes length:headerEnd encoding:NSUTF8StringEncoding] ?: @"";
+                    if ([hdrPrefix hasPrefix:@"GET /healthz"] || [hdrPrefix hasPrefix:@"GET /health "]) {
+                        const char *okResp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"ok\":true}";
+                        send(c, okResp, strlen(okResp), 0);
+                        close(c);
+                        continue;
+                    }
                     NSData *body = [buf subdataWithRange:NSMakeRange(headerEnd, buf.length - headerEnd)];
                     NSData *sig = sign_absinthe(body);
                     if (sig.length > 0) {

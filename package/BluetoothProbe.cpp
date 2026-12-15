@@ -16,7 +16,7 @@
 #include "qbt_geni.h"
 #include "qbt_transport.h"
 #include "Sm8550GeniUart.h"
-#include "Sm8550QupDma.h"
+#include "SmmuBypass.h"
 #include "WcnPower.h"
 #include "BluetoothFirmware.h"
 #include "BluetoothHciTrace.h"
@@ -24,6 +24,8 @@
 extern "C" int armcpu_spi_attach(uint32_t,bool,void(*)(void *),void *,uint32_t *,uint64_t *);
 extern "C" int armcpu_spi_share(uint32_t,void(*)(void *),void *);
 extern "C" int armcpu_spi_mask(uint32_t,bool);
+extern "C" bool sm8550_apps_smmu_lock(void);
+extern "C" void sm8550_apps_smmu_unlock(void);
 extern "C" volatile int native_gpu_addon_stage;
 extern "C" volatile uint32_t native_wifi_stats[29];
 extern "C" {
@@ -56,8 +58,8 @@ struct Region {IOMemoryMap *map;volatile uint32_t *va;};
 struct Bluetooth {
     Region gcc,uart,wrapper,tlmm,smmu;
     IOService *radio;
-    IOBufferMemoryDescriptor *dma, *tables;
-    struct sm8550_qup_dma domain;
+    IOBufferMemoryDescriptor *dma;
+    struct smmu_plan domain;
     uint64_t dma_address;
     struct qbt_geni geni;
     struct qbt *core;
@@ -65,14 +67,12 @@ struct Bluetooth {
     uint32_t pending,rx_wake,power_request,started;
     unsigned log,baud;
     uint8_t address[6];
-    bool resources,powered,gated,clocked,serial_irq,wake_irq,service,initializing,loopback;
+    bool resources,dma_attached,powered,gated,clocked,serial_irq,wake_irq,service,initializing,loopback;
     uint8_t loop_rx[16];unsigned loop_length;
 } bt;
 constexpr unsigned kRx=79,kBtEnable=81,kSwCtrl=82;
 constexpr uint32_t kBtEnableCfg=(7u<<6)|(1u<<9); // bt-en-pins: 16 mA, no bias, output
 constexpr uint32_t kDmaBytes=32768;
-constexpr uint32_t kTablePages=4;
-constexpr uint32_t kTableBytes=kTablePages*4096;
 static_assert(QBT_GENI_TX_SIZE<=4096 && 4096+QBT_GENI_RX_COUNT*QBT_GENI_RX_SIZE<=kDmaBytes,
               "GENI buffers exceed the UART DMA window");
 bool map(Region &r,uint64_t base,size_t bytes) {
@@ -114,8 +114,8 @@ void dmaSync(void *,const struct qbt_dma_buffer *buffer,size_t bytes,bool device
     }
     barrier();
 }
-uint32_t srd(void *,uint32_t reg){return bt.smmu.va[reg/4];}
-void swr(void *,uint32_t reg,uint32_t value){bt.smmu.va[reg/4]=value;barrier();}
+uint32_t srd(void *,unsigned reg){return bt.smmu.va[reg/4];}
+void swr(void *,unsigned reg,uint32_t value){bt.smmu.va[reg/4]=value;barrier();}
 void irqMask(void *,bool masked) {
     if(bt.serial_irq)(void)armcpu_spi_mask(SM8550_UART14_INTID,masked);
 }
@@ -296,36 +296,31 @@ int resources() {
     if(!address())return -ENOENT;
     const IOOptionBits options=static_cast<IOOptionBits>(kIODirectionInOut)|static_cast<IOOptionBits>(kIOMemoryPhysicallyContiguous)|static_cast<IOOptionBits>(kIOMemoryMapperNone);
     if(!bt.dma)bt.dma=IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task,options,kDmaBytes,4096);
-    if(!bt.tables)bt.tables=IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task,options,kTableBytes,4096);
-    if(!bt.dma || !bt.tables)return -ENOMEM;
+    if(!bt.dma)return -ENOMEM;
     bt.resources=true;return 0;
 }
-void publishTables(void *,void *address,size_t length) {
-    const qbt_dma_buffer buffer={static_cast<uint8_t *>(address),0,length};
-    dmaSync(nullptr,&buffer,length,true,true);
-}
-// Called with the engine idle. Keep both allocations for the lifetime of
-// the domain, including after a partial hardware configuration failure.
+// Called with the engine idle. Route QUP2 UART14 stream 0x423 onto the shared
+// firmware-managed apps_smmu bypass bank (matching AudioProbe/TouchProbe on nuwa).
 int attachDma() {
-    if(bt.domain.poisoned)return -EIO;
-    if(bt.domain.active)return 0;
-    IOByteCount dataLength=0,tableLength=0;
+    if(bt.dma_attached)return 0;
+    IOByteCount dataLength=0;
     uint64_t dataPa=bt.dma->getPhysicalSegment(0,&dataLength,kIOMemoryMapperNone);
-    uint64_t tablePa=bt.tables->getPhysicalSegment(0,&tableLength,kIOMemoryMapperNone);
-    auto *tables=static_cast<uint64_t *>(bt.tables->getBytesNoCopy());
-    if(!tables || !bt.dma->getBytesNoCopy() || !dataPa || !tablePa ||
-       dataLength<kDmaBytes || tableLength<kTableBytes)return -EIO;
-    const sm8550_qup_dma_io io={nullptr,srd,swr,delay,publishTables};
+    if(!bt.dma->getBytesNoCopy() || !dataPa || dataLength<kDmaBytes)return -EIO;
     if(!sm8550_apps_smmu_lock())return -ENOMEM;
-    int e=sm8550_qup_dma_attach(&io,&bt.domain,SM8550_QUP2_SID,dataPa,kDmaBytes,
-                               tablePa,tables,kTablePages);
+    const struct smmu_io io={nullptr,srd,swr};
+    struct smmu_bypass_diag diag={};
+    bt.domain=smmu_plan_bypass_scan(&io,SM8550_QUP2_SID,dataPa,kDmaBytes,&diag);
+    const char *err=bt.domain.error?bt.domain.error:smmu_configure_bypass(&io,&bt.domain,SM8550_QUP2_SID);
     sm8550_apps_smmu_unlock();
-    if(e || !bt.domain.active) {
-        printf("[bluetooth dma] result=%d stage=%u poisoned=%u\n",e,bt.domain.exhausted,(unsigned)bt.domain.poisoned);
-        return e ? e : -EIO;
+    if(err) {
+        printf("[bluetooth dma] bypass failed err=%s slot=%u bank=%u banks=%u top=%x/%x/%x\n",
+               err,bt.domain.slot,bt.domain.bank,diag.banks,diag.top_sctlr,diag.top_cbar,diag.top_cba2r);
+        return -EIO;
     }
-    bt.dma_address=SM8550_QUP_DMA_IOVA;
-    printf("[bluetooth dma] slot=%u bank=%u bytes=%u\n",bt.domain.slot,bt.domain.bank,kDmaBytes);
+    bt.dma_address=dataPa;
+    bt.dma_attached=true;
+    printf("[bluetooth dma] bypass slot=%u bank=%u pa=%llx bytes=%u\n",
+           bt.domain.slot,bt.domain.bank,(unsigned long long)dataPa,kDmaBytes);
     return 0;
 }
 int stopEngine() {

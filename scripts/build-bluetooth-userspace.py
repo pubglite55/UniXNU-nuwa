@@ -69,7 +69,7 @@ if args.target=='ios18':
                     'org.unixnu.bluetooth.Type0',str(type0)],check=True)
     type0.chmod(0o755)
     # 3. Patch and re-sign 22G100 bluetoothd preserving entitlements and identifier.
-    patched=image.vendor_routing().h4_shutdown().capability_adapter()
+    patched=image.vendor_routing().volatile_root_keys().h4_shutdown().capability_adapter()
     daemon=userland/'bin/bluetoothd';daemon.write_bytes(patched.data);daemon.chmod(0o755)
     subprocess.run(['codesign','--force','--sign','-','--pagesize','4096',
                     '--preserve-metadata=identifier,entitlements,flags',str(daemon)],check=True)

@@ -1579,6 +1579,168 @@ send_http_json(int cfd, int status, const char *reason, const std::string &body)
     if (!body.empty()) send_all(cfd, body.data(), body.size());
 }
 
+static void
+send_http_binary(int cfd, int status, const char *reason, const uint8_t *data, size_t len)
+{
+    char hdr[256];
+    int n = snprintf(hdr, sizeof(hdr),
+                     "HTTP/1.1 %d %s\r\n"
+                     "Content-Type: application/octet-stream\r\n"
+                     "Content-Length: %zu\r\n"
+                     "Cache-Control: no-store\r\n"
+                     "Connection: close\r\n\r\n",
+                     status, reason, len);
+    if (n > 0) send_all(cfd, hdr, (size_t)n);
+    if (data && len > 0u) send_all(cfd, data, len);
+}
+
+static bool
+absinthe_relay_load(char *host_out, size_t host_cap, uint16_t *port_out)
+{
+    if (host_out && host_cap > 0u) host_out[0] = 0;
+    if (port_out) *port_out = 16969u;
+    static const char *const kPaths[] = {
+        "/private/var/mobile/Media/fuxi-absinthe-relay.txt",
+        "/private/var/db/fuxi-absinthe-relay.txt",
+        "/private/var/ngpu/etc/absinthe-relay.txt",
+    };
+    for (size_t i = 0; i < sizeof(kPaths) / sizeof(kPaths[0]); ++i) {
+        FILE *f = fopen(kPaths[i], "r");
+        if (!f) continue;
+        char line[128] = {0};
+        const char *got = fgets(line, sizeof(line), f);
+        fclose(f);
+        if (!got) continue;
+        line[strcspn(line, "\r\n \t#")] = 0;
+        if (!line[0]) continue;
+        uint16_t port = 16969u;
+        char *colon = strchr(line, ':');
+        if (colon) {
+            *colon = 0;
+            unsigned long p = strtoul(colon + 1, NULL, 10);
+            if (p > 0ul && p <= 65535ul) port = (uint16_t)p;
+        }
+        if (!line[0]) continue;
+        if (host_out && host_cap > 0u) strlcpy(host_out, line, host_cap);
+        if (port_out) *port_out = port;
+        return true;
+    }
+    return false;
+}
+
+static int
+absinthe_connect_timeout(const char *host, uint16_t port, int timeout_ms, int *err_out)
+{
+    if (err_out) *err_out = 0;
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) {
+        if (err_out) *err_out = errno;
+        return -1;
+    }
+    fuxi_set_socket_flags(fd);
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_len = sizeof(addr);
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(port);
+    if (inet_pton(AF_INET, host, &addr.sin_addr) != 1) {
+        if (err_out) *err_out = EINVAL;
+        close(fd);
+        return -1;
+    }
+    int flags = fcntl(fd, F_GETFL, 0);
+    if (flags < 0 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) != 0) {
+        if (err_out) *err_out = errno;
+        close(fd);
+        return -1;
+    }
+    int rc = connect(fd, (struct sockaddr *)&addr, sizeof(addr));
+    if (rc != 0) {
+        if (errno != EINPROGRESS) {
+            if (err_out) *err_out = errno;
+            close(fd);
+            return -1;
+        }
+        struct pollfd pfd = { fd, POLLOUT, 0 };
+        int pr;
+        do {
+            pr = poll(&pfd, 1, timeout_ms);
+        } while (pr < 0 && errno == EINTR);
+        int so_err = 0;
+        socklen_t so_len = sizeof(so_err);
+        if (pr <= 0 || getsockopt(fd, SOL_SOCKET, SO_ERROR, &so_err, &so_len) != 0 || so_err != 0) {
+            if (err_out) *err_out = (pr == 0) ? ETIMEDOUT : (so_err ? so_err : errno);
+            close(fd);
+            return -1;
+        }
+    }
+    (void)fcntl(fd, F_SETFL, flags);
+    return fd;
+}
+
+static bool
+absinthe_forward_http(const char *method, const char *req_path,
+                      const uint8_t *req_body, size_t req_len,
+                      int conn_timeout_ms, int io_timeout_sec,
+                      bool retry_timeout,
+                      std::vector<uint8_t> &resp_body_out, int *err_out)
+{
+    resp_body_out.clear();
+    if (err_out) *err_out = 0;
+    char host[64] = {0};
+    uint16_t port = 16969u;
+    if (!absinthe_relay_load(host, sizeof(host), &port)) {
+        if (err_out) *err_out = ENOENT;
+        return false;
+    }
+    int err = 0;
+    int fd = absinthe_connect_timeout(host, port, conn_timeout_ms, &err);
+    if (fd < 0 && retry_timeout && err == ETIMEDOUT) {
+        fd = absinthe_connect_timeout(host, port, conn_timeout_ms, &err);
+    }
+    if (fd < 0) {
+        if (err_out) *err_out = err;
+        return false;
+    }
+    struct timeval tv = { io_timeout_sec, 0 };
+    (void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    (void)setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+    char hdr[256];
+    int hl = snprintf(hdr, sizeof(hdr),
+                      "%s %s HTTP/1.1\r\nHost: %s:%u\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n",
+                      method, req_path, host, (unsigned)port, req_len);
+    if (hl > 0) send_all(fd, hdr, (size_t)hl);
+    if (req_body && req_len > 0u) send_all(fd, req_body, req_len);
+
+    std::vector<uint8_t> raw;
+    raw.reserve(2048u);
+    uint8_t chunk[2048];
+    for (;;) {
+        ssize_t n = recv(fd, chunk, sizeof(chunk), 0);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) {
+            if (n < 0 && raw.empty()) err = errno;
+            break;
+        }
+        if (raw.size() + (size_t)n > 262144u) break;
+        raw.insert(raw.end(), chunk, chunk + n);
+    }
+    close(fd);
+
+    size_t hdr_end = 0u;
+    if (!fuxi_ani_find_hdr_end((const char *)raw.data(), raw.size(), &hdr_end)) {
+        if (err_out) *err_out = err ? err : EPROTO;
+        return false;
+    }
+    if (hdr_end < 12u ||
+        (memcmp(raw.data(), "HTTP/1.1 200", 12u) != 0 && memcmp(raw.data(), "HTTP/1.0 200", 12u) != 0)) {
+        if (err_out) *err_out = EIO;
+        return false;
+    }
+    resp_body_out.assign(raw.begin() + (ptrdiff_t)hdr_end, raw.end());
+    return !resp_body_out.empty();
+}
+
 static const char *
 http_reason(int status)
 {
@@ -1728,6 +1890,42 @@ handle_client(int cfd)
 
         if (strcmp(path, "/health") == 0) {
             send_http_json(cfd, 200, "OK", g_state.build_health_json());
+            close(cfd);
+            return;
+        }
+        if (fuxi_ani_path_is_endpoint(path, "/absinthe-healthz")) {
+            std::vector<uint8_t> resp_body;
+            int err = 0;
+            if (absinthe_forward_http("GET", "/healthz", NULL, 0u, 2500, 3, false, resp_body, &err)) {
+                send_http_json(cfd, 200, "OK", std::string((const char *)resp_body.data(), resp_body.size()));
+            } else {
+                char ebuf[128];
+                snprintf(ebuf, sizeof(ebuf), "{\"error\":\"%s\",\"errno\":%d}",
+                         err == ENOENT ? "relay_not_configured" : "relay_unreachable", err);
+                send_http_json(cfd, 503, "Service Unavailable", ebuf);
+            }
+            close(cfd);
+            return;
+        }
+        if (fuxi_ani_path_is_endpoint(path, "/absinthe-sign")) {
+            if (strcmp(method, "POST") != 0) {
+                send_http_json(cfd, 405, "Method Not Allowed", "{\"error\":\"method_not_allowed\"}");
+                close(cfd);
+                return;
+            }
+            std::vector<uint8_t> sig;
+            int err = 0;
+            if (absinthe_forward_http("POST", "/absinthe-sign", req_body.data(), req_body.size(),
+                                      3000, 15, true, sig, &err)) {
+                os_log_error(g_log, "fuxi-anisetted: proxied /absinthe-sign %zu B -> sig=%zu B",
+                             req_body.size(), sig.size());
+                send_http_binary(cfd, 200, "OK", sig.data(), sig.size());
+            } else {
+                os_log_error(g_log, "fuxi-anisetted: /absinthe-sign proxy failed (%zu B, errno=%d)",
+                             req_body.size(), err);
+                send_http_json(cfd, 503, "Service Unavailable",
+                               err == ENOENT ? "{\"error\":\"relay_not_configured\"}" : "{\"error\":\"absinthe_proxy_failed\"}");
+            }
             close(cfd);
             return;
         }
@@ -1966,7 +2164,9 @@ main(int argc, char **argv)
             continue;
         }
         fuxi_set_socket_flags(cfd);
-        handle_client(cfd);
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            handle_client(cfd);
+        });
     }
 
     close(lfd);

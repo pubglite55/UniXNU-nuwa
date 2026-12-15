@@ -30,6 +30,11 @@ LE_FEATURES = 0x100a5f424
 FACTORIES = (0x1003aa0a8, 0x1003ab584, 0x1003ab5cc)
 CONTROLLER_THUNK = 0x100352210
 CONTROLLER_INIT = 0x1003515dc
+VIRTUAL_MACHINE_CHECK = 0x10041ba5c
+UNKNOWN_PRODUCT_CHECK = 0x1003ab840
+HOST_BUFFER_STATUS = 0x1001d9630
+HOST_FLOW_UNSUPPORTED = 0x1001d9668
+ERRONEOUS_STATUS = 0x1001d9724
 ADDRESS_REFRESH = 0x100268058
 ADDRESS_REFRESH_TARGET = 0x1002670d4
 ADV_ADDRESS_CACHED = 0x10024d688
@@ -89,6 +94,16 @@ MODEL_CAPABILITY_DIVERSITY = {
     'adv_sets': 0x74ff,
 }
 H4_PRESTOP = 0x1001b29f4
+ROOT_KEY_STORE_CHECK = 0x100711c10
+ROOT_KEY_FAILURE = 0x100711cec
+ROOT_KEY_LOAD_RESULT = 0x100711da4
+ROOT_KEY_READS = (
+    0x100711700, 0x1007117c4, 0x100711884, 0x1007118d4, 0x100711960, 0x100711c44,
+)
+ROOT_KEY_WRITES = (
+    0x100711770, 0x100711830, 0x100711994, 0x100711a6c,
+    0x100711ab0, 0x100711b58, 0x100711be0, 0x100711cbc,
+)
 TRANSPORT = 0x100a3c4e8
 H4_TABLE = 0x100a3bd40
 NATIVE_STATE = 0x100a63f80
@@ -472,6 +487,18 @@ class NativeImage(MachOImage):
         self.put(CONTROLLER_THUNK, [branch(CONTROLLER_THUNK, entry)],
                  [branch(CONTROLLER_THUNK, CONTROLLER_INIT)])
 
+        # Fall through into the last constructor call when the board's product is unlisted.
+        self.put(UNKNOWN_PRODUCT_CHECK, [NOP], [0x340002a0])
+
+        # Never treat board ADT vmm-present as "skip chip initialization".
+        self.put(VIRTUAL_MACHINE_CHECK, [mov_w(0, 0), RET], [0x900031e8, 0xf9421908])
+
+        # Host flow control and erroneous data reporting are optional on QCA WCN7850;
+        # continue HCI initialization cleanly when the controller rejects them.
+        self.put(HOST_BUFFER_STATUS, [0xaa1f03e0], [0xaa1303e0])
+        self.put(HOST_FLOW_UNSUPPORTED, [NOP], [0x540001c1])
+        self.put(ERRONEOUS_STATUS, [0xaa1f03e0], [0xaa1303e0])
+
         # Queue 0x2005 random address before scan enable; match the live callee-saved register.
         addr_reg = self._detect_address_record_reg()
         self.diagnostics['address_record_reg'] = f'x{addr_reg}' if addr_reg is not None else 'unmatched'
@@ -572,6 +599,27 @@ class NativeImage(MachOImage):
         if self.word(OPTIONAL_STEP) != PACIBSP:
             raise ValueError('optional 0x0c5b prologue differs')
         self.put(OPTIONAL_STEP + 4, [branch(OPTIONAL_STEP + 4, entry)], [0xd100c3ff])
+        return self
+
+    def volatile_root_keys(self):
+        # readRootKeys restarts bluetoothd when the SEP keychain is unavailable.
+        # Continue with generated volatile keys whenever keychain storage fails.
+        for site in ROOT_KEY_READS:
+            word = self.word(site)
+            if (word & 0xff00001f) != 0x54000001:
+                raise ValueError(f'root key read branch differs at {site:#x}: {word:#x}')
+            target = site + (((word >> 5) & 0x7ffff) << 2)
+            self.put(site, [branch(site, target)], [word])
+        for site in ROOT_KEY_WRITES:
+            word = self.word(site)
+            if (word & 0xff00001f) != 0x34000000:
+                raise ValueError(f'root key write branch differs at {site:#x}: {word:#x}')
+            offset = (word >> 5) & 0x7ffff
+            offset = offset - (1 << 19) if (offset >> 18) else offset
+            self.put(site, [branch(site, site + (offset << 2))], [word])
+        self.put(ROOT_KEY_STORE_CHECK, [NOP], [0x35001700])
+        self.put(ROOT_KEY_FAILURE, [mov_w(24, 0)], [mov_w(24, 0x82)])
+        self.put(ROOT_KEY_LOAD_RESULT, [0xaa1f03f8], [0xaa0003f8])
         return self
 
     def h4_shutdown(self):

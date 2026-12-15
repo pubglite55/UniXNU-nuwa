@@ -88,6 +88,9 @@ int main(void) {
     assert(fuxi_ani_path_is_endpoint("/store?reprovision=1", "/store"));
     assert(!fuxi_ani_path_is_endpoint("/store/start", "/store"));
     assert(fuxi_ani_path_is_endpoint("/anisette", "/anisette"));
+    assert(fuxi_ani_path_is_endpoint("/absinthe-healthz", "/absinthe-healthz"));
+    assert(fuxi_ani_path_is_endpoint("/absinthe-sign", "/absinthe-sign"));
+    assert(!fuxi_ani_path_is_endpoint("/absinthe-sign/extra", "/absinthe-sign"));
 
     // 7. HTTP response status line & chunked decoding
     long code = 0;

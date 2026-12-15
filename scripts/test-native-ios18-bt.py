@@ -110,6 +110,28 @@ def build_synthetic_22g100_image(path: Path) -> None:
     for site in n.FACTORIES:
         put_word(site, n.mov_w(1, 15))
     put_word(n.CONTROLLER_THUNK, n.branch(n.CONTROLLER_THUNK, n.CONTROLLER_INIT))
+    put_word(n.UNKNOWN_PRODUCT_CHECK, 0x340002a0)
+    put_word(n.VIRTUAL_MACHINE_CHECK, 0x900031e8)
+    put_word(n.VIRTUAL_MACHINE_CHECK + 4, 0xf9421908)
+    put_word(n.HOST_BUFFER_STATUS, 0xaa1303e0)
+    put_word(n.HOST_FLOW_UNSUPPORTED, 0x540001c1)
+    put_word(n.ERRONEOUS_STATUS, 0xaa1303e0)
+    for site, w in (
+        (0x100711700, 0x54000121), (0x1007117c4, 0x54000121),
+        (0x100711884, 0x54000121), (0x1007118d4, 0x54000301),
+        (0x100711960, 0x54000621), (0x100711c44, 0x54000121),
+    ):
+        put_word(site, w)
+    for site, w in (
+        (0x100711770, 0x340001a0), (0x100711830, 0x340001a0),
+        (0x100711994, 0x34000860), (0x100711a6c, 0x34000340),
+        (0x100711ab0, 0x34fff4a0), (0x100711b58, 0x340003c0),
+        (0x100711be0, 0x34ffeb20), (0x100711cbc, 0x340003a0),
+    ):
+        put_word(site, w)
+    put_word(n.ROOT_KEY_STORE_CHECK, 0x35001700)
+    put_word(n.ROOT_KEY_FAILURE, n.mov_w(24, 0x82))
+    put_word(n.ROOT_KEY_LOAD_RESULT, 0xaa0003f8)
     put_word(n.ADDRESS_REFRESH, n.branch(n.ADDRESS_REFRESH, n.ADDRESS_REFRESH_TARGET, True))
     put_word(n.ADDRESS_REFRESH + 16, 0x39400268)  # ldrb w8, [x19]
     put_word(n.ADDRESS_REFRESH + 20, 0x7100051f)  # cmp w8, #1
@@ -179,12 +201,22 @@ def main():
         synth = work / 'bluetoothd.synth'
         build_synthetic_22g100_image(synth)
         img = n.NativeImage(synth, verify_sha256=False)
-        img.vendor_routing().h4_shutdown().capability_adapter()
+        img.vendor_routing().volatile_root_keys().h4_shutdown().capability_adapter()
         rep = img.report()
         assert rep['adapter_ready'] is True
         assert rep['cave_used_bytes'] <= rep['cave_capacity_bytes']
         assert img.data.count(n.NATIVE_DYLIB + b'\0') == 1
         assert img.word(n.FACTORIES[0]) == n.mov_w(1, 0)
+        assert img.word(n.UNKNOWN_PRODUCT_CHECK) == n.NOP
+        assert img.here(n.VIRTUAL_MACHINE_CHECK, 2) == [n.mov_w(0, 0), n.RET]
+        assert img.word(n.HOST_BUFFER_STATUS) == 0xaa1f03e0
+        assert img.word(n.HOST_FLOW_UNSUPPORTED) == n.NOP
+        assert img.word(n.ERRONEOUS_STATUS) == 0xaa1f03e0
+        assert img.word(n.ROOT_KEY_STORE_CHECK) == n.NOP
+        assert img.word(n.ROOT_KEY_FAILURE) == n.mov_w(24, 0)
+        assert img.word(n.ROOT_KEY_LOAD_RESULT) == 0xaa1f03f8
+        for site in n.ROOT_KEY_READS + n.ROOT_KEY_WRITES:
+            assert (img.word(site) >> 26) == 5, f'expected unconditional b at {site:#x}'
         assert img.word(n.ADV_ADDRESS_CACHED) == n.NOP
         assert img.word(n.ADDRESS_FALLBACK) == n.branch(n.ADDRESS_FALLBACK, n.ADDRESS_FINISH)
         assert img.word(n.ADV_START) == n.PACIBSP

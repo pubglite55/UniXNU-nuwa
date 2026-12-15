@@ -526,6 +526,7 @@ if BUILD == '22G100':
     stub_flags = ('-DNUWA_QCA_BLUETOOTH=1',)
     bt_sources = [builder, qca / 'tools/source-lock.json', qca / 'tools/prepare-linux.py',
                   KITS / 'BluetoothProbe.cpp', KITS / 'BluetoothFirmware.h', KITS / 'BluetoothHciTrace.h',
+                  KITS / 'SmmuBypass.h',
                   soc / 'Sm8550GeniUart.h', soc / 'Sm8550QupDma.h']
     bt_sources += [Path(path) for path in report['source']]
     for directory in ('include', 'src', 'shim', 'out/linux'):
