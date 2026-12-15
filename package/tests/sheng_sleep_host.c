@@ -58,9 +58,12 @@ static void tlmm_two_rounds(void)
 
 static void reserved_pins_not_usable(void)
 {
-    CHECK(sheng_sleep_pin_usable(35));
-    for (uint32_t i = 36; i < 40; ++i) CHECK(!sheng_sleep_pin_usable(i));
-    CHECK(sheng_sleep_pin_usable(40));
+    /* nuwa stock DTB pinctrl@f100000 gpio-reserved-ranges = <32 8>: secure pins 32..39, a superset of sheng's <36 4>. */
+    CHECK(SHENG_SLEEP_RESERVED_FIRST == 32u && SHENG_SLEEP_RESERVED_COUNT == 8u);
+    CHECK(sheng_sleep_pin_usable(SHENG_SLEEP_RESERVED_FIRST - 1));
+    for (uint32_t i = SHENG_SLEEP_RESERVED_FIRST; i < SHENG_SLEEP_RESERVED_FIRST + SHENG_SLEEP_RESERVED_COUNT; ++i)
+        CHECK(!sheng_sleep_pin_usable(i));
+    CHECK(sheng_sleep_pin_usable(SHENG_SLEEP_RESERVED_FIRST + SHENG_SLEEP_RESERVED_COUNT));
     CHECK(sheng_sleep_pin_usable(SHENG_SLEEP_LID_GPIO));
     CHECK(sheng_sleep_pin_usable(SHENG_SLEEP_GPIO_COUNT - 1));
     CHECK(!sheng_sleep_pin_usable(SHENG_SLEEP_GPIO_COUNT));

@@ -1,0 +1,71 @@
+diff --git a/scripts/build-boot-runtime.py b/scripts/build-boot-runtime.py
+index c241443..c3d74ec 100644
+--- a/scripts/build-boot-runtime.py
++++ b/scripts/build-boot-runtime.py
+@@ -392,6 +392,30 @@ def main():
+             addon = out / 'bluetooth-addon.bin'
+             candidate.replace(addon)
+             (out / 'bluetooth-service.json').write_bytes((bluetooth / 'report.json').read_bytes())
++        camera_report = None
++        if request.get('camera_tool'):
++            if addon is None:
++                raise ValueError('camera_tool requires gpu_addon')
++            camera = work / 'camera'
++            mount_work = work / 'camera-os'
++            mount_work.mkdir()
++            with os_mount(request['os_image'], mount_work) as mount:
++                run(sys.executable, Path(request['device']) / request['camera_tool'],
++                    camera, request.get('camera_target', request['target']), '--os-root', mount)
++            camera_report = json.loads((camera / 'report.json').read_text())
++            directories = []
++            for prefix, relative in camera_report.get('directories', {}).items():
++                if (not prefix or Path(prefix).is_absolute() or '..' in Path(prefix).parts or
++                    Path(relative).is_absolute() or '..' in Path(relative).parts):
++                    raise ValueError('invalid camera runtime directory')
++                directories += [prefix, camera / relative]
++            if not directories:
++                raise ValueError('camera_tool produced no runtime directories')
++            candidate = work / 'camera-addon.bin'
++            script('addon-add-dir.py', addon, candidate, *directories)
++            addon = out / 'camera-addon.bin'
++            candidate.replace(addon)
++            (out / 'camera-service.json').write_bytes((camera / 'report.json').read_bytes())
+         appleid_report = None
+         appleid_daemons = None
+         if request.get('appleid_tool') and request.get('target') != 'macos27':
+@@ -583,7 +607,7 @@ def main():
+             addon = out / 'test-addon.bin'
+             candidate.replace(addon)
+         if trust is not None and (request.get('wifi_tool') or bluetooth_report is not None or appleid_report is not None
+-                                  or appsync_report is not None or absent_report is not None):
++                                  or camera_report is not None or appsync_report is not None or absent_report is not None):
+             # Keep every original module intact. Append only absent hashes;
+             # rebuilding from a previously integrated addon stays idempotent.
+             hashes = addon_hashes(addon, work / 'signed-addon', request.get('audio_system_plugins', ()),
+@@ -604,7 +628,8 @@ def main():
+                 candidate = work / 'runtime-trust.bundle'
+                 script('trust-append-module.py', trust, candidate, *missing)
+                 trust = out / ('appsync-owner-trust.bundle' if appsync_report else
+-                               'bluetooth-owner-trust.bundle' if bluetooth_report else 'wifi-owner-trust.bundle')
++                               'bluetooth-owner-trust.bundle' if bluetooth_report else
++                               'camera-owner-trust.bundle' if camera_report else 'wifi-owner-trust.bundle')
+                 candidate.replace(trust)
+         if trust is None:
+             original = work / 'apple-trust.bundle'
+diff --git a/scripts/unixnu/runtime.py b/scripts/unixnu/runtime.py
+index cec838d..929156e 100644
+--- a/scripts/unixnu/runtime.py
++++ b/scripts/unixnu/runtime.py
+@@ -105,10 +105,10 @@ def prepare(ctx, kernel_build=False):
+             raise Error('QcaBluetooth source missing; run unixnu fetch')
+         request['bluetooth_component'] = str(bluetooth.path.resolve())
+     if (not seed.is_file() or not trust or (want_addon and not addon) or spec.get('wifi_tool') or spec.get('bluetooth_tool') or
+-            spec.get('appleid_tool') or spec.get('appsync') or spec.get('firmware_tools')):
++            spec.get('appleid_tool') or spec.get('camera_tool') or spec.get('appsync') or spec.get('firmware_tools')):
+         source = Ipsw(ctx)
+         if (not seed.is_file() or (want_addon and not addon) or spec.get('wifi_launchd_cache') or
+-                spec.get('bluetooth_tool') or spec.get('appleid_tool') or spec.get('appsync')):
++                spec.get('bluetooth_tool') or spec.get('appleid_tool') or spec.get('camera_tool') or spec.get('appsync')):
+             request['os_image'] = str(source.disk_image('OS'))
+         if want_addon and not addon and spec.get('target') == 'macos27':
+             prefixes = {'OS': '/', 'SystemOS': '/System/Cryptexes/OS', 'App': '/System/Cryptexes/App'}

@@ -75,11 +75,11 @@
 
 ["payload"]
 "volume" = "NUWAESP"
-"size_mib" = 176
+"size_mib" = 185
 "root_policies" = "{tree}/build/sheng-source-storage/root-policies.bin"
 "loader" = "firmware"
 "title" = "Boot"
-"dram_size" = "0x80000000"
+"dram_size" = "0x200000000"
 "skip_setup_tool" = "scripts/seed-data-skip-setup.py"
 "panic_screen" = true
 # Stage 1 bring-up: no wired UART on nuwa (omit serial=3); defer touch/gpu/wifi/bt/audio/usb until display + storage boot.
@@ -127,7 +127,7 @@
   "gpu-dcvs=1",
   "gpu-addon=1",
   "gpu-owned-coherent=1",
-  "vsync=60",
+  "vsync=120",
   "vsync-fixed=1",
   "no-lc=1",
   "fb-logical-w=1284",
@@ -191,7 +191,7 @@ trust_components = ["StaticTrustCache", "Cryptex1,SystemTrustCache"]
 
 ["payload"."adt"]
 "chip_id" = "8110"
-"owned_memory_size" = "0x130000000"
+"owned_memory_size" = "0x200000000"
 "packed_data_ramdisk" = true
 "persistent_data" = true
 "unique_chip_id" = "required"
@@ -308,6 +308,9 @@ appleid_tool = "scripts/build-appleid-userspace.py"
 appleid_target = "ios18"
 appsync = true
 appsync_tool = "scripts/build-appsync.py"
+camera_tool = "scripts/build-camera-hal.py"
+camera_target = "ios18"
+firmware_tools = ["scripts/stage-video-firmware.py"]
 
 [os_overrides."ios-18.6.2-22G100".components]
 include = ["ArmDTPlatform", "ArmCpu", "XnuPrelink", "DarwinBoot", "ShengUfs", "RamBlock", "GopFramebuffer", "AppleKeyStoreState", "Adreno740", "AdrenoMetal", "Ath12kWifi", "QcaBluetooth"]
@@ -442,7 +445,7 @@ QcaBluetooth = "build-nuwa-legacy-display-27.py"
   "gpu-addon=1",
   "log-gpu=1",
   "gpu-owned-coherent=1",
-  "vsync=60",
+  "vsync=120",
   "vsync-fixed=1",
   "no-lc=1",
   "fb-logical-w=1320",

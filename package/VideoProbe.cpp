@@ -279,6 +279,19 @@ void powerOffController(void *) {sm8550_video_cc_controller_off(&v.ccIo, &v.cc);
 
 int fileRead(void *context, uint64_t offset, void *to, size_t length) {return sheng_fw_read(context, offset, to, length);}
 // iris_load_fw_to_memory (qcom_mdt_load: metadata, memory setup, segments) and iris_fw_load (authentication, content protection)
+// Copy into the write-combine firmware window with strictly aligned volatile stores.
+// Like the ADSP PIL region, the VPU carveout sits below nuwa's 8 GiB high DRAM base and
+// maps as Device-GRE; bzero (DC ZVA) and unaligned memcpy tails are not legal there.
+static void copyToDevice(volatile uint8_t *dst, const uint8_t *src, size_t len)
+{
+    for (; len && ((uintptr_t)dst & 7); --len) *dst++ = *src++;
+    for (; len >= 8; len -= 8, dst += 8, src += 8) {
+        uint64_t word;
+        memcpy(&word, src, sizeof word);
+        *reinterpret_cast<volatile uint64_t *>(dst) = word;
+    }
+    for (; len; --len) *dst++ = *src++;
+}
 int loadFirmwareImage()
 {
     if (native_gpu_addon_stage < 1) return -EAGAIN;
@@ -318,14 +331,20 @@ int loadFirmwareImage()
         uint64_t at = 0;
         if (!s.load) continue;
         if (qcom_mdt_place(image, i, kCarveout, kCarveoutSize, &at)) {rc = -EINVAL; break;}
-        uint8_t *to = const_cast<uint8_t *>(region.va) + at;
+        volatile uint8_t *to = region.va + at;
         for (uint64_t done = 0; !rc && done < s.file_size;) {
             const size_t n = s.file_size - done < kChunk ? (size_t)(s.file_size - done) : kChunk;
             if (sheng_fw_read(file, s.file_offset + done, bounce, n)) {rc = -EIO; break;}
-            memcpy(to + done, bounce, n);
+            copyToDevice(to + done, bounce, n);
             done += n;
         }
-        if (!rc && s.memory_size > s.file_size) bzero(to + s.file_size, (size_t)(s.memory_size - s.file_size));
+        if (!rc && s.memory_size > s.file_size) {
+            volatile uint8_t *z = to + s.file_size;
+            uint64_t left = s.memory_size - s.file_size;
+            for (; left && ((uintptr_t)z & 7); --left) *z++ = 0;
+            for (; left >= 8; left -= 8, z += 8) *reinterpret_cast<volatile uint64_t *>(z) = 0;
+            for (; left; --left) *z++ = 0;
+        }
     }
     barrier();
     if (bounce) IOFreeData(bounce, kChunk);

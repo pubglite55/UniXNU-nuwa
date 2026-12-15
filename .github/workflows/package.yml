@@ -119,12 +119,23 @@ jobs:
           "$RUNNER_TEMP/thermal_host"
           xcrun clang -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Ipackage package/tests/nuwa_haptics_host.c -o "$RUNNER_TEMP/nuwa_haptics_host"
           "$RUNNER_TEMP/nuwa_haptics_host"
+          xcrun clang -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Ipackage package/tests/nuwa_flash_host.c -o "$RUNNER_TEMP/nuwa_flash_host"
+          "$RUNNER_TEMP/nuwa_flash_host"
+          xcrun clang -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Ipackage package/tests/sheng_sleep_host.c -o "$RUNNER_TEMP/sheng_sleep_host"
+          "$RUNNER_TEMP/sheng_sleep_host"
+          xcrun clang -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Ipackage package/tests/qrtr_host.c package/QcomQrtr.c -o "$RUNNER_TEMP/qrtr_host"
+          "$RUNNER_TEMP/qrtr_host"
+          xcrun clang -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Ipackage package/tests/qcom_adsp_host.c package/QcomMdt.c package/QcomSmem.c package/QcomSmp2p.c package/QcomGlink.c package/QcomQmp.c package/QcomRpmh.c -o "$RUNNER_TEMP/qcom_adsp_host"
+          "$RUNNER_TEMP/qcom_adsp_host"
           python3 scripts/check-battery-host.py --cc clang
       - name: test 22G100 native account, Bluetooth adapter and Redwood HTTP host logic
         if: steps.vars.outputs.os_profile == 'ios-18.6.2-22G100'
         working-directory: device
         run: |
           python3 scripts/check-boot-watchdog-policy.py --work-dir "$RUNNER_TEMP/nuwa-ids"
+          python3 scripts/sanitize-camera-d64.py --self-test
+          xcrun clang -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -I camera package/tests/nuwa_camera_fill_host.c -o "$RUNNER_TEMP/nuwa_camera_fill_host"
+          "$RUNNER_TEMP/nuwa_camera_fill_host"
           python3 scripts/test-native-ios18-bt.py --cc clang
           xcrun clang -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Ipackage package/tests/anisetted_http_host.c -o "$RUNNER_TEMP/anisetted_http_host"
           "$RUNNER_TEMP/anisetted_http_host"
@@ -434,6 +445,10 @@ jobs:
             UniXNU/out/nuwa/${{ steps.vars.outputs.os_profile }}/${{ steps.vars.outputs.defconfig }}/tree/build/xnu/fileset-reference/source-sha256.json
             UniXNU/out/nuwa/${{ steps.vars.outputs.os_profile }}/${{ steps.vars.outputs.defconfig }}/tree/build/xnu/fileset-reference/*/source-sha256.json
           key: fileset-ref-v1-${{ steps.vars.outputs.os_profile }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode.outputs.id }}-${{ hashFiles('device/patches/xnu-11417/**', 'device/unixnu-patches/**', 'device/configs/*_defconfig', 'device/feeds.toml') }}
+      - name: prepare pinned nuwa VPU firmware
+        if: steps.vars.outputs.os_profile == 'ios-18.6.2-22G100'
+        working-directory: device
+        run: python3 scripts/extract-files.py --section Video
       - name: enable usb debug serial mode
         if: ${{ inputs.usb_debug }}
         working-directory: device
@@ -480,6 +495,7 @@ jobs:
             --unixnu "$built/tree" --runtime "$built/runtime"
           python3 "$built/tree/drivers/QcaBluetooth/tools/test-geni.py"
           python3 "$built/tree/drivers/QcaBluetooth/tools/test-runtime.py"
+          python3 scripts/check-video-platform.py --tree "$built/tree"
       - uses: actions/cache/save@v4
         if: always() && steps.data-cache.outputs.cache-hit != 'true' && hashFiles(format('UniXNU/out/nuwa/{0}/{1}/runtime/data.dbr', steps.vars.outputs.os_profile, steps.vars.outputs.defconfig)) != ''
         with:

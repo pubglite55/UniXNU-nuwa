@@ -13,6 +13,7 @@ extern "C" {
 // native_legacy_request_layout is emitted per-build from legacy-display-*.json in LegacyDisplaySupport27.cpp.
 
 // Multi-line weak_import counters in BootLog.c skipped by build-sheng-source-storage.py weak_defaults().
+#ifndef NUWA_VIDEO
 volatile uint32_t vt_paravirt_stage = 0;
 volatile uint32_t vt_paravirt_opens = 0;
 volatile uint32_t vt_paravirt_messages = 0;
@@ -23,6 +24,7 @@ volatile uint32_t vt_host_frames_out = 0;
 volatile uint32_t vt_host_frames_dropped = 0;
 volatile uint32_t vt_host_errors = 0;
 volatile uint32_t vt_host_error_stage = 0;
+#endif
 
 uint64_t cs_native4k_digest_wall[2] = {0, 0};
 uint64_t cs_native4k_digest_cpu[2] = {0, 0};
@@ -44,17 +46,23 @@ void sheng_ethernet_probe(void) {}
 void sheng_gpu_pool_probe(void) {}
 void sheng_keyboard_probe(void) {}
 void sheng_software_aes_probe(void) {}
+#ifndef NUWA_VIDEO
 void sheng_video_probe(void) {}
+#endif
 
 // Single-element strong overrides for unused BootLog.c weak rings (BootLogDefaults.o);
 // every read in BootLog.c is guarded by its corresponding count/rows/lines/errors == 0.
+#ifndef NUWA_VIDEO
 char vt_host_trace[1][112] = {{0}};
 volatile uint32_t vt_host_trace_count = 0;
+#endif
 char boot_progress_banner_text[1][120] = {{0}};
 volatile unsigned boot_progress_banner_rows = 0;
+#ifndef NUWA_VIDEO
 char native_video_fw_error[1][200] = {{0}};
 volatile uint32_t native_video_fw_errors = 0;
 char native_video_fw_text[1][100] = {{0}};
 volatile uint32_t native_video_fw_lines = 0;
+#endif
 
 }

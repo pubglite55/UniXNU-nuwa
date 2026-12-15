@@ -268,6 +268,8 @@ extern volatile int32_t native_mic_stats[16] __attribute__((weak_import));
 extern volatile int32_t native_audio_service[8] __attribute__((weak_import));
 extern volatile int32_t native_ahs_notifier_state __attribute__((weak_import));
 extern volatile int32_t native_haptics_stats[10] __attribute__((weak_import));
+extern volatile int32_t native_flash_stats[16] __attribute__((weak_import));
+extern volatile int32_t native_camera_service[4] __attribute__((weak_import));
 extern volatile uint64_t native_audio_clock[4] __attribute__((weak_import));
 extern volatile int32_t native_audio_sync[5] __attribute__((weak_import));
 extern volatile uint64_t native_audio_requests[17] __attribute__((weak_import));
@@ -2014,6 +2016,11 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
     snprintf(row, sizeof row, "[nuwa te] vsel=%x en=%x vsync=%x->%x h=%x thr=%x pos=%x line=%x auto=%x icnt=%x->%x",
              p[13], p[14], p[15], p[21], p[16], p[17], p[18], p[19], p[20], p[22], p[23]);
     at = put(out, at, cap, row, sizeof row);
+    if (p[24] || p[25] || p[26] || p[27]) {
+      snprintf(row, sizeof row, "[nuwa refresh] hz=%u switches=%u dbv=%u thresh=%u",
+               p[24], p[25], p[26], p[27]);
+      at = put(out, at, cap, row, sizeof row);
+    }
   }
   // The centre pixel of the last sampled half-float frame, in thousandths (1000 = 1.0): a known grey shown there tells whether the compositor
   // writes linear or encoded values (sRGB 128 is 216 linear and 502 encoded).
@@ -2380,6 +2387,19 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
   }
   // The microphone path (AudioProbe.cpp micBringUp): stage, PRM status, rail, TX SoundWire version, link, device status, device id,
   // codec efuse, codec SCP id, TX/VA MCLK control, interrupt status, component parameters, read timeouts, ms.
+  if (&native_flash_stats && (native_flash_stats[0] || native_flash_stats[1] || native_flash_stats[2])) {
+    char row[220];
+    snprintf(row, sizeof row, "[flash] st=%d apid=%d owner=%d rev=%x on=%d ma=%d status=%x err=%d rc=%d wr=%d bt=%d",
+             native_flash_stats[0], native_flash_stats[1], native_flash_stats[2], (unsigned)native_flash_stats[3],
+             native_flash_stats[4], native_flash_stats[5], (unsigned)native_flash_stats[6],
+             native_flash_stats[7], native_flash_stats[8], native_flash_stats[9], native_flash_stats[10]);
+    at = put(out, at, cap, row, sizeof row);
+  }
+  if (&native_camera_service && (native_camera_service[0] || native_camera_service[1])) {
+    char row[160];
+    snprintf(row, sizeof row, "[camera] st=%d post=%d", native_camera_service[0], native_camera_service[1]);
+    at = put(out, at, cap, row, sizeof row);
+  }
   if (&native_mic_stats && native_mic_stats[0]) {
     char row[220];
     snprintf(row, sizeof row, "[mic] st=%d prm=%x rail=%d swr=%x link=%x slaves=%x id=%x/%x efuse=%x scp=%x txclk=%x vaclk=%x irq=%x params=%x rdto=%d ms=%d",

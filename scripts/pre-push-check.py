@@ -393,6 +393,24 @@ def check_host_tests():
               '-I', str(DEVICE / 'package'), str(DEVICE / 'package/tests/nuwa_haptics_host.c'), '-o', str(out / ('t_hap' + suffix))],
              out / ('t_hap' + suffix)),
             ([cc, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', *san,
+              '-I', str(DEVICE / 'package'), str(DEVICE / 'package/tests/nuwa_flash_host.c'), '-o', str(out / ('t_flash' + suffix))],
+             out / ('t_flash' + suffix)),
+            ([cc, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', *san,
+              '-I', str(DEVICE / 'package'), str(DEVICE / 'package/tests/sheng_sleep_host.c'), '-o', str(out / ('t_sleep' + suffix))],
+             out / ('t_sleep' + suffix)),
+            ([cc, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', *san,
+              '-I', str(DEVICE / 'package'), str(DEVICE / 'package/tests/qrtr_host.c'), str(DEVICE / 'package/QcomQrtr.c'), '-o', str(out / ('t_qrtr' + suffix))],
+             out / ('t_qrtr' + suffix)),
+            ([cc, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', *san,
+              '-I', str(DEVICE / 'package'), str(DEVICE / 'package/tests/qcom_adsp_host.c'),
+              str(DEVICE / 'package/QcomMdt.c'), str(DEVICE / 'package/QcomSmem.c'), str(DEVICE / 'package/QcomSmp2p.c'),
+              str(DEVICE / 'package/QcomGlink.c'), str(DEVICE / 'package/QcomQmp.c'), str(DEVICE / 'package/QcomRpmh.c'),
+              '-o', str(out / ('t_adsp' + suffix))],
+             out / ('t_adsp' + suffix)),
+            ([cc, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', *san,
+              '-I', str(DEVICE / 'camera'), str(DEVICE / 'package/tests/nuwa_camera_fill_host.c'), '-o', str(out / ('t_camfill' + suffix))],
+             out / ('t_camfill' + suffix)),
+            ([cc, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', *san,
               '-I', str(DEVICE / 'package'), str(DEVICE / 'package/tests/anisetted_http_host.c'), '-o', str(out / ('t_ani' + suffix))],
              out / ('t_ani' + suffix)),
             ([cc, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
@@ -405,6 +423,12 @@ def check_host_tests():
               '-I', str(DEVICE / 'package'), str(DEVICE / 'package/AudioI2cDiagTests.c'), str(DEVICE / 'package/GeniI2c.c'), '-o', str(out / ('t_i2c' + suffix))],
              out / ('t_i2c' + suffix)),
         ]
+        soc = DEVICE.parent / 'UniXNU-sm8550-common/kits/Sm8550Platform'
+        if (soc / 'Sm8550VideoCc.c').is_file() and (soc / 'Sm8550AppsSmmu.c').is_file():
+            tests.append(([cc, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', *san,
+                           '-I', str(soc), str(soc / 'Sm8550VideoCc.c'), str(soc / 'Sm8550AppsSmmu.c'),
+                           str(DEVICE / 'package/tests/video_platform.c'), '-o', str(out / ('t_vplat' + suffix))],
+                          out / ('t_vplat' + suffix)))
         for cmd, exe in tests:
             run_cmd(cmd)
             msg = run_cmd([str(exe)]).strip().splitlines()[-1]
@@ -414,6 +438,8 @@ def check_host_tests():
         batt_cmd.append('--no-sanitize')
     batt = run_cmd(batt_cmd).strip().splitlines()[-1]
     print(f'  {batt}')
+    san = run_cmd([sys.executable, str(DEVICE / 'scripts/sanitize-camera-d64.py'), '--self-test']).strip().splitlines()[-1]
+    print(f'  {san}')
 
 
 def check_symbol_hygiene():

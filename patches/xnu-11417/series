@@ -7,6 +7,7 @@ public-entitlements-header.patch
 apple-only-cpu-tunables.patch
 non-apple-cache-monitor.patch
 native-4k-bootstrap-capacity.patch
+nuwa-8gib-bootstrap-tables.patch
 native-dt-panic-region.patch
 armvirt-platform-personality.patch
 native-aes-personality.patch
@@ -110,6 +111,7 @@ nuwa-gear-pict-data.patch
 nuwa-vm-tag-bt-fallback.patch
 nuwa-qcom-usb-debug.patch
 nuwa-audio-hal-nonunion.patch
+nuwa-camera-d64-mount.patch
 nuwa-virtual-timebase-24m.patch
 nuwa-vmm-present-proc-filter.patch
 nuwa-adhoc-appbundles.patch

@@ -46,7 +46,8 @@ D, R = abi['display'], abi['request']
 
 
 def run(cmd, **kw):
-    return subprocess.check_output([str(x) for x in cmd], timeout=300, **kw)
+    kw.setdefault('timeout', 300)
+    return subprocess.check_output([str(x) for x in cmd], **kw)
 
 
 def require(v, why):
@@ -415,6 +416,7 @@ compile_cpp(KITS / 'CpuFreqProbe.cpp', OUT / 'CpuFreqProbe.o', ('-I', str(KITS))
 compile_cpp(KITS / 'ThermalProbe.cpp', OUT / 'ThermalProbe.o', ('-I', str(KITS)))
 compile_cpp(KITS / 'NuwaPanelProbe.cpp', OUT / 'NuwaPanelProbe.o', ('-I', str(KITS)))
 compile_cpp(KITS / 'NuwaHapticsProbe.cpp', OUT / 'NuwaHapticsProbe.o', ('-I', str(KITS)))
+compile_cpp(KITS / 'NuwaFlashProbe.cpp', OUT / 'NuwaFlashProbe.o', ('-I', str(KITS)))
 gpu_includes = tuple(
     x for d in (
         'kits/sheng',
@@ -505,6 +507,8 @@ hw_objects += wifi_objects
 # QcaBluetooth is an embedded component in the assembled 22G100 tree.
 # USB builds the shared clock/lock provider, storage builds BluetoothFirmware.c.
 bt_sources = []
+video_objects = []
+video_sources = []
 stub_flags = ()
 if BUILD == '22G100':
     qca = ROOT / 'drivers/QcaBluetooth'
@@ -525,7 +529,7 @@ if BUILD == '22G100':
     compile_cpp(KITS / 'BluetoothProbe.cpp', OUT / 'BluetoothProbe.o',
                 ('-I', str(KITS), '-I', str(qca / 'include'), '-I', str(soc)))
     hw_objects.append(OUT / 'BluetoothProbe.o')
-    stub_flags = ('-DNUWA_QCA_BLUETOOTH=1',)
+    stub_flags = ('-DNUWA_QCA_BLUETOOTH=1', '-DNUWA_VIDEO=1')
     bt_sources = [builder, qca / 'tools/source-lock.json', qca / 'tools/prepare-linux.py',
                   KITS / 'BluetoothProbe.cpp', KITS / 'BluetoothFirmware.h', KITS / 'BluetoothHciTrace.h',
                   KITS / 'SmmuBypass.h',
@@ -533,6 +537,45 @@ if BUILD == '22G100':
     bt_sources += [Path(path) for path in report['source']]
     for directory in ('include', 'src', 'shim', 'out/linux'):
         bt_sources += sorted((qca / directory).rglob('*.h'))
+
+    # Video: SM8550 iris VPU (QcomIris), its clock/SMMU helpers, and VideoToolbox paravirtualized codecs.
+    # Firmware vpu30_4v.mbn comes from the Data addon (firmware_tools = scripts/stage-video-firmware.py).
+    iris = DEVICE / 'drivers/QcomIris'
+    iris_out = OUT / 'qcom-iris'
+    video_objects = [Path(line.split(' ', 1)[1]) for line in run([sys.executable, ROOT / 'scripts/build-qcom-iris.py',
+        iris, iris_out, '--tree', ROOT], text=True, timeout=3600).splitlines() if line.startswith('OBJ ')]
+    plat = ROOT / 'kits/Sm8550Platform'
+    for stem in ('Sm8550VideoCc', 'Sm8550AppsSmmu'):
+        compile_c(plat / (stem + '.c'), OUT / (stem + '.o'), extra=('-I', str(plat), '-I', str(ROOT / 'kits/ArmSmmu4K'), '-Os'))
+        video_objects.append(OUT / (stem + '.o'))
+    iris_flags = ('-Os', '-I', str(KITS), '-I', str(iris / 'include'), '-I', str(iris / 'kernel'),
+                  '-I', str(iris / 'shim'), '-I', str(iris / 'deps/linux/drivers/media/platform/qcom/iris'),
+                  '-I', str(plat), '-I', str(ROOT / 'kits/ArmSmmu4K'))
+    for src in (KITS / 'VideoProbe.cpp', KITS / 'VideoToolboxProbe.cpp', iris / 'kernel/IrisMedia.cpp',
+                iris / 'kernel/VtHost.cpp', iris / 'kernel/VtParavirt.cpp'):
+        compile_cpp(src, OUT / (src.stem + '.o'), iris_flags)
+    vp_late = OUT / 'VtParavirt.late.o'
+    run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func',
+         '--globalize-symbol=__GLOBAL__sub_I_VtParavirt.cpp', OUT / 'VtParavirt.o', vp_late])
+    video_objects += [OUT / 'VideoProbe.o', OUT / 'VideoToolboxProbe.o', OUT / 'IrisMedia.o', OUT / 'VtHost.o', vp_late]
+    video_sources = [ROOT / 'scripts/build-qcom-iris.py', iris / 'tools/source-lock.json',
+                     KITS / 'VideoProbe.cpp', KITS / 'VideoToolboxProbe.cpp',
+                     iris / 'kernel/IrisMedia.cpp', iris / 'kernel/VtHost.cpp', iris / 'kernel/VtParavirt.cpp',
+                     plat / 'Sm8550VideoCc.c', plat / 'Sm8550AppsSmmu.c']
+    for directory in ('include', 'kernel', 'shim', 'src'):
+        video_sources += sorted((iris / directory).glob('*.h'))
+
+    # Camera Phase 1 (iOS 18.6.2 22G100 / D64AP): AppleH13CamIn IOKit service for H13ISP.mediacapture.
+    compile_cpp(KITS / 'NuwaCameraProbe.cpp', OUT / 'NuwaCameraProbe.o', ('-I', str(KITS)))
+    compile_cpp(KITS / 'NuwaCameraService.cpp', OUT / 'NuwaCameraService.o', ('-I', str(KITS)))
+    camera_late = OUT / 'NuwaCameraService.late.o'
+    run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func',
+         '--globalize-symbol=__GLOBAL__sub_I_NuwaCameraService.cpp', OUT / 'NuwaCameraService.o', camera_late])
+    video_objects += [OUT / 'NuwaCameraProbe.o', camera_late]
+    video_sources += [KITS / 'NuwaCameraProbe.cpp', KITS / 'NuwaCameraService.cpp',
+                      ROOT / 'scripts/build-camera-hal.py', ROOT / 'scripts/sanitize-camera-d64.py',
+                      DEVICE / 'camera/NuwaIspCapture.m', DEVICE / 'camera/NuwaCameraFill.h',
+                      DEVICE / 'camera/vcp_hevc.cfg']
 
 compile_cpp(KITS / 'NuwaStage1Stubs.cpp', OUT / 'NuwaStage1Stubs.o', stub_flags)
 
@@ -778,17 +821,20 @@ run(['xcrun', 'ar', 'rcs', archive, late, OUT / 'original-bindings.o', OUT / 'or
      OUT / 'KeyStoreProbe.o', keyevents_late,
      hid_late, OUT / 'hid-bindings.o', OUT / 'hid-addresses.o', OUT / 'HidInputProbe.o',
      OUT / 'ButtonProbe.o', OUT / 'NuwaFtm5Touch.o', OUT / 'CpuFreqProbe.o',
-     OUT / 'ThermalProbe.o', OUT / 'NuwaPanelProbe.o', OUT / 'NuwaHapticsProbe.o', OUT / 'GpuPowerProbe.o', OUT / 'NuwaStage1Stubs.o', *adsp_objects, *hw_objects, *usb_objects])
+     OUT / 'ThermalProbe.o', OUT / 'NuwaPanelProbe.o', OUT / 'NuwaHapticsProbe.o', OUT / 'NuwaFlashProbe.o', OUT / 'GpuPowerProbe.o', OUT / 'NuwaStage1Stubs.o', *adsp_objects, *hw_objects, *video_objects, *usb_objects])
 
 if BUILD == '22G100':
     symbols = run(['xcrun', 'nm', '-gU', archive], text=True).splitlines()
     for symbol in ('_sheng_bluetooth_probe', '_qbt_boot', '_qbt_transport_init', '_qbt_geni_prepare',
-                   '_sm8550_geni_uart14_source', '_sm8550_gcc_update32', '_sm8550_qup_dma_attach'):
+                   '_sm8550_geni_uart14_source', '_sm8550_gcc_update32', '_sm8550_qup_dma_attach',
+                   '_sheng_video_probe', '_qcom_iris_video_publish', '_vt_paravirt_attach',
+                   '_nuwa_camera_probe', '_nuwa_camera_service_start', '_nuwa_flash_probe'):
         require(sum(line.split()[-2:] == ['T', symbol] for line in symbols) == 1,
                 f'missing or duplicate Bluetooth archive definition: {symbol}')
 
 sources = [
     *bt_sources,
+    *video_sources,
     ROOT / 'drivers/GopFramebuffer/NativeLegacyDisplay.cpp',
     ROOT / 'drivers/GopFramebuffer/NativeLegacyRequest.h',
     ROOT / 'drivers/GopFramebuffer/NativeGOPPresenter.cpp',
@@ -820,6 +866,8 @@ sources = [
     KITS / 'NuwaPanelCore.h',
     KITS / 'NuwaHapticsProbe.cpp',
     KITS / 'NuwaHapticsCore.h',
+    KITS / 'NuwaFlashProbe.cpp',
+    KITS / 'NuwaFlashCore.h',
     KITS / 'GpuPowerProbe.cpp',
     KITS / 'GpuPowerBoard.h',
     KITS / 'NuwaStage1Stubs.cpp',

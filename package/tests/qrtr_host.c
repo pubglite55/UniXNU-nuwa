@@ -132,7 +132,7 @@ static uint32_t request(uint8_t *out, uint16_t txn, const char *name, int with_o
 
 static void locator(void)
 {
-    uint8_t req[128], ans[1024];
+    uint8_t req[128] = {0}, ans[1024] = {0};
     /* "avs/audio": one domain; the exact bytes */
     uint32_t n = qcom_servloc_answer(table, 5, ans, 0, ans, sizeof ans);
     CHECK(n == 0);

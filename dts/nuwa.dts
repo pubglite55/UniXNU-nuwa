@@ -22,9 +22,12 @@
         status = "okay";
     };
 
+    // 8 GiB window inside the 12 GiB SM8550 high DRAM bank (0x8c0000000..0xb00000000,
+    // identical to fuxi): start at +0x4000 as fuxi verified and stop at 0xac0004000,
+    // leaving ~1 GiB headroom before the dynamic stock reservations near 0xb0000000.
     memory@80000000 {
         device_type = "memory";
-        reg = <0 0x80000000 0 0x80000000>;
+        reg = <0x8 0xc0004000 0x2 0x00000000>;
     };
 
     reserved-memory {

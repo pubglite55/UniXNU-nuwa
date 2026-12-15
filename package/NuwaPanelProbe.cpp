@@ -4,7 +4,11 @@
 //   nuwa-panel-hz=1   : read-only survey of DSI0 (0xae94000) & INTF_1_TE (0xae36000) registers + TE period.
 //   nuwa-panel-hz=120 : send FIX TE ON + Manual 120Hz DCS sequence over DSI0 TPG FIFO.
 //   nuwa-panel-hz=121 : send FIX TE ON + Auto 120-60Hz DCS sequence over DSI0 TPG FIFO.
-//   nuwa-te-sync=1    : if DCS succeeds, also halve INTF_TEAR_SYNC_CONFIG_VSYNC low 19-bit VSYNC_COUNT.
+//   nuwa-panel-hz=122 : brightness-gated peak refresh (default via built-in boot args): starts in
+//                       Auto 120-60Hz and switches to Manual 60Hz at DBV <= 328 (80 nit) / back
+//                       to Auto 120-60Hz above it in nuwa_panel_level(); requires vsync >= 120.
+//   nuwa-te-sync=1    : if DCS succeeds, also halve INTF_TEAR_SYNC_CONFIG_VSYNC low 19-bit VSYNC_COUNT
+//                       while in 120Hz mode (restored in 60Hz mode).
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOLib.h>
 #include <IOKit/IOLocks.h>
@@ -23,7 +27,8 @@
 //   [11] TE period before (us), [12] TE period after (us)
 //   [13..20] INTF_1_TE before: MDP_VSYNC_SEL, TEAR_CHECK_EN, SYNC_CONFIG_VSYNC, SYNC_CONFIG_HEIGHT,
 //                              SYNC_THRESH, START_POS, LINE_COUNT, AUTOREFRESH_CONFIG
-//   [21] SYNC_CONFIG_VSYNC after, [22] INT_COUNT_VAL before, [23] INT_COUNT_VAL after
+//   [21] SYNC_CONFIG_VSYNC after, [22] INT_COUNT_VAL before, [23] INT_COUNT_VAL after,
+//   [24] active peak refresh (120/60), [25] refresh DCS switches, [26] last DBV, [27] DBV threshold
 extern "C" { volatile uint32_t nuwa_panel_stats[28] = {}; }
 
 namespace {
@@ -146,6 +151,7 @@ IOMemoryMap *mapMmio(uint64_t addr, uint32_t bytes) {
 IOLock *gDsiLock = nullptr;
 IOMemoryMap *gDsiMap = nullptr;
 volatile uint32_t *gDsi = nullptr;
+uint32_t gLastLevel = 0xffffffffu;
 
 int ensureDsi() {
     IOLock *lock = __atomic_load_n(&gDsiLock, __ATOMIC_ACQUIRE);
@@ -188,10 +194,44 @@ extern "C" int nuwa_panel_open(void) {
 extern "C" int nuwa_panel_level(uint32_t level) {
     const int err = ensureDsi();
     if (err != 0) return err;
-    const nuwa_panel::DcsCmd cmd = nuwa_panel::makeBrightnessCmd(level);
+    const uint32_t clamped = level > nuwa_panel::kPanelMaxLevel ? nuwa_panel::kPanelMaxLevel : level;
+    const uint32_t mode = nuwa_panel_stats[1];
+    IOMemoryMap *intfMap = nullptr;
+    volatile uint32_t *intf = nullptr;
+    if (mode == 122u) {
+        intfMap = mapMmio(nuwa_panel::kIntf1Base, nuwa_panel::kIntf1Bytes);
+        if (intfMap) intf = reinterpret_cast<volatile uint32_t *>(intfMap->getVirtualAddress());
+    }
+    const nuwa_panel::DcsCmd cmd = nuwa_panel::makeBrightnessCmd(clamped);
     IOLockLock(gDsiLock);
-    const int rc = sendSequence(gDsi, &cmd, 1) == 0 ? 0 : -3;
+    int rc = sendSequence(gDsi, &cmd, 1) == 0 ? 0 : -3;
+    if (rc == 0 && mode == 122u) {
+        const bool first = (gLastLevel == 0xffffffffu);
+        const bool wasHigh = first ? true : nuwa_panel::wantsPeakRefresh(gLastLevel);
+        const bool wantHigh = nuwa_panel::wantsPeakRefresh(clamped);
+        gLastLevel = clamped;
+        nuwa_panel_stats[26] = clamped;
+        nuwa_panel_stats[27] = nuwa_panel::kPeakRefreshDbvThreshold;
+        if (wantHigh != wasHigh) {
+            const nuwa_panel::DcsCmd *seq = wantHigh ? nuwa_panel::kAuto120 : nuwa_panel::kManual60;
+            const size_t count = wantHigh ? sizeof(nuwa_panel::kAuto120) / sizeof(nuwa_panel::kAuto120[0])
+                                          : sizeof(nuwa_panel::kManual60) / sizeof(nuwa_panel::kManual60[0]);
+            if (sendSequence(gDsi, seq, count) == 0) {
+                nuwa_panel_stats[24] = wantHigh ? 120u : 60u;
+                nuwa_panel_stats[25] = nuwa_panel_stats[25] + 1u;
+                if (intf && nuwa_panel_stats[2] == 1u) {
+                    const uint32_t base = nuwa_panel_stats[15];
+                    const uint32_t updated = wantHigh ? nuwa_panel::halveVsyncCount(base) : base;
+                    if (updated && mmioRd(intf, nuwa_panel::kTearSyncCfgVsync) != updated) {
+                        mmioWr(intf, nuwa_panel::kTearSyncCfgVsync, updated);
+                        nuwa_panel_stats[21] = mmioRd(intf, nuwa_panel::kTearSyncCfgVsync);
+                    }
+                }
+            }
+        }
+    }
     IOLockUnlock(gDsiLock);
+    if (intfMap) intfMap->release();
     return rc;
 }
 
@@ -202,8 +242,16 @@ extern "C" void sheng_dpu_probe(void) {
 
     unsigned teSync = 0;
     PE_parse_boot_argn("nuwa-te-sync", &teSync, sizeof(teSync));
+    if (mode == 122u) {
+        unsigned vsync = 0;
+        if (!PE_parse_boot_argn("vsync", &vsync, sizeof(vsync)) || vsync < 120u) {
+            /* 120Hz LTPO mode needs the display driver's 120Hz refresh timer (ios27 override uses vsync=60). */
+            mode = 1u;
+        }
+    }
     nuwa_panel_stats[1] = mode;
     nuwa_panel_stats[2] = teSync;
+    nuwa_panel_stats[27] = nuwa_panel::kPeakRefreshDbvThreshold;
 
     const int dsiErr = ensureDsi();
     volatile uint32_t *dsi = (dsiErr == 0 || dsiErr == -2) ? __atomic_load_n(&gDsi, __ATOMIC_ACQUIRE) : nullptr;
@@ -251,12 +299,12 @@ extern "C" void sheng_dpu_probe(void) {
         return;
     }
 
-    if (mode == 120u || mode == 121u) {
+    if (mode == 120u || mode == 121u || mode == 122u) {
         IOLockLock(gDsiLock);
         int rc = sendSequence(dsi, nuwa_panel::kFixTe120,
                               sizeof(nuwa_panel::kFixTe120) / sizeof(nuwa_panel::kFixTe120[0]));
         if (rc == 0) {
-            if (mode == 121u) {
+            if (mode == 121u || mode == 122u) {
                 rc = sendSequence(dsi, nuwa_panel::kAuto120,
                                   sizeof(nuwa_panel::kAuto120) / sizeof(nuwa_panel::kAuto120[0]));
             } else {
@@ -284,6 +332,7 @@ extern "C" void sheng_dpu_probe(void) {
         IOSleep(50);
         nuwa_panel_stats[12] = measureTePeriodUs(intf);
         nuwa_panel_stats[23] = mmioRd(intf, nuwa_panel::kTearIntCountVal);
+        nuwa_panel_stats[24] = 120u;
         nuwa_panel_stats[0] = stage;
         IOLog("nuwa-panel: mode=%u st=%u sent=%u te_before=%uus te_after=%uus vsync=%#x->%#x\n",
               mode, stage, nuwa_panel_stats[8], nuwa_panel_stats[11], nuwa_panel_stats[12],
