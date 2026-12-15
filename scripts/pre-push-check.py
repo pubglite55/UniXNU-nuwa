@@ -1,0 +1,481 @@
+#!/usr/bin/env python3
+"""Fast local pre-push gate for UniXNU-nuwa (iOS 18.6.2 22G100 / D64AP) to catch CI failures early.
+
+Checks:
+  1. board.toml / feeds.toml / firmware manifests / HAL plist sanity (kernel_args < 1000 B, text_fixups, ADT audio/haptics)
+  2. Patch stack stat & syntax validation (unixnu-patches/*.patch, patches/xnu-11417/*.patch)
+  3. Python scripts syntax (`py_compile`) + AST undefined-name & CI-pitfall scanner
+  4. Device tree compilation (`dtc` on dts/nuwa.dts, when dtc + sm8550 feed exist)
+  5. Host C/C++ unit tests (thermal, haptics, battery, anisetted HTTP, wifi_scan, TouchBoard, AudioI2cDiag)
+  6. Cross-archive symbol hygiene, package/ source references, and XNU printf/IOLog specifier limit (<= 32)
+  7. Porting record check (`porting-record.py check`)
+"""
+import argparse
+import ast
+import builtins
+import json
+import os
+from pathlib import Path
+import plistlib
+import py_compile
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import tomllib
+
+DEVICE = Path(__file__).resolve().parents[1]
+DEFAULT_UNIXNU = DEVICE.parent / 'UniXNU-upstream'
+
+
+class CheckFailure(RuntimeError):
+    pass
+
+
+def step(title):
+    print(f'\n==> {title}')
+
+
+def run_cmd(cmd, cwd=None, capture=True):
+    res = subprocess.run(cmd, cwd=cwd, text=True, capture_output=capture)
+    if res.returncode != 0:
+        out = ''
+        if capture:
+            out = (res.stdout or '') + (res.stderr or '')
+        raise CheckFailure(f'Command failed ({res.returncode}): {" ".join(map(str, cmd))}\n{out[-3000:]}')
+    return res.stdout if capture else ''
+
+
+def check_configs():
+    step('1. Configs, boot-args budget & firmware manifests')
+    board = tomllib.loads((DEVICE / 'board.toml').read_text(encoding='utf-8'))
+    tomllib.loads((DEVICE / 'feeds.toml').read_text(encoding='utf-8'))
+
+    size_mib = board['payload'].get('size_mib', 0)
+    if not isinstance(size_mib, int) or size_mib < 64 or size_mib > 185:
+        raise CheckFailure(
+            f'board.toml [payload].size_mib={size_mib} must be in 64..185 '
+            '(boot_a/boot_b is 192 MiB and UEFI+header add ~3 MiB)'
+        )
+
+    kernel_args = board['payload']['kernel_args']
+    cmdline = ' '.join(kernel_args)
+    if len(cmdline) >= 1000:
+        raise CheckFailure(f'board.toml kernel_args too long: {len(cmdline)} bytes (limit < 1000)')
+
+    for extra in board['payload'].get('extra_entries', []):
+        add_list = list(extra.get('add_args', extra.get('args', [])))
+        drop = set(extra.get('drop_args', [])) | {a.split('=', 1)[0] for a in add_list}
+        kept = [a for a in kernel_args if a not in drop and a.split('=', 1)[0] not in drop]
+        merged = ' '.join(kept + add_list)
+        if len(merged) >= 1000:
+            raise CheckFailure(f'board.toml extra_entry {extra.get("id")} args too long: {len(merged)} B (limit < 1000)')
+
+    first_lba = board.get('userdata', {}).get('first_lba', 0)
+    if first_lba <= 0:
+        raise CheckFailure(f'board.toml [userdata].first_lba invalid: {first_lba}')
+
+    fixup_re = re.compile(r'^[A-Za-z0-9._-]+,[0-9a-fA-F]+,[0-9a-fA-F]{8},[0-9a-fA-F]{8}$')
+    ios18_fixups = board.get('os_overrides', {}).get('ios-18.6.2-22G100', {}).get('payload', {}).get('text_fixups', [])
+    for fx in list(board['payload'].get('text_fixups', [])) + list(ios18_fixups):
+        if not fixup_re.fullmatch(fx):
+            raise CheckFailure(f'Malformed text_fixup in board.toml: {fx!r}')
+
+    for item in board['kernel'].get('archives', []):
+        if item.startswith('device:'):
+            rel = item.split(':', 1)[1].split()[0]
+            if not (DEVICE / rel).is_file():
+                raise CheckFailure(f'Missing device archive script in board.toml: {rel}')
+
+    for mf in sorted((DEVICE / 'firmware').glob('*/manifest.json')):
+        data = json.loads(mf.read_text(encoding='utf-8'))
+        if not data.get('files'):
+            raise CheckFailure(f'Empty firmware manifest: {mf}')
+        for name, entry in data['files'].items():
+            if not re.fullmatch(r'[0-9a-f]{64}', entry.get('sha256', '')) or entry.get('bytes', 0) <= 0:
+                raise CheckFailure(f'Invalid manifest entry {name} in {mf}')
+
+    adt_prod = board.get('adt', {}).get('product', {})
+    if adt_prod.get('audio', {}).get('u32', {}).get('acoustic-id') != 8004:
+        raise CheckFailure('board.toml must set [adt.product.audio.u32] acoustic-id = 8004 for nuwa D64AP audio')
+    if adt_prod.get('haptics', {}).get('u32', {}).get('closed-loop') != 1:
+        raise CheckFailure('board.toml must set [adt.product.haptics.u32] closed-loop = 1 for CoreHaptics/Actuator support')
+
+    hal_plist_path = DEVICE / 'hal/Info.plist'
+    hal_src_path = DEVICE / 'hal/ShengAudioPlugIn.c'
+    if not hal_plist_path.is_file() or not hal_src_path.is_file():
+        raise CheckFailure('Missing hal/Info.plist or hal/ShengAudioPlugIn.c')
+    hal_plist = plistlib.loads(hal_plist_path.read_bytes())
+    hal_src = hal_src_path.read_text(encoding='utf-8')
+    factories = hal_plist.get('CFPlugInFactories', {})
+    if len(factories) != 1:
+        raise CheckFailure('hal/Info.plist must declare exactly one CFPlugInFactories entry')
+    fac_uuid, fac_sym = next(iter(factories.items()))
+    if hal_plist.get('CFPlugInTypes', {}).get('443ABAB8-E7B3-491A-B985-BEB9187030DB') != [fac_uuid]:
+        raise CheckFailure('hal/Info.plist CFPlugInTypes does not reference CFPlugInFactories UUID')
+    if f'void *{fac_sym}(' not in hal_src:
+        raise CheckFailure(f'hal/ShengAudioPlugIn.c missing factory function {fac_sym}')
+    if '#include <CoreAudio/AudioServerPlugIn.h>' not in hal_src:
+        raise CheckFailure('hal/ShengAudioPlugIn.c must include official <CoreAudio/AudioServerPlugIn.h>')
+    if 'kAudioDeviceTransportTypeBuiltIn' not in hal_src or '"Speaker"' not in hal_src or '"DigitalMic"' not in hal_src or '"Actuator"' not in hal_src:
+        raise CheckFailure('hal/ShengAudioPlugIn.c must expose BuiltIn Speaker, DigitalMic, and Actuator devices')
+    for bad_sel in ('kAudioDevicePropertyDataSource', 'kAudioDevicePropertyDataSources', 'kAudioDevicePropertyDataSourceNameForIDCFString'):
+        if re.search(rf'\b{bad_sel}\b', hal_src):
+            raise CheckFailure(f'hal/ShengAudioPlugIn.c uses {bad_sel} which is undeclared under iOS SDK; use local kSheng* FourCC enum')
+    audio_svc_src = (DEVICE / 'package/ShengAudioService.cpp').read_text(encoding='utf-8')
+    if 'AHSFirmwareReadyNotifier' not in audio_svc_src:
+        raise CheckFailure('package/ShengAudioService.cpp must publish AHSFirmwareReadyNotifier for AudioToolbox HapticServerManager')
+
+    print(f'  OK: kernel_args={len(cmdline)}/1000 B, {len(ios18_fixups)} ios18 text_fixups, manifests & HAL plist valid')
+
+
+def check_patches():
+    step('2. Patch stack stat validation (unixnu-patches + patches/xnu-11417)')
+    patches = []
+    patches.extend(sorted((DEVICE / 'unixnu-patches').glob('*.patch')))
+    series = DEVICE / 'patches/xnu-11417/series'
+    if series.is_file():
+        for raw in series.read_text(encoding='utf-8').splitlines():
+            name = raw.split('#', 1)[0].strip()
+            if not name:
+                continue
+            p = DEVICE / 'patches/xnu-11417' / name
+            if not p.is_file():
+                raise CheckFailure(f'Missing patch listed in patches/xnu-11417/series: {name}')
+            patches.append(p)
+    for idx, p in enumerate(patches, 1):
+        res = subprocess.run(['git', 'apply', '--stat', str(p)], cwd=DEVICE, text=True, capture_output=True)
+        if res.returncode != 0:
+            raise CheckFailure(f'Patch {idx:02d} failed git apply --stat: {p.relative_to(DEVICE)}\n{res.stdout}{res.stderr}')
+    res = subprocess.run(['git', '-C', str(DEVICE), 'diff', '--check'], text=True, capture_output=True)
+    if res.returncode != 0:
+        raise CheckFailure(f'git diff --check failed:\n{res.stdout}{res.stderr}')
+    print(f'  OK: all {len(patches)} patches passed git apply --stat and git diff --check')
+
+
+class ScopeAnalyzer(ast.NodeVisitor):
+    BUILTINS = set(dir(builtins)) | {'__file__', '__name__', '__doc__', '__package__', '__spec__'}
+
+    def __init__(self, path):
+        self.path = path
+        self.scopes = [set(self.BUILTINS)]
+        self.errors = []
+
+    def define(self, name):
+        self.scopes[-1].add(name)
+
+    def define_target(self, node):
+        if isinstance(node, ast.Name):
+            self.define(node.id)
+        elif isinstance(node, (ast.Tuple, ast.List)):
+            for elt in node.elts:
+                self.define_target(elt)
+        elif isinstance(node, ast.Starred):
+            self.define_target(node.value)
+
+    def _collect_locals(self, body):
+        names = set()
+
+        def walk_block(stmts):
+            for s in stmts:
+                if isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    names.add(s.name)
+                elif isinstance(s, ast.Import):
+                    for a in s.names:
+                        names.add(a.asname or a.name.split('.')[0])
+                elif isinstance(s, ast.ImportFrom):
+                    for a in s.names:
+                        if a.name != '*':
+                            names.add(a.asname or a.name)
+                elif isinstance(s, ast.Assign):
+                    for t in s.targets:
+                        self._gather_target(t, names)
+                elif isinstance(s, ast.AnnAssign) and isinstance(s.target, ast.Name):
+                    names.add(s.target.id)
+                elif isinstance(s, (ast.For, ast.AsyncFor)):
+                    self._gather_target(s.target, names)
+                    walk_block(s.body)
+                    walk_block(s.orelse)
+                elif isinstance(s, (ast.With, ast.AsyncWith)):
+                    for item in s.items:
+                        if item.optional_vars is not None:
+                            self._gather_target(item.optional_vars, names)
+                    walk_block(s.body)
+                elif isinstance(s, ast.If):
+                    walk_block(s.body)
+                    walk_block(s.orelse)
+                elif isinstance(s, ast.While):
+                    walk_block(s.body)
+                    walk_block(s.orelse)
+                elif isinstance(s, ast.Try):
+                    walk_block(s.body)
+                    for h in s.handlers:
+                        if h.name:
+                            names.add(h.name)
+                        walk_block(h.body)
+                    walk_block(s.orelse)
+                    walk_block(s.finalbody)
+                elif isinstance(s, (ast.Global, ast.Nonlocal)):
+                    names.update(s.names)
+
+        walk_block(body)
+        return names
+
+    def _gather_target(self, node, names):
+        if isinstance(node, ast.Name):
+            names.add(node.id)
+        elif isinstance(node, (ast.Tuple, ast.List)):
+            for e in node.elts:
+                self._gather_target(e, names)
+        elif isinstance(node, ast.Starred):
+            self._gather_target(node.value, names)
+
+    def visit_Module(self, node):
+        self.scopes[-1].update(self._collect_locals(node.body))
+        for stmt in node.body:
+            self.visit(stmt)
+
+    def visit_FunctionDef(self, node):
+        for d in node.decorator_list:
+            self.visit(d)
+        for default in node.args.defaults + [d for d in node.args.kw_defaults if d is not None]:
+            self.visit(default)
+        params = {a.arg for a in node.args.posonlyargs + node.args.args + node.args.kwonlyargs}
+        if node.args.vararg:
+            params.add(node.args.vararg.arg)
+        if node.args.kwarg:
+            params.add(node.args.kwarg.arg)
+        self.scopes.append(params | self._collect_locals(node.body))
+        for stmt in node.body:
+            self.visit(stmt)
+        self.scopes.pop()
+
+    visit_AsyncFunctionDef = visit_FunctionDef
+
+    def visit_ClassDef(self, node):
+        for d in node.decorator_list:
+            self.visit(d)
+        for b in node.bases:
+            self.visit(b)
+        self.scopes.append(self._collect_locals(node.body))
+        for stmt in node.body:
+            self.visit(stmt)
+        self.scopes.pop()
+
+    def visit_Lambda(self, node):
+        params = {a.arg for a in node.args.posonlyargs + node.args.args + node.args.kwonlyargs}
+        if node.args.vararg:
+            params.add(node.args.vararg.arg)
+        if node.args.kwarg:
+            params.add(node.args.kwarg.arg)
+        self.scopes.append(params)
+        self.visit(node.body)
+        self.scopes.pop()
+
+    def _visit_comp(self, generators, exprs):
+        self.scopes.append(set())
+        for gen in generators:
+            self.visit(gen.iter)
+            self.define_target(gen.target)
+            for cond in gen.ifs:
+                self.visit(cond)
+        for e in exprs:
+            self.visit(e)
+        self.scopes.pop()
+
+    def visit_ListComp(self, node):
+        self._visit_comp(node.generators, [node.elt])
+
+    def visit_SetComp(self, node):
+        self._visit_comp(node.generators, [node.elt])
+
+    def visit_GeneratorExp(self, node):
+        self._visit_comp(node.generators, [node.elt])
+
+    def visit_DictComp(self, node):
+        self._visit_comp(node.generators, [node.key, node.value])
+
+    def visit_NamedExpr(self, node):
+        self.visit(node.value)
+        self.define(node.target.id)
+
+    def visit_ImportFrom(self, node):
+        if any(a.name == '*' for a in node.names):
+            self.scopes[-1].add('*')
+
+    def visit_Call(self, node):
+        if isinstance(node.func, ast.Name) and node.func.id == 'exec':
+            self.scopes[-1].add('*')
+        self.generic_visit(node)
+
+    def visit_Name(self, node):
+        if isinstance(node.ctx, ast.Load):
+            if any('*' in sc or node.id in sc for sc in self.scopes):
+                return
+            self.errors.append(f'{self.path}:{node.lineno}: undefined name {node.id!r}')
+
+
+def check_python_scripts():
+    step('3. Python scripts compile + AST undefined-name & CI-pitfall audit')
+    scripts = sorted((DEVICE / 'scripts').glob('*.py'))
+    errors = []
+    for path in scripts:
+        py_compile.compile(str(path), doraise=True)
+        src = path.read_text(encoding='utf-8')
+        tree = ast.parse(src, filename=str(path))
+        analyzer = ScopeAnalyzer(path.relative_to(DEVICE))
+        analyzer.visit(tree)
+        errors.extend(analyzer.errors)
+        if re.search(r"def run\([^)]*\btext\s*=\s*False\b[^)]*\):", src):
+            if 'capture_output' not in src:
+                errors.append(f'{path.relative_to(DEVICE)}: run(..., text=...) helper missing capture_output')
+        if path.name == 'build-sheng-audio-hal.py' and "'-g'" in src:
+            errors.append(f'{path.relative_to(DEVICE)}: forbidden -g flag in codesigned HAL bundle build')
+    if errors:
+        raise CheckFailure('\n'.join(errors))
+    print(f'  OK: {len(scripts)} Python scripts compiled and passed AST audit')
+
+
+def check_dts(unixnu):
+    step('4. Device tree compilation (dts/nuwa.dts)')
+    dtc = shutil.which('dtc')
+    if not dtc:
+        print('  WARN: dtc not installed; skipping DTB compile check')
+        return
+    soc_dts = None
+    for cand in (
+        DEVICE.parent / 'UniXNU-sm8550-common/dts',
+        *sorted((unixnu / 'out/feeds').glob('UniXNU-sm8550-common-*/dts')),
+    ):
+        if cand.is_dir():
+            soc_dts = cand
+            break
+    if not soc_dts:
+        print('  WARN: UniXNU-sm8550-common/dts not found; skipping DTB compile check')
+        return
+    with tempfile.TemporaryDirectory(prefix='nuwa-dtc-') as td:
+        dtb = Path(td) / 'nuwa.dtb'
+        run_cmd([dtc, '-I', 'dts', '-O', 'dtb', '-i', str(soc_dts), str(DEVICE / 'dts/nuwa.dts'), '-o', str(dtb)])
+        print(f'  OK: dts/nuwa.dts compiled cleanly ({dtb.stat().st_size} bytes)')
+
+
+def find_c_compiler():
+    for name in ('clang', 'gcc'):
+        path = shutil.which(name)
+        if path:
+            return name, path
+    return None, None
+
+
+def check_host_tests():
+    step('5. Host C unit tests')
+    cc_name, cc = find_c_compiler()
+    if not cc:
+        print('  WARN: neither clang nor gcc found in PATH; skipping host C unit tests')
+        return
+    san = ['-fsanitize=address,undefined'] if (cc_name == 'clang' and os.name != 'nt') else []
+    suffix = '.exe' if os.name == 'nt' else ''
+    with tempfile.TemporaryDirectory(prefix='nuwa-host-tests-') as td:
+        out = Path(td)
+        tests = [
+            ([cc, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', *san,
+              '-I', str(DEVICE / 'package'), str(DEVICE / 'package/tests/thermal_policy_host.c'), '-o', str(out / ('t_tpol' + suffix))],
+             out / ('t_tpol' + suffix)),
+            ([cc, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', *san,
+              '-I', str(DEVICE / 'package'), str(DEVICE / 'package/tests/thermallevel_host.c'), '-o', str(out / ('t_tlvl' + suffix))],
+             out / ('t_tlvl' + suffix)),
+            ([cc, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', *san,
+              '-I', str(DEVICE / 'package'), str(DEVICE / 'package/tests/thermal_host.c'), '-o', str(out / ('t_thm' + suffix))],
+             out / ('t_thm' + suffix)),
+            ([cc, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', *san,
+              '-I', str(DEVICE / 'package'), str(DEVICE / 'package/tests/nuwa_haptics_host.c'), '-o', str(out / ('t_hap' + suffix))],
+             out / ('t_hap' + suffix)),
+            ([cc, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', *san,
+              '-I', str(DEVICE / 'package'), str(DEVICE / 'package/tests/anisetted_http_host.c'), '-o', str(out / ('t_ani' + suffix))],
+             out / ('t_ani' + suffix)),
+            ([cc, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
+              '-I', str(DEVICE / 'package'), str(DEVICE / 'package/tests/wifi_scan_host.c'), '-o', str(out / ('t_wscan' + suffix))],
+             out / ('t_wscan' + suffix)),
+            ([cc, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
+              '-I', str(DEVICE / 'package'), str(DEVICE / 'package/TouchBoardTests.c'), '-o', str(out / ('t_tb' + suffix))],
+             out / ('t_tb' + suffix)),
+            ([cc, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
+              '-I', str(DEVICE / 'package'), str(DEVICE / 'package/AudioI2cDiagTests.c'), str(DEVICE / 'package/GeniI2c.c'), '-o', str(out / ('t_i2c' + suffix))],
+             out / ('t_i2c' + suffix)),
+        ]
+        for cmd, exe in tests:
+            run_cmd(cmd)
+            msg = run_cmd([str(exe)]).strip().splitlines()[-1]
+            print(f'  {msg}')
+    batt_cmd = [sys.executable, str(DEVICE / 'scripts/check-battery-host.py'), '--cc', cc]
+    if not san:
+        batt_cmd.append('--no-sanitize')
+    batt = run_cmd(batt_cmd).strip().splitlines()[-1]
+    print(f'  {batt}')
+
+
+def check_symbol_hygiene():
+    step('6. Cross-archive symbol & source reference hygiene')
+    missing = []
+    for script in sorted((DEVICE / 'scripts').glob('build-nuwa-*.py')):
+        text = script.read_text(encoding='utf-8')
+        for m in re.finditer(r"pkg\s*/\s*'([^']+)'", text):
+            if not (DEVICE / 'package' / m.group(1)).is_file():
+                missing.append(f'{script.name}: missing package/{m.group(1)}')
+    if missing:
+        raise CheckFailure('\n'.join(missing))
+
+    spec_re = re.compile(r'%(?!%)[#0\- +]*\d*(?:\.\d+)?(?:ll|l|h|hh|z)?[duxXcsfp]')
+    call_re = re.compile(r'\b(?:printf|IOLog)\s*\(\s*"((?:[^"\\]|\\.)*)"')
+    too_many = []
+    for ext in ('*.c', '*.cpp', '*.h'):
+        for src_path in sorted((DEVICE / 'package').glob(ext)):
+            for lineno, line in enumerate(src_path.read_text(encoding='utf-8', errors='ignore').splitlines(), 1):
+                for m in call_re.finditer(line):
+                    n = len(spec_re.findall(m.group(1)))
+                    if n > 32:
+                        too_many.append(f'{src_path.relative_to(DEVICE)}:{lineno}: printf/IOLog has {n} format specifiers (> 32 XNU os_log limit)')
+    if too_many:
+        raise CheckFailure('\n'.join(too_many))
+    print('  OK: all package/ sources exist and kernel printf/IOLog arg counts <= 32')
+
+
+def check_porting_record(unixnu, base):
+    step(f'7. Porting record check (base={base})')
+    script = unixnu / 'scripts/porting-record.py'
+    if not script.is_file():
+        print(f'  WARN: {script} not found; skipping porting-record check')
+        return
+    out = run_cmd([sys.executable, str(script), 'check', '--device', str(DEVICE), '--base', base]).strip()
+    print(f'  {out}')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--unixnu', type=Path, default=DEFAULT_UNIXNU)
+    parser.add_argument('--base', default='HEAD~1', help='Git base ref for porting-record.py check')
+    parser.add_argument('--skip-porting-record', action='store_true')
+    args = parser.parse_args()
+
+    t0 = time.monotonic()
+    unixnu = args.unixnu.expanduser().resolve()
+    try:
+        check_configs()
+        check_patches()
+        check_python_scripts()
+        check_dts(unixnu)
+        check_host_tests()
+        check_symbol_hygiene()
+        if not args.skip_porting_record:
+            check_porting_record(unixnu, args.base)
+    except CheckFailure as exc:
+        print(f'\nFAIL: {exc}', file=sys.stderr)
+        raise SystemExit(1)
+
+    print(f'\nALL PRE-PUSH CHECKS PASSED in {time.monotonic() - t0:.2f}s')
+
+
+if __name__ == '__main__':
+    main()

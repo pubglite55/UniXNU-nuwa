@@ -91,6 +91,43 @@ job = {"Label": "org.unixnu.wifi.supplicant", "ProgramArguments": [
     "Umask": 0o77, "ProcessType": "Interactive"}
 # -s: warnings and errors go to syslog, so logd keeps them in its bounded store; no log file grows on Data.
 (out / "daemons/org.unixnu.wifi.supplicant.plist").write_bytes(plistlib.dumps(job))
+if not macos and (root / "package/fuxi-logdump.m").is_file():
+    sdk = subprocess.check_output(["xcrun", "--sdk", "iphoneos", "--show-sdk-path"], text=True).strip()
+    logdump_target = "arm64e-apple-ios18.0" if args.target == "ios18" else "arm64e-apple-ios27.0"
+    logdump_bin = out / "bin/fuxi-logdump"
+    subprocess.run([
+        "xcrun", "clang",
+        "-target", logdump_target,
+        "-isysroot", sdk,
+        "-O2", "-g0", "-fobjc-arc",
+        "-framework", "Foundation",
+        str(root / "package/fuxi-logdump.m"),
+        "-o", str(logdump_bin),
+    ], check=True)
+    logdump_bin.chmod(0o755)
+    logdump_ent = out / "logdump-entitlements.plist"
+    logdump_ent.write_bytes(plistlib.dumps({
+        "com.apple.private.security.no-container": True,
+        "platform-application": True,
+        "com.apple.private.logging.diagnostic": True,
+        "com.apple.diagnosticd.diagnostic": True,
+        "com.apple.private.logging.stream": True,
+    }))
+    subprocess.run([
+        "codesign", "--force", "--sign", "-", "--pagesize", "4096",
+        "--identifier", "org.unixnu.fuxi.logdump",
+        "--entitlements", str(logdump_ent), str(logdump_bin),
+    ], check=True)
+    subprocess.run(["codesign", "--verify", "--strict", str(logdump_bin)], check=True)
+    logdump_job = {
+        "Label": "org.unixnu.fuxi.logdump",
+        "ProgramArguments": ["/usr/libexec/fuxi-logdump"],
+        "RunAtLoad": True,
+        "KeepAlive": {"SuccessfulExit": False},
+        "ThrottleInterval": 5,
+        "UserName": "root",
+    }
+    (out / "daemons/org.unixnu.fuxi.logdump.plist").write_bytes(plistlib.dumps(logdump_job))
 files = [path for name in ("bin", "etc/wifi", "daemons", "firmware") for path in sorted((out / name).rglob("*")) if path.is_file()]
 (out / "report.json").write_text(json.dumps({"built": True, "target": args.target,
     "cdhash": match[1], "hardware_verified": False, "firmware_prefix": firmware_prefix,

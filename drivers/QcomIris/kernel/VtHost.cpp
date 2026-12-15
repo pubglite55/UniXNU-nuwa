@@ -66,8 +66,8 @@ volatile uint32_t vt_host_frames_skipped;   // of those, never given to the devi
 volatile uint32_t vt_host_error_stage;
 volatile int32_t vt_host_error_value;
 volatile uint32_t vt_host_replies, vt_host_unknown, vt_host_last_unknown;
-// The host's last diagnostic lines, a ring of 64 (the kernel's message buffer turns over too fast to keep them).
-char vt_host_trace[64][112];
+// The host's last diagnostic lines, a compact ring of 8 to save kernel __DATA (IOLog also prints to kernel log).
+char vt_host_trace[8][112];
 volatile uint32_t vt_host_trace_count;
 }
 
@@ -78,7 +78,7 @@ void trace(const char *format, ...) {
     const uint32_t n = __atomic_fetch_add(&vt_host_trace_count, 1, __ATOMIC_RELAXED);
     va_list arguments;
     va_start(arguments, format);
-    vsnprintf(vt_host_trace[n % 64], sizeof vt_host_trace[0], format, arguments);
+    vsnprintf(vt_host_trace[n % 8], sizeof vt_host_trace[0], format, arguments);
     va_end(arguments);
 }
 

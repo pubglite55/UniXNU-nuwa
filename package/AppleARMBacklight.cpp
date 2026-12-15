@@ -66,6 +66,8 @@ constexpr uint32_t kMaxLevel = 2047, kPanelMinLevel = 2, kPanelMaxLevel = 0xbff,
 constexpr uint32_t kStepMs = 16, kPollMs = 1, kStepDeadlineMs = 25, kAttachMs = 250, kAttachTries = 240, kSleepPowerDelayMs = 1500;
 bool gPanel = false;
 volatile bool gDisplayPowered = true;
+volatile uint64_t gDisplayOnTs = 0;
+volatile uint32_t gLastLit = kPanelDefaultLevel;
 
 uint32_t maxLevel() {return gPanel ? kPanelMaxLevel : kMaxLevel;}
 
@@ -499,7 +501,12 @@ class ShengBacklight : public IOService {
         const bool impersonated = control == 1 && gAppleClass;
         publishCalibration();
         publish(level);
-        if (gPanel) setProperty("displayOnContinuousTimestamp", (unsigned long long)mach_continuous_time(), 64);
+        if (gPanel) {
+            __atomic_store_n(&gLastLit, level >= kPanelMinLevel ? level : kPanelDefaultLevel, __ATOMIC_RELEASE);
+            const uint64_t bootTs = mach_continuous_time();
+            __atomic_store_n(&gDisplayOnTs, bootTs, __ATOMIC_RELEASE);
+            setProperty("displayOnContinuousTimestamp", (unsigned long long)bootTs, 64);
+        }
         registerService();
         native_backlight_stats[0] = impersonated ? 4 : 3;
         // A lid closed before the service was up: the panel goes dark now, with the level read kept as the one shown.
@@ -572,9 +579,44 @@ public:
         const uint64_t scaled = ((uint64_t)fixed * kMaxLevel + scale / 2) / scale;
         return scaled < 1 ? 1 : scaled > kMaxLevel ? kMaxLevel : (uint32_t)scaled;
     }
+    using IOService::copyProperty;
+    OSObject *copyDisplayTimestamp() const {
+        uint64_t ts = __atomic_load_n(&gDisplayOnTs, __ATOMIC_ACQUIRE);
+        if (!ts) {
+            ts = mach_continuous_time();
+            __atomic_store_n(&gDisplayOnTs, ts, __ATOMIC_RELEASE);
+        }
+        return OSNumber::withNumber((unsigned long long)ts, 64);
+    }
+    OSObject *copyProperty(const char *aKey) const override {
+        if (gPanel && aKey && !strcmp(aKey, "displayOnContinuousTimestamp")) return copyDisplayTimestamp();
+        return IOService::copyProperty(aKey);
+    }
+    OSObject *copyProperty(const OSSymbol *aKey) const override {
+        if (gPanel && aKey && !strcmp(aKey->getCStringNoCopy(), "displayOnContinuousTimestamp")) return copyDisplayTimestamp();
+        return IOService::copyProperty(aKey);
+    }
     IOReturn setProperties(OSObject *properties) override {
         OSDictionary *dictionary = OSDynamicCast(OSDictionary, properties);
         if (!dictionary) return kIOReturnBadArgument;
+        // Pre-lock auto-dim factor (0..65535): dims OLED level without mutating gLastLit or Control Center slider.
+        if (gPanel) {
+            OSNumber *dim = OSDynamicCast(OSNumber, dictionary->getObject("nuwa-dim-factor"));
+            if (!dim) dim = OSDynamicCast(OSNumber, dictionary->getObject("fuxi-dim-factor"));
+            if (dim) {
+                if (!__atomic_load_n(&gDisplayPowered, __ATOMIC_ACQUIRE)) return kIOReturnSuccess;
+                uint32_t factor = dim->unsigned32BitValue();
+                if (factor > 65535u) factor = 65535u;
+                uint32_t base = __atomic_load_n(&gLastLit, __ATOMIC_ACQUIRE);
+                if (base < kPanelMinLevel) base = kPanelDefaultLevel;
+                uint32_t dimmed = factor >= 65535u ? base : (uint32_t)(((uint64_t)base * factor + 32767ull) / 65535ull);
+                if (dimmed < kPanelMinLevel) dimmed = kPanelMinLevel;
+                const uint32_t fadeMs = factor >= 65535u ? 120u : 300u;
+                __atomic_store_n(&gRequest, 1ull << 63 | (uint64_t)dimmed << 16 | fadeMs, __ATOMIC_RELEASE);
+                request->setTimeoutUS(1);
+                return kIOReturnSuccess;
+            }
+        }
         // iPadOS 27 / iOS 18 sends signed 16.16 nits and ramps them itself (zero or less is the display going dark); iPadOS 17 sends a level and a
         // fade period in 16.16 seconds.
         const uint32_t top = maxLevel();
@@ -595,10 +637,15 @@ public:
         if (gPanel) {
             if (goal == 0) {
                 __atomic_store_n(&gDisplayPowered, false, __ATOMIC_RELEASE);
-            } else if (!__atomic_exchange_n(&gDisplayPowered, true, __ATOMIC_ACQ_REL)) {
-                nuwa_cpufreq_display_power(true);
-                nuwa_gpu_display_power(true);
-                setProperty("displayOnContinuousTimestamp", (unsigned long long)mach_continuous_time(), 64);
+            } else {
+                __atomic_store_n(&gLastLit, goal, __ATOMIC_RELEASE);
+                if (!__atomic_exchange_n(&gDisplayPowered, true, __ATOMIC_ACQ_REL)) {
+                    nuwa_cpufreq_display_power(true);
+                    nuwa_gpu_display_power(true);
+                    const uint64_t wakeTs = mach_continuous_time();
+                    __atomic_store_n(&gDisplayOnTs, wakeTs, __ATOMIC_RELEASE);
+                    setProperty("displayOnContinuousTimestamp", (unsigned long long)wakeTs, 64);
+                }
             }
         }
         bump(1);

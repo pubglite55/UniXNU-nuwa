@@ -57,7 +57,7 @@ struct V4l2Format {   /* struct v4l2_format with v4l2_pix_format_mplane */
 };
 static_assert(sizeof(V4l2Format) == 208, "v4l2_format");
 
-constexpr unsigned MaxSessions = 8, MaxInputs = 8, MaxCaptures = 32, RingSize = 256;
+constexpr unsigned MaxSessions = 8, MaxInputs = 8, MaxCaptures = 32, RingSize = 64;   // compact ring for kernel __DATA headroom
 constexpr uint32_t MinWidth = 96, MinHeight = 96, MaxWidth = 8192, MaxHeight = 4352;   /* platform_inst_cap_sm8550 */
 
 struct Slot {
@@ -87,9 +87,10 @@ struct Note {   /* what the event thread hands to the sink */
     uint32_t event;
 };
 
-Media gTable[MaxSessions];
+// Session table (~145 KiB) and event ring (~10.5 KiB) are allocated lazily to save kernel __DATA.
+Media *gTable;
 uint32_t gNextId = 1;
-Note gRing[RingSize];
+Note *gRing;
 uint32_t gHead, gTail;          /* under the device's lock */
 bool gThreadStarted;
 void (*gSink)(void *, const uint8_t *, uint32_t);
@@ -97,7 +98,7 @@ void *gSinkContext;
 
 IOLock *lock() { return QcomIrisDeviceLock(); }
 Media *find(uint32_t id) {
-    for (Media &m : gTable) if (m.used && m.id == id) return &m;
+    for (unsigned k = 0; gTable && k < MaxSessions; ++k) if (gTable[k].used && gTable[k].id == id) return &gTable[k];
     return nullptr;
 }
 Media *ofIris(struct qcom_iris_session *is) {
@@ -115,7 +116,7 @@ void cacheSync(IOMemoryDescriptor *memory, uint64_t length) {
 
 /* The lock held: a note for the event thread. A full ring drops the note and fails the session, which the client then closes. */
 void note(const Note &n) {
-    if (gHead - gTail >= RingSize) {
+    if (!gRing || gHead - gTail >= RingSize) {
         Media *m = find(n.session);
         if (m) m->failed = true;
         iris_media_stats[6] = iris_media_stats[6] + 1;
@@ -143,7 +144,7 @@ void eventThread(void *, wait_result_t) {
     IOLock *l = lock();
     IOLockLock(l);
     for (;;) {
-        while (gHead == gTail) IOLockSleep(l, &gRing, THREAD_UNINT);
+        while (gHead == gTail || !gRing) IOLockSleep(l, &gRing, THREAD_UNINT);
         const Note n = gRing[gTail++ % RingSize];
         void (*sink)(void *, const uint8_t *, uint32_t) = gSink;
         void *context = gSinkContext;
@@ -443,7 +444,9 @@ int iris_media_open(unsigned device, uint32_t *session) {
     if (!iris_media_is_up(device) || !session) return Enodev;
     IOLockLock(lock());
     Media *m = nullptr;
-    for (Media &candidate : gTable) if (!candidate.used) { m = &candidate; break; }
+    if (!gTable) gTable = static_cast<Media *>(IOMallocZero(sizeof(Media) * MaxSessions));
+    if (!gRing) gRing = static_cast<Note *>(IOMallocZero(sizeof(Note) * RingSize));
+    for (unsigned k = 0; gTable && gRing && k < MaxSessions; ++k) if (!gTable[k].used) { m = &gTable[k]; break; }
     if (m) {
         memset(m, 0, sizeof *m);
         m->used = true;

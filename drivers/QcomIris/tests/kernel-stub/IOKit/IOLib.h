@@ -4,4 +4,5 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+static inline void *IOMallocZero(size_t n) { return calloc(1, n); }
 #endif

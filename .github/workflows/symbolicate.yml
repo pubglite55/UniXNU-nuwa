@@ -1,0 +1,105 @@
+name: symbolicate
+
+on:
+  workflow_dispatch:
+    inputs:
+      os:
+        description: "OS profile"
+        type: choice
+        options: ["ios-18.6.2-22G100", "ios-27.0.1-24A446"]
+        default: "ios-18.6.2-22G100"
+      runner:
+        description: "GitHub Actions macOS runner"
+        type: choice
+        options: ["macos-15-intel", "macos-15"]
+        default: "macos-15-intel"
+      addresses:
+        description: "Unslid dyld_shared_cache hex addresses (space or comma separated)"
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  symbolicate:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: device
+      - uses: actions/checkout@v4
+        with:
+          repository: UniXNU/UniXNU
+          ref: 137740473de6ce9026484f69eb3c5d1703cf77ee
+          path: UniXNU
+          submodules: false
+      - name: apply device unixnu-patches
+        working-directory: UniXNU
+        run: |
+          for p in ../device/unixnu-patches/*.patch; do
+            git apply "$p"
+          done
+      - name: install ipsw
+        run: |
+          if [ "$(uname -m)" = "x86_64" ]; then
+            mkdir -p "$RUNNER_TEMP/x64-bin" "$RUNNER_TEMP/x64-ipsw-raw"
+            curl -fsSL -o "$RUNNER_TEMP/ipsw.tar.gz" \
+              "https://github.com/blacktop/ipsw/releases/download/v3.1.761/ipsw_3.1.761_macOS_x86_64.tar.gz"
+            tar -xzf "$RUNNER_TEMP/ipsw.tar.gz" -C "$RUNNER_TEMP/x64-ipsw-raw"
+            IPSW_BIN="$(find "$RUNNER_TEMP/x64-ipsw-raw" -name ipsw \( -type f -o -type l \) | head -n 1)"
+            [ -n "$IPSW_BIN" ] || { echo "ipsw not found in tarball"; exit 1; }
+            cp -L "$IPSW_BIN" "$RUNNER_TEMP/x64-bin/ipsw"
+            chmod +x "$RUNNER_TEMP/x64-bin/ipsw"
+            echo "$RUNNER_TEMP/x64-bin" >> "$GITHUB_PATH"
+          else
+            HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_UPGRADE=1 brew install --formula blacktop/tap/ipsw
+          fi
+      - name: symbolicate dyld_shared_cache addresses
+        working-directory: device
+        env:
+          OS_PROFILE: ${{ inputs.os }}
+          ADDRESSES: ${{ inputs.addresses }}
+        run: |
+          set -o pipefail
+          python3 -u - <<'PY' 2>&1 | tee /tmp/nuwa-symbolicate.txt
+          import os, plistlib, re, subprocess, sys, tempfile
+          from pathlib import Path
+
+          root = Path.cwd()
+          unixnu = (root / '../UniXNU').resolve()
+          sys.path.insert(0, str(unixnu / 'scripts'))
+          from unixnu.cli import parser as cli_parser
+          from unixnu.config import Context
+          from unixnu.ipsw import Ipsw
+
+          addrs = [a.strip() for a in re.split(r'[\s,]+', os.environ['ADDRESSES']) if a.strip()]
+          cli = cli_parser().parse_args(['build', 'kernel', '--os', os.environ['OS_PROFILE'], '-D', str(root)])
+          src = Ipsw(Context(cli))
+
+          with tempfile.TemporaryDirectory(prefix='nuwa-sym-') as td:
+              sysos_dmg = src.disk_image('Cryptex1,SystemOS')
+              mp = Path(td) / 'sysos'
+              mp.mkdir()
+              att = plistlib.loads(subprocess.check_output([
+                  'hdiutil', 'attach', '-readonly', '-nobrowse', '-noverify', '-noautofsck',
+                  '-mountpoint', str(mp), '-plist', str(sysos_dmg),
+              ]))
+              dev = next((e['dev-entry'] for e in att['system-entities']
+                          if re.fullmatch(r'/dev/disk\d+', e.get('dev-entry', ''))),
+                         att['system-entities'][0]['dev-entry'])
+              try:
+                  dsc = str(next(mp.rglob('dyld_shared_cache_arm64e')))
+                  for addr in addrs:
+                      r = subprocess.run(['ipsw', 'dyld', 'a2s', dsc, addr], text=True, capture_output=True)
+                      print(f'{addr}: {(r.stdout or r.stderr).strip()}', flush=True)
+              finally:
+                  subprocess.run(['hdiutil', 'detach', '-force', dev], check=False)
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: nuwa-symbolicate-${{ inputs.os }}
+          path: /tmp/nuwa-symbolicate.txt
+          retention-days: 3

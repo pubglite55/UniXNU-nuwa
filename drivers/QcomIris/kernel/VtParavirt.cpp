@@ -46,6 +46,7 @@ bool vt_host_available(void);
 void vt_host_client_close(void *host);
 int vt_host_message(void *host, const uint8_t *m, uint32_t n, const uint32_t *surfaces, unsigned surfaceCount);
 volatile uint32_t vt_paravirt_sent, vt_paravirt_dropped;
+volatile uint32_t vt_paravirt_hostless;
 }
 extern "C" int proc_selfpid(void);
 
@@ -113,6 +114,7 @@ public:
     bool start(IOService *provider) override {
         if (!IOService::start(provider)) return false;
         setProperty("IOUserClientClass", "AppleVideoToolboxParavirtualizationUserClient");
+        setProperty("NativeSandboxGrantProcess", "*");
         // Synchronously: a process that writes kern.vt_paravirt finds the service as soon as the write returns.
         registerService(kIOServiceSynchronous);
         return true;
@@ -244,6 +246,7 @@ IOReturn AppleVideoToolboxParavirtualizationUserClient::message(uint64_t length,
     uint32_t ids[MaxSurfaces];
     for (unsigned i = 0; i < r.surface_count; ++i) ids[i] = r.surfaces[i];
     if (host) vt_host_message(host, bytes, uint32_t(length), ids, r.surface_count);
+    else vt_paravirt_hostless = vt_paravirt_hostless + 1;
     *status = 0;
     return kIOReturnSuccess;
 }
@@ -384,4 +387,9 @@ int vt_paravirt_attach(void) {
     uint32_t enabled = 1;   // vt-paravirt=0 leaves VideoToolbox its own codecs
     PE_parse_boot_argn("vt-paravirt", &enabled, sizeof enabled);
     return enabled ? publish() : 0;
+}
+
+extern "C" boolean_t native_vt_connect_granted(io_object_t obj);
+extern "C" boolean_t native_vt_connect_granted(io_object_t obj) {
+    return OSDynamicCast(AppleVideoToolboxParavirtualizationUserClient, reinterpret_cast<OSObject *>(obj)) != nullptr;
 }
