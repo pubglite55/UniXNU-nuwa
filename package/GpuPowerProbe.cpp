@@ -1845,7 +1845,7 @@ volatile uint32_t native_gpu_dcvs_reasons[9];
 // 191 s), so some window in every 80 ms shows work there and the GPU never counts as rested; [1] to [3] tell which kind of work.
 volatile uint32_t native_gpu_dcvs_windows[8];
 extern volatile uint32_t native_hid_input_events[8] __attribute__((weak_import));
-extern volatile uint64_t native_legacy_last_display_wait __attribute__((weak_import));
+volatile uint64_t native_legacy_last_display_wait;
 bool sheng_thermal_boost_snapshot(ShengThermalBoostSnapshot *out);
 }
 uint64_t gpuBusyTicks() {
