@@ -1,0 +1,110 @@
+diff --git a/NativeLegacyDisplay.cpp b/NativeLegacyDisplay.cpp
+index e5b6c75..43422e0 100644
+--- a/NativeLegacyDisplay.cpp
++++ b/NativeLegacyDisplay.cpp
+@@ -60,7 +60,9 @@ extern "C" {volatile uint32_t native_legacy_surfaces[14];}
+ // and [11] longest wait (us), [12] waits that reached 250 ms, [13] waits of 8 ms or more (longer than a refresh at 120 Hz: the frame missed a flip).
+ // [14] startDirect() stage (1 mode, 2 state, 3 primary, 4 mdp map, 5 pages, 6 timers, 7 event sources, 8 on),
+ // [15] the display dimensions startDirect() saw, width in the low 16 bits and height in the high 16.
+-extern "C" {volatile uint32_t native_legacy_direct[16];}
++// [16..19] each pipe's source size and output size as the boot loader left them (low half width, high half height),
++// [20..21] the two pipes' scaler operation modes, [22..23] the two mixers' output sizes. See startDirect().
++extern "C" {volatile uint32_t native_legacy_direct[24];}
+ extern "C" bool native_adreno_fences(uint32_t *submitted,uint32_t *retired) __attribute__((weak_import));
+ extern "C" bool native_adreno_fences_detail(uint32_t *,uint32_t *,uint32_t *) __attribute__((weak_import));
+ // The swap lifecycle: native_legacy_ring holds the newest native_legacy_ring_cap events (allocated at start: a static array of this size no longer fits the kernel's data segment), {[0] microseconds since boot (64 bit), [1] event << 56 | slot + 1 << 48 |
+@@ -351,6 +353,11 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
+     bool fenceCaptured=false,fenceSlow=false;
+     IOTimerEventSource *fenceTimer=nullptr;
+     bool directOn=false,directBoot=true;
++    // The DPU's own scalers (qseed 3.2 in each VIG, block +0xa00): a compositor canvas smaller than the panel is upscaled by the
++    // display pipe instead of by the GPU (dpu-scale=1). The panel is scanned by two half-width pipes, so each takes half of the
++    // canvas and scales it to half of the panel.
++    bool dpuScale=false;
++    uint32_t dpuPanelW=0,dpuPanelH=0;
+     static constexpr uint32_t kVig[2]={0x4000,0x6000},kCtlFlush=0x15018,kBootIova=0xb8000000U,kBootStride=0x2fa0;
+     void startDirect() {
+         unsigned mode=0;PE_parse_boot_argn("dpu-scanout",&mode,sizeof(mode));
+@@ -382,6 +389,17 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
+         native_legacy_direct[14]=8;
+         mdp=reinterpret_cast<volatile uint32_t *>(mdpMap->getVirtualAddress());
+         directOn=true;gDirectDisplay=this;
++        // What the boot loader's splash left in the two pipes and their mixers, so a boot says whether this panel is scanned as two
++        // half-width pipes (the only shape the scaler setup below is right for) before dpu-scale=1 relies on it.
++        const uint32_t src0=mdp[(kVig[0]+0x00)/4],out0=mdp[(kVig[0]+0x0c)/4];
++        const uint32_t src1=mdp[(kVig[1]+0x00)/4],out1=mdp[(kVig[1]+0x0c)/4];
++        native_legacy_direct[16]=src0;native_legacy_direct[17]=out0;
++        native_legacy_direct[18]=src1;native_legacy_direct[19]=out1;
++        native_legacy_direct[20]=mdp[(kVig[0]+0xa04)/4];native_legacy_direct[21]=mdp[(kVig[1]+0xa04)/4];
++        native_legacy_direct[22]=mdp[(0x44000+0x04)/4];native_legacy_direct[23]=mdp[(0x45000+0x04)/4];
++        unsigned scale=0;PE_parse_boot_argn("dpu-scale",&scale,sizeof scale);
++        if(scale==1 && sw && sh && !(sw&1u) && (out0&0xffffu)==sw/2 && (out0>>16)==sh &&
++           (out1&0xffffu)==sw/2 && (out1>>16)==sh) {dpuScale=true;dpuPanelW=sw;dpuPanelH=sh;}
+     }
+     // The diagnostic screenshot reads the boot memory, which the display no longer scans: draw the surface on screen into it (rows of the
+     // visible width) so the picture shows what the panel shows.
+@@ -406,6 +424,43 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
+         mdp[kCtlFlush/4]=0x3;
+         __asm__ volatile("dsb sy" ::: "memory");
+     }
++    // One pipe upscales the canvas half (srcX .. srcX+srcW across, srcH down) to the panel half (dstW x dstH): the source and output
++    // rectangles, the pixel extension the filters read, and the qseed 3.2 block at +0xa00 (phase step Q21, bilinear, no LUT: the
++    // hardware's default coefficients, the same answers the DRM driver leaves when it has no LUT to load).
++    void scalePipe(uint32_t vig,uint32_t srcX,uint32_t srcW,uint32_t srcH,uint32_t dstW,uint32_t dstH) {
++        const uint32_t size=(srcH<<16)|(srcW&0xffff),out=(dstH<<16)|(dstW&0xffff);
++        mdp[(vig+0x08)/4]=srcX&0xffff;                 // SRC_XY: the half's first column, first row
++        mdp[(vig+0x00)/4]=size;                        // SRC_SIZE: the canvas half, not the panel
++        mdp[(vig+0x0c)/4]=out;                         // OUT_SIZE: the panel half the mixer blends
++        mdp[(vig+0x10)/4]=0;                           // OUT_XY
++        mdp[(vig+0x100)/4]=0;mdp[(vig+0x104)/4]=0;      // pixel extension: no fetch or repeat beyond the rectangle
++        mdp[(vig+0x108)/4]=size;                       // ... which is then the whole request
++        mdp[(vig+0x110)/4]=0;mdp[(vig+0x114)/4]=0;mdp[(vig+0x118)/4]=size;
++        mdp[(vig+0x120)/4]=0;mdp[(vig+0x124)/4]=0;mdp[(vig+0x128)/4]=size;
++        const uint32_t sc=vig+0xa00;
++        const uint32_t stepX=uint32_t(((uint64_t)srcW<<21)/dstW),stepY=uint32_t(((uint64_t)srcH<<21)/dstH);
++        mdp[(sc+0x10)/4]=stepX;mdp[(sc+0x14)/4]=stepY;
++        mdp[(sc+0x18)/4]=stepX;mdp[(sc+0x1c)/4]=stepY;
++        mdp[(sc+0x20)/4]=0x02020404;                   // preload: four source pixels across, two down (qseed 3.x)
++        mdp[(sc+0x40)/4]=size;                         // scaler source, luma/RGB plane
++        mdp[(sc+0x44)/4]=size;                         // ... and chroma plane (unused for RGB)
++        mdp[(sc+0x48)/4]=out;                          // scaler destination
++        mdp[(sc+0x90)/4]=0;mdp[(sc+0x94)/4]=0;mdp[(sc+0x98)/4]=0;mdp[(sc+0x9c)/4]=0;   // initial phase
++        uint32_t op=mdp[(sc+0x04)/4];
++        op&=~(uint32_t)((3u<<16)|(1u<<4)|(1u<<8));     // our filter, no direction LUT, no detail enhance
++        mdp[(sc+0x04)/4]=op|(1u<<16)|1u|(1u<<31);      // bilinear, enabled, blended
++    }
++    void flipScaled(uint32_t iova,uint32_t stride,uint32_t canvasW,uint32_t canvasH) {
++        shownStride=stride;
++        for(unsigned k=0;k<2;++k) {
++            const uint32_t vig=kVig[k];
++            mdp[(vig+0x14)/4]=iova;mdp[(vig+0x24)/4]=stride&0xffff;
++            scalePipe(vig,k?canvasW/2:0,canvasW/2,canvasH,dpuPanelW/2,dpuPanelH);
++        }
++        __asm__ volatile("dsb sy" ::: "memory");
++        mdp[kCtlFlush/4]=0x3;
++        __asm__ volatile("dsb sy" ::: "memory");
++    }
+     // The slot that holds this surface, mapping it into a free one (never the one on screen or the one waiting to latch) the first time.
+     int directSlot(OSObject *surface,IOMemoryDescriptor *memory) {
+         ++directClock;
+@@ -757,13 +812,17 @@ public:
+                 }
+             }
+         }
+-        if(directOn && !half && !scaled && !gpuBypass && latchRequest)stat(5);
+-        if(directOn && !half && !scaled && !gpuBypass && !latchRequest) {
++        // dpu-scale=1: a canvas smaller than the panel is not a reason to refuse the display path. The pipes upscale it themselves.
++        const bool dpuScaled=scaled && dpuScale;
++        if(directOn && !half && (!scaled || dpuScaled) && !gpuBypass && latchRequest)stat(5);
++        if(directOn && !half && (!scaled || dpuScaled) && !gpuBypass && !latchRequest) {
+             if(!gpuWrote(request)) {transferred=true;return;}
+             const int slot=directSlot(surface,memory);
+             if(slot>=0) {
+                 native_legacy_swap_stage(1);
+-                flip(directSlots[slot].iova,uint32_t(sourceStride));directBoot=false;
++                if(dpuScaled)flipScaled(directSlots[slot].iova,uint32_t(sourceStride),srcW,srcH);
++                else flip(directSlots[slot].iova,uint32_t(sourceStride));
++                directBoot=false;
+                 native_legacy_direct[0]=native_legacy_direct[0]+1;countFormat(5);
+                 stat(9);note(4,slot,request);noteFlipDelay(request);
+                 shadowValid=false;pendingSlot=slot;latchRequest=request;transferred=true;
