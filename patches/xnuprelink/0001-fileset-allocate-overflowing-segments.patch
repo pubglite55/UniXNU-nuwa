@@ -1,13 +1,22 @@
 diff --git a/fileset_layout.py b/fileset_layout.py
-index 384818e..9b9e47a 100644
+index 384818e..4784010 100644
 --- a/fileset_layout.py
 +++ b/fileset_layout.py
-@@ -100,22 +100,26 @@ class Layout:
+@@ -98,24 +98,33 @@ class Layout:
+         if used > self.mapped['__TEXT']:
+             raise ValueError(f'No room for {used:#x} bytes in __PRELINK_TEXT: {self.mapped["__TEXT"]:#x} bytes of whole pages are free')
          const = self.roots['__DATA_CONST']
-         self.reserve('__DATA_CONST', const['va'])
-         self.reserve('__LASTDATA_CONST', align(self.end('__DATA_CONST')))
+-        self.reserve('__DATA_CONST', const['va'])
+-        self.reserve('__LASTDATA_CONST', align(self.end('__DATA_CONST')))
 -        # All native code follows selected kext code; XNU derives the kext-code
 -        # range from the start of native __TEXT_EXEC.
++        const_size = align(self.segment('__DATA_CONST')['size'])
++        const_marker = self.segment('__LASTDATA_CONST')['size']
++        self.deferred_const = any(const['va'] < e and b < const['va'] + const_size + const_marker
++                                  for b, e in self.occupied)
++        if not self.deferred_const:
++            self.reserve('__DATA_CONST', const['va'])
++            self.reserve('__LASTDATA_CONST', align(self.end('__DATA_CONST')))
 +        # Native code follows selected kext code when space before __DATA allows;
 +        # otherwise allocate dedicated root segments after __PRELINK_INFO.
          code = self.roots['__TEXT_EXEC']
@@ -41,7 +50,7 @@ index 384818e..9b9e47a 100644
          link = self.roots['__LINKEDIT']
          for name in ('__LINKINFO', '__LINKEDIT'):
              self.reserve(name, self.allocate(self.segment(name)['size']))
-@@ -130,6 +134,22 @@ class Layout:
+@@ -130,6 +139,32 @@ class Layout:
          info = self.roots['__PRELINK_INFO']
          info['va'] = self.allocate(info['size'])
          info['fileoff'] = info['va'] - cache.base
@@ -61,10 +70,20 @@ index 384818e..9b9e47a 100644
 +            self.roots['__KERN_DATA'] = dict(
 +                segment, name='__KERN_DATA', source_name='__DATA',
 +                va=address, fileoff=address - cache.base, filesize=segment['size'])
++        if self.deferred_const:
++            segment = self.segment('__DATA_CONST')
++            marker = self.segment('__LASTDATA_CONST')
++            size = align(segment['size']) + align(marker['size'])
++            address = self.allocate(size)
++            self.reserve('__DATA_CONST', address)
++            self.roots['__KERN_CONST'] = dict(
++                segment, name='__KERN_CONST', source_name='__DATA_CONST',
++                va=address, fileoff=address - cache.base, size=size, filesize=size)
++            self.reserve('__LASTDATA_CONST', address + align(segment['size']))
          for name in ('__KLDDATA', '__BOOTDATA'):
              segment = self.segment(name)
              address = self.allocate(segment['size'])
-@@ -143,7 +163,10 @@ class Layout:
+@@ -143,7 +178,10 @@ class Layout:
                  continue
              if segment['size']:
                  raise ValueError(f'Unclassified native segment {segment["name"]}')
@@ -76,8 +95,19 @@ index 384818e..9b9e47a 100644
              self.reserve(segment['name'], address)
          self.size = self.cursor
          self.validate()
+@@ -238,8 +276,8 @@ class Layout:
+         ordered = sorted((s['va'], s['va'] + s['size']) for s in self.roots.values() if s['size'])
+         if any(a[1] > b[0] for a, b in zip(ordered, ordered[1:])):
+             raise ValueError('Root mappings overlap')
+-        if self.end('__LASTDATA_CONST') > min(b for b, e in self.occupied
+-                                            if self.roots['__DATA_CONST']['va'] <= b < self.roots['__DATA_CONST']['va'] + self.roots['__DATA_CONST']['size']):
++        if not self.deferred_const and self.end('__LASTDATA_CONST') > min(b for b, e in self.occupied
++                                                                   if self.roots['__DATA_CONST']['va'] <= b < self.roots['__DATA_CONST']['va'] + self.roots['__DATA_CONST']['size']):
+             raise ValueError('Native constants follow retained kext constants')
+ 
+     def describe(self):
 diff --git a/fileset_segmented.py b/fileset_segmented.py
-index 00ae54b..647d9ce 100644
+index 00ae54b..5efd7fc 100644
 --- a/fileset_segmented.py
 +++ b/fileset_segmented.py
 @@ -368,7 +368,7 @@ class SegmentedEmit(Emit):
@@ -89,8 +119,7 @@ index 00ae54b..647d9ce 100644
              maxprot, initprot = struct.unpack_from('<II', self.native.data, source['command_offset']+56)
              rebuilt.append(struct.pack('<II16sQQQQIIII', LC_SEGMENT_64, 72, name.encode().ljust(16,b'\0'),
                                         segment['va'], segment['size'], segment['fileoff'], segment['filesize'],
-@@ -377,7 +377,9 @@ class SegmentedEmit(Emit):
-         limit = self.layout.roots['__TEXT']['filesize']
+@@ -378,6 +378,8 @@ class SegmentedEmit(Emit):
          if len(payload)+32 > limit:
              raise ValueError('Root commands exceed header mapping')
          self.data[32:limit] = payload + bytes(limit-32-len(payload))
