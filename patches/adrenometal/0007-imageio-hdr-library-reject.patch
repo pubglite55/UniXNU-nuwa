@@ -1,0 +1,13 @@
+diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
+index fdb736d..3914bea 100644
+--- a/NativeBridgeMetalFrontend.mm
++++ b/NativeBridgeMetalFrontend.mm
+@@ -6401,6 +6401,8 @@ static void reportUnreadableLibrary(NSString *path) {
+  os_log(OS_LOG_DEFAULT,"NativeAdrenoMetal library unreadable: %{public}s open errno %d:%{public}s",full,openErrno,walk.c_str());
+ }
+ - (id<MTLLibrary>)newLibraryWithFile:(NSString *)path error:(NSError **)error {
++ // AdrenoMetal has no MTLArgumentEncoder: let ImageIO's HDRMetalContext fall back to its SIMD CPU converter.
++ if(path && [path containsString:@"/ImageIO.framework/"]){if(error)*error=nbError(@"ImageIO HDR Metal disabled on AdrenoMetal");return nil;}
+  NSData *bytes=path?[NSData dataWithContentsOfFile:path options:NSDataReadingMappedIfSafe error:error]:nil;
+  if(!bytes){if(path)reportUnreadableLibrary(path);return nil;}
+  const uint64_t libraryBegan=nowUs();

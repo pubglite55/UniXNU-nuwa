@@ -1,0 +1,33 @@
+diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
+--- a/NativeBridgeMetalFrontend.mm
++++ b/NativeBridgeMetalFrontend.mm
+@@ -1890,9 +1890,10 @@
+ @property(nonatomic,copy) NSString *name;
+ @property(nonatomic) MTLDataType type;
+ @property(nonatomic) NSUInteger index;
+-@property(nonatomic,getter=isRequired) BOOL required;
++@property(nonatomic) BOOL required;
+ @end
+ @implementation NBFunctionConstant
++-(BOOL)isRequired {return _required;}
+ @end
+ @interface NBFunctionAttribute : NSObject
+ @property(nonatomic,copy) NSString *name;
+@@ -1964,6 +1965,17 @@
+ - (MTLFunctionOptions)options {return MTLFunctionOptionNone;}
+ - (MTLPatchType)patchType {return _handle?(MTLPatchType)nmb_function_patch_type(_handle):MTLPatchTypeNone;}
+ - (NSInteger)patchControlPointCount {return _handle?(NSInteger)nmb_function_patch_control_point_count(_handle):0;}
++- (id)returnType {
++ static id unknown;
++ static dispatch_once_t once;
++ dispatch_once(&once,^{unknown=[NSClassFromString(@"NBFunctionUnknownReturnType") new];});
++ return unknown;
++}
++@end
++@interface NBFunctionUnknownReturnType : MTLType
++@end
++@implementation NBFunctionUnknownReturnType
++- (MTLDataType)dataType {return (MTLDataType)0xffff;}
+ @end
+ // The target's own accessors of MTLFunctionConstantValues (as the offline frontend reads them); their ABI is checked before any call.
+ @interface MTLFunctionConstantValues (NBOriginalConstantAccess)

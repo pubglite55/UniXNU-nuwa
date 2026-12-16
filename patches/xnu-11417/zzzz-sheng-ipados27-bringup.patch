@@ -1455,18 +1455,37 @@ index f91e128..9afef20 100644
  #include <ipc/ipc_voucher.h>
  #include <kern/sync_sema.h>
  #include <kern/work_interval.h>
-@@ -588,10 +590,13 @@ ipc_kobject_server_internal(
+@@ -588,10 +590,32 @@ ipc_kobject_server_internal(
  	int idx = ptr->kobjidx;
  	uint8_t *filter_mask = task_get_mach_kobj_filter_mask(curtask);
  
 -	/* Check kobject mig filter mask, if exists. */
 +	/* Check kobject mig filter mask, if exists. The native GPU driver's own user client is mapped and unmapped by its
-+	 * sandboxed Metal clients (iconservicesagent, the poster extensions), which the original profiles never let reach
++	 * sandboxed Metal clients (iconservicesagent, cameracaptured, poster extensions), which the original profiles never let reach
 +	 * io_connect_map_memory_into_task: native_kobj_map_grant lets those two routines through for that client only. */
++	/* AdrenoMetal's self-task mach_vm_* mapping RPCs (4801 deallocate, 4808 read_overwrite,
++	 * 4813/4821..4825 remap/remap_new, 4815 region_recurse, 4816 region) are likewise used for
++	 * IOSurface textures and buffers by those sandboxed clients. */
++	boolean_t self_vm_grant = FALSE;
++	if ((request_msgh_id == 4801 || request_msgh_id == 4808 ||
++	    request_msgh_id == 4813 || request_msgh_id == 4815 ||
++	    request_msgh_id == 4816 ||
++	    (request_msgh_id >= 4821 && request_msgh_id <= 4825)) && IP_VALID(port)) {
++		ip_mq_lock(port);
++		if (ip_active(port)) {
++			if (ip_type(port) == IKOT_TASK_CONTROL) {
++				self_vm_grant = (ipc_kobject_get_locked(port, IKOT_TASK_CONTROL) == (ipc_kobject_t)curtask);
++			} else if (ip_type(port) == IKOT_TASK_READ) {
++				self_vm_grant = (ipc_kobject_get_locked(port, IKOT_TASK_READ) == (ipc_kobject_t)curtask);
++			}
++		}
++		ip_mq_unlock(port);
++	}
  	if (filter_mask != NULL &&
  	    (idx == KOBJ_IDX_NOT_SET || !bitstr_test(filter_mask, idx)) &&
 -	    mac_task_kobj_msg_evaluate != NULL) {
 +	    mac_task_kobj_msg_evaluate != NULL &&
++	    !self_vm_grant &&
 +	    !native_kobj_map_grant(port, request_msgh_id)) {
  		/* No index registered by Sandbox, or not in filter mask: evaluate policy. */
  		kern_return_t kr = mac_task_kobj_msg_evaluate(curproc,

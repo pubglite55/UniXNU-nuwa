@@ -189,6 +189,13 @@ wifi_launchd_cache = true
 wifi_bin_prefix = "wifi-bin"
 trust_components = ["StaticTrustCache", "Cryptex1,SystemTrustCache"]
 
+# CoreImage in cameracaptured (PrewarmThreadSafeSBPs -> PortraitFilters) crashes
+# with CI Metal enabled on the shared-cache dyld environment; skip CI Metal and
+# SDOF prewarming for cameracaptured only, keeping Metal for Camera/backboardd.
+[payload.runtime.launchd_job_environment."com.apple.cameracaptured"]
+"CI_ENABLE_METAL_GPU" = "0"
+"CI_SKIP_PREWARMING_SDOF_RENDERING" = "1"
+
 ["payload"."adt"]
 "chip_id" = "8110"
 "owned_memory_size" = "0x200000000"

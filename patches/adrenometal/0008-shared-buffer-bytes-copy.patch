@@ -1,0 +1,22 @@
+diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
+index 3914bea..0aa1a31 100644
+--- a/NativeBridgeMetalFrontend.mm
++++ b/NativeBridgeMetalFrontend.mm
+@@ -6299,6 +6299,17 @@ static void fillBaseLimits(id device);
+ }
+ - (id<MTLBuffer>)newBufferWithBytes:(const void *)bytes length:(NSUInteger)length options:(MTLResourceOptions)options {
+  if(!bytes)return nil;
++ // CPU-visible Shared buffers are copied directly: the runtime's host copy uses mach_vm_read_overwrite on
++ // mach_task_self(), which sandboxed clients such as cameracaptured have refused by their kobject filter.
++ if(length && (options&MTLResourceStorageModeMask)==MTLResourceStorageModeShared) {
++  NmbBuffer *shared=nmb_buffer_new(gDevice,length,options,nullptr);
++  void *destination=shared?nmb_buffer_contents(shared):nullptr;
++  if(destination && nmb_buffer_length(shared)>=length) {
++   memcpy(destination,bytes,length);
++   NBBuffer *buffer=[NBBuffer new];buffer.handle=shared;buffer.options=options;return (id<MTLBuffer>)buffer;
++  }
++  if(shared)nmb_buffer_release(shared);
++ }
+  NmbBuffer *handle=nmb_buffer_new(gDevice,length,options,bytes);
+  if(!handle){NBLOG(@"native-metal: buffer refused: %@",lastError());return nil;}
+  NBBuffer *buffer=[NBBuffer new];buffer.handle=handle;buffer.options=options;return (id<MTLBuffer>)buffer;

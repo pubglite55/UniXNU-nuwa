@@ -1,0 +1,30 @@
+diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
+index ccec97d..fdb736d 100644
+--- a/NativeBridgeMetalFrontend.mm
++++ b/NativeBridgeMetalFrontend.mm
+@@ -6727,7 +6727,24 @@ static void reportUnreadableLibrary(NSString *path) {
+ }
+ - (id<MTLBinaryArchive>)newBinaryArchiveWithDescriptor:(MTLBinaryArchiveDescriptor *)d error:(NSError **)error {
+  if(d.url && !d.url.isFileURL){if(error)*error=nbError(@"a file URL is required");return nil;}
+- NmbBinaryArchive *handle=nmb_binary_archive_new(gDevice,d.url?d.url.fileSystemRepresentation:nullptr);
++ // AdrenoMetal has no MTLArgumentEncoder: let ImageIO's HDRMetalContext fall back to its SIMD CPU converter.
++ if(d.url && d.url.path && [d.url.path containsString:@"/ImageIO.framework/"]){if(error)*error=nbError(@"ImageIO HDR Metal disabled on AdrenoMetal");return nil;}
++ const char *archivePath=d.url?d.url.fileSystemRepresentation:nullptr;
++ NmbBinaryArchive *handle=nmb_binary_archive_new(gDevice,archivePath);
++ if(!handle && archivePath) {
++  // Apple precompiled .metallib containers (CameraUI ShutterLiquid.metallib) are Mach-O/AIR,
++  // not the driver's NMBAR002 cache format. Return an empty archive instead of nil: CameraUI
++  // puts the result into @[archive] without a nil check, while an empty archive makes
++  // MTLPipelineOptionFailOnBinaryArchiveMiss return nil cleanly and fall back to compilation.
++  unsigned char magic[4]={};
++  FILE *file=fopen(archivePath,"rb");
++  const bool macho=file && fread(magic,1,sizeof magic,file)==sizeof magic &&
++   ((magic[0]==0xcf&&magic[1]==0xfa&&magic[2]==0xed&&magic[3]==0xfe) ||
++    (magic[0]==0xfe&&magic[1]==0xed&&magic[2]==0xfa&&magic[3]==0xcf) ||
++    (magic[0]==0xca&&magic[1]==0xfe&&magic[2]==0xba&&magic[3]==0xbe));
++  if(file)fclose(file);
++  if(macho)handle=nmb_binary_archive_new(gDevice,nullptr);
++ }
+  if(!handle)return failWith<id<MTLBinaryArchive>>(error,@"binary archive",nil);
+  NBBinaryArchive *archive=[NBBinaryArchive new];archive.handle=handle;if(error)*error=nil;return (id<MTLBinaryArchive>)archive;
+ }
