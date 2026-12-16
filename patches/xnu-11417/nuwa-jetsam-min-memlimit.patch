@@ -26,17 +26,21 @@ index bbc5d69..7b90ee9 100644
  	memorystatus_sysproc_aging_aggr_pages = (unsigned int)MEMSTAT_PERCENT_TOTAL_PAGES(MEMORYSTATUS_AGGR_SYSPROC_AGING_PERCENTAGE);
  
  	if (max_mem <= MEMORYSTATUS_SMALL_MEMORY_THRESHOLD) {
-@@ -3167,6 +3177,16 @@ memstat_set_memlimits_locked(proc_t p, int32_t active_limit,
+@@ -3167,6 +3177,20 @@ memstat_set_memlimits_locked(proc_t p, int32_t active_limit,
  	if (default_inactive_limit && inactive_limit == default_inactive_limit) {
  		options |= MEMLIMIT_INACTIVE_FATAL;
  	}
 +
 +	if (memorystatus_min_memlimit_mb > 0) {
-+		if (active_limit > 0 && active_limit < memorystatus_min_memlimit_mb) {
-+			active_limit = memorystatus_min_memlimit_mb;
++		int32_t min_mb = memorystatus_min_memlimit_mb;
++		if (p != NULL && strcmp(proc_best_name(p), "cameracaptured") == 0 && min_mb < 512) {
++			min_mb = 512;
 +		}
-+		if (inactive_limit > 0 && inactive_limit < memorystatus_min_memlimit_mb) {
-+			inactive_limit = memorystatus_min_memlimit_mb;
++		if (active_limit > 0 && active_limit < min_mb) {
++			active_limit = min_mb;
++		}
++		if (inactive_limit > 0 && inactive_limit < min_mb) {
++			inactive_limit = min_mb;
 +		}
 +	}
 +

@@ -1,0 +1,12 @@
+diff --git a/NativeAdrenoMetalPlugin.mm b/NativeAdrenoMetalPlugin.mm
+--- a/NativeAdrenoMetalPlugin.mm
++++ b/NativeAdrenoMetalPlugin.mm
+@@ -190,7 +190,7 @@
+     uint32_t word = 0;
+     if (!readTask(site, &word, sizeof word)) return 0x6E40;
+     if (word == 0xd503201f) return 0x6E42;
+-    if (word != 0x37000608) return 0x6E41;
++    if (word != 0x37000608 && word != 0x37000848) return 0x6E41;
+     const vm_address_t page = site & ~(uintptr_t)(vm_page_size - 1);
+     if (vm_protect(mach_task_self(), page, vm_page_size, FALSE, VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY) != KERN_SUCCESS) return 0x6E51;
+     const uint32_t nop = 0xd503201f;

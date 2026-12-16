@@ -1,0 +1,178 @@
+diff --git a/scripts/build-adreno-metal-bridge.py b/scripts/build-adreno-metal-bridge.py
+index 13ebcf6..9d42331 100644
+--- a/scripts/build-adreno-metal-bridge.py
++++ b/scripts/build-adreno-metal-bridge.py
+@@ -51,6 +51,7 @@ PATCHES = [ROOT / 'drivers/AdrenoMetal/bridge/patches' / name for name in [
+ ]]
+ if args.target == 'ios18':
+     PATCHES.append(ROOT / 'scripts/data/nuwa-ios18-metal-buffer-4b-alignment.patch')
++    PATCHES.append(ROOT / 'scripts/data/nuwa-ios18-extended-range-fetch.patch')
+ 
+ 
+ def git_tree(*steps):
+diff --git a/scripts/data/nuwa-ios18-extended-range-fetch.patch b/scripts/data/nuwa-ios18-extended-range-fetch.patch
+new file mode 100644
+index 0000000..2ad6dcd
+--- /dev/null
++++ b/scripts/data/nuwa-ios18-extended-range-fetch.patch
+@@ -0,0 +1,160 @@
++diff --git a/crates/metal2vulkan/src/lower/fragment/color.rs b/crates/metal2vulkan/src/lower/fragment/color.rs
++index c70038d..091a128 100644
++--- a/crates/metal2vulkan/src/lower/fragment/color.rs
+++++ b/crates/metal2vulkan/src/lower/fragment/color.rs
++@@ -155,18 +155,12 @@ pub(super) fn select_param(cx: &mut SelectCx<'_>, b: &ParamBinding) -> Result<Co
++     if extended.is_some_and(|e| e.form.bfloat()) {
++         return Err(Unsupported::not_implemented(Feature::Format).into());
++     }
++-    // A fetch of one of Apple's extended-range forms reads the codes an earlier draw of the pass
++-    // stored, where Metal's tile holds that draw's `half` (`fetch::codes_round_the_tile`): not
++-    // implemented. An integer read of it is Metal's pipeline error.
++-    if extended.is_some_and(|e| super::fetch::codes_round_the_tile(e.form)) {
++-        if !form.is_float() {
++-            return Err(Error::InvalidDescriptor(DescriptorError::ColorAttachment {
++-                index: color,
++-                metal: MetalAnswer::NilWithError,
++-            }));
++-        }
++-        let refused = Unsupported::not_implemented(Feature::Format);
++-        return Err(refused.at_attachment(Attachment::Color(color)).into());
+++    // An integer read of an extended-range attachment is Metal's pipeline error.
+++    if extended.is_some() && !form.is_float() {
+++        return Err(Error::InvalidDescriptor(DescriptorError::ColorAttachment {
+++            index: color,
+++            metal: MetalAnswer::NilWithError,
+++        }));
++     }
++     let input = ColorInput {
++         param: b.param,
++@@ -180,13 +174,9 @@ pub(super) fn select_param(cx: &mut SelectCx<'_>, b: &ParamBinding) -> Result<Co
++     cx.precision.insert(PrecisionNote::UnorderedFetchWithinDraw);
++     // Under the identity domains no descriptor holds the attachment: the function reads it through
++     // the sampled-texture array's element the consumer pushes for it (`PushField::FetchedColor`),
++-    // a view of the attachment's own texels, so an extended-range attachment's view holds no raw
++-    // codes to decode there.
+++    // a view of the attachment's own texels (raw `uint` codes for extended-range attachments,
+++    // decoded via `extended_range::tile_value`).
++     let textured = crate::lower::access::identity(cx.profile);
++-    if textured && extended.is_some() {
++-        let refused = Unsupported::not_implemented(Feature::Format);
++-        return Err(refused.at_attachment(Attachment::Color(color)).into());
++-    }
++     // The input attachment of an image holding Metal's channels rotated (`ARGB8Unorm` in
++     // `R8G8B8A8_UNORM`) reads them in the image's order: a color input of one is not modelled.
++     // One holding Metal's alpha in red is read as Metal's alpha (`ColorInput::alpha_red`).
++@@ -206,7 +196,7 @@ pub(super) fn select_param(cx: &mut SelectCx<'_>, b: &ParamBinding) -> Result<Co
++     if !known.iter().any(|c| c.color == color) {
++         match textured {
++             true => {
++-                let class = texture_class(cx, color, form);
+++                let class = texture_class(cx, color, form, extended.is_some());
++                 cx.families.fragment.texture_fetches.insert(color, class);
++                 let texels = class.sampled_type;
++                 cx.push.insert(PushField::FetchedColor { color, texels });
++@@ -268,14 +258,23 @@ pub(super) fn select_param(cx: &mut SelectCx<'_>, b: &ParamBinding) -> Result<Co
++ /// class for an integer one (`int` for a signed-integer attachment,
++ /// `LoweringInputs::signed_color_attachments`), which the element's view of the attachment's format
++ /// takes (`VUID-vkCmdDraw-format-07753`).
++-fn texture_class(cx: &SelectCx<'_>, color: u32, form: Form) -> ImageHandleClass {
++-    let sampled_type = match (
++-        form.is_float(),
++-        cx.inputs.signed_color_attachments.contains(&color),
++-    ) {
++-        (true, _) => SampledType::Float,
++-        (false, true) => SampledType::Sint,
++-        (false, false) => SampledType::Uint,
+++fn texture_class(
+++    cx: &SelectCx<'_>,
+++    color: u32,
+++    form: Form,
+++    extended: bool,
+++) -> ImageHandleClass {
+++    let sampled_type = if extended {
+++        SampledType::Uint
+++    } else {
+++        match (
+++            form.is_float(),
+++            cx.inputs.signed_color_attachments.contains(&color),
+++        ) {
+++            (true, _) => SampledType::Float,
+++            (false, true) => SampledType::Sint,
+++            (false, false) => SampledType::Uint,
+++        }
++     };
++     ImageHandleClass {
++         dim: ImageDim::D2,
++diff --git a/crates/metal2vulkan/src/pipeline/color_writes.rs b/crates/metal2vulkan/src/pipeline/color_writes.rs
++index a8674d4..ce6e56d 100644
++--- a/crates/metal2vulkan/src/pipeline/color_writes.rs
+++++ b/crates/metal2vulkan/src/pipeline/color_writes.rs
++@@ -319,7 +319,8 @@ pub(crate) fn extended_range_colors(
++         .filter_map(|(i, c)| {
++             let c = c.as_ref()?;
++             let form = metal::format::ExtendedRange::of(c.pixel_format)?;
++-            let write = ExtendedRangeColor::new(form, c.blending_enabled).with_rounding(rounding);
+++            let blended = c.blending_enabled && (form.bfloat() || !replaces(c));
+++            let write = ExtendedRangeColor::new(form, blended).with_rounding(rounding);
++             Some((i as u32, write))
++         })
++         .collect()
++@@ -678,6 +679,16 @@ pub(crate) fn wanted_extended_range(
++                     _ => None,
++                 }),
++         )
+++        .chain(
+++            interface
+++                .push
+++                .fields
+++                .iter()
+++                .filter_map(|p| match p.field {
+++                    crate::pipeline::sym::PushField::FetchedColor { color, .. } => Some(color),
+++                    _ => None,
+++                }),
+++        )
++         .collect();
++     let mut out = extended_range_colors(colors, rounding);
++     out.retain(|a, _| written.contains(a));
++diff --git a/crates/metal2vulkan/src/pipeline/link/graphics.rs b/crates/metal2vulkan/src/pipeline/link/graphics.rs
++index af57b35..e97e65a 100644
++--- a/crates/metal2vulkan/src/pipeline/link/graphics.rs
+++++ b/crates/metal2vulkan/src/pipeline/link/graphics.rs
++@@ -223,12 +223,16 @@ fn textured_fetches(r: &RenderLinkInputs, fs: Option<&StageInterface>) -> Result
++         if metal::format::rotated_channels(pf)
++             || metal::format::ycbcr_renders(pf)
++             || metal::format::ycbcr_pass_refused(pf)
++-            || ExtendedRange::of(pf).is_some()
+++            || ExtendedRange::of(pf).is_some_and(ExtendedRange::bfloat)
++         {
++             let refused = Unsupported::not_implemented(Feature::Format);
++             return Err(refused.at_attachment(Attachment::Color(color)).into());
++         }
++-        if sampled_type(pf).unwrap_or(SampledType::Float) != texels {
+++        let expected = match ExtendedRange::of(pf) {
+++            Some(_) => SampledType::Uint,
+++            None => sampled_type(pf).unwrap_or(SampledType::Float),
+++        };
+++        if expected != texels {
++             return Err(invalid());
++         }
++     }
++@@ -416,15 +420,17 @@ pub fn graphics_state(
++                                     p,
++                                 ))
++                     });
+++                    let extended = ExtendedRange::of(a.pixel_format);
++                     let keeps_zero =
++                         fs.is_some_and(|f| color_writes::keeps_zero(&f.io, index as u32, a));
++-                    let replaced = stored && color_writes::replaces(a) && !keeps_zero;
+++                    let replaced = (stored || extended.is_some_and(|e| !e.bfloat()))
+++                        && color_writes::replaces(a)
+++                        && !keeps_zero;
++                     // An extended-range attachment no first output writes (every attachment of a
++                     // pipeline without a fragment function) is left as it is, as Metal leaves an
++                     // unwritten attachment (the module docs), so its blend changes nothing: it
++                     // takes none, nor the blend usage its raw unsigned format lacks (a padded
++                     // one's too; a bfloat one's blend is refused above).
++-                    let extended = ExtendedRange::of(a.pixel_format);
++                     let written_here = written.contains(&(index as u32));
++                     let unwritten_extended = !written_here && extended.is_some();
++                     // An attachment held with its channels rotated takes the function's rotated
