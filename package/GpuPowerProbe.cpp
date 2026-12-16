@@ -1988,7 +1988,7 @@ void gpuDcvsThread(void *, wait_result_t) {
         uint64_t peak = 0;
         for (unsigned i = 0; i < keep; ++i) if (kept[i] > peak) peak = kept[i];
         runNs = busyNs * 100 >= ns * 95 ? runNs + ns : 0;
-        const uint64_t dispWait = &native_legacy_last_display_wait ? __atomic_load_n(&native_legacy_last_display_wait, __ATOMIC_RELAXED) : 0;
+        const uint64_t dispWait = __atomic_load_n(&native_legacy_last_display_wait, __ATOMIC_RELAXED);
         uint64_t dispAgeNs = UINT64_MAX;
         if (dispWait && t >= dispWait) absolutetime_to_nanoseconds(t - dispWait, &dispAgeNs);
         const bool lightActive = dispOn && (sumBusy * 100 >= sumNs * 5);
