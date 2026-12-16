@@ -1,0 +1,33 @@
+diff --git a/osfmk/arm64/arm_vm_init.c b/osfmk/arm64/arm_vm_init.c
+index 1890ebc..d36a445 100644
+--- a/osfmk/arm64/arm_vm_init.c
++++ b/osfmk/arm64/arm_vm_init.c
+@@ -2091,10 +2091,14 @@ arm_vm_init(uint64_t memory_size, boot_args * args)
+ 		segKCDATACONSTB = (vm_offset_t) getsegdatafromheader(kc_mh,            "__DATA_CONST", &segSizeKCDATACONST);
+ 		assert(segPLKDATACONSTB && !segSizePLKDATACONST);                      // kernel PLK_DATA_CONST must be empty
+ 		assert(segLASTDATACONSTB && segSizeLASTDATACONST);                     // kernel LASTDATA_CONST must be non-empty
+-		assert(segKCDATACONSTB <= segLASTDATACONSTB);                          // KC DATA_CONST must contain kernel LASTDATA_CONST
+-		assert(segKCDATACONSTB + segSizeKCDATACONST >= segLASTDATACONSTB + segSizeLASTDATACONST);
+-		segPLKDATACONSTB = segLASTDATACONSTB + segSizeLASTDATACONST;
+-		segSizePLKDATACONST = segSizeKCDATACONST - (segPLKDATACONSTB - segKCDATACONSTB);
++		if (segKCDATACONSTB <= segLASTDATACONSTB && segLASTDATACONSTB + segSizeLASTDATACONST <= segKCDATACONSTB + segSizeKCDATACONST) {
++			segPLKDATACONSTB = segLASTDATACONSTB + segSizeLASTDATACONST;
++			segSizePLKDATACONST = segSizeKCDATACONST - (segPLKDATACONSTB - segKCDATACONSTB);
++		} else {
++			/* Deferred kernel __DATA_CONST sits outside KC __DATA_CONST; kext constants span all of KC __DATA_CONST. */
++			segPLKDATACONSTB = segKCDATACONSTB;
++			segSizePLKDATACONST = segSizeKCDATACONST;
++		}
+ 
+ 		// fileset has kext PRELINK_DATA under kernel collection DATA following kernel's empty PRELINK_DATA
+ 		segKCDATAB      = (vm_offset_t) getsegdatafromheader(kc_mh,            "__DATA", &segSizeKCDATA);
+@@ -2271,6 +2275,9 @@ arm_vm_init(uint64_t memory_size, boot_args * args)
+ 		if (edata > vm_kernel_slid_top) {
+ 			vm_kernel_slid_top = edata;
+ 		}
++		if (end_kern > vm_kernel_slid_top) {
++			vm_kernel_slid_top = end_kern;
++		}
+ 	} else {
+ 		assert(segDATACONSTB == segTEXTB + segSizeTEXT);
+ 		assert(segTEXTEXECB == segDATACONSTB + segSizeDATACONST);
