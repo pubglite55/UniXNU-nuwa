@@ -1473,9 +1473,9 @@ index f91e128..9afef20 100644
 +	    (request_msgh_id >= 4821 && request_msgh_id <= 4825)) && IP_VALID(port)) {
 +		ip_mq_lock(port);
 +		if (ip_active(port)) {
-+			if (ip_type(port) == IKOT_TASK_CONTROL) {
++			if (ip_kotype(port) == IKOT_TASK_CONTROL) {
 +				self_vm_grant = (ipc_kobject_get_locked(port, IKOT_TASK_CONTROL) == (ipc_kobject_t)curtask);
-+			} else if (ip_type(port) == IKOT_TASK_READ) {
++			} else if (ip_kotype(port) == IKOT_TASK_READ) {
 +				self_vm_grant = (ipc_kobject_get_locked(port, IKOT_TASK_READ) == (ipc_kobject_t)curtask);
 +			}
 +		}

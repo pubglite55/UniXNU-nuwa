@@ -1,5 +1,10 @@
 # NOTES — nuwa ios 工作笔记
 
+> **2026-12-16 15:46 UTC+8 · ARM CI `49742096643`（`3941b14`）在 `ipc_kobject.c:606` 编译失败：`ip_type` 在 xnu-11417 不存在，已改为 `ip_kotype` 并待重派 CI**
+> - 失败点：`zzzz-sheng-ipados27-bringup.patch` 新增的 self-VM kobject grant 使用 `ip_type(port)`；xnu-11417 的 `ipc_port.h` 只定义 `ip_kotype(port)`（`io_kotype(ip_to_object(port))`），ARM `package` 步骤 clang 报 `call to undeclared function 'ip_type'`。
+> - 修复：将 hunk 中两处 `ip_type(port)` 改为 `ip_kotype(port)`，重新对干净 `xnu-11417.140.69` `ipc_kobject.c` `git apply --check` 通过；更新 `porting.toml`。Intel `49742080468`（`3941b14`）仍为旧提交构建，将取消后与新提交一起重派。
+> - 工作区文件归档已推送 `f6b6f15`（`workspace/` 195 文件，3 个 `[skip ci]` 提交），未受影响。
+
 > **2026-12-16 15:26 UTC+8 · 项目清理完成：释放 146.9 GB，剩余约 44 GB**
 > - 删除 `downloads/` 旧 CI/实验目录（含 `ios18-22G100-6419ed9` 39.1 GB、旧 `ios-18.6.2-22G100-*`、`a-track-*`、`b-track-*`、`route-a-*`、旧 boot-payload/日志及无关 iPhone10,3 16.7.16 IPSW 5.7 GB）；保留 `userdata-ios27`（未动）、`ios18-22G100-5ac4cc8`（未动）、`ipsw/iPhone14,3_18.6.2_22G100_Restore.ipsw`、`boot_a_stock.img`、`ios-18.6.2-22G100-df84daf`（当前热修）、`ios-18.6.2-22G100-1241e0c`（2200mV 可启动回退）、`ios-18.6.2-22G100-f495a78`。
 > - 删除 `.tmp/` 旧 root/sparse/dsc-work/checkout 等约 44 GB（保留 `sym-22g100`、`hotfix-df84daf`、`syslog-current.logarchive`、`UniXNU-13774047`、`UniXNU-1377-git`、`fuxi-latest`、`cam-res`、`launchd-check`）；删除 `work/` 旧 Android/TWRP/rechain/gen*-analysis 约 4 GB（保留 `UniXNU-nuwa`、`uefi-nuwa`、`UniXNU-upstream` 等）。
