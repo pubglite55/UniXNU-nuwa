@@ -581,21 +581,40 @@ static NSData *fuxi_relay_absinthe_sign(NSData *payload) {
     return nil;
 }
 
+static void fuxi_log_absinthe_result(const char *route, NSData *input, NSData *sig, NSError *err) {
+    char inPreview[49] = {0};
+    const uint8_t *inBytes = (const uint8_t *)input.bytes;
+    NSUInteger nPrev = input.length < 24 ? input.length : 24;
+    for (NSUInteger i = 0; i < nPrev; ++i) snprintf(inPreview + i * 2, 3, "%02x", inBytes[i]);
+    unsigned sigType = (sig.length > 0) ? ((const uint8_t *)sig.bytes)[0] : 0u;
+    os_log_error(gLog, "FuxiAppleID: AAAbsintheSigner %{public}s input=%lu bytes (hex=%{public}s) -> sigLen=%lu type=0x%02x err=%{public}@",
+                 route, (unsigned long)input.length, inPreview, (unsigned long)sig.length, sigType,
+                 err.description ?: @"(nil)");
+}
+
 static void fuxi_aa_signer_sig_for_data(id self, SEL _cmd, NSData *data, void (^completion)(NSData *sig, NSError *err)) {
-    (void)self;
-    (void)_cmd;
     NSData *copy = [data copy];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        NSData *sig = fuxi_absinthe_relay_reachable() ? fuxi_relay_absinthe_sign(copy) : nil;
-        char inPreview[49] = {0};
-        const uint8_t *inBytes = (const uint8_t *)copy.bytes;
-        NSUInteger nPrev = copy.length < 24 ? copy.length : 24;
-        for (NSUInteger i = 0; i < nPrev; ++i) {
-            snprintf(inPreview + i * 2, 3, "%02x", inBytes[i]);
+        BOOL relay = fuxi_absinthe_relay_reachable();
+        NSData *sig = relay ? fuxi_relay_absinthe_sign(copy) : nil;
+        if (sig.length > 0) {
+            fuxi_log_absinthe_result("RELAY", copy, sig, nil);
+            if (completion) completion(sig, nil);
+            return;
         }
-        unsigned sigType = (sig.length > 0) ? ((const uint8_t *)sig.bytes)[0] : 0u;
-        os_log_error(gLog, "FuxiAppleID: AAAbsintheSigner RELAY signed %lu bytes (hex=%{public}s) -> sigLen=%lu type=0x%02x",
-               (unsigned long)copy.length, inPreview, (unsigned long)sig.length, sigType);
+        /* No configured relay (or relay failure): use Apple's own on-device
+         * AAAbsintheSigner implementation instead of returning nil and forcing
+         * the caller to omit the attestation header. */
+        if (gOrigAaSigner) {
+            os_log_error(gLog, "FuxiAppleID: AAAbsintheSigner NATIVE fallback (relay=%d)", relay ? 1 : 0);
+            ((void (*)(id, SEL, NSData *, void (^)(NSData *, NSError *)))gOrigAaSigner)(
+                self, _cmd, copy, ^(NSData *nativeSig, NSError *nativeErr) {
+                    fuxi_log_absinthe_result("NATIVE", copy, nativeSig, nativeErr);
+                    if (completion) completion(nativeSig, nativeErr);
+                });
+            return;
+        }
+        fuxi_log_absinthe_result(relay ? "RELAY" : "UNAVAILABLE", copy, sig, nil);
         if (completion) completion(sig, nil);
     });
 }
@@ -801,30 +820,45 @@ static void fuxi_aa_add_devid_hdr(id self, SEL _cmd) {
     }
 }
 
+static BOOL fuxi_absinthe_error_placeholder(id value) {
+    if (!value || value == NSNull.null) return YES;
+    if ([value isKindOfClass:NSString.class]) {
+        NSString *s = [(NSString *)value stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        if (s.length == 0 || [s caseInsensitiveCompare:@"null"] == NSOrderedSame ||
+            [s caseInsensitiveCompare:@"(null)"] == NSOrderedSame) return YES;
+        long long number = 0;
+        NSScanner *scanner = [NSScanner scannerWithString:s];
+        if ([scanner scanLongLong:&number] && scanner.isAtEnd) return number <= 0;
+    }
+    return NO;
+}
+
 static void fuxi_aa_ctx_absinthe_finish(NSDictionary *hdrsIn, NSError *err,
                                         void (^cb)(NSDictionary *, NSError *)) {
     if (hdrsIn && hdrsIn.count > 0) {
         NSMutableDictionary *clean = [hdrsIn mutableCopy];
         BOOL stripped = NO;
+        BOOL validSignature = NO;
         for (id k in [clean.allKeys copy]) {
-            if ([k isKindOfClass:NSString.class] &&
-                [[(NSString *)k lowercaseString] isEqualToString:@"x-mme-nas-e"]) {
+            if (![k isKindOfClass:NSString.class] ||
+                ![[(NSString *)k lowercaseString] isEqualToString:@"x-mme-nas-e"]) continue;
+            if (fuxi_absinthe_error_placeholder(clean[k])) {
                 [clean removeObjectForKey:k];
                 stripped = YES;
+            } else {
+                validSignature = YES;
             }
         }
-        if (stripped) {
-            os_log_error(gLog, "FuxiAppleID: stripped poison X-MMe-Nas-E header in AAURLSessionContext");
-            cb(clean.count > 0 ? [clean copy] : nil, nil);
-            return;
-        }
-        NSArray *ks = [hdrsIn.allKeys sortedArrayUsingSelector:@selector(compare:)];
-        os_log_error(gLog, "FuxiAppleID: AAURLSessionContext Absinthe hdrs OK keys=%{public}@ err=%{public}@",
+        if (stripped) os_log_error(gLog, "FuxiAppleID: stripped invalid X-MMe-Nas-E placeholder in AAURLSessionContext");
+        if (validSignature) os_log_error(gLog, "FuxiAppleID: preserved valid X-MMe-Nas-E in AAURLSessionContext");
+        NSArray *ks = [clean.allKeys sortedArrayUsingSelector:@selector(compare:)];
+        os_log_error(gLog, "FuxiAppleID: AAURLSessionContext Absinthe hdrs keys=%{public}@ err=%{public}@",
                      [ks componentsJoinedByString:@","], err.description ?: @"(nil)");
-    } else {
-        os_log_error(gLog, "FuxiAppleID: AAURLSessionContext Absinthe hdrs empty err=%{public}@",
-                     err.description ?: @"(nil)");
+        cb(clean.count > 0 ? [clean copy] : nil, stripped ? nil : err);
+        return;
     }
+    os_log_error(gLog, "FuxiAppleID: AAURLSessionContext Absinthe hdrs empty err=%{public}@",
+                 err.description ?: @"(nil)");
     cb(hdrsIn, err);
 }
 
@@ -837,16 +871,6 @@ static void fuxi_aa_ctx_absinthe_hdrs(id self, SEL _cmd, id data, id flowID,
     }
     if (!completion) {
         orig(self, _cmd, data, flowID, completion);
-        return;
-    }
-    /* When no LAN Absinthe relay is reachable, short-circuit asynchronously with
-     * (nil, nil) instead of entering orig() (which injects poison X-MMe-Nas-E). */
-    if (!fuxi_absinthe_relay_reachable()) {
-        os_log_error(gLog, "FuxiAppleID: AAURLSessionContext skip local Absinthe (relay unreachable; omit X-MMe-Nas-E)");
-        void (^cb)(NSDictionary *, NSError *) = [completion copy];
-        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-            cb(nil, nil);
-        });
         return;
     }
     void (^cb)(NSDictionary *, NSError *) = [completion copy];
@@ -864,14 +888,6 @@ static void fuxi_aa_ctx_absinthe_hdrs_ios18(id self, SEL _cmd, id data,
     }
     if (!completion) {
         orig(self, _cmd, data, completion);
-        return;
-    }
-    if (!fuxi_absinthe_relay_reachable()) {
-        os_log_error(gLog, "FuxiAppleID: AAURLSessionContext(iOS18) skip local Absinthe (relay unreachable; omit X-MMe-Nas-E)");
-        void (^cb)(NSDictionary *, NSError *) = [completion copy];
-        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-            cb(nil, nil);
-        });
         return;
     }
     void (^cb)(NSDictionary *, NSError *) = [completion copy];
