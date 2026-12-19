@@ -135,6 +135,9 @@ extern volatile int native_owner_app_cryptex_status __attribute__((weak_import))
 extern volatile int native_cryptex_os_status __attribute__((weak_import));
 extern volatile int native_gestalt_cache_status __attribute__((weak_import));
 extern volatile int native_ls_store_status __attribute__((weak_import));
+extern volatile int native_staged_placeholder_status __attribute__((weak_import));
+extern volatile int native_staged_placeholder_moved __attribute__((weak_import));
+extern volatile int native_staged_placeholder_error __attribute__((weak_import));
 extern volatile uint64_t native_data_persist_present __attribute__((weak_import));
 // Data disk I/O (RamBlock NativeRamBlock.cpp) and the store window's commands (ShengUfs NativeUfs.cpp), in mach_absolute_time ticks.
 extern volatile uint64_t native_data_io_reads __attribute__((weak_import)), native_data_io_read_bytes __attribute__((weak_import)),
@@ -805,6 +808,15 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
     // the staged system apps' union view over /Applications (owner-staged-apps=1): stage 5 = mounted, both entries visible
     snprintf(row, sizeof row, "[staged apps union] stage %d status %d", &native_staged_union_stage ? native_staged_union_stage : 0,
              &native_staged_union_status ? native_staged_union_status : 0);
+    at = put(out, at, cap, row, sizeof row);
+  }
+  // Placeholder bundle cleanup (kern_exec.c native_staged_placeholder_cleanup): status bit 0 = the 38 placeholder
+  // containers quarantined, bit 1 = /System/Library/AppPlaceholders hidden; moved = moved this boot, err = first error.
+  if (&native_staged_placeholder_status) {
+    char row[120];
+    snprintf(row, sizeof row, "[staged placeholders] status=%d moved=%d err=%d", native_staged_placeholder_status,
+             &native_staged_placeholder_moved ? native_staged_placeholder_moved : 0,
+             &native_staged_placeholder_error ? native_staged_placeholder_error : 0);
     at = put(out, at, cap, row, sizeof row);
   }
   // The OS cryptex path (kern_exec.c native_cryptex_os_view; stage 5 = a WebKit extension found through /System/Cryptexes/OS) and the

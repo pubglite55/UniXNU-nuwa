@@ -1,8 +1,24 @@
 diff --git a/scripts/make-data-seed.py b/scripts/make-data-seed.py
-index eeaf3cb..2c93903 100644
+index eeaf3cb..843802b 100644
 --- a/scripts/make-data-seed.py
 +++ b/scripts/make-data-seed.py
-@@ -83,8 +83,12 @@ def main():
+@@ -72,6 +72,15 @@ def main():
+             for name in ('keybags', 'mobile/tmp', 'tmp', 'run', 'containers/Bundle',
+                          'containers/Data/System', 'containers/Shared/SystemGroup', 'containers/Temp'):
+                 (mount / name).mkdir(parents=True, exist_ok=True)
++            # The OS volume's Bundle/Application holds the deletable system apps' 38 placeholder containers. Their real
++            # records come from /Applications (owner-staged-apps=1) and copied placeholders register incomplete records
++            # that appstored retries against a refused MobileAsset catalog (HTTP 403). Start this Data directory empty;
++            # the kernel also quarantines any copied placeholder containers on first boot.
++            application = mount / 'containers/Bundle/Application'
++            mode = stat.S_IMODE(application.stat().st_mode) if application.is_dir() else 0o755
++            shutil.rmtree(application, ignore_errors=True)
++            application.mkdir(parents=True, exist_ok=True)
++            application.chmod(mode)
+             (mount / 'tmp').chmod(0o1777)
+             if args.skip_setup:
+                 merge(mount, 'mobile', 'com.apple.purplebuddy', dict(SetupDone=True,
+@@ -83,8 +92,12 @@ def main():
                        dict(LockdownActivationIndicatesCloudConfigurationAvailable=False))
                  merge(mount, 'mobile', 'com.apple.springboard', dict(BKNoWatchdogs=True,
                        FBLaunchWatchdogExceptions={'com.apple.purplebuddy': 100.0}, MCForceShowCloudConfigurationUI=False))

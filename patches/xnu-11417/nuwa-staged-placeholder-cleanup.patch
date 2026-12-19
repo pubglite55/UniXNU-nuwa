@@ -1,0 +1,165 @@
+diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+index 407f2f6..dafbf04 100644
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -7941,6 +7941,152 @@ done:
+ 		kfree_data(path, 256);
+ 	}
+ }
++
++#if !DEVELOPMENT && !DEBUG
++#error The staged placeholder cleanup is a development instrument
++#endif
++/* The Data seed copies the OS volume's /private/var/containers/Bundle/Application, which holds the 38 placeholder bundle
++ * containers of the deletable system apps (Weather, Calendar, Videos, ...). Their real apps are already visible in
++ * /Applications through the sealed staged_system_apps union (owner-staged-apps=1), but each copied container registers a
++ * second, incomplete placeholder bundle record (and /System/Library/AppPlaceholders adds 40 more), so appstored queues a
++ * MobileAsset bootstrap whose catalog URL is refused (HTTP 403) and SpringBoard shows Waiting or Unable to Install.
++ * Once, the 38 containers are moved to Application.placeholders.bak (keeping any other container), with a marker under
++ * /private/var/db; every boot, the empty /private/var/ngpu/empty directory is bound read-only over
++ * /System/Library/AppPlaceholders. Neither failures nor a missing source panic: status (bit 0 containers quarantined,
++ * bit 1 AppPlaceholders hidden) and the first error go to the boot log. The UUIDs are the 22G100 seed's placeholders. */
++volatile int native_staged_placeholder_status = -1;
++volatile int native_staged_placeholder_moved = 0;
++volatile int native_staged_placeholder_error = 0;
++static int
++native_staged_placeholder_mkdir(proc_t p, user_addr_t scratch, const char *path)
++{
++	struct mkdir_args request = {.path = scratch + 0xe00, .mode = 0755};
++	int32_t result = 0;
++	int error = copyout(path, request.path, strlen(path) + 1);
++	if (!error) {
++		error = mkdir(p, &request, &result);
++	}
++	return error;
++}
++static void
++native_staged_placeholder_cleanup(proc_t p, user_addr_t scratch)
++{
++	static const char uuids[][37] = {
++		"11F02F89-49D7-41AC-B9DB-DA4B862CB881",
++		"161B96DC-C16C-490B-B9F5-DFFBC7641A8D",
++		"1D16D356-99F7-49A9-9B40-BA3822783C19",
++		"1E16A240-0494-48DB-9640-759D972F12BD",
++		"2DC93103-8903-4CDC-87E3-0AC5D7E97DAC",
++		"3BB540EE-DBFF-4D59-B06B-E7A960B1337A",
++		"495FC809-4C38-4A0A-934A-5497E1DAFBDB",
++		"4C9CB7EE-AEAC-48D7-AB2D-FEE16D202E31",
++		"4D7C4278-C940-4E81-A2FC-C7474E32806E",
++		"52AAF128-BA06-441E-A09A-6A6B214EA86D",
++		"532C635B-3617-448B-9062-C7C76B40DDE4",
++		"5D435470-AB63-4096-86FC-C0AF7AB20A4D",
++		"65450F35-5404-4B39-A3FB-64A02B9EB4B6",
++		"65826709-3942-4FB5-BA8B-9D12B6F5D4E7",
++		"69108963-B93B-42D1-96BF-21AE852FB9FB",
++		"6AC1564F-2357-4294-801B-B36F107616A4",
++		"7541082F-2B5D-4BA7-AAF4-E0B5C9A01826",
++		"83B97116-DF10-48A0-A865-ED25FEA7DA64",
++		"8B638F99-DB5F-4E4E-915F-6083E426D8E5",
++		"907117D0-BF32-4B18-88D6-F62E5BCD7488",
++		"927662DD-9D79-4BCE-B5E1-94D566B18B70",
++		"95E2D666-C1E8-4607-AF56-DE785F81E06A",
++		"9D6ED25E-D4F3-4E90-9DCD-6BC67978DAE6",
++		"9F12B448-4625-48A6-A0F6-8CAC50A843FE",
++		"A138C6FB-0D7B-4260-B087-C5AFEC4ECED2",
++		"A5F700AF-7E31-4481-B12E-A13B85385481",
++		"A6DA8132-10A3-4965-83CC-CB817A73AF0A",
++		"A96948B9-0AC3-4ACD-BDB8-6C996F50C18E",
++		"C5CB5B3F-E28F-48F8-8422-A6401468144B",
++		"CFE5D194-A0ED-4ADA-937F-823DE7FCDCC9",
++		"D2A582C0-31FC-417F-8D9D-0C2CC4C7A3FD",
++		"D7FF02F9-BA4D-4D9C-B99E-510BE0B8B6D6",
++		"D8524B31-1F56-4ECC-8AC3-4867B555385C",
++		"E38C88E3-4714-4657-AD53-2B1BECD02D5E",
++		"E88F6786-FAB6-49FE-9834-BD9223C44184",
++		"EDF028E9-F379-4F2A-A1A0-29C8870DC4D0",
++		"FC8AC36E-7ABE-418F-8808-6B0E146AE9CC",
++		"FE26C038-A0F9-4D99-8037-A4CC0FCDEDC7",
++	};
++	static const char marker[] = "/private/var/db/.unixnu-placeholder-bundle-quarantine";
++	static const char application[] = "/private/var/containers/Bundle/Application";
++	static const char backup[] = "/private/var/containers/Bundle/Application.placeholders.bak";
++	static const char empty[] = "/private/var/ngpu/empty";
++	static const char placeholders[] = "/System/Library/AppPlaceholders";
++	uint32_t enabled = 0;
++	int status = 0, first_error = 0, error = 0;
++	vfs_context_t ctx;
++	vnode_t vp = NULLVP;
++	if (!PE_parse_boot_argn("owner-staged-apps", &enabled, sizeof(enabled)) || enabled != 1) {
++		return;
++	}
++	ctx = vfs_context_current();
++	if (!vnode_lookup(marker, 0, &vp, ctx)) {
++		vnode_put(vp);
++		status |= 1;
++	} else if (!vnode_lookup(application, 0, &vp, ctx)) {
++		vnode_put(vp);
++		error = native_staged_placeholder_mkdir(p, scratch, backup);
++		if (error == EEXIST) {
++			error = 0;
++		}
++		if (!error) {
++			for (size_t i = 0; i < sizeof(uuids) / sizeof(uuids[0]); ++i) {
++				char from[128], to[128];
++				struct rename_args request;
++				int32_t result = 0;
++				int rename_error;
++				snprintf(from, sizeof(from), "%s/%s", application, uuids[i]);
++				snprintf(to, sizeof(to), "%s/%s", backup, uuids[i]);
++				rename_error = copyout(from, scratch + 0xc00, strlen(from) + 1);
++				if (!rename_error) {
++					rename_error = copyout(to, scratch + 0xd00, strlen(to) + 1);
++				}
++				if (!rename_error) {
++					request.from = scratch + 0xc00;
++					request.to = scratch + 0xd00;
++					rename_error = rename(p, &request, &result);
++				}
++				if (!rename_error) {
++					native_staged_placeholder_moved++;
++				} else if (rename_error != ENOENT && !error) {
++					error = rename_error;
++				}
++			}
++		}
++		if (!error) {
++			error = native_gpu_addon_write(marker, (const uint8_t *)"1\n", 2, 0644, ctx);
++			if (error <= 0) {
++				error = 0;
++				status |= 1;
++			}
++		}
++		if (error) {
++			first_error = error;
++		}
++	}
++	/* Hide the OS placeholder directory from lsd on every boot, like the cryptex and addon bind mounts. */
++	error = native_gpu_addon_parents(p, scratch, empty);
++	if (!error) {
++		error = native_staged_placeholder_mkdir(p, scratch, empty);
++		if (error == EEXIST) {
++			error = 0;
++		}
++	}
++	if (!error) {
++		error = native_cryptex_os_bind(p, scratch, empty, placeholders, 0);
++	}
++	if (!error) {
++		status |= 2;
++	} else if (!first_error) {
++		first_error = error;
++	}
++	native_staged_placeholder_status = status;
++	native_staged_placeholder_error = first_error;
++}
+ static void
+ native_gpu_addon_prepare(proc_t p, user_addr_t scratch)
+ {
+@@ -8529,6 +8675,7 @@ native_owner_data_prepare(proc_t p, user_addr_t scratch)
+ 	    strcmp(vfs_statfs(data_mount)->f_fstypename, "apfs")) error = EINVAL;
+ 	if (!error) native_owner_data_stage = 4;
+ 	if (!error) native_gpu_addon_prepare(p, scratch);
++	if (!error) native_staged_placeholder_cleanup(p, scratch);
+ 	if (!error) native_staged_apps_prepare(p, scratch, data_mount);
+ done:
+ 	if (data_root) vnode_put(data_root);
