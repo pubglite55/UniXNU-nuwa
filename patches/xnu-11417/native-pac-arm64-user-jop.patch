@@ -1,5 +1,5 @@
 diff --git a/osfmk/arm64/locore.s b/osfmk/arm64/locore.s
-index 89d0d18..102db79 100644
+index 89d0d18..426b30f 100644
 --- a/osfmk/arm64/locore.s
 +++ b/osfmk/arm64/locore.s
 @@ -715,6 +715,20 @@ el1_sp1_serror_vector_long:
@@ -23,9 +23,9 @@ index 89d0d18..102db79 100644
  #if __ARM_KERNEL_PROTECT__
  	mov		x18, #0 						// Zero x18 to avoid leaking data to user SS
  #endif
-@@ -1928,6 +1942,28 @@ Lppl_dispatch_exit:
- 	b ppl_return_to_kernel_mode
- 
+@@ -1619,6 +1633,26 @@ Lskip_restore_neon_saved_state:
+ #endif  /* defined(ERET_IS_NOT_CONTEXT_SYNCHRONIZING) && !__ARM_KERNEL_PROTECT__ */
+ 	strb	wzr, [x1, CPU_SYNC_ON_CSWITCH]
  
 +#if HAS_NATIVE_PAC
 +	/*
@@ -44,11 +44,9 @@ index 89d0d18..102db79 100644
 +	MOV64	x3, SCTLR_PAC_KEYS_ENABLED
 +	bic		x2, x2, x3
 +	msr		SCTLR_EL1, x2
-+#if ERET_NEEDS_ISB
-+	orr		x5, x5, #(1 << BIT_ISB_PENDING)
-+#endif /* ERET_NEEDS_ISB */
 +Lskip_user_jop_keys_off:
 +#endif /* HAS_NATIVE_PAC */
++
+ 	/* Restore arm_saved_state64 */
  
- 	.text
- ppl_exit:
+ 	// Skip x0, x1 - we're using them
