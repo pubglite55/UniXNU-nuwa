@@ -91,7 +91,8 @@ def parse_manifest(header):
     for earlier, later in zip(ordered, ordered[1:]):
         require(earlier['offset'] + align(earlier['size'], BLOCK) <= later['offset'], 'overlapping manifest entries')
     return {'version': version, 'count': count, 'image_bytes': image_bytes, 'entries': entries,
-            'manifest_sha256': header[4064:4096].hex()}
+            'manifest_sha256': header[4064:4096].hex(),
+            'block_sha256': hashlib.sha256(header).hexdigest()}
 
 
 def build_manifest(version, image_bytes, entries):
@@ -236,7 +237,8 @@ def convert(image_path, policies_dir, partition_bytes=None, sparse_dir=None, spa
         'image': str(image_path),
         'image_bytes': cursor,
         'image_sha256': image_sha256,
-        'manifest_sha256': manifest['manifest_sha256'],
+        'manifest_sha256': manifest['block_sha256'],
+        'manifest_trailer_sha256': manifest['manifest_sha256'],
         'version': manifest['version'],
         'windows_rehashed': windows_rehashed,
         'entries': [{'name': entry['name'], 'offset': entry['offset'], 'size': entry['size'],
@@ -356,6 +358,8 @@ def self_test():
                 handle.write(windows[entry['name']])
         report = convert(image, policies, partition_bytes=64 * MIB, sparse_dir=work / 'sparse', sparse_pieces=2)
         require(report['version'] == 2 and report['windows_rehashed'], 'self-test did not upgrade to v2')
+        require(report['manifest_sha256'] == hashlib.sha256(read_header_block(image)).hexdigest(),
+                'self-test manifest SHA-256 is not the full 4 KiB block hash')
         manifest = parse_manifest(read_header_block(image))
         names = [entry['name'] for entry in manifest['entries']]
         require(names == ['OS', 'SystemOS', 'OS.vroot', 'SystemOS.vroot'], f'self-test entries {names}')
