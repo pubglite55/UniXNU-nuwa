@@ -1,0 +1,75 @@
+diff --git a/RootLayout.h b/RootLayout.h
+index 82851d6..f33cca2 100644
+--- a/RootLayout.h
++++ b/RootLayout.h
+@@ -56,7 +56,7 @@ static bool rootEntryUsed (const uint8_t *entry)
+   return used != 0;
+ }
+ 
+-// Find the partition named "userdata" in LUN 0's primary GPT (4096-byte sectors), then read the
++// Find the partition named "unixnu" in LUN 0's primary GPT (4096-byte sectors), then read the
+ // manifest at its first block. Read-only. Returns false only if the GPT itself is unusable.
+ static bool findRootLayout (RootLayout *layout, const char **why)
+ {
+@@ -105,7 +105,7 @@ static bool findRootLayout (RootLayout *layout, const char **why)
+     *why = "GPT entries CRC";
+     return false;
+   }
+-  static const char wanted[] = "userdata";
++  static const char wanted[] = "unixnu";
+   bool found = false;
+   for (uint32_t index = 0; index < count; index++) {
+     const uint8_t *entry = gScratch + index * 128;
+@@ -131,7 +131,7 @@ static bool findRootLayout (RootLayout *layout, const char **why)
+     }
+     if (match) {
+       if (found) {
+-        *why = "duplicate userdata partition";
++        *why = "duplicate unixnu partition";
+         return false;
+       }
+       layout->userdataFirst = le64 (entry + 32);
+@@ -140,7 +140,7 @@ static bool findRootLayout (RootLayout *layout, const char **why)
+     }
+   }
+   if (!found || layout->userdataLast < layout->userdataFirst) {
+-    *why = "no userdata partition";
++    *why = "no unixnu partition";
+     return false;
+   }
+   gRootDiagnostic.first = layout->userdataFirst;
+@@ -148,7 +148,7 @@ static bool findRootLayout (RootLayout *layout, const char **why)
+   gRootDiagnostic.stage = "root manifest";
+   // First block of the partition: manifest if the root image was flashed, ext4 otherwise.
+   if (hostRead4k (0, layout->userdataFirst, 1, gScratch) != kIOReturnSuccess) {
+-    *why = "userdata first block read";
++    *why = "unixnu first block read";
+     return false;
+   }
+   layout->magic0 = le32 (gScratch);
+diff --git a/tests/RootLayout.cpp b/tests/RootLayout.cpp
+index 37fc89d..cd7e84e 100644
+--- a/tests/RootLayout.cpp
++++ b/tests/RootLayout.cpp
+@@ -39,7 +39,7 @@ static void fixture() {
+   put64(header+24,1);put64(header+32,511);put64(header+40,6);put64(header+48,506);
+   put64(header+72,2);put32(header+80,32);put32(header+84,128);
+   entries[0]=1; entries[16]=2;put64(entries+32,8);put64(entries+40,506);
+-  for(unsigned i=0;i<8;++i)entries[56+2*i]="userdata"[i];
++  for(unsigned i=0;i<6;++i)entries[56+2*i]="unixnu"[i];
+   memcpy(manifest,"SHNGROOT",8);put32(manifest+8,1);put32(manifest+12,2);put64(manifest+16,65536);
+   for(unsigned i=0;i<2;++i) {
+     uint8_t *e=manifest+24+i*128;strcpy(reinterpret_cast<char *>(e),i?"SystemOS":"OS");
+diff --git a/tests/root_path_fixture.py b/tests/root_path_fixture.py
+index a7038a0..aeeeae0 100644
+--- a/tests/root_path_fixture.py
++++ b/tests/root_path_fixture.py
+@@ -58,7 +58,7 @@ def prepare(out, verified_root):
+     disk[8*4096:9*4096]=header
+     entries=bytearray(4096);entries[:16]=uuid.UUID('dd59ac14-13f5-4d77-801d-2e20bf564099').bytes_le
+     entries[16:32]=uuid.UUID('d6ad4e45-9ddb-4cce-9827-4c3fd6b9da5a').bytes_le
+-    struct.pack_into('<QQ',entries,32,8,506);entries[56:74]='userdata\0'.encode('utf-16-le')
++    struct.pack_into('<QQ',entries,32,8,506);entries[56:70]='unixnu\0'.encode('utf-16-le')
+     gpt=bytearray(4096);gpt[:8]=b'EFI PART';struct.pack_into('<IIIIQQQQ',gpt,8,0x10000,92,0,0,1,511,6,506)
+     gpt[56:72]=uuid.UUID('f8a8d015-0f98-4800-9c74-b023ca44099f').bytes_le
+     struct.pack_into('<QIII',gpt,72,2,32,128,zlib.crc32(entries));struct.pack_into('<I',gpt,16,zlib.crc32(gpt[:92]))

@@ -76,6 +76,15 @@ def check_configs():
     first_lba = board.get('userdata', {}).get('first_lba', 0)
     if first_lba <= 0:
         raise CheckFailure(f'board.toml [userdata].first_lba invalid: {first_lba}')
+    userdata = board.get('userdata', {})
+    if (userdata.get('first_lba'), userdata.get('last_lba'), userdata.get('lba_bytes')) != (31946752, 61850618, 4096):
+        raise CheckFailure('board.toml [userdata] must describe the 114.074 GiB unixnu partition 31946752..61850618 (4096 B LBAs)')
+    runtime = board.get('payload', {}).get('runtime', {})
+    if runtime.get('data_gib') != 100:
+        raise CheckFailure(f'board.toml [payload.runtime].data_gib must be 100, got {runtime.get("data_gib")}')
+    ios27_runtime = board.get('os_overrides', {}).get('ios-27.0.1-24A446', {}).get('payload', {}).get('runtime', {})
+    if ios27_runtime.get('data_gib', 100) != 100:
+        raise CheckFailure('ios-27.0.1-24A446 data_gib must also be 100')
 
     fixup_re = re.compile(r'^[A-Za-z0-9._-]+,[0-9a-fA-F]+,[0-9a-fA-F]{8},[0-9a-fA-F]{8}$')
     ios18_fixups = board.get('os_overrides', {}).get('ios-18.6.2-22G100', {}).get('payload', {}).get('text_fixups', [])
@@ -152,7 +161,16 @@ def check_patches():
     res = subprocess.run(['git', '-C', str(DEVICE), 'diff', '--check'], text=True, capture_output=True)
     if res.returncode != 0:
         raise CheckFailure(f'git diff --check failed:\n{res.stdout}{res.stderr}')
-    print(f'  OK: all {len(patches)} patches passed git apply --stat and git diff --check')
+    shengufs = DEVICE / 'drivers/ShengUfs'
+    shengufs_patches = sorted((DEVICE / 'patches/shengufs').glob('*.patch'))
+    if (shengufs / 'RootLayout.h').is_file():
+        for p in shengufs_patches:
+            res = subprocess.run(['git', '-C', str(shengufs), 'apply', '--check', str(p.resolve())],
+                                 text=True, capture_output=True)
+            if res.returncode != 0:
+                raise CheckFailure(f'ShengUfs patch failed git apply --check: {p.name}\n{res.stdout}{res.stderr}')
+    suffix = f' (+ {len(shengufs_patches)} ShengUfs patches apply cleanly)' if (shengufs / 'RootLayout.h').is_file() else ''
+    print(f'  OK: all {len(patches)} patches passed git apply --stat and git diff --check{suffix}')
 
 
 class ScopeAnalyzer(ast.NodeVisitor):
@@ -335,7 +353,12 @@ def check_python_scripts():
             errors.append(f'{path.relative_to(DEVICE)}: forbidden -g flag in codesigned HAL bundle build')
     if errors:
         raise CheckFailure('\n'.join(errors))
-    print(f'  OK: {len(scripts)} Python scripts compiled and passed AST audit')
+    for name in ('build-cust-image.py', 'build-unixnu-root-image.py'):
+        res = subprocess.run([sys.executable, str(DEVICE / 'scripts' / name), '--self-test'],
+                             text=True, capture_output=True)
+        if res.returncode != 0:
+            raise CheckFailure(f'{name} --self-test failed:\n{res.stdout}{res.stderr}')
+    print(f'  OK: {len(scripts)} Python scripts compiled, passed AST audit and new-image self-tests')
 
 
 def check_dts(unixnu):

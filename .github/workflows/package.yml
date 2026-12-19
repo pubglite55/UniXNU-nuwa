@@ -56,10 +56,10 @@ jobs:
           OS_PROFILE="${{ inputs.os || 'ios-18.6.2-22G100' }}"
           if [ "$OS_PROFILE" = "ios-27.0.1-24A446" ]; then
             DEFCONFIG="nuwa_ios27"
-            SEED_PREFIX="nuwa-ios27-data-seed-v1"
+            SEED_PREFIX="nuwa-ios27-data-seed-v2"
           else
             DEFCONFIG="nuwa_ios18"
-            SEED_PREFIX="nuwa-ios18-data-seed-v1"
+            SEED_PREFIX="nuwa-ios18-data-seed-v2"
           fi
           {
             echo "os_profile=$OS_PROFILE"
@@ -139,6 +139,11 @@ jobs:
           python3 scripts/test-native-ios18-bt.py --cc clang
           xcrun clang -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Ipackage package/tests/anisetted_http_host.c -o "$RUNNER_TEMP/anisetted_http_host"
           "$RUNNER_TEMP/anisetted_http_host"
+      - name: test device cust and root image tooling
+        working-directory: device
+        run: |
+          python3 scripts/build-cust-image.py --self-test
+          python3 scripts/build-unixnu-root-image.py --self-test
       - name: prepare pinned nuwa Bluetooth firmware
         if: steps.vars.outputs.os_profile == 'ios-18.6.2-22G100'
         working-directory: device
@@ -391,35 +396,20 @@ jobs:
             UniXNU/out/nuwa/${{ steps.vars.outputs.os_profile }}/${{ steps.vars.outputs.defconfig }}/runtime/data.dbr
             UniXNU/out/nuwa/${{ steps.vars.outputs.os_profile }}/${{ steps.vars.outputs.defconfig }}/runtime/inputs.json
           key: ${{ steps.seed-key.outputs.key }}-${{ steps.vars.outputs.os_profile }}
-      # Actions caches cannot be restored from a sibling branch; import the pinned original seed once.
-      - name: restore original iOS 18 installation seed
-        if: steps.data-cache.outputs.cache-hit != 'true' && steps.vars.outputs.os_profile == 'ios-18.6.2-22G100' && !inputs.init_data && !inputs.data_seed_url
-        uses: actions/download-artifact@v4
-        with:
-          github-token: ${{ github.token }}
-          run-id: 47524691834
-          artifact-ids: "15935826913"
-          merge-multiple: true
-          path: preserved-seed
-      - name: prepare preserved Data seed
+      # The 100 GiB Data seed is installation state bound to the new `unixnu` partition.
+      # Old 180 GiB seeds from v1 cache keys are intentionally not restored.
+      - name: prepare Data seed
         env:
           INIT_DATA: ${{ inputs.init_data }}
           OS_PROFILE: ${{ steps.vars.outputs.os_profile }}
           DEFCONFIG_STEM: ${{ steps.vars.outputs.defconfig }}
         run: |
           python3 - <<'PY'
-          import hashlib, json, os, pathlib, shutil, urllib.request
+          import hashlib, json, os, pathlib, urllib.request
           inputs = json.loads(pathlib.Path(os.environ['GITHUB_EVENT_PATH']).read_text()).get('inputs') or {}
           runtime = pathlib.Path(os.environ['OS_PROFILE']) / os.environ['DEFCONFIG_STEM'] / 'runtime'
           path = pathlib.Path('UniXNU/out/nuwa') / runtime / 'data.dbr'
-          backup = pathlib.Path('preserved-seed') / runtime / 'data.dbr'
           url, digest = (inputs.get('data_seed_url') or ''), (inputs.get('data_seed_sha256') or '').lower()
-          if not path.is_file() and not url and backup.is_file():
-              if os.environ['OS_PROFILE'] != 'ios-18.6.2-22G100' or hashlib.sha256(backup.read_bytes()).hexdigest() != 'f4ce1659726082b5b4a3efa6bfaa99cf3f9dddf32cb031ffaca4b2ebd39bc523':
-                  raise SystemExit('Original installation seed backup does not match the reviewed 22G100 identity')
-              path.parent.mkdir(parents=True, exist_ok=True)
-              shutil.copy2(backup.with_name('inputs.json'), path.with_name('inputs.json'))
-              shutil.copy2(backup, path)
           if url:
               print('::add-mask::' + url)
               if not url.startswith('https://') or len(digest) != 64 or any(c not in '0123456789abcdef' for c in digest):
@@ -433,7 +423,7 @@ jobs:
               path.parent.mkdir(parents=True, exist_ok=True)
               path.write_bytes(data)
           if not path.is_file() and os.environ.get('INIT_DATA') != 'true':
-              raise SystemExit('No saved seed. Supply the ORIGINAL seed for an existing installation, or select init_data for a FIRST installation')
+              raise SystemExit('No saved 100 GiB Data seed in cache. Select init_data=true for the first dual-system build, or supply data_seed_url/data_seed_sha256')
           PY
       - name: restore fileset-reference cache
         id: fileset-ref-cache
@@ -486,6 +476,29 @@ jobs:
             args+=(--init-data)
           fi
           scripts/package.sh "${args[@]}"
+          built="../UniXNU/out/nuwa/${OS_PROFILE}/${DEFCONFIG_STEM}"
+          python3 ../UniXNU/unixnu build userdata --os "$OS_PROFILE" -D "$PWD"
+          # Kernel/runtime inputs and the root image are already produced; drop the
+          # large IPSW caches before assembling the sparse root pieces.
+          rm -rf ../UniXNU/out/ipsw
+          python3 scripts/build-cust-image.py --payload "$built/payload/payload.img" --output "$built/payload/cust.img"
+          python3 scripts/build-unixnu-root-image.py --image "$built/userdata/userdata-root.img" --policies "scripts/policies/${OS_PROFILE}" --board board.toml --sparse-dir "$built/userdata/sparse" --sparse-pieces 32 --expect-image-bytes 12471762944 --expect-manifest-sha256 6c4769d2b1180f380965658ef0db417dce133fa415e3bdd16dde5a28af4411f7 --expect-image-sha256 54afec58feeee6ce7d2e14b6b2412e551c24791b385a9f150512a452be0c9dcf
+          rm -f "$built/userdata/userdata-root.img"
+          python3 - "$built/userdata" <<'PY'
+          import json, pathlib, shutil, sys
+          base = pathlib.Path(sys.argv[1])
+          sparse = base / 'sparse'
+          entries = json.loads((sparse / 'pieces.json').read_text(encoding='utf-8'))['pieces']
+          if len(entries) != 32:
+              raise SystemExit(f'expected 32 sparse root pieces, got {len(entries)}')
+          for name in ('sparse-a', 'sparse-b'):
+              (base / name).mkdir()
+          shutil.move(str(sparse / 'pieces.json'), str(base / 'sparse-a' / 'pieces.json'))
+          for index, entry in enumerate(entries, 1):
+              bucket = 'sparse-a' if index <= 16 else 'sparse-b'
+              shutil.move(str(sparse / entry['file']), str(base / bucket / entry['file']))
+          sparse.rmdir()
+          PY
       - name: test 22G100 Bluetooth controller, packed firmware and native services
         if: steps.vars.outputs.os_profile == 'ios-18.6.2-22G100'
         working-directory: device
@@ -550,6 +563,27 @@ jobs:
           if-no-files-found: error
           path: |
             UniXNU/out/nuwa/*/*/boot/boot.img
-            UniXNU/out/nuwa/*/*/payload/payload.img
+            UniXNU/out/nuwa/*/*/payload/cust.img
+            UniXNU/out/nuwa/*/*/payload/cust.json
             UniXNU/out/nuwa/*/*/kernel/kernel.macho
             UniXNU/out/nuwa/*/*/package.manifest.json
+            UniXNU/out/nuwa/*/*/userdata/userdata-root.json
+            UniXNU/out/nuwa/*/*/userdata/unixnu-root-v2.json
+      - name: unixnu root pieces a
+        uses: actions/upload-artifact@v4
+        with:
+          name: unixnu-pieces-a-${{ steps.vars.outputs.os_profile }}
+          retention-days: 1
+          if-no-files-found: error
+          compression-level: 1
+          path: |
+            UniXNU/out/nuwa/*/*/userdata/sparse-a/*
+      - name: unixnu root pieces b
+        uses: actions/upload-artifact@v4
+        with:
+          name: unixnu-pieces-b-${{ steps.vars.outputs.os_profile }}
+          retention-days: 1
+          if-no-files-found: error
+          compression-level: 1
+          path: |
+            UniXNU/out/nuwa/*/*/userdata/sparse-b/*

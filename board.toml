@@ -11,7 +11,9 @@
 "os_profile" = "ios-18.6.2-22G100"
 
 ["userdata"]
-"first_lba" = 3110976
+# Dual-system layout: Android userdata 110.000 GiB at the head; the SHNGROOT root image
+# lives on the tail partition "unixnu" (114.074 GiB, 31,946,752..61,850,618).
+"first_lba" = 31946752
 "last_lba" = 61850618
 "lba_bytes" = 4096
 
@@ -176,7 +178,7 @@ add_args = ["nuwa-ids=0"]
 tool = "scripts/build-boot-runtime.py"
 target = "ios18"
 build = "22G100"
-data_gib = 180
+data_gib = 100
 skip_setup = true
 wallpapers = []
 gpu_addon = true
@@ -488,7 +490,7 @@ add_args = ["qcom-usb-debug=1", "qcom-usb-ctl=1"]
 tool = "scripts/build-boot-runtime.py"
 target = "ios27"
 build = "24A446"
-data_gib = 180
+data_gib = 100
 skip_setup = true
 wallpapers = []
 gpu_addon = true
