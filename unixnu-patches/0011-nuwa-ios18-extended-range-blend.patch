@@ -1,0 +1,652 @@
+diff --git a/scripts/build-adreno-metal-bridge.py b/scripts/build-adreno-metal-bridge.py
+index 9d42331..ffada25 100644
+--- a/scripts/build-adreno-metal-bridge.py
++++ b/scripts/build-adreno-metal-bridge.py
+@@ -52,6 +52,7 @@ PATCHES = [ROOT / 'drivers/AdrenoMetal/bridge/patches' / name for name in [
+ if args.target == 'ios18':
+     PATCHES.append(ROOT / 'scripts/data/nuwa-ios18-metal-buffer-4b-alignment.patch')
+     PATCHES.append(ROOT / 'scripts/data/nuwa-ios18-extended-range-fetch.patch')
++    PATCHES.append(ROOT / 'scripts/data/nuwa-ios18-extended-range-blend.patch')
+ 
+ 
+ def git_tree(*steps):
+diff --git a/scripts/data/nuwa-ios18-extended-range-blend.patch b/scripts/data/nuwa-ios18-extended-range-blend.patch
+new file mode 100644
+index 0000000..53784d3
+--- /dev/null
++++ b/scripts/data/nuwa-ios18-extended-range-blend.patch
+@@ -0,0 +1,634 @@
++diff --git a/crates/metal2vulkan/src/cache/codec.rs b/crates/metal2vulkan/src/cache/codec.rs
++index 703d6eb..93efe7b 100644
++--- a/crates/metal2vulkan/src/cache/codec.rs
+++++ b/crates/metal2vulkan/src/cache/codec.rs
++@@ -52,7 +52,9 @@ use crate::pipeline::interface::{
++ use crate::pipeline::layout::{
++     BindingSource, DescriptorBinding, DescriptorSetLayout, PipelineLayout, PushConstantRange,
++ };
++-use crate::pipeline::lower_inputs::{ChannelWrite, ExtendedRangeColor, FactorLane, VertexFetch};
+++use crate::pipeline::lower_inputs::{
+++    ChannelWrite, ExtendedRangeBlend, ExtendedRangeColor, FactorLane, VertexFetch,
+++};
++ use crate::pipeline::stage_io::{
++     CoverageLoop, CoverageLoopRefusal, DepthCompares, DepthMode, Interpolation as IoInterpolation,
++     IoNumeric, IoRole, IoType, IoVariable, PulledInput, Sampling as IoSampling, StageBuiltin,
++@@ -1140,7 +1142,8 @@ codec_struct! {
++     }
++     DepthCompares { samplers, clamped }
++     WordField { shift, bits }
++-    ExtendedRangeColor { form, blended, nearest_even }
+++    ExtendedRangeBlend { src_color, dst_color, color_op, src_alpha, dst_alpha, alpha_op }
+++    ExtendedRangeColor { form, blended, nearest_even, blend }
++     PulledInput { index, ty, fetch }
++     StageInInput { index, ty, fetch }
++     StageInFetch { format, buffer_index, offset, stride, step_function, step_rate, index }
++diff --git a/crates/metal2vulkan/src/lower/fragment/color.rs b/crates/metal2vulkan/src/lower/fragment/color.rs
++index 091a128..f79e233 100644
++--- a/crates/metal2vulkan/src/lower/fragment/color.rs
+++++ b/crates/metal2vulkan/src/lower/fragment/color.rs
++@@ -65,7 +65,7 @@ use crate::air::abi::{AbiInt, ParamBinding, ParamRole};
++ use crate::air::ir::{ArgIdx, TypeId as AirTypeId, Value};
++ use crate::error::{Attachment, DescriptorError, Error, Feature, MetalAnswer, Unsupported};
++ use crate::lower::arith::legal::{form_on, refuse_int64_interface};
++-use crate::lower::arith::{extended_range, narrow, ops, Form, Held};
+++use crate::lower::arith::{extended_range, narrow, ops, FloatFmt, Form, Held};
++ use crate::lower::emit::EmitCx;
++ use crate::lower::select::SelectCx;
++ use crate::lower::stage_io;
++@@ -73,7 +73,7 @@ use crate::lower::texture::{ImageDecl, TexelClass};
++ use crate::metal::format::ExtendedRange;
++ use crate::pipeline::artifact::PrecisionNote;
++ use crate::pipeline::facts::RuntimeFact;
++-use crate::pipeline::lower_inputs::StorageImageClass;
+++use crate::pipeline::lower_inputs::{ExtendedRangeColor, StorageImageClass};
++ use crate::pipeline::sym::{
++     ImageAccess, ImageDim, ImageHandleClass, PushField, ResourceKind, ResourceSlot, SampledType,
++     Stage, StorageFormatClass,
++@@ -193,7 +193,9 @@ pub(super) fn select_param(cx: &mut SelectCx<'_>, b: &ParamBinding) -> Result<Co
++     {
++         return Err(not_lowered());
++     }
++-    if !known.iter().any(|c| c.color == color) {
+++    if !known.iter().any(|c| c.color == color)
+++        && !cx.families.fragment.synthesized_fetches.contains_key(&color)
+++    {
++         match textured {
++             true => {
++                 let class = texture_class(cx, color, form, extended.is_some());
++@@ -252,6 +254,58 @@ pub(super) fn select_param(cx: &mut SelectCx<'_>, b: &ParamBinding) -> Result<Co
++     Ok(input)
++ }
++ 
+++/// Plan the ordered read of extended-range attachment `color` whose blend the fragment function
+++/// computes itself (`extended_color::plan`, `extended_color::blend_encode`): the attachment is
+++/// fetched as a color input would be (`texture_fetches` and `PushField::FetchedColor` under the
+++/// identity domains, an input attachment otherwise), with no `[[color(n)]]` parameter of its own.
+++/// A color the function also reads as a parameter keeps that parameter's form and read.
+++pub(crate) fn ensure_extended_fetch(
+++    cx: &mut SelectCx<'_>,
+++    color: u32,
+++    e: ExtendedRangeColor,
+++) -> Result<(), Error> {
+++    if cx.stage != Stage::Fragment {
+++        return Err(cx.invariant("a synthesized fetch outside a fragment function"));
+++    }
+++    let known = &cx.families.fragment.colors;
+++    if !known.iter().any(|c| c.color == color)
+++        && !cx.families.fragment.synthesized_fetches.contains_key(&color)
+++    {
+++        cx.precision.insert(PrecisionNote::UnorderedFetchWithinDraw);
+++        let textured = crate::lower::access::identity(cx.profile);
+++        match textured {
+++            true => {
+++                let form = Form {
+++                    held: Held::Float(FloatFmt::F32),
+++                    lanes: 4,
+++                };
+++                let class = texture_class(cx, color, form, true);
+++                cx.families.fragment.texture_fetches.insert(color, class);
+++                let texels = class.sampled_type;
+++                cx.push.insert(PushField::FetchedColor { color, texels });
+++                cx.families.fragment.fetch_coord = Some(stage_io::frag_coord(cx));
+++            }
+++            false => {
+++                cx.descriptors.input_attachments =
+++                    cx.descriptors.input_attachments.saturating_add(1);
+++            }
+++        }
+++        cx.facts.insert(RuntimeFact::FramebufferFetch { color });
+++        cx.families
+++            .fragment
+++            .synthesized_fetches
+++            .insert(color, e.form);
+++    }
+++    cx.families.arith.converts(e.form);
+++    cx.families
+++        .stage_io
+++        .interface
+++        .extended_range_colors
+++        .insert(color, e);
+++    super::fetch::plan_sample(cx)?;
+++    Ok(())
+++}
+++
++ /// The set-1 class of the element a color input of `form` reads attachment `color` through under
++ /// the identity domains (`PushField::FetchedColor`): a sampled 2D image, multisampled in a
++ /// multisampled pipeline, of `float` texels for a float read and of the attachment's own integer
++@@ -318,6 +372,7 @@ pub(super) fn declare(
++     colors: &[ColorInput],
++     multisampled: bool,
++     textured: &BTreeMap<u32, ImageHandleClass>,
+++    synthesized: &BTreeMap<u32, ExtendedRange>,
++ ) -> BResult<BTreeMap<u32, GlobalId>> {
++     let mut out = BTreeMap::new();
++     for c in colors {
++@@ -330,6 +385,13 @@ pub(super) fn declare(
++         let float = c.form.is_float() && c.extended.is_none();
++         out.insert(c.color, input_attachment(mb, c.color, float, multisampled)?);
++     }
+++    // A synthesized fetch reads the raw texels of an extended-range attachment too.
+++    for &color in synthesized.keys() {
+++        if out.contains_key(&color) || textured.contains_key(&color) {
+++            continue;
+++        }
+++        out.insert(color, input_attachment(mb, color, false, multisampled)?);
+++    }
++     Ok(out)
++ }
++ 
++@@ -411,7 +473,7 @@ pub(super) fn alpha_in_red(fb: &mut FunctionBuilder<'_>, texel: SValue) -> BResu
++ 
++ /// The texel of color `color`'s input attachment, as the image reads it: at the calling
++ /// fragment's own texel, at the invocation's sample for a per-sample function.
++-pub(super) fn input_texel(
+++pub(crate) fn input_texel(
++     cx: &mut EmitCx<'_>,
++     fb: &mut FunctionBuilder<'_>,
++     color: u32,
++diff --git a/crates/metal2vulkan/src/lower/fragment/mod.rs b/crates/metal2vulkan/src/lower/fragment/mod.rs
++index 1dce32d..6143f92 100644
++--- a/crates/metal2vulkan/src/lower/fragment/mod.rs
+++++ b/crates/metal2vulkan/src/lower/fragment/mod.rs
++@@ -43,7 +43,7 @@ mod interpolate;
++ mod logic;
++ mod rog;
++ 
++-pub(crate) use color::texture_decl;
+++pub(crate) use color::{ensure_extended_fetch, input_texel, texture_decl};
++ 
++ use std::borrow::Cow;
++ use std::collections::{BTreeMap, BTreeSet};
++@@ -148,6 +148,10 @@ pub struct FragmentPlan {
++     /// (`color`), by index: the class of the element's
++     /// image, whose array the texture family declares (`texture::declare`).
++     pub texture_fetches: BTreeMap<u32, crate::pipeline::sym::ImageHandleClass>,
+++    /// The extended-range attachments whose blends the function computes in the shader
+++    /// (`lower::stage_io::extended_color::blend_encode`), read through a synthesized fetch
+++    /// (`color::ensure_extended_fetch`) with no `[[color(n)]]` parameter, by index: the form.
+++    pub synthesized_fetches: BTreeMap<u32, crate::metal::format::ExtendedRange>,
++     /// The function is in a raster order group: its body runs inside this interlock mode's
++     /// critical section, called from the entry [`wrap_entry`] builds.
++     pub interlock: Option<ExecMode>,
++@@ -319,6 +323,7 @@ pub fn declare(
++         &fp.colors,
++         fp.fetch_sample.is_some(),
++         &fp.texture_fetches,
+++        &fp.synthesized_fetches,
++     )?;
++     d.loop_sample = coverage::declare(mb, plan)?;
++     if wraps_body(fp) && sample_mask_input(plan).is_some() {
++diff --git a/crates/metal2vulkan/src/lower/stage_io/extended_color.rs b/crates/metal2vulkan/src/lower/stage_io/extended_color.rs
++index ae75193..99c3ace 100644
++--- a/crates/metal2vulkan/src/lower/stage_io/extended_color.rs
+++++ b/crates/metal2vulkan/src/lower/stage_io/extended_color.rs
++@@ -26,25 +26,30 @@
++ //! writes there (`InvalidDescriptor(ColorAttachment)`: Metal's pipeline validation asserts that
++ //! the format is not blendable). A `bfloat` output is refused before, as Metal's compiler rejects
++ //! it. A blend into one of Apple's extended-range forms (`BGR10_XR`, `BGRA10_XR`,
++-//! `RGB10A8_2P_XR10` and their `_sRGB` twins) is not implemented on any device (`Feature::Format`,
++-//! `fetch::codes_round_the_tile`). A padded form's blend would be the function's own, over an
++-//! ordered read of the attachment, which is not built: it is refused on every device
++-//! (`fetch::computed_write_refused`). A dual-source second output to such an attachment is stored
++-//! nowhere, as an unblended write reads none.
+++//! `RGB10A8_2P_XR10` and their `_sRGB` twins) whose tile holds `half` values is computed here
+++//! ([`blend_encode`]): the destination tile value is fetched as a color input would be
+++//! (`fragment::color`) and decoded to `half` values, Metal's blend is computed over the source
+++//! and destination `half` values, and the result is encoded as [`encode`] encodes a tile write.
+++//! A factor the shader does not compute (a blend color or a second output) remains
+++//! `Feature::Format`. A padded form's blend would be the function's own over an ordered read of
+++//! the attachment, or is refused on every device (`fetch::computed_write_refused`). A dual-source
+++//! second output to such an attachment is stored nowhere, as an unblended write reads none.
++ 
++ use crate::error::{DescriptorError, Error, Feature, MetalAnswer, Unsupported};
++ use crate::lower::arith::extended_range;
+++use crate::lower::arith::ops::fsplat;
++ use crate::lower::arith::texel_round::{self, HalfRounding};
++ use crate::lower::arith::{FloatFmt, Form, Held};
+++use crate::lower::emit::EmitCx;
++ use crate::lower::select::SelectCx;
++ use crate::metal::format::ExtendedRange;
++-use crate::pipeline::lower_inputs::ExtendedRangeColor;
+++use crate::pipeline::lower_inputs::{ExtendedRangeBlend, ExtendedRangeColor};
++ use crate::pipeline::stage_io::{IoNumeric, IoType};
++ use crate::pipeline::sym::Stage;
++ use crate::spirv::builder::FunctionBuilder;
++ use crate::spirv::error::BResult;
++ use crate::spirv::ids::Value;
++-use crate::spirv::ir::{ConstBits, Constant, Type};
+++use crate::spirv::ir::{BinOp, ConstBits, Constant, GlslOp, Type};
++ 
++ /// Plan output `f` (dual-source `index`) of a fragment function to color attachment `color`: where
++ /// `LoweringInputs::extended_range_colors` lists the attachment and the output is `float` or
++@@ -81,13 +86,17 @@ pub(super) fn plan(
++         };
++         return Err(Error::InvalidDescriptor(invalid));
++     }
++-    // A blend into one of Apple's extended-range forms, whatever the device orders.
+++    // A blend into one of Apple's extended-range forms whose tile holds `half` values is
+++    // computed in the function over an ordered read of the attachment (`blend_encode`); a
+++    // factor the shader does not compute is refused (`Feature::Format`).
++     if e.blended && crate::lower::fragment::fetch::codes_round_the_tile(e.form) {
++-        return Err(Unsupported::not_implemented(Feature::Format).into());
++-    }
++-    // A padded form's blend, which the function would compute over an ordered read of the
++-    // attachment.
++-    if e.blended {
+++        if !e.blend.is_some_and(|b| b.supported()) {
+++            return Err(Unsupported::not_implemented(Feature::Format).into());
+++        }
+++        crate::lower::fragment::ensure_extended_fetch(cx, color, e)?;
+++    } else if e.blended {
+++        // A padded form's blend, which the function would compute over an ordered read of the
+++        // attachment.
++         return Err(crate::lower::fragment::fetch::computed_write_refused().into());
++     }
++     if !matches!(fmt, FloatFmt::F32 | FloatFmt::Half) {
++@@ -124,6 +133,127 @@ pub(super) fn encode(
++     raw_components(fb, form, texel)
++ }
++ 
+++/// The raw texel Metal stores for output `x` (form `f`, `float` or `half` lanes) to attachment
+++/// `e` where the pipeline blends into it (`e.blend`): Metal's blend of the output with the
+++/// attachment's tile value, read through a synthesized fetch
+++/// ([`crate::lower::fragment::input_texel`]) and decoded to `half` values
+++/// ([`extended_range::tile_value`]), then encoded as [`encode`] encodes a tile write. Without a
+++/// shader blend, just [`encode`].
+++pub(super) fn blend_encode(
+++    cx: &mut EmitCx<'_>,
+++    fb: &mut FunctionBuilder<'_>,
+++    color: u32,
+++    e: ExtendedRangeColor,
+++    f: Form,
+++    x: Value,
+++) -> BResult<Value> {
+++    if !e.blended {
+++        return encode(fb, e, f, x);
+++    }
+++    let Some(blend) = e.blend else {
+++        return encode(fb, e, f, x);
+++    };
+++    if !blend.supported() {
+++        return encode(fb, e, f, x);
+++    }
+++    let raw = crate::lower::fragment::input_texel(cx, fb, color)?;
+++    let dst = extended_range::tile_value(fb, e.form, raw)?;
+++    let src = held(fb, e.form, f, x)?;
+++    let blended = blend_values(fb, blend, src, dst)?;
+++    encode(fb, e, FOUR, blended)
+++}
+++
+++/// Metal's blend of `src` and `dst` (each a `vec4` of `f32` lanes holding the tile's `half`
+++/// values) under `blend`: the color blend over red, green and blue and the alpha blend over
+++/// alpha, each from its own factor slots and operation (`Min` and `Max` ignore the factors).
+++fn blend_values(
+++    fb: &mut FunctionBuilder<'_>,
+++    blend: ExtendedRangeBlend,
+++    src: Value,
+++    dst: Value,
+++) -> BResult<Value> {
+++    let color = {
+++        let fs = factor_vec(fb, blend.src_color, src, dst)?;
+++        let s = fb.binary(BinOp::FMul, src, fs)?;
+++        let fd = factor_vec(fb, blend.dst_color, src, dst)?;
+++        let d = fb.binary(BinOp::FMul, dst, fd)?;
+++        blend_op(fb, blend.color_op, s, d, src, dst)?
+++    };
+++    let alpha = {
+++        let fs = factor_vec(fb, blend.src_alpha, src, dst)?;
+++        let s = fb.binary(BinOp::FMul, src, fs)?;
+++        let fd = factor_vec(fb, blend.dst_alpha, src, dst)?;
+++        let d = fb.binary(BinOp::FMul, dst, fd)?;
+++        blend_op(fb, blend.alpha_op, s, d, src, dst)?
+++    };
+++    fb.vector_shuffle(color, alpha, &[0, 1, 2, 7])
+++}
+++
+++/// `s` and `d`, source and destination multiplied by their blend factors, combined under `op`:
+++/// `Min` and `Max` ignore the factors and take `src` and `dst`.
+++fn blend_op(
+++    fb: &mut FunctionBuilder<'_>,
+++    op: crate::metal::BlendOperation,
+++    s: Value,
+++    d: Value,
+++    src: Value,
+++    dst: Value,
+++) -> BResult<Value> {
+++    use crate::metal::BlendOperation as O;
+++    Ok(match op {
+++        O::Add => fb.binary(BinOp::FAdd, s, d)?,
+++        O::Subtract => fb.binary(BinOp::FSub, s, d)?,
+++        O::ReverseSubtract => fb.binary(BinOp::FSub, d, s)?,
+++        O::Min => fb.glsl(GlslOp::FMin, &[src, dst])?,
+++        O::Max => fb.glsl(GlslOp::FMax, &[src, dst])?,
+++        _ => d,
+++    })
+++}
+++
+++/// Blend factor `factor` as a `vec4` of `f32` lanes over source `src` and destination `dst`: its
+++/// color value in red, green and blue and its alpha value in alpha (a scalar factor repeated; a
+++/// color factor's own alpha; `SourceAlphaSaturated` saturated in color and one in alpha).
+++fn factor_vec(
+++    fb: &mut FunctionBuilder<'_>,
+++    factor: crate::metal::BlendFactor,
+++    src: Value,
+++    dst: Value,
+++) -> BResult<Value> {
+++    use crate::metal::BlendFactor as F;
+++    let zero = fsplat(fb, FOUR, 0.0)?;
+++    let one = fsplat(fb, FOUR, 1.0)?;
+++    let lane = |fb: &mut FunctionBuilder<'_>, v: Value, i: u32| -> BResult<Value> {
+++        fb.vector_shuffle(v, v, &[i, i, i, i])
+++    };
+++    Ok(match factor {
+++        F::Zero => zero,
+++        F::One => one,
+++        F::SourceColor => src,
+++        F::OneMinusSourceColor => fb.binary(BinOp::FSub, one, src)?,
+++        F::SourceAlpha => lane(fb, src, 3)?,
+++        F::OneMinusSourceAlpha => {
+++            let a = lane(fb, src, 3)?;
+++            fb.binary(BinOp::FSub, one, a)?
+++        }
+++        F::DestinationColor => dst,
+++        F::OneMinusDestinationColor => fb.binary(BinOp::FSub, one, dst)?,
+++        F::DestinationAlpha => lane(fb, dst, 3)?,
+++        F::OneMinusDestinationAlpha => {
+++            let a = lane(fb, dst, 3)?;
+++            fb.binary(BinOp::FSub, one, a)?
+++        }
+++        F::SourceAlphaSaturated => {
+++            let sa = lane(fb, src, 3)?;
+++            let da = lane(fb, dst, 3)?;
+++            let inv = fb.binary(BinOp::FSub, one, da)?;
+++            let sat = fb.glsl(GlslOp::FMin, &[sa, inv])?;
+++            fb.vector_shuffle(sat, one, &[0, 1, 2, 7])?
+++        }
+++        // `ExtendedRangeBlend::supported` excludes the rest before emission.
+++        _ => zero,
+++    })
+++}
+++
++ /// The raw format's components of `texel`, a `uvec4` raw texel of an attachment held in `form`:
++ /// what the output variable holds.
++ pub(super) fn raw_components(
++diff --git a/crates/metal2vulkan/src/lower/stage_io/mod.rs b/crates/metal2vulkan/src/lower/stage_io/mod.rs
++index cc5ee6c..2beb8c4 100644
++--- a/crates/metal2vulkan/src/lower/stage_io/mod.rs
+++++ b/crates/metal2vulkan/src/lower/stage_io/mod.rs
++@@ -2211,7 +2211,9 @@ fn output_part(
++             cx.plan.families.stage_io.extended.get(&color).copied(),
++         ) {
++             (Some(w), _) => word_color::encode(fb, w, (o.link.form, part))?,
++-            (None, Some(e)) => extended_color::encode(fb, e, o.link.form, part)?,
+++            (None, Some(e)) => {
+++                extended_color::blend_encode(cx, fb, color, e, o.link.form, part)?
+++            }
++             (None, None) => color_write::round(cx, fb, color, o.link.form, part)?,
++         },
++         None => part,
++diff --git a/crates/metal2vulkan/src/pipeline/color_writes.rs b/crates/metal2vulkan/src/pipeline/color_writes.rs
++index ce6e56d..967ad50 100644
++--- a/crates/metal2vulkan/src/pipeline/color_writes.rs
+++++ b/crates/metal2vulkan/src/pipeline/color_writes.rs
++@@ -56,7 +56,9 @@ use crate::metal::TextureWriteRoundingMode;
++ use crate::pipeline::artifact::PrecisionNote;
++ use crate::pipeline::descriptor::ColorAttachmentDescriptor;
++ use crate::pipeline::graphics::ColorAttachmentState;
++-use crate::pipeline::lower_inputs::{ChannelWrite, ExtendedRangeColor, FactorLane};
+++use crate::pipeline::lower_inputs::{
+++    ChannelWrite, ExtendedRangeBlend, ExtendedRangeColor, FactorLane,
+++};
++ use crate::pipeline::rotated_blend::{inexact, rotated_blend, RotatedBlend};
++ use crate::pipeline::stage_io::IoRole;
++ 
++@@ -308,7 +310,8 @@ pub(crate) fn check(
++ /// `colors` and whose `textureWriteRoundingMode` is `rounding`, by color index
++ /// (`LoweringInputs::extended_range_colors`): every attachment of one of Apple's extended-range
++ /// formats, blended where the pipeline enables blending there, a bfloat one rounding by the mode
++-/// (`ExtendedRangeColor::nearest_even`).
+++/// (`ExtendedRangeColor::nearest_even`), and a blend into one whose tile holds `half` values by
+++/// the factors the shader computes (`ExtendedRangeColor::blend`).
++ pub(crate) fn extended_range_colors(
++     colors: &[Option<ColorAttachmentDescriptor>],
++     rounding: TextureWriteRoundingMode,
++@@ -319,13 +322,44 @@ pub(crate) fn extended_range_colors(
++         .filter_map(|(i, c)| {
++             let c = c.as_ref()?;
++             let form = metal::format::ExtendedRange::of(c.pixel_format)?;
++-            let blended = c.blending_enabled && (form.bfloat() || !replaces(c));
++-            let write = ExtendedRangeColor::new(form, blended).with_rounding(rounding);
+++            let blended = c.blending_enabled && (form.bfloat() || !replaces(&c.specialized()));
+++            let write = ExtendedRangeColor::new(form, blended)
+++                .with_blend(extended_blend(c))
+++                .with_rounding(rounding);
++             Some((i as u32, write))
++         })
++         .collect()
++ }
++ 
+++/// The blend of color attachment `c` of one of Apple's extended-range forms whose tile holds
+++/// `half` values (not padded, not bfloat), which the fragment function computes in the shader
+++/// over an ordered read of the attachment (`lower::stage_io::extended_color::blend_encode`):
+++/// `None` where blending is off, where the blend stores the source as written
+++/// ([`replaces`], after Metal 4's placeholders are resolved), where the format is another's, or
+++/// where the blend uses a factor or operation the shader does not compute.
+++pub(crate) fn extended_blend(c: &ColorAttachmentDescriptor) -> Option<ExtendedRangeBlend> {
+++    if !c.blending_enabled {
+++        return None;
+++    }
+++    let form = metal::format::ExtendedRange::of(c.pixel_format)?;
+++    if form.padded() || form.bfloat() {
+++        return None;
+++    }
+++    let c = c.specialized();
+++    if replaces(&c) {
+++        return None;
+++    }
+++    let blend = ExtendedRangeBlend {
+++        src_color: c.source_rgb_blend_factor,
+++        dst_color: c.destination_rgb_blend_factor,
+++        color_op: c.rgb_blend_operation,
+++        src_alpha: c.source_alpha_blend_factor,
+++        dst_alpha: c.destination_alpha_blend_factor,
+++        alpha_op: c.alpha_blend_operation,
+++    };
+++    blend.supported().then_some(blend)
+++}
+++
++ /// Whether color attachment `c`, of an extended-range form that holds its three color codes in
++ /// one raw component (`BGR10_XR`, the two-plane forms' color word, and their `_sRGB` twins), is
++ /// written unblended under a mask of some of those codes ([`merges_extended`]): no mask of the
++diff --git a/crates/metal2vulkan/src/pipeline/link/graphics.rs b/crates/metal2vulkan/src/pipeline/link/graphics.rs
++index e97e65a..b9daa67 100644
++--- a/crates/metal2vulkan/src/pipeline/link/graphics.rs
+++++ b/crates/metal2vulkan/src/pipeline/link/graphics.rs
++@@ -423,8 +423,10 @@ pub fn graphics_state(
++                     let extended = ExtendedRange::of(a.pixel_format);
++                     let keeps_zero =
++                         fs.is_some_and(|f| color_writes::keeps_zero(&f.io, index as u32, a));
+++                    let extended_replaces = extended.is_some_and(|e| !e.bfloat())
+++                        && color_writes::replaces(&a.specialized());
++                     let replaced = (stored || extended.is_some_and(|e| !e.bfloat()))
++-                        && color_writes::replaces(a)
+++                        && (color_writes::replaces(a) || extended_replaces)
++                         && !keeps_zero;
++                     // An extended-range attachment no first output writes (every attachment of a
++                     // pipeline without a fragment function) is left as it is, as Metal leaves an
++@@ -433,6 +435,16 @@ pub fn graphics_state(
++                     // one's too; a bfloat one's blend is refused above).
++                     let written_here = written.contains(&(index as u32));
++                     let unwritten_extended = !written_here && extended.is_some();
+++                    // A blend into an extended-range attachment whose tile holds `half` values
+++                    // that the fragment function computes in the shader over an ordered read of
+++                    // the attachment (`lower::stage_io::extended_color`): no Vulkan blend state,
+++                    // nor the blend usage its raw unsigned format lacks. A blend whose factors
+++                    // the shader does not compute stays to the fragment's and `vk_format`'s
+++                    // `Feature::Format` refusal.
+++                    let shader_blend = written_here
+++                        && !replaced
+++                        && !unwritten_extended
+++                        && color_writes::extended_blend(a).is_some();
++                     // An attachment held with its channels rotated takes the function's rotated
++                     // output, the descriptor's mask rotated, and the blend `rotated_blend`
++                     // finds Metal's in Vulkan's factors; one holding Metal's alpha in red
++@@ -440,7 +452,10 @@ pub fn graphics_state(
++                     // alpha, the mask's alpha bit in red, and Metal's alpha blend in red.
++                     let alpha_red = metal::format::alpha_in_red(a.pixel_format, p);
++                     let rotated = metal::format::rotated_channels(a.pixel_format) || alpha_red;
++-                    let blended = a.blending_enabled && !replaced && !unwritten_extended;
+++                    let blended = a.blending_enabled
+++                        && !replaced
+++                        && !unwritten_extended
+++                        && !shader_blend;
++                     // A blend into a two-plane YCbCr `_sRGB` twin a pass renders is not measured
++                     // (`metal::format::ycbcr_renders`): whether Metal's tile blends the texels'
++                     // linear values or their encoding.
++@@ -477,7 +492,7 @@ pub fn graphics_state(
++                         })?,
++                         None => descriptor_mask,
++                     };
++-                    let blend = match (replaced || unwritten_extended, rotated) {
+++                    let blend = match (replaced || unwritten_extended || shader_blend, rotated) {
++                         (true, _) => None,
++                         (false, false) => blend_factors(a, p)?,
++                         (false, true) if alpha_red => alpha_in_red_blend(a, p)?,
++diff --git a/crates/metal2vulkan/src/pipeline/lower_inputs.rs b/crates/metal2vulkan/src/pipeline/lower_inputs.rs
++index c670db5..beff16a 100644
++--- a/crates/metal2vulkan/src/pipeline/lower_inputs.rs
+++++ b/crates/metal2vulkan/src/pipeline/lower_inputs.rs
++@@ -807,22 +807,82 @@ pub enum FactorLane {
++     Output(u8),
++ }
++ 
+++/// The fixed-function blend of a render pipeline into one of Apple's extended-range formats whose
+++/// tile holds `half` values (`BGR10_XR`, `BGRA10_XR`, `RGB10A8_2P_XR10` and their `_sRGB` twins),
+++/// computed in the fragment shader over an ordered read of the attachment
+++/// (`LoweringInputs::extended_range_colors`): Metal's specialized blend factors and operations.
+++#[non_exhaustive]
+++#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+++#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+++pub struct ExtendedRangeBlend {
+++    /// The source color blend factor.
+++    pub src_color: metal::BlendFactor,
+++    /// The destination color blend factor.
+++    pub dst_color: metal::BlendFactor,
+++    /// The color blend operation.
+++    pub color_op: metal::BlendOperation,
+++    /// The source alpha blend factor.
+++    pub src_alpha: metal::BlendFactor,
+++    /// The destination alpha blend factor.
+++    pub dst_alpha: metal::BlendFactor,
+++    /// The alpha blend operation.
+++    pub alpha_op: metal::BlendOperation,
+++}
+++
+++impl ExtendedRangeBlend {
+++    /// Whether the blend uses only factors and operations the shader computes from the source
+++    /// and destination values alone: no blend-color or second-output factor.
+++    pub(crate) fn supported(self) -> bool {
+++        use metal::{BlendFactor as F, BlendOperation as O};
+++        let factor = |f: F| {
+++            matches!(
+++                f,
+++                F::Zero
+++                    | F::One
+++                    | F::SourceColor
+++                    | F::OneMinusSourceColor
+++                    | F::SourceAlpha
+++                    | F::OneMinusSourceAlpha
+++                    | F::DestinationColor
+++                    | F::OneMinusDestinationColor
+++                    | F::DestinationAlpha
+++                    | F::OneMinusDestinationAlpha
+++                    | F::SourceAlphaSaturated
+++            )
+++        };
+++        let op = |o: O| {
+++            matches!(
+++                o,
+++                O::Add | O::Subtract | O::ReverseSubtract | O::Min | O::Max
+++            )
+++        };
+++        factor(self.src_color)
+++            && factor(self.dst_color)
+++            && factor(self.src_alpha)
+++            && factor(self.dst_alpha)
+++            && op(self.color_op)
+++            && op(self.alpha_op)
+++    }
+++}
+++
++ /// How a fragment function writes a color attachment of one of Apple's extended-range formats
++ /// (`LoweringInputs::extended_range_colors`), as Metal stores its output there (measured on an
++ /// Apple M3 Max and an M4): a `float` output is rounded to `half` (nearest
++ /// even), a `half` one is taken as it is, and the value is stored as a kernel write stores it.
++ /// A padded form's output Metal blends unclamped; a blend into one of Apple's extended-range forms
++-/// is not implemented (`lower::fragment::fetch::codes_round_the_tile`).
+++/// whose tile holds `half` values is computed in the function over an ordered read of the
+++/// attachment (`ExtendedRangeColor::blend`), while a padded form's and a bfloat one's are not
+++/// built (`lower::fragment::fetch::computed_write_refused`, `InvalidDescriptor(ColorAttachment)`).
++ #[non_exhaustive]
++ #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
++ #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
++ pub struct ExtendedRangeColor {
++     /// The attachment's format.
++     pub form: metal::format::ExtendedRange,
++-    /// The pipeline enables blending at the attachment: the fragment function computes a padded
++-    /// form's blend over an ordered read of the attachment (`lower::fragment`). A blend into a
+++    /// The pipeline enables blending at the attachment: the fragment function computes the blend
+++    /// over an ordered read of the attachment (`lower::stage_io::extended_color`). A blend into a
++     /// bfloat attachment is Metal's pipeline error (`InvalidDescriptor(ColorAttachment)`), and one
++-    /// into one of Apple's extended-range forms is not implemented (`Unsupported(Format)`).
+++    /// into a padded form is not implemented (`Unsupported(FramebufferFetch)`).
++     pub blended: bool,
++     /// A bfloat attachment of a pipeline whose `textureWriteRoundingMode` is
++     /// `metal::TextureWriteRoundingMode::NearestEven`: a `float` output rounds to `half` to
++@@ -831,6 +891,11 @@ pub struct ExtendedRangeColor {
++     /// alone: an extended-range form's `float` output rounds to nearest even, a padded one's toward
++     /// zero.
++     pub nearest_even: bool,
+++    /// The blend the function computes where the attachment is blended and its factors the shader
+++    /// computes (`LoweringInputs::extended_range_colors`). None where the attachment is unblended,
+++    /// a blend of one and zero, or a blend the shader does not compute (`Unsupported(Format)`).
+++    #[cfg_attr(feature = "serde", serde(default))]
+++    pub blend: Option<ExtendedRangeBlend>,
++ }
++ 
++ impl ExtendedRangeColor {
++@@ -841,9 +906,15 @@ impl ExtendedRangeColor {
++             form,
++             blended,
++             nearest_even: false,
+++            blend: None,
++         }
++     }
++ 
+++    /// This write with the blend `blend` the function computes in the shader.
+++    pub fn with_blend(self, blend: Option<ExtendedRangeBlend>) -> ExtendedRangeColor {
+++        ExtendedRangeColor { blend, ..self }
+++    }
+++
++     /// This write in a pipeline of `textureWriteRoundingMode` `rounding`: `nearest_even` where
++     /// the form is a bfloat one and `rounding` is `NearestEven`.
++     pub fn with_rounding(self, rounding: metal::TextureWriteRoundingMode) -> ExtendedRangeColor {
