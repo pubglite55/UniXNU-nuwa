@@ -43,8 +43,10 @@ static const char lite_jobs[]=
  "com.apple.PerfPowerServices,com.apple.PerfPowerServicesExtended,com.apple.perfpowermetricd,com.apple.siriinferenced,"
  "com.apple.siriknowledged,com.apple.siriactionsd,com.apple.duetexpertd,com.apple.modelcatalogd,"
  // Spam/crash storms observed on 22G100 (7f6cdd8 SHLOG001 & live syslog, a5bf52e SHLOG001): voicemaild (vmd) burned 70% CPU and spammed
- // ~200 syslog lines/sec, nearbyd and mobileassetd crash-loop every 10s, and lskdd/airplayd crashed 153 times in 2 minutes flooding msgbuf.
- "com.apple.voicemail.vmd,com.apple.nearbyd,com.apple.mobileassetd,com.apple.lskdd,com.apple.airplayd";
+ // ~200 syslog lines/sec, nearbyd crash-looped every 10s, and lskdd/airplayd crashed 153 times in 2 minutes flooding msgbuf.
+ // mobileassetd stays enabled: appstored's SystemAppBootstrapTask needs its com.apple.mobileassetd.v2 XPC service to look up
+ // com.apple.MobileAsset.SystemApp and register the 39 staged system apps; while disabled they stay on the Waiting... placeholder.
+ "com.apple.voicemail.vmd,com.apple.nearbyd,com.apple.lskdd,com.apple.airplayd";
 // The board's always-on switches (pexpert/gen/bootargs.c reads them after the command line, which wins), so the boot loader's line,
 // at most 1000 bytes, carries only what changes between images: the staged system apps' view over /Applications (their icons), the
 // data-protection class kept on the unencrypted Data volume (PosterBoard's wallpaper store), and the camera daemon enabled for the
