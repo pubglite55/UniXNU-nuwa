@@ -1,0 +1,16 @@
+diff --git a/PersistOverlay.h b/PersistOverlay.h
+index 8f6126a..a777ecc 100644
+--- a/PersistOverlay.h
++++ b/PersistOverlay.h
+@@ -107,7 +107,10 @@ struct Overlay {
+     }
+     memset (bitmap, 0, bb * kBlock);
+     if (ro) return Open::Blank;
+-    if (!reset) return Open::Kept;
++    // A blank window (header 1: no SHNGDATA magic) holds no overlay of any seed. A Data seed larger than 2 GiB has no volatile
++    // mode: left as Kept, every write is refused with kIOReturnNotReady, stranding a freshly flashed partition until Install
++    // and boot. Initialise a blank window on the first write-mode boot; damaged or other-seed headers (2, 3) stay Kept.
++    if (!reset && header != 1) return Open::Kept;
+     // The cleared bitmap goes out in one write (the store splits it into its largest transfers), not one command per block: a 210 GiB
+     // disk has 1680 bitmap blocks, and that many forced-unit-access writes held the medium long enough for the root volumes that
+     // share it to miss their publication deadline.

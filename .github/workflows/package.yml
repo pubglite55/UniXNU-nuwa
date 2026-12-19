@@ -207,6 +207,10 @@ jobs:
             echo "apply GopFramebuffer $p"
             git -C drivers/GopFramebuffer apply "$PWD/$p"
           done
+          for p in ../device/patches/ramblock/*.patch; do
+            echo "apply RamBlock $p"
+            git -C drivers/RamBlock apply "$PWD/$p"
+          done
       - uses: actions/checkout@v4
         with:
           repository: pubglite55/uefi-nuwa
