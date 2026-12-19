@@ -196,14 +196,12 @@ trust_components = ["StaticTrustCache", "Cryptex1,SystemTrustCache"]
 "CI_ENABLE_METAL_GPU" = "0"
 "CI_SKIP_PREWARMING_SDOF_RENDERING" = "1"
 
-# Keep QuartzCore on the BGRA framebuffer path from backboardd startup even on
-# persistent userdata where earlier preferences may predate seed defaults.
-[payload.runtime.launchd_job_environment."com.apple.backboardd"]
-"CAEnableDeepFramebuffer" = "0"
-"CA_DISABLE_FRAMEBUFFER_COMPRESSION" = "1"
-"CA_DISPLAY_EDR_HEADROOM" = "1"
-"CA_FP16_MIN_HEADROOM" = "1e30"
-"CA_ALLOW_EDR_MIRRORING" = "0"
+# Do not inject QuartzCore EDR/headroom options into backboardd's launchd
+# environment on 22G100: init_debug consumes CA_DISPLAY_EDR_HEADROOM=1 at
+# process start, bypassing the XDR-headroom RGhA early return in
+# IOMFBDisplay::framebuffer_pixel_format and selecting the extended-range
+# b3a8 surface path that NativeLegacyDisplay::validateSwap rejects (zero swaps).
+# The Metal plugin still sets its runtime env overrides after init_debug.
 
 ["payload"."adt"]
 "chip_id" = "8110"
