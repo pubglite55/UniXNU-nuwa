@@ -121,6 +121,8 @@ jobs:
           "$RUNNER_TEMP/nuwa_haptics_host"
           xcrun clang -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Ipackage package/tests/nuwa_flash_host.c -o "$RUNNER_TEMP/nuwa_flash_host"
           "$RUNNER_TEMP/nuwa_flash_host"
+          xcrun clang -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Ipackage package/tests/nuwa_rtc_offset_host.c -o "$RUNNER_TEMP/nuwa_rtc_offset_host"
+          "$RUNNER_TEMP/nuwa_rtc_offset_host"
           xcrun clang -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Ipackage package/tests/sheng_sleep_host.c -o "$RUNNER_TEMP/sheng_sleep_host"
           "$RUNNER_TEMP/sheng_sleep_host"
           xcrun clang -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Ipackage package/tests/qrtr_host.c package/QcomQrtr.c -o "$RUNNER_TEMP/qrtr_host"

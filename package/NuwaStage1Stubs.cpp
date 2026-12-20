@@ -41,7 +41,9 @@ const void *sheng_touch_trace_freeze(uint32_t *total) { if (total) *total = 0; r
 #ifndef NUWA_QCA_BLUETOOTH
 void sheng_bluetooth_probe(void) {}
 #endif
+#ifndef NUWA_RTC_PERSIST
 void sheng_board_clock_probe(void) {}
+#endif
 void sheng_ethernet_probe(void) {}
 void sheng_gpu_pool_probe(void) {}
 void sheng_keyboard_probe(void) {}

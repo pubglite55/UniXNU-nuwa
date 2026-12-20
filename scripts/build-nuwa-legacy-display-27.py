@@ -510,6 +510,8 @@ bt_sources = []
 video_objects = []
 video_sources = []
 stub_flags = ()
+rtc_objects = []
+rtc_sources = []
 if BUILD == '22G100':
     qca = ROOT / 'drivers/QcaBluetooth'
     soc = ROOT / 'kits/Sm8550Platform'
@@ -529,7 +531,10 @@ if BUILD == '22G100':
     compile_cpp(KITS / 'BluetoothProbe.cpp', OUT / 'BluetoothProbe.o',
                 ('-I', str(KITS), '-I', str(qca / 'include'), '-I', str(soc)))
     hw_objects.append(OUT / 'BluetoothProbe.o')
-    stub_flags = ('-DNUWA_QCA_BLUETOOTH=1', '-DNUWA_VIDEO=1')
+    compile_cpp(KITS / 'NuwaRtcPersist.cpp', OUT / 'NuwaRtcPersist.o', ('-I', str(KITS)))
+    rtc_objects = [OUT / 'NuwaRtcPersist.o']
+    rtc_sources = [KITS / 'NuwaRtcPersist.cpp', KITS / 'NuwaRtcOffsetCore.h', KITS / 'BoardClock.h']
+    stub_flags = ('-DNUWA_QCA_BLUETOOTH=1', '-DNUWA_VIDEO=1', '-DNUWA_RTC_PERSIST=1')
     bt_sources = [builder, qca / 'tools/source-lock.json', qca / 'tools/prepare-linux.py',
                   KITS / 'BluetoothProbe.cpp', KITS / 'BluetoothFirmware.h', KITS / 'BluetoothHciTrace.h',
                   KITS / 'SmmuBypass.h',
@@ -821,7 +826,7 @@ run(['xcrun', 'ar', 'rcs', archive, late, OUT / 'original-bindings.o', OUT / 'or
      OUT / 'KeyStoreProbe.o', keyevents_late,
      hid_late, OUT / 'hid-bindings.o', OUT / 'hid-addresses.o', OUT / 'HidInputProbe.o',
      OUT / 'ButtonProbe.o', OUT / 'NuwaFtm5Touch.o', OUT / 'CpuFreqProbe.o',
-     OUT / 'ThermalProbe.o', OUT / 'NuwaPanelProbe.o', OUT / 'NuwaHapticsProbe.o', OUT / 'NuwaFlashProbe.o', OUT / 'GpuPowerProbe.o', OUT / 'NuwaStage1Stubs.o', *adsp_objects, *hw_objects, *video_objects, *usb_objects])
+     OUT / 'ThermalProbe.o', OUT / 'NuwaPanelProbe.o', OUT / 'NuwaHapticsProbe.o', OUT / 'NuwaFlashProbe.o', *rtc_objects, OUT / 'GpuPowerProbe.o', OUT / 'NuwaStage1Stubs.o', *adsp_objects, *hw_objects, *video_objects, *usb_objects])
 
 if BUILD == '22G100':
     symbols = run(['xcrun', 'nm', '-gU', archive], text=True).splitlines()
@@ -868,6 +873,7 @@ sources = [
     KITS / 'NuwaHapticsCore.h',
     KITS / 'NuwaFlashProbe.cpp',
     KITS / 'NuwaFlashCore.h',
+    *rtc_sources,
     KITS / 'GpuPowerProbe.cpp',
     KITS / 'GpuPowerBoard.h',
     KITS / 'NuwaStage1Stubs.cpp',
