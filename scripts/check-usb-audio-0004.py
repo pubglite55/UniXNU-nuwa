@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""0004 baseline + 0006/0007 USB/audio/touch/usb-debug gates; no devices or termios."""
+"""0004 baseline + 0006/0007/0008 USB/audio/touch/usb-debug gates; no devices or termios."""
 import argparse
 import ast
 import struct
@@ -109,7 +109,16 @@ def main():
     assert 'kQcomUsbRoleStableWindowMs = 200' in role_header
     assert 'qcom_usb_role_step(&gRoleDebounce, role, roleTimeMs())' in cpp
     assert 'if (gRoleDebounce.samples)' in cpp
+    patch8 = root/'patches/qcomdwc3/0008-nuwa-bc12-apsd-gate.patch'
+    assert patch8.exists()
+    patch8_text = patch8.read_text()
+    assert 'spmiWrite' not in patch8_text and '0x2945' not in patch8_text  # read-only PM8550B APSD gate
+    assert '#include "NuwaUsbHotplugCore.h"' in cpp and 'native_usb_apsd[8]' in cpp
+    assert 'usb-apsd' in cpp and 'nuwa-usb-force' in cpp
+    assert 'apsdReadSample' in cpp and 'apsdGateStep' in cpp and 'nuwa_usb_hp_step(&gApsd.hp' in cpp
     assert 'role-suppressed=' in (root/'package/BootLog.c').read_text()
+    assert '[usb apsd]' in (root/'package/BootLog.c').read_text() and '[usb mtbf]' in (root/'package/BootLog.c').read_text()
+    assert 'sheng_battmgr_keepalive' in (root/'package/tests/battmgr_host.c').read_text()
     for va in (int(abi['private_offsets']['va'], 16), 0x450):
         source = '''#include <stdint.h>
 #include <assert.h>
@@ -218,7 +227,7 @@ int main(void) {
 }
 '''
     build_run('nuwa_cs35l41_test', cs35_test, a.cc, 'c11', '.c')
-    print('0001-0004/0006/0007 hashes, 105 XDCI private-slot diversities, NuwaCs35l41 host test, actual audio failure function (C++17 + gnu++2b) and board args PASS')
+    print('0001-0004/0006/0007/0008 hashes, 105 XDCI private-slot diversities, NuwaCs35l41 host test, actual audio failure function (C++17 + gnu++2b) and board args PASS')
 
 
 if __name__ == '__main__':

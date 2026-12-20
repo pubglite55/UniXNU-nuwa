@@ -879,6 +879,7 @@ sources = [
     KITS / 'ShengBattmgr.h',
     KITS / 'ShengChargeAuth.c',
     KITS / 'ShengChargeAuth.h',
+    KITS / 'NuwaUsbHotplugCore.h',
     KITS / 'FatVolume.c',
     KITS / 'QcomMdt.c',
     KITS / 'QcomQrtr.c',

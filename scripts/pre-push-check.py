@@ -6,7 +6,7 @@ Checks:
   2. Patch stack stat & syntax validation (unixnu-patches/*.patch, patches/xnu-11417/*.patch)
   3. Python scripts syntax (`py_compile`) + AST undefined-name & CI-pitfall scanner
   4. Device tree compilation (`dtc` on dts/nuwa.dts, when dtc + sm8550 feed exist)
-  5. Host C/C++ unit tests (thermal, haptics, battery, anisetted HTTP, wifi_scan, TouchBoard, AudioI2cDiag)
+  5. Host C/C++ unit tests (thermal, haptics, battery, USB hotplug, anisetted HTTP, wifi_scan, TouchBoard, AudioI2cDiag)
   6. Cross-archive symbol hygiene, package/ source references, and XNU printf/IOLog specifier limit (<= 32)
   7. Porting record check (`porting-record.py check`)
 """
@@ -470,6 +470,11 @@ def check_host_tests():
         batt_cmd.append('--no-sanitize')
     batt = run_cmd(batt_cmd).strip().splitlines()[-1]
     print(f'  {batt}')
+    hotplug_cmd = [sys.executable, str(DEVICE / 'scripts/check-usb-hotplug-host.py'), '--cc', cc]
+    if not san:
+        hotplug_cmd.append('--no-sanitize')
+    hotplug = run_cmd(hotplug_cmd).strip().splitlines()[-1]
+    print(f'  {hotplug}')
     san = run_cmd([sys.executable, str(DEVICE / 'scripts/sanitize-camera-d64.py'), '--self-test']).strip().splitlines()[-1]
     print(f'  {san}')
     appsync = run_cmd([sys.executable, str(DEVICE / 'scripts/check-appsync-host.py')]).strip().splitlines()[-1]

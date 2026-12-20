@@ -26,6 +26,19 @@ extern "C" {
 #define SHENG_BATTMGR_KEYBOARD_PLUGIN 0xe4u
 #define SHENG_BATTMGR_REQUEST_BYTES 24u
 #define SHENG_BATTMGR_ENABLE_BYTES 28u
+/* USB BC1.2 SDP/MTBF current keepalive through the board's own properties (op=0x51).
+ * wh1stl3/UniXNU-nuwa used property 0x55 on real hardware (op=0x50 readback 55=1500,
+ * SDP icl 100->500 mA) while a later HEAD commit switched the constant to 0x5D and
+ * its own test still expected 0x55. Keep the property configurable; the default is
+ * the hardware-observed 0x55. Before the first write the code probes op=0x50 and
+ * only writes when the property answers success and a plausible 0..5000 mA value. */
+#define SHENG_BATTMGR_MTBF_DEFAULT_MA 1500u
+#define SHENG_BATTMGR_MTBF_DEFAULT_PROP 0x55u
+#define SHENG_BATTMGR_MTBF_PROP_5D 0x5Du
+#define SHENG_BATTMGR_MTBF_PROP_61 0x61u
+#define SHENG_BATTMGR_MTBF_MAX_MA 3000u
+#define SHENG_BATTMGR_MTBF_MIN_UV 4600000
+#define SHENG_BATTMGR_MTBF_PLAUSIBLE_MAX 5000u
 
 /* The fields one refresh reads, in order (at most 32: valid has a bit per field). */
 enum {
@@ -54,6 +67,15 @@ typedef struct {
     int32_t limit_port;
     uint32_t limit_due, limit_in_flight, limit_tries, limit_sets;
     int32_t limit_result;
+    /* USB BC1.2 SDP MTBF current keepalive (1500 mA): target in mA (0 off), board property ID,
+     * phase (0 idle, 1 op=0x50 probe read, 2 op=0x51 write, 3 op=0x50 readback) and the stage
+     * in flight (0 none, 1 probe, 2 write, 3 readback). The probe must succeed with a plausible
+     * value before the first write; a refused/implausible probe marks the property rejected. */
+    uint32_t mtbf_target_ma, mtbf_prop;
+    uint8_t mtbf_phase, mtbf_in_flight, mtbf_confirmed, mtbf_rejected, mtbf_write_failures;
+    int32_t mtbf_port;
+    uint32_t mtbf_reads, mtbf_writes, mtbf_sets, mtbf_readbacks, mtbf_errors;
+    int32_t mtbf_value, mtbf_read_result, mtbf_write_result;
     int8_t keyboard_wanted, keyboard_acked, keyboard_in_flight; /* -1 unknown/none, 0 detached, 1 attached */
     uint8_t keyboard_tries;
     uint32_t keyboard_sets;
@@ -81,6 +103,8 @@ enum {BmIgnored = 0, BmAnswer = 1, BmCycleDone = 2, BmNotified = 3, BmEnabled = 
 void sheng_battmgr_init(ShengBattmgr *b);
 /* Queue the latest cover state. Calls are serialized by the battery work loop. */
 void sheng_battmgr_keyboard(ShengBattmgr *b, int attached);
+/* Arm the periodic MTBF current keepalive (SDP only, USB voltage >= 4600 mV). */
+void sheng_battmgr_keepalive(ShengBattmgr *b);
 /* The notification enable request (sent once the channel is up). */
 uint32_t sheng_battmgr_enable_request(uint8_t out[SHENG_BATTMGR_ENABLE_BYTES]);
 /* Starts a refresh cycle (no effect while one runs: it is remembered and runs after). slow: also the fields that hardly change. */

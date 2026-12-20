@@ -128,6 +128,7 @@ jobs:
           xcrun clang -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Ipackage package/tests/qcom_adsp_host.c package/QcomMdt.c package/QcomSmem.c package/QcomSmp2p.c package/QcomGlink.c package/QcomQmp.c package/QcomRpmh.c -o "$RUNNER_TEMP/qcom_adsp_host"
           "$RUNNER_TEMP/qcom_adsp_host"
           python3 scripts/check-battery-host.py --cc clang
+          python3 scripts/check-usb-hotplug-host.py --cc clang
       - name: test 22G100 native account, Bluetooth adapter and Redwood HTTP host logic
         if: steps.vars.outputs.os_profile == 'ios-18.6.2-22G100'
         working-directory: device

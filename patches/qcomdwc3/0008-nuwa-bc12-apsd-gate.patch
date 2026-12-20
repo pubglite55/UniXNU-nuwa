@@ -1,0 +1,252 @@
+diff --git a/QcomDwc3.cpp b/QcomDwc3.cpp
+index 3a21242..dd1e2e8 100644
+--- a/QcomDwc3.cpp
++++ b/QcomDwc3.cpp
+@@ -16,6 +16,7 @@
+ #include "AppsSmmuLock.h"
+ #include "QcomDwc3Smmu.h"
+ #include "QcomDwc3Pm.h"
++#include "NuwaUsbHotplugCore.h"
+ #include <IOKit/IOLib.h>
+ #include <kern/thread.h>
+ #include <kern/clock.h>
+@@ -47,6 +48,11 @@ volatile uint32_t native_usb_stats[54];
+ // [4] retries this device-role entry, [5] retry pending, [6] last connected,
+ // [7] device-role entries. Existing native_usb_stats layout stays unchanged.
+ volatile uint32_t native_usb_pm[8];
++// BC1.2 APSD gate diagnostics (QcomDwc3.cpp): [0] state | action << 8 | flags << 16
++// (enabled=1, force=2, spmi ready=4, held=8), [1] vbus | apsdDone << 8 | apsdResult << 16 | valid << 24,
++// [2] attach count, [3] pure DCP count, [4] unplug count, [5] polls, [6] read errors | timeouts << 16,
++// [7] APID | owner << 16 (0xffff when not found).
++volatile uint32_t native_usb_apsd[8];
+ }
+ namespace {
+ // The DWC3 global, device and OTG registers in the window Apple's class addresses: base + 0xc000.
+@@ -649,6 +655,144 @@ void wantRole(int role) {
+ // charger firmware's online value until then, or if UCSI does not come up. UCSI status can briefly report disconnected during a change, so
+ // do not tear down the current role until three matching observations span at least 200 ms.
+ uint64_t roleTimeMs() {uint64_t ns = 0; absolutetime_to_nanoseconds(mach_absolute_time(), &ns); return ns / 1000000;}
++// --- BC1.2 CDP/APSD gate (read-only PM8550B SPMI PPID 0x729) -----------------------------
++// The port manager/charger firmware still owns APSD detection. This gate only keeps the
++// QcomDwc3 device role (and therefore D+ pull-up through AppleUSBXDCI) off until the
++// PM8550B reports APSD_DONE, a pure DCP never pulls up, and SPMI reads never write any
++// PMIC register. usb-apsd=0 disables the gate; nuwa-usb-force=1 (or usb-force=1) forces
++// DCP pull-up. On SPMI read failure the pure core fails open for host data.
++struct ApsdGate {
++    Region core = {}, cnfg = {}, obs = {};
++    Spmi spmi = {};
++    NuwaUsbHpMachine hp = {};
++    bool configured = false, enabled = false, forcePullup = false;
++    bool opened = false, spmiReady = false, lastValid = false;
++    bool unpluggedTiming = false;
++    uint64_t unpluggedStartMs = 0;
++    uint8_t readFailStreak = 0;
++    int apid = -1, owner = -1;
++};
++ApsdGate gApsd;
++
++void apsdPublish(uint32_t action, bool held) {
++    NuwaUsbHpMachine &h = gApsd.hp;
++    const uint32_t flags = (gApsd.enabled ? 1u : 0u) | (gApsd.forcePullup ? 2u : 0u) |
++                           (gApsd.spmiReady ? 4u : 0u) | (held ? 8u : 0u);
++    native_usb_apsd[0] = h.state | ((action & 0xffu) << 8) | (flags << 16);
++    native_usb_apsd[1] = (uint32_t)h.lastVbus | ((uint32_t)h.lastApsdDone << 8) |
++                          ((uint32_t)h.lastApsdResult << 16) | (gApsd.lastValid ? 1u << 24 : 0u);
++    native_usb_apsd[2] = h.attachCnt;
++    native_usb_apsd[3] = h.dcpCnt;
++    native_usb_apsd[4] = h.unplugCnt;
++    native_usb_apsd[5] = h.polls;
++    native_usb_apsd[6] = (h.readErrors & 0xffffu) | ((h.timeouts & 0xffffu) << 16);
++    native_usb_apsd[7] = (uint32_t)(gApsd.apid < 0 ? 0xffffu : (uint32_t)gApsd.apid) |
++                          ((uint32_t)(gApsd.owner < 0 ? 0xffff : gApsd.owner) << 16);
++}
++
++void apsdConfig() {
++    if (gApsd.configured) return;
++    gApsd.configured = true;
++    uint32_t enabled = 1u, force = 0u;
++    PE_parse_boot_argn("usb-apsd", &enabled, sizeof enabled);
++    if (!PE_parse_boot_argn("nuwa-usb-force", &force, sizeof force))
++        (void)PE_parse_boot_argn("usb-force", &force, sizeof force);
++    gApsd.enabled = enabled != 0u;
++    gApsd.forcePullup = force != 0u;
++    gApsd.apid = gApsd.owner = -1;
++    gApsd.readFailStreak = 0;
++    nuwa_usb_hp_init(&gApsd.hp, gApsd.forcePullup ? 1 : 0);
++    apsdPublish(kNuwaHpActNone, false);
++}
++
++bool apsdOpen() {
++    if (gApsd.opened) return gApsd.spmiReady;
++    gApsd.opened = true;
++    if (!mapRegion(gApsd.core, 0xc400000, 0x3000) || !mapRegion(gApsd.cnfg, 0xc42d000, 0x4000)) return false;
++    const uint32_t apids = gApsd.core.va[0x4 / 4] & 0x7ffu;
++    if (!apids || apids > 1024u) return false;
++    int found = -1, foundOwner = -1;
++    for (uint32_t i = 0; i < apids; ++i) {
++        const uint32_t map = gApsd.core.va[(0x2000u + 4u * i) / 4u];
++        if (!map || ((map >> 8) & 0xfffu) != NUWA_USB_PMIC_PPID) continue;
++        const int owner = (int)(gApsd.cnfg.va[(4u * i) / 4u] & 7u);
++        if (found < 0 || owner == 0) {found = (int)i; foundOwner = owner; if (owner == 0) break;}
++    }
++    if (found < 0) return false;
++    const uint64_t obsBytes = (((uint64_t)0x20u * (uint32_t)(found + 1)) + 0xfffu) & ~0xfffull;
++    if (!mapRegion(gApsd.obs, 0xc440000, obsBytes)) return false;
++    gApsd.apid = found;
++    gApsd.owner = foundOwner;
++    gApsd.spmi = {gApsd.core.va, gApsd.cnfg.va, gApsd.obs.va, nullptr, 0, 0, found};
++    gApsd.spmiReady = true;
++    return true;
++}
++
++bool apsdReadSample(NuwaUsbPmicSample *sample) {
++    if (!apsdOpen()) {nuwa_usb_pmic_invalid(sample); return false;}
++    uint8_t r6[2] = {}, rA[2] = {}, rB[2] = {};
++    for (unsigned tries = 0; tries < 3u; ++tries) {
++        bool ok = true;
++        for (unsigned w = 0; w < 2u; ++w) {
++            ok = ok && spmiRead(gApsd.spmi, NUWA_USB_PMIC_REG_VBUS, &r6[w]);
++            ok = ok && spmiRead(gApsd.spmi, NUWA_USB_PMIC_REG_APSD_DONE, &rA[w]);
++            ok = ok && spmiRead(gApsd.spmi, NUWA_USB_PMIC_REG_APSD_RESULT, &rB[w]);
++        }
++        if (ok && r6[0] == r6[1] && rA[0] == rA[1] && rB[0] == rB[1]) {
++            nuwa_usb_pmic_parse(r6[0], rA[0], rB[0], sample);
++            return true;
++        }
++    }
++    nuwa_usb_pmic_invalid(sample);
++    return false;
++}
++
++enum { kApsdAllow = 0, kApsdHold = 1 };
++uint32_t apsdGateStep(uint64_t nowMs, uint32_t *waitMs) {
++    if (!gApsd.enabled) return kApsdAllow;
++    NuwaUsbPmicSample sample;
++    const bool valid = apsdReadSample(&sample);
++    gApsd.lastValid = valid;
++    if (!valid && gApsd.hp.state != kNuwaHpHostData) {
++        // Ignore one or two failed samples (e.g. a concurrent boot-log SPMI read); fail open only
++        // after three consecutive failures so a transient glitch never pulls D+ up on a DCP.
++        if (gApsd.readFailStreak < 2u) {
++            gApsd.readFailStreak++;
++            apsdPublish(kNuwaHpActNone, true);
++            if (waitMs) *waitMs = NUWA_USB_APSD_WAIT_POLL_MS;
++            return kApsdHold;
++        }
++    } else if (valid) {
++        gApsd.readFailStreak = 0;
++    }
++    const uint32_t action = nuwa_usb_hp_step(&gApsd.hp, valid ? &sample : nullptr, nowMs);
++    if (action == kNuwaHpActConnect) {
++        apsdPublish(action, false);
++        return kApsdAllow;
++    }
++    if (action == kNuwaHpActDisconnect) {
++        apsdPublish(action, true);
++        if (waitMs) *waitMs = NUWA_USB_APSD_WALL_POLL_MS;
++        return kApsdHold;
++    }
++    if (gApsd.hp.state == kNuwaHpHostData) {
++        apsdPublish(action, false);
++        return kApsdAllow;
++    }
++    /* Safety fail-open: role logic asks for device while SPMI answers valid but VBUS=0 for 3 s
++     * (e.g. a register/bit mismatch after firmware update). A real DCP never has VBUS=0. */
++    if (gApsd.hp.state == kNuwaHpUnplugged) {
++        if (!gApsd.unpluggedTiming) {gApsd.unpluggedTiming = true; gApsd.unpluggedStartMs = nowMs;}
++        else if (nowMs >= gApsd.unpluggedStartMs && nowMs - gApsd.unpluggedStartMs >= 3000u) {
++            apsdPublish(action, false);
++            return kApsdAllow;
++        }
++    } else gApsd.unpluggedTiming = false;
++    apsdPublish(action, true);
++    if (waitMs) *waitMs = nuwa_usb_hp_poll_ms(&gApsd.hp);
++    return kApsdHold;
++}
++
+ void cableChanged() {
+     int role = gVbusOn > 0 ? kRoleDevice : kRoleNone;
+     if (gUcsi.status_valid) {
+@@ -680,6 +824,12 @@ void forceHostThread(void *seconds, wait_result_t) {
+ }
+ void leaveRole(int role) {
+     if (role == kRoleDevice) {
++        if (gApsd.configured) {
++            nuwa_usb_hp_detach(&gApsd.hp);
++            gApsd.unpluggedTiming = false;
++            gApsd.readFailStreak = 0;
++            apsdPublish(kNuwaHpActNone, false);
++        }
+         gPmRetry.cancel();
+         pmRetryStats();
+         IOService::getResourceService()->removeProperty("AppleUSBCableType");
+@@ -800,6 +950,13 @@ void roleThread(void *, wait_result_t) {
+     for (;;) {
+         IOLockLock(gRoleLock);
+         while (gRoleWanted == gRoleApplied) {
++            if (gApsd.configured && (gRoleApplied == kRoleNone || gRoleApplied == kRoleHost) &&
++                (gApsd.hp.state != kNuwaHpUnplugged || gApsd.unpluggedTiming)) {
++                nuwa_usb_hp_detach(&gApsd.hp);
++                gApsd.unpluggedTiming = false;
++                gApsd.readFailStreak = 0;
++                apsdPublish(kNuwaHpActNone, false);
++            }
+             if (gRoleDebounce.samples) {
+                 uint64_t deadline;
+                 clock_interval_to_deadline(kQcomUsbRoleSampleIntervalMs, kMillisecondScale, &deadline);
+@@ -807,6 +964,23 @@ void roleThread(void *, wait_result_t) {
+                 IOLockUnlock(gRoleLock);
+                 cableChanged();  // re-sample cached UCSI state until the debounce window completes
+                 IOLockLock(gRoleLock);
++            } else if (gRoleApplied == kRoleDevice && gApsd.configured && gApsd.enabled) {
++                // Connected device role: keep sampling so a VBUS drop (3 polls) leaves the device role.
++                uint64_t deadline;
++                clock_interval_to_deadline(NUWA_USB_APSD_WALL_POLL_MS, kMillisecondScale, &deadline);
++                IOLockSleepDeadline(gRoleLock, &gRoleWanted, deadline, THREAD_UNINT);
++                if (gRoleWanted == gRoleApplied) {
++                    uint32_t waitMs = 0;
++                    IOLockUnlock(gRoleLock);
++                    const uint32_t gate = apsdGateStep(roleTimeMs(), &waitMs);
++                    IOLockLock(gRoleLock);
++                    if (gate == kApsdHold && gRoleWanted == kRoleDevice && gRoleApplied == kRoleDevice) {
++                        IOLockUnlock(gRoleLock);
++                        leaveRole(kRoleDevice);
++                        IOLockLock(gRoleLock);
++                        gRoleApplied = kRoleNone;
++                    }
++                }
+             } else if (gRoleApplied == kRoleDevice && gPmRetry.pending()) {
+                 const uint64_t now = pmNowMs();
+                 if (gPmRetry.due(now)) {
+@@ -832,6 +1006,23 @@ void roleThread(void *, wait_result_t) {
+         }
+         const int role = gRoleWanted;
+         IOLockUnlock(gRoleLock);
++        if (role == kRoleDevice && gApsd.configured && gApsd.enabled) {
++            uint32_t waitMs = 0;
++            if (apsdGateStep(roleTimeMs(), &waitMs) == kApsdHold) {
++                if (gRoleApplied != kRoleNone) {
++                    leaveRole(gRoleApplied);
++                    gRoleApplied = kRoleNone;
++                }
++                IOLockLock(gRoleLock);
++                if (gRoleWanted == role) {
++                    uint64_t deadline;
++                    clock_interval_to_deadline(waitMs ? waitMs : NUWA_USB_APSD_WAIT_POLL_MS, kMillisecondScale, &deadline);
++                    IOLockSleepDeadline(gRoleLock, &gRoleWanted, deadline, THREAD_UNINT);
++                }
++                IOLockUnlock(gRoleLock);
++                continue;
++            }
++        }
+         if (role == kRoleHost) gDeviceStackAllowed = false;
+         leaveRole(gRoleApplied);
+         gRoleApplied = kRoleNone;
+@@ -933,6 +1124,7 @@ extern "C" void qcom_dwc3_publish(void) {
+         gController = controller;
+         gDeviceNub = nub;
+         gActiveNub = nub;
++        apsdConfig();
+         // The core stays in the device role until a role asks otherwise: the controller's reset set it.
+         thread_t thread = nullptr;
+         // usb-host=<seconds>: the host role that long after this point, whatever is on the cable, to bring the controller up with nothing

@@ -294,6 +294,7 @@ extern volatile int32_t native_qrtr_stats[16] __attribute__((weak_import));
 extern volatile int32_t native_battery_raw[10] __attribute__((weak_import));
 extern volatile int32_t native_charger_stats[16] __attribute__((weak_import));
 extern volatile int32_t native_charger_auth_stats[32] __attribute__((weak_import));
+extern volatile int32_t native_charger_mtbf[12] __attribute__((weak_import));
 extern char native_qrtr_text[96] __attribute__((weak_import));
 extern volatile uint32_t native_swipe_stats[16] __attribute__((weak_import));
 extern volatile int32_t native_touch_extent[4] __attribute__((weak_import));
@@ -349,6 +350,7 @@ extern volatile uint32_t native_touch_hid_multi[3] __attribute__((weak_import));
 extern volatile int32_t native_backlight_request[6] __attribute__((weak_import));
 extern volatile uint32_t native_usb_stats[54] __attribute__((weak_import));
 extern volatile uint32_t native_usb_pm[8] __attribute__((weak_import));
+extern volatile uint32_t native_usb_apsd[8] __attribute__((weak_import));
 extern volatile uint64_t native_adreno_reassert_ticks __attribute__((weak_import));
 extern volatile uint64_t native_adreno_cache_stats[5] __attribute__((weak_import));
 // NativeAdrenoPublish.cpp: per process name that opened the GPU, and the processes that asked the Metal discovery for its plugin.
@@ -2160,6 +2162,14 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
                native_usb_pm[4], native_usb_pm[5], native_usb_pm[6], native_usb_pm[7]);
       at = put(out, at, cap, row, sizeof row);
     }
+    if (&native_usb_apsd) {
+      const volatile uint32_t *a = native_usb_apsd;
+      snprintf(row, sizeof row, "[usb apsd] st=%u act=%u flags=%x vbus=%02x done=%02x res=%02x valid=%u att=%u dcp=%u unpl=%u polls=%u rerr=%u to=%u apid=%u own=%u",
+               a[0] & 0xffu, (a[0] >> 8) & 0xffu, (a[0] >> 16) & 0xffffu, a[1] & 0xffu, (a[1] >> 8) & 0xffu,
+               (a[1] >> 16) & 0xffu, (a[1] >> 24) & 0xffu, a[2], a[3], a[4], a[5], a[6] & 0xffffu, (a[6] >> 16) & 0xffffu,
+               a[7] & 0xffffu, (a[7] >> 16) & 0xffffu);
+      at = put(out, at, cap, row, sizeof row);
+    }
     snprintf(row, sizeof row, boot_log_battery_format,
              native_battery_stats[0], native_battery_stats[1], native_battery_stats[2], native_battery_stats[3], native_battery_stats[4],
              native_battery_stats[5], native_battery_stats[6], native_battery_stats[7], native_battery_stats[8], native_battery_stats[9],
@@ -2206,6 +2216,13 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
                native_charger_stats[5], native_charger_stats[6], native_charger_stats[7], native_charger_stats[8], native_charger_stats[9],
                native_charger_stats[10], native_charger_stats[11], native_charger_stats[12], native_charger_stats[13], native_charger_stats[14],
                native_charger_stats[15]);
+      at = put(out, at, cap, row, sizeof row);
+    }
+    if (&native_charger_mtbf) {
+      const volatile int32_t *m = native_charger_mtbf;
+      snprintf(row, sizeof row, "[usb mtbf] target=%d prop=%x val=%d rres=%d wres=%d rd=%u wr=%u set=%u rb=%u err=%u fail=%u flags=%x",
+               m[0], m[1], m[2], m[3], m[4], (unsigned)m[5], (unsigned)m[6], (unsigned)m[7], (unsigned)m[8],
+               (unsigned)m[9], (unsigned)m[11], (unsigned)m[10]);
       at = put(out, at, cap, row, sizeof row);
     }
     if (&native_charger_auth_stats) {

@@ -7,8 +7,8 @@
 // Design: everything runs on the service's work loop. The DSP thread's callbacks only copy a message into a small ring and signal an
 // IOInterruptEventSource (no provider: a software event), so the DSP thread never waits for this driver. One request is in flight at a
 // time; a 2 s timer gives up on an unanswered one. Battery notifications start a refresh at once, and a 60 s timer refreshes in any case
-// (the fields that hardly change, every tenth time). Charging itself is the DSP firmware's; writes synchronize keyboard attachment and the input current
-// limit on a computer's USB port (ShengBattmgr.c; boot argument usb-sdp-ma, 0 leaves the firmware's limit).
+// (the fields that hardly change, every tenth time). Charging itself is the DSP firmware's; writes synchronize keyboard attachment, the input current
+// limit on a computer's USB port and the SDP MTBF current keepalive (ShengBattmgr.c; boot arguments usb-sdp-ma, usb-mtbf-ma, usb-mtbf-prop).
 #include <IOKit/IOLib.h>
 #include <IOKit/IOWorkLoop.h>
 #include <IOKit/IOTimerEventSource.h>
@@ -55,12 +55,16 @@ extern "C" {volatile int32_t native_battery_raw[10];}
 // suspended (each with bit +8 set when read), [14] limit sets | tries << 8 | port type << 16, [15] last limit result
 extern "C" {volatile int32_t native_charger_stats[16];}
 extern "C" {volatile int32_t native_charger_auth_stats[32];}
+// MTBF current keepalive (ShengBattmgr.c): [0] target mA (0 disabled), [1] board property, [2] last read value (-1 unknown),
+// [3] last read result (-1 none), [4] last write result (-1 none), [5] reads, [6] writes, [7] sets, [8] readbacks, [9] errors,
+// [10] flags: bit0 confirmed, bit1 rejected, phase << 8, in-flight << 16, [11] write failures.
+extern "C" {volatile int32_t native_charger_mtbf[12];}
 
 namespace {
 // The keyboard thread only writes atomics. This service and its event source live for the platform lifetime.
 volatile int gKeyboardAttached = -1;
 IOInterruptEventSource *volatile gKeyboardInbox;
-constexpr uint32_t kRequestMs = 2000, kRefreshMs = 60000, kSlowEvery = 10, kRing = 16, kMessage = 560;
+constexpr uint32_t kRequestMs = 2000, kRefreshMs = 60000, kSlowEvery = 10, kRing = 16, kMessage = 560, kMtbfMs = 10000;
 uint64_t chargeNowMs() {uint64_t ns; absolutetime_to_nanoseconds(mach_absolute_time(), &ns); return ns / 1000000;}
 void chargeRandom(void *bytes, uint32_t count) {read_random(bytes, count);}
 void chargeHmac(const uint8_t *key, uint32_t keyBytes, const uint8_t *message, uint32_t bytes, uint8_t digest[32]) {
@@ -93,8 +97,11 @@ class ShengBattery : public IOPMPowerSource {
     uint32_t cableGeneration = 0;
     IOTimerEventSource *authTimer = nullptr;
     uint32_t sdpLimit = 0;
+    uint32_t mtbfLimitMa = SHENG_BATTMGR_MTBF_DEFAULT_MA;
+    uint32_t mtbfProp = SHENG_BATTMGR_MTBF_DEFAULT_PROP;
     ShengAdspChannel *channel = nullptr;
     IOTimerEventSource *ucsiTimer = nullptr;
+    IOTimerEventSource *mtbfTimer = nullptr;
     uint8_t ucsiOut[kMessage];
     // Diagnosis (boot argument ucsi-delay, seconds): the first UCSI command (PPM_RESET) waits this long after the channel came up, so the
     // charger rows before it show what the port was doing without the reset.
@@ -155,7 +162,7 @@ class ShengBattery : public IOPMPowerSource {
 
     void pump() {
         if (!wasUp) return;
-        if (auth.pending || bm.in_flight || bm.limit_in_flight || bm.keyboard_in_flight >= 0) return;
+        if (auth.pending || bm.in_flight || bm.limit_in_flight || bm.keyboard_in_flight >= 0 || bm.mtbf_in_flight) return;
         uint8_t out[SHENG_CHARGE_REQUEST_BYTES];
         uint32_t n = sheng_battmgr_next(&bm, out);
         if (!n) {
@@ -202,6 +209,20 @@ class ShengBattery : public IOPMPowerSource {
         native_charger_stats[13] = flags;
         native_charger_stats[14] = (int32_t)(bm.limit_sets | bm.limit_tries << 8 | (uint32_t)(bm.limit_port & 0xff) << 16);
         native_charger_stats[15] = bm.limit_result;
+    }
+    void recordMtbf() {
+        native_charger_mtbf[0] = (int32_t)bm.mtbf_target_ma;
+        native_charger_mtbf[1] = (int32_t)bm.mtbf_prop;
+        native_charger_mtbf[2] = bm.mtbf_value;
+        native_charger_mtbf[3] = bm.mtbf_read_result;
+        native_charger_mtbf[4] = bm.mtbf_write_result;
+        native_charger_mtbf[5] = (int32_t)bm.mtbf_reads;
+        native_charger_mtbf[6] = (int32_t)bm.mtbf_writes;
+        native_charger_mtbf[7] = (int32_t)bm.mtbf_sets;
+        native_charger_mtbf[8] = (int32_t)bm.mtbf_readbacks;
+        native_charger_mtbf[9] = (int32_t)bm.mtbf_errors;
+        native_charger_mtbf[10] = (int32_t)(bm.mtbf_confirmed | (bm.mtbf_rejected << 1) | ((uint32_t)bm.mtbf_phase << 8) | ((uint32_t)bm.mtbf_in_flight << 16));
+        native_charger_mtbf[11] = (int32_t)bm.mtbf_write_failures;
     }
     void publish() {
         ShengBatterySnapshot s;
@@ -279,10 +300,12 @@ class ShengBattery : public IOPMPowerSource {
         native_charger_auth_stats[13] = (int32_t)auth.diagnostic_valid;
         for (unsigned i = 0; i < ChargeDiagnosticCount; ++i)
             native_charger_auth_stats[14+i] = (auth.diagnostic_valid >> i) & 1 ? auth.diagnostic[i] : -1;
+        recordMtbf();
     }
     void handle(int result) {
         if (result == BmCycleDone) {
             publish();
+            sheng_battmgr_keepalive(&bm);
             if (!observeCable() && (bm.valid >> BmUsbOnline) & 1) {
                 int type = (bm.valid >> BmUsbAdapter) & 1 ? bm.value[BmUsbAdapter] : 0;
                 if (!type && (bm.valid >> BmUsbType) & 1) type = bm.value[BmUsbType];
@@ -304,10 +327,13 @@ class ShengBattery : public IOPMPowerSource {
             if (__atomic_exchange_n(&self->channelLost, 0u, __ATOMIC_ACQ_REL)) {
                 self->request->cancelTimeout();
                 self->authTimer->cancelTimeout();
+                self->mtbfTimer->cancelTimeout();
                 sheng_battmgr_init(&self->bm);
                 sheng_charge_auth_init(&self->auth, self->chargeAuthEnabled ? &kChargeCrypto : nullptr);
                 self->cableKnown = self->usbDisconnected = false;
                 self->bm.sdp_limit_ua = self->sdpLimit;
+                self->bm.mtbf_target_ma = self->mtbfLimitMa;
+                self->bm.mtbf_prop = self->mtbfProp;
                 self->wasUp = false;
             }
             const bool before = self->wasUp;
@@ -323,10 +349,13 @@ class ShengBattery : public IOPMPowerSource {
                 sheng_battmgr_refresh(&self->bm, 1);
                 self->pump();
                 self->refresh->setTimeoutMS(kRefreshMs);
+                self->mtbfTimer->setTimeoutMS(kMtbfMs);
             }
             if (!up && before) {
-                self->request->cancelTimeout(); self->authTimer->cancelTimeout();
+                self->request->cancelTimeout(); self->authTimer->cancelTimeout(); self->mtbfTimer->cancelTimeout();
                 sheng_battmgr_init(&self->bm); self->bm.sdp_limit_ua = self->sdpLimit;
+                self->bm.mtbf_target_ma = self->mtbfLimitMa;
+                self->bm.mtbf_prop = self->mtbfProp;
                 sheng_charge_auth_init(&self->auth, self->chargeAuthEnabled ? &kChargeCrypto : nullptr);
                 self->cableKnown = self->usbDisconnected = false;
             }
@@ -396,6 +425,13 @@ class ShengBattery : public IOPMPowerSource {
         ShengBattery *self = OSDynamicCast(ShengBattery, owner);
         if (self && self->wasUp) self->handle(BmAnswer);
     }
+    static void mtbfAction(OSObject *owner, IOTimerEventSource *sender) {
+        ShengBattery *self = OSDynamicCast(ShengBattery, owner);
+        if (!self || !self->wasUp) return;
+        sheng_battmgr_keepalive(&self->bm);
+        self->handle(BmAnswer);
+        sender->setTimeoutMS(kMtbfMs);
+    }
 
 public:
     bool startBattery() {
@@ -407,6 +443,15 @@ public:
         uint32_t ma = 0;
         if (PE_parse_boot_argn("usb-sdp-ma", &ma, sizeof ma)) bm.sdp_limit_ua = ma > 3000 ? 3000000u : ma * 1000u;
         sdpLimit = bm.sdp_limit_ua;
+        // SDP MTBF keepalive: default 1500 mA on prop 0x55 (wh1stl3's real-hardware readback).
+        // The wh1stl3 HEAD constant 0x5D conflicts with its own test/evidence; usb-mtbf-prop
+        // overrides it after the on-device op=0x50 scan, usb-mtbf-ma=0 disables the keepalive.
+        uint32_t mtbf = SHENG_BATTMGR_MTBF_DEFAULT_MA;
+        if (PE_parse_boot_argn("usb-mtbf-ma", &mtbf, sizeof mtbf)) mtbfLimitMa = mtbf > SHENG_BATTMGR_MTBF_MAX_MA ? SHENG_BATTMGR_MTBF_MAX_MA : mtbf;
+        uint32_t prop = SHENG_BATTMGR_MTBF_DEFAULT_PROP;
+        if (PE_parse_boot_argn("usb-mtbf-prop", &prop, sizeof prop) && prop > 0 && prop <= 0xff) mtbfProp = prop;
+        bm.mtbf_target_ma = mtbfLimitMa;
+        bm.mtbf_prop = mtbfProp;
         uint32_t delay = 0;
         if (PE_parse_boot_argn("ucsi-delay", &delay, sizeof delay)) ucsiDelayMs = delay > 600 ? 600000u : delay * 1000u;
         loop = IOWorkLoop::workLoop();
@@ -416,9 +461,11 @@ public:
         refresh = IOTimerEventSource::timerEventSource(this, &ShengBattery::refreshAction);
         ucsiTimer = IOTimerEventSource::timerEventSource(this, &ShengBattery::ucsiTick);
         authTimer = IOTimerEventSource::timerEventSource(this, &ShengBattery::authAction);
-        if (!loop || !ringLock || !inbox || !request || !refresh || !ucsiTimer || !authTimer || loop->addEventSource(inbox) != kIOReturnSuccess ||
+        mtbfTimer = IOTimerEventSource::timerEventSource(this, &ShengBattery::mtbfAction);
+        if (!loop || !ringLock || !inbox || !request || !refresh || !ucsiTimer || !authTimer || !mtbfTimer || loop->addEventSource(inbox) != kIOReturnSuccess ||
             loop->addEventSource(request) != kIOReturnSuccess || loop->addEventSource(refresh) != kIOReturnSuccess ||
-            loop->addEventSource(ucsiTimer) != kIOReturnSuccess || loop->addEventSource(authTimer) != kIOReturnSuccess)
+            loop->addEventSource(ucsiTimer) != kIOReturnSuccess || loop->addEventSource(authTimer) != kIOReturnSuccess ||
+            loop->addEventSource(mtbfTimer) != kIOReturnSuccess)
             return false;
         native_battery_stats[0] = 1;
         const ShengAdspClient client = {&ShengBattery::dspState, &ShengBattery::dspReceive};

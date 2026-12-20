@@ -14,6 +14,7 @@ static void put32(uint8_t *p, uint32_t v) {p[0] = (uint8_t)v; p[1] = (uint8_t)(v
 static int32_t battery[24], usb[8], board[256];
 static uint32_t usb_set[8], usb_set_count, usb_set_result;
 static uint32_t keyboard_set_count, keyboard_set_value, keyboard_set_result;
+static uint32_t mtbf_set_count, mtbf_set_prop, mtbf_set_value, mtbf_set_result;
 static uint32_t failing_usb = 0xffffffffu;
 static int board_answers;  /* 0: the firmware refuses the board properties */
 static uint32_t failing_battery = 0xffffffffu;
@@ -34,10 +35,18 @@ static uint32_t answer(const uint8_t *request, uint8_t *out)
         asked_board[property]++;
         put32(out + 16, (uint32_t)board[property]); put32(out + 20, !board_answers);
     } else if (opcode == SHENG_BATTMGR_OP_BOARD_SET) {
-        CHECK(property == SHENG_BATTMGR_KEYBOARD_PLUGIN);
-        keyboard_set_value = le32(request + 20);
-        keyboard_set_count++;
-        put32(out + 16, keyboard_set_value); put32(out + 20, keyboard_set_result);
+        if (property == SHENG_BATTMGR_KEYBOARD_PLUGIN) {
+            keyboard_set_value = le32(request + 20);
+            keyboard_set_count++;
+            put32(out + 16, keyboard_set_value); put32(out + 20, keyboard_set_result);
+        } else {
+            CHECK(property < 256);
+            mtbf_set_prop = property;
+            mtbf_set_value = le32(request + 20);
+            mtbf_set_count++;
+            if (!mtbf_set_result) board[property] = (int32_t)mtbf_set_value;
+            put32(out + 16, mtbf_set_value); put32(out + 20, mtbf_set_result);
+        }
     } else if (opcode == SHENG_BATTMGR_OP_USB_SET) {
         CHECK(property < 8);
         usb_set[property] = le32(request + 20);
@@ -68,6 +77,27 @@ static unsigned run_cycle(ShengBattmgr *b)
         CHECK(r == BmAnswer);
     }
     return n;
+}
+
+/* Load one full refresh cycle with a scripted USB port (1 SDP, 2 DCP, 3 CDP) and voltage. */
+static void load_port_cycle(ShengBattmgr *b, int32_t port, int32_t voltage_uv, uint32_t mtbf_ma, uint32_t mtbf_prop)
+{
+    sheng_battmgr_init(b);
+    b->mtbf_target_ma = mtbf_ma;
+    b->mtbf_prop = mtbf_prop;
+    memset(board, 0, sizeof board);
+    memset(asked_board, 0, sizeof asked_board);
+    board_answers = 1;
+    battery[0] = 1; battery[4] = 5000; battery[7] = 4200000; battery[9] = 0; battery[13] = 3000;
+    usb[0] = 1; usb[1] = voltage_uv;
+    usb[3] = 0; usb[4] = port == 3 ? 1500000 : port == 1 ? 900000 : 0;
+    usb[5] = port == 3 ? 1500000 : port == 1 ? 900000 : 0;
+    usb[6] = (int32_t)port; usb[7] = (int32_t)port;
+    usb_set_count = 0; usb_set_result = 0;
+    mtbf_set_count = mtbf_set_prop = mtbf_set_value = mtbf_set_result = 0;
+    failing_battery = failing_usb = 0xffffffffu;
+    sheng_battmgr_refresh(b, 1);
+    run_cycle(b);
 }
 
 int main(void)
@@ -354,6 +384,136 @@ int main(void)
     sheng_battmgr_refresh(&b, 1);
     run_cycle(&b);
     CHECK(!b.limit_due && sheng_battmgr_next(&b, request) == 0);
+    /* USB BC1.2 SDP MTBF keepalive: op=0x50 probe -> op=0x51 write 1500 mA -> op=0x50 readback. */
+    sheng_battmgr_init(&b);
+    CHECK(b.mtbf_target_ma == 0 && b.mtbf_prop == SHENG_BATTMGR_MTBF_DEFAULT_PROP);
+    CHECK(b.mtbf_value == -1 && b.mtbf_read_result == -1 && b.mtbf_write_result == -1);
+    load_port_cycle(&b, 1, 4850000, 1500, 0x55);
+    CHECK(!b.limit_due && b.mtbf_target_ma == 1500 && b.mtbf_prop == 0x55 && !b.mtbf_confirmed && b.mtbf_in_flight == 0);
+    sheng_battmgr_keepalive(&b);
+    CHECK(b.mtbf_phase == 1);
+    CHECK(sheng_battmgr_next(&b, request) == 24 && le32(request + 8) == SHENG_BATTMGR_OP_BOARD_GET && le32(request + 16) == 0x55 && le32(request + 20) == 0);
+    CHECK(sheng_battmgr_next(&b, reply) == 0 && b.mtbf_in_flight == 1 && b.mtbf_reads == 1);
+    answer(request, reply);
+    CHECK(sheng_battmgr_receive(&b, reply, 24) == BmAnswer && b.mtbf_confirmed && b.mtbf_value == 0 && b.mtbf_read_result == 0 && b.mtbf_phase == 2 && !b.mtbf_in_flight && b.mtbf_writes == 0);
+    CHECK(sheng_battmgr_next(&b, request) == 24 && le32(request + 8) == SHENG_BATTMGR_OP_BOARD_SET && le32(request + 16) == 0x55 && le32(request + 20) == 1500);
+    CHECK(sheng_battmgr_next(&b, reply) == 0 && b.mtbf_in_flight == 2 && b.mtbf_writes == 1);
+    answer(request, reply);
+    CHECK(sheng_battmgr_receive(&b, reply, 24) == BmAnswer && b.mtbf_write_result == 0 && b.mtbf_sets == 1 && b.mtbf_write_failures == 0 && b.mtbf_phase == 3 && !b.mtbf_in_flight);
+    CHECK(board[0x55] == 1500 && mtbf_set_count == 1 && mtbf_set_prop == 0x55 && mtbf_set_value == 1500);
+    CHECK(sheng_battmgr_next(&b, request) == 24 && le32(request + 8) == SHENG_BATTMGR_OP_BOARD_GET && le32(request + 16) == 0x55);
+    CHECK(b.mtbf_in_flight == 3 && b.mtbf_reads == 2);
+    answer(request, reply);
+    CHECK(sheng_battmgr_receive(&b, reply, 24) == BmAnswer && b.mtbf_readbacks == 1 && b.mtbf_value == 1500 && b.mtbf_phase == 0 && !b.mtbf_in_flight);
+    /* Once confirmed, the periodic keepalive goes straight to the write and readback. */
+    sheng_battmgr_keepalive(&b);
+    CHECK(b.mtbf_phase == 2);
+    CHECK(sheng_battmgr_next(&b, request) == 24 && le32(request + 8) == SHENG_BATTMGR_OP_BOARD_SET && le32(request + 16) == 0x55 && le32(request + 20) == 1500);
+    answer(request, reply);
+    CHECK(sheng_battmgr_receive(&b, reply, 24) == BmAnswer && b.mtbf_sets == 2 && b.mtbf_phase == 3);
+    CHECK(sheng_battmgr_next(&b, request) == 24 && le32(request + 8) == SHENG_BATTMGR_OP_BOARD_GET && le32(request + 16) == 0x55);
+    answer(request, reply);
+    CHECK(sheng_battmgr_receive(&b, reply, 24) == BmAnswer && b.mtbf_readbacks == 2 && b.mtbf_reads == 3 && b.mtbf_value == 1500 && mtbf_set_count == 2);
+
+    /* The contradictory wh1stl3 0x5D constant and the target are configurable. */
+    load_port_cycle(&b, 1, 5000000, 1800, SHENG_BATTMGR_MTBF_PROP_5D);
+    sheng_battmgr_keepalive(&b);
+    CHECK(sheng_battmgr_next(&b, request) == 24 && le32(request + 8) == SHENG_BATTMGR_OP_BOARD_GET && le32(request + 16) == 0x5d);
+    answer(request, reply); CHECK(sheng_battmgr_receive(&b, reply, 24) == BmAnswer);
+    CHECK(sheng_battmgr_next(&b, request) == 24 && le32(request + 8) == SHENG_BATTMGR_OP_BOARD_SET && le32(request + 16) == 0x5d && le32(request + 20) == 1800);
+    answer(request, reply); CHECK(sheng_battmgr_receive(&b, reply, 24) == BmAnswer);
+    CHECK(mtbf_set_count == 1 && mtbf_set_prop == 0x5d && mtbf_set_value == 1800 && board[0x5d] == 1800);
+
+    /* Keepalive is SDP-only, USB-voltage-gated (>=4600 mV), online-gated and opt-out (target 0). */
+    load_port_cycle(&b, 1, 5000000, 0, 0x55);
+    sheng_battmgr_keepalive(&b);
+    CHECK(b.mtbf_phase == 0 && sheng_battmgr_next(&b, request) == 0 && b.mtbf_reads == 0 && b.mtbf_writes == 0);
+    load_port_cycle(&b, 3, 5000000, 1500, 0x55);
+    sheng_battmgr_keepalive(&b);
+    CHECK(sheng_battmgr_next(&b, request) == 0 && b.mtbf_phase == 0 && b.mtbf_reads == 0 && b.mtbf_writes == 0);
+    load_port_cycle(&b, 2, 5000000, 1500, 0x55);
+    sheng_battmgr_keepalive(&b);
+    CHECK(sheng_battmgr_next(&b, request) == 0 && b.mtbf_phase == 0 && b.mtbf_reads == 0 && b.mtbf_writes == 0);
+    load_port_cycle(&b, 1, 4590000, 1500, 0x55);
+    sheng_battmgr_keepalive(&b);
+    CHECK(sheng_battmgr_next(&b, request) == 0 && b.mtbf_phase == 0 && b.mtbf_reads == 0 && b.mtbf_writes == 0);
+    load_port_cycle(&b, 1, 4600000, 1500, 0x55);
+    b.value[BmUsbOnline] = 0; b.valid |= 1u << BmUsbOnline;
+    sheng_battmgr_keepalive(&b);
+    CHECK(sheng_battmgr_next(&b, request) == 0 && b.mtbf_phase == 0 && b.mtbf_reads == 0);
+
+    /* Prop5 SDP fallback still works when the board adapter type is 0 while the USB type is SDP. */
+    load_port_cycle(&b, 1, 5000000, 0, 0x55);
+    usb[7] = 0; usb[6] = 1; usb[5] = 100000;
+    sheng_battmgr_refresh(&b, 1); run_cycle(&b);
+    CHECK(b.limit_due == 900000);
+    CHECK(sheng_battmgr_next(&b, request) == 24 && le32(request + 8) == SHENG_BATTMGR_OP_USB_SET && le32(request + 16) == 5 && le32(request + 20) == 900000);
+    answer(request, reply); CHECK(sheng_battmgr_receive(&b, reply, 24) == BmAnswer);
+
+    /* The read probe prevents a blind write: refused or implausible properties are never written. */
+    load_port_cycle(&b, 1, 5000000, 1500, 0x55);
+    board_answers = 0;
+    sheng_battmgr_keepalive(&b);
+    CHECK(sheng_battmgr_next(&b, request) == 24 && le32(request + 8) == SHENG_BATTMGR_OP_BOARD_GET && le32(request + 16) == 0x55);
+    answer(request, reply);
+    const uint32_t errors_before_probe = b.errors, mtbf_errors_before = b.mtbf_errors;
+    CHECK(sheng_battmgr_receive(&b, reply, 24) == BmAnswer && b.mtbf_rejected && !b.mtbf_confirmed && b.mtbf_read_result != 0 && b.mtbf_phase == 0 && b.errors == errors_before_probe + 1 && b.mtbf_errors == mtbf_errors_before + 1);
+    sheng_battmgr_keepalive(&b);
+    CHECK(b.mtbf_phase == 0 && sheng_battmgr_next(&b, request) == 0 && mtbf_set_count == 0);
+    load_port_cycle(&b, 1, 5000000, 1500, 0x55);
+    board[0x55] = (int32_t)0xdeadbeefu;
+    sheng_battmgr_keepalive(&b);
+    CHECK(sheng_battmgr_next(&b, request) == 24);
+    answer(request, reply);
+    CHECK(sheng_battmgr_receive(&b, reply, 24) == BmAnswer && b.mtbf_rejected && !b.mtbf_confirmed && b.mtbf_phase == 0 && b.mtbf_errors == 1 && mtbf_set_count == 0);
+    sheng_battmgr_keepalive(&b);
+    CHECK(b.mtbf_phase == 0 && sheng_battmgr_next(&b, request) == 0);
+
+    /* Wrong-property reply is ignored; probe and write timeouts are counted and bounded. */
+    load_port_cycle(&b, 1, 5000000, 1500, 0x55);
+    sheng_battmgr_keepalive(&b);
+    CHECK(sheng_battmgr_next(&b, request) == 24 && le32(request + 8) == SHENG_BATTMGR_OP_BOARD_GET);
+    answer(request, reply);
+    put32(reply + 12, 0x56);
+    const uint32_t ignored_before = b.ignored;
+    CHECK(sheng_battmgr_receive(&b, reply, 24) == BmIgnored && b.ignored == ignored_before + 1 && b.mtbf_in_flight == 1);
+    const uint32_t timeouts_before = b.timeouts, mtbf_errors_before_timeout = b.mtbf_errors;
+    sheng_battmgr_timeout(&b);
+    CHECK(b.timeouts == timeouts_before + 1 && b.mtbf_errors == mtbf_errors_before_timeout + 1 && b.mtbf_read_result == -60 && b.mtbf_phase == 0 && !b.mtbf_in_flight);
+    CHECK(sheng_battmgr_next(&b, request) == 0);
+
+    /* Write refusal and write timeout stop at three failures per port type; a port-type change resets them. */
+    load_port_cycle(&b, 1, 5000000, 1500, 0x55);
+    sheng_battmgr_keepalive(&b);
+    CHECK(sheng_battmgr_next(&b, request) == 24); answer(request, reply); CHECK(sheng_battmgr_receive(&b, reply, 24) == BmAnswer);
+    mtbf_set_result = 7;
+    sheng_battmgr_keepalive(&b);
+    CHECK(sheng_battmgr_next(&b, request) == 24 && le32(request + 8) == SHENG_BATTMGR_OP_BOARD_SET);
+    answer(request, reply);
+    CHECK(sheng_battmgr_receive(&b, reply, 24) == BmAnswer && b.mtbf_write_result == 7 && b.mtbf_write_failures == 1 && b.mtbf_sets == 0 && b.mtbf_phase == 0 && b.mtbf_errors == 1);
+    for (unsigned i = 0; i < 2; ++i) {
+        sheng_battmgr_keepalive(&b);
+        CHECK(sheng_battmgr_next(&b, request) == 24 && le32(request + 8) == SHENG_BATTMGR_OP_BOARD_SET);
+        answer(request, reply);
+        CHECK(sheng_battmgr_receive(&b, reply, 24) == BmAnswer);
+    }
+    CHECK(b.mtbf_write_failures == 3 && mtbf_set_count == 3);
+    mtbf_set_result = 0;
+    sheng_battmgr_keepalive(&b);
+    CHECK(b.mtbf_phase == 0 && sheng_battmgr_next(&b, request) == 0);
+    usb[7] = 2; usb[6] = 2; usb[5] = 0;
+    sheng_battmgr_refresh(&b, 1); run_cycle(&b);
+    CHECK(b.mtbf_port == 2 && b.mtbf_write_failures == 0 && !b.mtbf_rejected);
+    /* Write timeout */
+    load_port_cycle(&b, 1, 5000000, 1500, 0x55);
+    sheng_battmgr_keepalive(&b);
+    CHECK(sheng_battmgr_next(&b, request) == 24); answer(request, reply); CHECK(sheng_battmgr_receive(&b, reply, 24) == BmAnswer);
+    sheng_battmgr_keepalive(&b);
+    CHECK(sheng_battmgr_next(&b, request) == 24 && le32(request + 8) == SHENG_BATTMGR_OP_BOARD_SET);
+    const uint32_t mtbf_errors_before_write_timeout = b.mtbf_errors;
+    sheng_battmgr_timeout(&b);
+    CHECK(b.mtbf_write_result == -60 && b.mtbf_write_failures == 1 && b.mtbf_errors == mtbf_errors_before_write_timeout + 1 && b.mtbf_phase == 0 && !b.mtbf_in_flight);
+
     printf("PASS battery manager: %u checks\n", checks);
     return 0;
 }
