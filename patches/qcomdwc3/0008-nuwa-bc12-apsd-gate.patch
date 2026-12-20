@@ -1,5 +1,5 @@
 diff --git a/QcomDwc3.cpp b/QcomDwc3.cpp
-index 3a21242..dd1e2e8 100644
+index 3a21242..7f5cdcc 100644
 --- a/QcomDwc3.cpp
 +++ b/QcomDwc3.cpp
 @@ -16,6 +16,7 @@
@@ -22,7 +22,7 @@ index 3a21242..dd1e2e8 100644
  }
  namespace {
  // The DWC3 global, device and OTG registers in the window Apple's class addresses: base + 0xc000.
-@@ -649,6 +655,144 @@ void wantRole(int role) {
+@@ -649,6 +655,146 @@ void wantRole(int role) {
  // charger firmware's online value until then, or if UCSI does not come up. UCSI status can briefly report disconnected during a change, so
  // do not tear down the current role until three matching observations span at least 200 ms.
  uint64_t roleTimeMs() {uint64_t ns = 0; absolutetime_to_nanoseconds(mach_absolute_time(), &ns); return ns / 1000000;}
@@ -151,8 +151,10 @@ index 3a21242..dd1e2e8 100644
 +        return kApsdAllow;
 +    }
 +    /* Safety fail-open: role logic asks for device while SPMI answers valid but VBUS=0 for 3 s
-+     * (e.g. a register/bit mismatch after firmware update). A real DCP never has VBUS=0. */
-+    if (gApsd.hp.state == kNuwaHpUnplugged) {
++     * (e.g. a register/bit mismatch after firmware update). Only before this boot ever saw a valid
++     * cable; after a real unplug the normal UCSI/charger path must drive the role instead. */
++    const int neverSeenCable = gApsd.hp.attachCnt == 0 && gApsd.hp.unplugCnt == 0 && gApsd.hp.dcpCnt == 0;
++    if (gApsd.hp.state == kNuwaHpUnplugged && neverSeenCable) {
 +        if (!gApsd.unpluggedTiming) {gApsd.unpluggedTiming = true; gApsd.unpluggedStartMs = nowMs;}
 +        else if (nowMs >= gApsd.unpluggedStartMs && nowMs - gApsd.unpluggedStartMs >= 3000u) {
 +            apsdPublish(action, false);
@@ -167,7 +169,7 @@ index 3a21242..dd1e2e8 100644
  void cableChanged() {
      int role = gVbusOn > 0 ? kRoleDevice : kRoleNone;
      if (gUcsi.status_valid) {
-@@ -680,6 +824,12 @@ void forceHostThread(void *seconds, wait_result_t) {
+@@ -680,6 +826,12 @@ void forceHostThread(void *seconds, wait_result_t) {
  }
  void leaveRole(int role) {
      if (role == kRoleDevice) {
@@ -180,7 +182,7 @@ index 3a21242..dd1e2e8 100644
          gPmRetry.cancel();
          pmRetryStats();
          IOService::getResourceService()->removeProperty("AppleUSBCableType");
-@@ -800,6 +950,13 @@ void roleThread(void *, wait_result_t) {
+@@ -800,6 +952,13 @@ void roleThread(void *, wait_result_t) {
      for (;;) {
          IOLockLock(gRoleLock);
          while (gRoleWanted == gRoleApplied) {
@@ -194,31 +196,51 @@ index 3a21242..dd1e2e8 100644
              if (gRoleDebounce.samples) {
                  uint64_t deadline;
                  clock_interval_to_deadline(kQcomUsbRoleSampleIntervalMs, kMillisecondScale, &deadline);
-@@ -807,6 +964,23 @@ void roleThread(void *, wait_result_t) {
+@@ -807,9 +966,12 @@ void roleThread(void *, wait_result_t) {
                  IOLockUnlock(gRoleLock);
                  cableChanged();  // re-sample cached UCSI state until the debounce window completes
                  IOLockLock(gRoleLock);
-+            } else if (gRoleApplied == kRoleDevice && gApsd.configured && gApsd.enabled) {
-+                // Connected device role: keep sampling so a VBUS drop (3 polls) leaves the device role.
-+                uint64_t deadline;
-+                clock_interval_to_deadline(NUWA_USB_APSD_WALL_POLL_MS, kMillisecondScale, &deadline);
-+                IOLockSleepDeadline(gRoleLock, &gRoleWanted, deadline, THREAD_UNINT);
-+                if (gRoleWanted == gRoleApplied) {
-+                    uint32_t waitMs = 0;
-+                    IOLockUnlock(gRoleLock);
-+                    const uint32_t gate = apsdGateStep(roleTimeMs(), &waitMs);
-+                    IOLockLock(gRoleLock);
-+                    if (gate == kApsdHold && gRoleWanted == kRoleDevice && gRoleApplied == kRoleDevice) {
-+                        IOLockUnlock(gRoleLock);
-+                        leaveRole(kRoleDevice);
-+                        IOLockLock(gRoleLock);
-+                        gRoleApplied = kRoleNone;
-+                    }
-+                }
-             } else if (gRoleApplied == kRoleDevice && gPmRetry.pending()) {
+-            } else if (gRoleApplied == kRoleDevice && gPmRetry.pending()) {
++            } else if (gRoleApplied == kRoleDevice && ((gApsd.configured && gApsd.enabled) || gPmRetry.pending())) {
++                // Keep the PM retry from 0004 reachable while the APSD gate samples every 120 ms:
++                // a due PM retry runs immediately; otherwise sleep for the shorter of the retry
++                // deadline and the APSD sample interval, then sample the cable after wake.
                  const uint64_t now = pmNowMs();
-                 if (gPmRetry.due(now)) {
-@@ -832,6 +1006,23 @@ void roleThread(void *, wait_result_t) {
+-                if (gPmRetry.due(now)) {
++                if (gPmRetry.pending() && gPmRetry.due(now)) {
+                     // Never hold the role lock across a family power request. A cable/role
+                     // change wakes this wait and is processed before any further retry.
+                     IOLockUnlock(gRoleLock);
+@@ -818,9 +980,27 @@ void roleThread(void *, wait_result_t) {
+                     pmRetryStats();
+                     IOLockLock(gRoleLock);
+                 } else {
++                    uint32_t waitMs = NUWA_USB_APSD_WALL_POLL_MS;
++                    if (gPmRetry.pending()) {
++                        const uint64_t remain = gPmRetry.nextMs > now ? gPmRetry.nextMs - now : 0;
++                        if (remain < waitMs) waitMs = (uint32_t)remain;
++                    }
+                     uint64_t deadline;
+-                    clock_interval_to_deadline((uint32_t)(gPmRetry.nextMs - now), kMillisecondScale, &deadline);
++                    clock_interval_to_deadline(waitMs ? waitMs : 1, kMillisecondScale, &deadline);
+                     IOLockSleepDeadline(gRoleLock, &gRoleWanted, deadline, THREAD_UNINT);
++                    if (gRoleWanted == gRoleApplied && gApsd.configured && gApsd.enabled) {
++                        // Connected device role: keep sampling so a VBUS drop (3 polls) leaves the device role.
++                        uint32_t apsdWaitMs = 0;
++                        IOLockUnlock(gRoleLock);
++                        const uint32_t gate = apsdGateStep(pmNowMs(), &apsdWaitMs);
++                        IOLockLock(gRoleLock);
++                        if (gate == kApsdHold && gRoleWanted == kRoleDevice && gRoleApplied == kRoleDevice) {
++                            IOLockUnlock(gRoleLock);
++                            leaveRole(kRoleDevice);
++                            IOLockLock(gRoleLock);
++                            gRoleApplied = kRoleNone;
++                        }
++                    }
+                 }
+             } else if (gRoleApplied != kRoleHost) IOLockSleep(gRoleLock, &gRoleWanted, THREAD_UNINT);
+             else {
+@@ -832,6 +1012,23 @@ void roleThread(void *, wait_result_t) {
          }
          const int role = gRoleWanted;
          IOLockUnlock(gRoleLock);
@@ -242,7 +264,7 @@ index 3a21242..dd1e2e8 100644
          if (role == kRoleHost) gDeviceStackAllowed = false;
          leaveRole(gRoleApplied);
          gRoleApplied = kRoleNone;
-@@ -933,6 +1124,7 @@ extern "C" void qcom_dwc3_publish(void) {
+@@ -933,6 +1130,7 @@ extern "C" void qcom_dwc3_publish(void) {
          gController = controller;
          gDeviceNub = nub;
          gActiveNub = nub;
