@@ -503,6 +503,8 @@ def check_host_tests():
     print(f'  {san}')
     appsync = run_cmd([sys.executable, str(DEVICE / 'scripts/check-appsync-host.py')]).strip().splitlines()[-1]
     print(f'  {appsync}')
+    psci = run_cmd([sys.executable, str(DEVICE / 'scripts/check-nuwa-psci-idle-host.py'), '--cc', cc]).strip().splitlines()[-1]
+    print(f'  {psci}')
 
 
 def check_symbol_hygiene():
