@@ -63,11 +63,12 @@ static const char lite_jobs[]=
 // release kernel never does. The checks that find kernel defects (assertions 0x800, mapping list 0x4, process reference tracking
 // 0x20000) stay on.
 // The command line wins: validation_disables=0 sched_preemption_disable_debug_mode=1 interrupt-masked-debug-mode=1 traces again.
+// log-video=1 log-display=1 unlock the BootLog [video]/[swap rejected] telemetry rows without command-line bytes.
 // macOS 27.3 also takes here the switches only its kernel reads, which do not fit the command line any more: userspace reads the
 // scaled timebase itself, signatures are authenticated per block at first use, the cover touchpad takes a lone contact, the
 // scheduler's two-cluster matrix, the boot payload's memory returned, the thermal probe (sampled every 100 ms) and the level macOS
 // reads from it, and the board clock. The Metal plugin reads its own switches from kern.bootargs, so they stay on the command line.
-char PE_builtin_boot_args[]="owner-staged-apps=1 owner-dataprotect=1 uefi-watchdog=1 appsync=1 sched_preemption_disable_debug_mode=0 interrupt-masked-debug-mode=0 validation_disables=0x11040 nuwa-panel-hz=122 nuwa-te-sync=1 vm_compressor=2 jetsam-min-mb=128"
+char PE_builtin_boot_args[]="owner-staged-apps=1 owner-dataprotect=1 uefi-watchdog=1 appsync=1 sched_preemption_disable_debug_mode=0 interrupt-masked-debug-mode=0 validation_disables=0x11040 nuwa-panel-hz=122 nuwa-te-sync=1 vm_compressor=2 jetsam-min-mb=128 log-video=1 log-display=1"
 #if XNU_TARGET_OS_OSX
     " timebase-user=1 cs-lazy=1 keyboard-lone=1 armcpu-edge=1 boot-payload-release=1 thermal=1 thermal-ms=100 thermal-level=1 board-clock=7 gpu-pool=0"
 #endif

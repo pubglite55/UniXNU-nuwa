@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Execute the production scratch-Data policy initializer with syscall stand-ins."""
-import argparse,hashlib,json,subprocess
+import argparse,hashlib,json,re,subprocess
 from pathlib import Path
 root=Path(__file__).resolve().parents[1]
 parser=argparse.ArgumentParser(description=__doc__)
@@ -10,6 +10,12 @@ parser.add_argument('--no-sanitize',action='store_true')
 args=parser.parse_args();out=args.work_dir.resolve();out.mkdir(parents=True,exist_ok=True)
 (out/'report.json').unlink(missing_ok=True)
 s=(root/'package/BootWatchdogPolicy.c').read_text();body=s[s.index('static const char policy'):]
+builtin_match=re.search(r'char PE_builtin_boot_args\[\]=.*?;',s,re.S)
+if not builtin_match:raise SystemExit('PE_builtin_boot_args missing')
+builtin_decl=builtin_match.group(0)
+builtin_args=''.join(re.findall(r'"((?:[^"\\]|\\.)*)"',builtin_decl))
+if not {'log-video=1','log-display=1'}<=set(builtin_args.split()):
+    raise SystemExit('PE_builtin_boot_args must enable log-video=1 and log-display=1')
 prefix=r'''
 #ifdef __APPLE__
 #define _DARWIN_C_SOURCE 1
@@ -72,6 +78,7 @@ static unsigned char scratch[4096];
 static void reset(void){enabled=1;memset(disable_arg,0,sizeof(disable_arg));calls=opens=closes=md_error=open_error=short_write=chown_error=bad_owner=close_error=marker_exists=0;written_size=0;setup_arg=reset_arg=lite_arg=ids_present=ids_arg=unlink_error=unlinks=0;enable_arg[0]=0;}
 static int run(void){return sheng_boot_watchdog_policy(NULL,(uintptr_t)scratch);}
 int main(void){
+ assert(strstr(PE_builtin_boot_args,"log-video=1")&&strstr(PE_builtin_boot_args,"log-display=1"));
  reset();enabled=0;assert(!run()&&!calls);
  reset();enabled=0;strcpy(disable_arg,"com.apple.identityservicesd,com.apple.locationd");assert(!run()&&strstr((char*)written_data,"<key>com.apple.identityservicesd</key><true/><key>com.apple.locationd</key><true/>")&&!strstr((char*)written_data,"watchdogd"));
  reset();strcpy(disable_arg,"com.apple.locationd");assert(!run()&&strstr((char*)written_data,"watchdogd")&&strstr((char*)written_data,"com.apple.locationd"));
