@@ -114,6 +114,8 @@
   "thermal=1",
   "lite=1",
   "log=1",
+  # The Metal plugin reads log-gpu from kern.bootargs (the command line), not PE_builtin_boot_args.
+  "log-gpu=1",
   "log-audio=1",
   "log-wifi=1",
   "log-sys=1",
@@ -158,7 +160,7 @@
 [["payload"."extra_entries"]]
 "id" = "xnu-usb-debug"
 "title" = "Boot (USB Debug Serial)"
-"drop_args" = ["usb"]
+"drop_args" = ["usb", "log-gpu"]
 "add_args" = ["qcom-usb-debug=1", "qcom-usb-ctl=1"]
 
 # Escape hatch to isolate identityservicesd explicitly if needed; default boot keeps IDS/AMS/ADID active.
