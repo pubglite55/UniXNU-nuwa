@@ -1,0 +1,49 @@
+diff --git a/scripts/appsync/Signing.m b/scripts/appsync/Signing.m
+index a140ad5..a3adf3e 100644
+--- a/scripts/appsync/Signing.m
++++ b/scripts/appsync/Signing.m
+@@ -165,6 +165,9 @@ static BOOL repair(NSURL *root, NSError **error) {
+ }
+ 
+ BOOL ASValidateUserBundle(NSURL *url, BOOL (^validate)(NSError **), NSError **error) {
++    // Never follow an explicit parent-directory escape in the install URL.
++    for (NSString *component in url.path.pathComponents)
++        if ([component isEqual:@".."]) return validate(error);
+     NSURL *canonical = url.URLByResolvingSymlinksInPath.URLByStandardizingPath;
+     NSArray<NSString *> *parts = canonical.pathComponents;
+     NSURL *root = nil;
+@@ -177,7 +180,23 @@ BOOL ASValidateUserBundle(NSURL *url, BOOL (^validate)(NSError **), NSError **er
+     if (!root) return validate(error);
+     int lock = open(root.fileSystemRepresentation, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+     if (lock < 0) return validate(error);
+-    if (flock(lock, LOCK_EX)) { close(lock); return validate(error); }
++    // installd's Autobox sandbox on iOS 18 denies flock (syscall 131), which
++    // must not disable signature repair. Keep the whole-bundle advisory lock
++    // when available, and serialize same-process repairs when it is filtered.
++    static pthread_mutex_t processLock = PTHREAD_MUTEX_INITIALIZER;
++    static BOOL advisoryLockDenied;
++    pthread_mutex_lock(&processLock);
++    BOOL locked = NO;
++    if (!advisoryLockDenied) {
++        int result;
++        do { result = flock(lock, LOCK_EX); } while (result && errno == EINTR);
++        if (!result) {
++            locked = YES;
++        } else {
++            advisoryLockDenied = YES;
++            NSLog(@"[UniXNU AppSync] bundle advisory lock unavailable (%d); serializing in process", errno);
++        }
++    }
+     BOOL valid = NO;
+     @try {
+         NSError *validationError = nil, *signingError = nil;
+@@ -188,7 +207,8 @@ BOOL ASValidateUserBundle(NSURL *url, BOOL (^validate)(NSError **), NSError **er
+         }
+         if (error) *error = valid ? nil : (signingError ?: validationError);
+     } @finally {
+-        flock(lock, LOCK_UN);
++        if (locked) flock(lock, LOCK_UN);
++        pthread_mutex_unlock(&processLock);
+         close(lock);
+     }
+     return valid;

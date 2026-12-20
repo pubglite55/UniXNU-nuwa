@@ -35,18 +35,47 @@ enum {
 };
 
 static BOOL (*originalValidation)(id, SEL, NSError **);
+static id (*originalClassValidation)(id, SEL, NSURL *, id, NSError **);
 static NSUInteger (*originalTrust)(id, SEL, id);
 static unsigned activeVerifierProps = 0;
+static BOOL classVerifierActive = NO;
 
 // Installation staging, installed apps and their nested bundles live on Data.
 // Classify their location, never their identifier, version or executable hash.
 static BOOL userBundle(NSURL *url) {
     if (![url isKindOfClass:[NSURL class]] || !url.isFileURL) return NO;
+    // Do not allow an explicit '..' component to escape or re-target the path.
+    for (NSString *component in url.path.pathComponents)
+        if ([component isEqual:@".."]) return NO;
     NSString *path = url.URLByResolvingSymlinksInPath.URLByStandardizingPath.path;
     if (![path hasPrefix:@"/private/var/"] && ![path hasPrefix:@"/var/"]) return NO;
     for (NSString *component in path.pathComponents)
         if ([component hasSuffix:@".app"] && component.length > 4) return YES;
     return NO;
+}
+
+// +[MICodeSigningVerifier _validateSignatureAndCopyInfoForURL:withOptions:error:]
+// is the actual verifier that emits the 0xe8008019 failure. Hooking it directly
+// covers install paths that call the class method without our instance hook,
+// while still leaving non-user bundles on the native code path.
+static id validateURL(id self, SEL command, NSURL *url, id options, NSError **error) {
+    if (!classVerifierActive || !userBundle(url))
+        return originalClassValidation(self, command, url, options, error);
+    // Direct callers of the class method may not have our instance-hook
+    // options. Apply the same user-bundle policy on a private copy.
+    NSMutableDictionary *adjusted = [NSMutableDictionary dictionary];
+    if ([options isKindOfClass:[NSDictionary class]]) [adjusted addEntriesFromDictionary:options];
+    adjusted[@"AllowAdHocSigning"] = @YES;
+    adjusted[@"OnlineAuthorization"] = @NO;
+    adjusted[@"TrustCacheOnly"] = @NO;
+    adjusted[@"SkipProfileIdentifierPolicy"] = @YES;
+    __block id result = nil;
+    BOOL valid = ASValidateUserBundle(url, ^BOOL(NSError **nativeError) {
+        id info = originalClassValidation(self, command, url, adjusted, nativeError);
+        if (info) result = info;
+        return info != nil;
+    }, error);
+    return valid ? result : nil;
 }
 
 static BOOL validate(id self, SEL command, NSError **error) {
@@ -73,6 +102,11 @@ static BOOL validate(id self, SEL command, NSError **error) {
         [self setSkipProfileIDValidation:YES];
     }
     @try {
+        // When the class verifier hook is active it owns bundle locking and
+        // repair. Calling ASValidateUserBundle here as well would nest the
+        // repair lock inside the native verifier call.
+        if (classVerifierActive)
+            return originalValidation(self, command, error);
         return ASValidateUserBundle([bundle bundleURL], ^BOOL(NSError **nativeError) {
             return originalValidation(self, command, nativeError);
         }, error);
@@ -137,9 +171,18 @@ __attribute__((constructor)) static void start(void) {
                 NSLog(@"[UniXNU AppSync] installation ABI mismatch (core=%d props=0x%x); inactive", coreValid ? 1 : 0, found);
                 return;
             }
+            // Class-method hook for the signature verifier called by installd.
+            SEL classSelector = @selector(_validateSignatureAndCopyInfoForURL:withOptions:error:);
+            Method classMethod = class_getClassMethod(cls, classSelector);
+            const char *classArguments[] = {"@", "@", "^@"};
+            if (signature(classMethod, "@", 3, classArguments)) {
+                originalClassValidation = (void *)method_setImplementation(classMethod, (IMP)validateURL);
+                classVerifierActive = originalClassValidation != NULL;
+            }
             activeVerifierProps = found;
             originalValidation = (void *)method_setImplementation(method, (IMP)validate);
-            NSLog(@"[UniXNU AppSync] installation adapter active (props=0x%x, all user bundles)", found);
+            NSLog(@"[UniXNU AppSync] installation adapter active (props=0x%x, class=0x%x, all user bundles)",
+                found, classVerifierActive ? 1u : 0u);
         } else if ([process isEqual:@"SpringBoard"]) {
 #ifndef AS_HOST_TEST
             dlopen("/System/Library/PrivateFrameworks/FrontBoardServices.framework/FrontBoardServices", RTLD_NOW);

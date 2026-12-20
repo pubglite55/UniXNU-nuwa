@@ -439,6 +439,9 @@ def check_host_tests():
             ([cc, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', *san,
               '-I', str(DEVICE / 'package'), str(DEVICE / 'package/tests/nuwa_root_shell_host.c'), '-o', str(out / ('t_rsh' + suffix))],
              out / ('t_rsh' + suffix)),
+            ([cc, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', *san,
+              '-I', str(DEVICE / 'package'), str(DEVICE / 'package/tests/nuwa_appsync_host.c'), '-o', str(out / ('t_appsync' + suffix))],
+             out / ('t_appsync' + suffix)),
             ([cc, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
               '-I', str(DEVICE / 'package'), str(DEVICE / 'package/tests/wifi_scan_host.c'), '-o', str(out / ('t_wscan' + suffix))],
              out / ('t_wscan' + suffix)),
@@ -466,6 +469,8 @@ def check_host_tests():
     print(f'  {batt}')
     san = run_cmd([sys.executable, str(DEVICE / 'scripts/sanitize-camera-d64.py'), '--self-test']).strip().splitlines()[-1]
     print(f'  {san}')
+    appsync = run_cmd([sys.executable, str(DEVICE / 'scripts/check-appsync-host.py')]).strip().splitlines()[-1]
+    print(f'  {appsync}')
 
 
 def check_symbol_hygiene():
