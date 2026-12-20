@@ -1,0 +1,19 @@
+diff --git a/Test/persist.cpp b/Test/persist.cpp
+index b8030e8..3787318 100644
+--- a/Test/persist.cpp
++++ b/Test/persist.cpp
+@@ -36,10 +36,11 @@ int main() {
+   const size_t bytes = bitmapBlocks(pages) * kBlock;
+   std::vector<uint8_t> bits(bytes);
+   auto fresh = [&] { return std::vector<uint8_t>(bytes); };
+-  // Blank medium: read-only open must not write and reports Blank; read-write keeps it untouched without a reset (Kept) and
+-  // initialises it with one (Install and boot).
++  // Blank medium: read-only open must not write and reports Blank; a write-mode boot initialises a blank window on the first
++  // boot (0001: it holds no overlay of any seed yet) and an explicit reset does too (Install and boot).
+   { Overlay o; assert(o.open(m, pages, seedA, true, bits.data()) == Open::Blank && m.writes == 0 && !o.active && o.header == 1); }
+-  { Overlay o; assert(o.open(m, pages, seedA, false, bits.data()) == Open::Kept && m.writes == 0 && !o.active && o.header == 1); }
++  { Medium t(windowBlocks(pages)); Overlay q; auto b = fresh();
++    assert(q.open(t, pages, seedA, false, b.data()) == Open::Fresh && q.active && q.present == 0 && q.generation == 1 && t.writes > 0 && q.header == 1); }
+   Overlay o; assert(o.open(m, pages, seedA, false, bits.data(), true) == Open::Fresh && o.active && o.present == 0 && o.generation == 1);
+   m.fua = true;                                         // from here on writes are durable when they return
+   // Single pages and a run; the bitmap reaches the medium inside the same call.

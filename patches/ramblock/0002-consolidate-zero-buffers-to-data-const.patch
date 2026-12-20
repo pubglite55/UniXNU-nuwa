@@ -1,0 +1,79 @@
+diff --git a/DirectDisk.h b/DirectDisk.h
+index acc3066..1524fba 100644
+--- a/DirectDisk.h
++++ b/DirectDisk.h
+@@ -19,7 +19,7 @@ template<class Seed, class Store, class Buf, class Commit>
+ static uint64_t directDiskIO(const Seed &seed, persist::Overlay &ov, Store &store, uint8_t *stage, uint32_t stagePages, bool write,
+                              uint64_t offset, uint64_t length, Buf &buf, bool *storeError, Commit &commit)
+ {
+-  static const uint8_t zero[4096] = {};
++  const uint8_t *const zero = ramZeroPage();
+   *storeError = false;
+   if (!stagePages || !length || offset > seed.bytes || length > seed.bytes - offset) return 0;
+   if (!ov.active || (write && ov.readOnly)) return 0;
+diff --git a/NativeRamBlock.cpp b/NativeRamBlock.cpp
+index 070c60b..7ce2550 100644
+--- a/NativeRamBlock.cpp
++++ b/NativeRamBlock.cpp
+@@ -399,7 +399,7 @@ bool NativeRamBlock::start(IOService *provider)
+     memory=nullptr;
+   }else{
+   if(sparse.pages){
+-    static const uint8_t zero[4096]={};
++    const uint8_t *const zero=ramZeroPage();
+     for(uint64_t i=0;i<logical/4096;++i)SHA256_Update(&context,sparse.pages[i]?sparse.pages[i]:zero,4096);
+     memory=nullptr;
+   }else SHA256_Update(&context, memory, bytes);
+@@ -476,7 +476,7 @@ IOReturn NativeRamBlock::doAsyncReadWrite(IOMemoryDescriptor *buffer, UInt64 blo
+         IOMemoryDescriptor *buffer;
+         uint64_t copy(uint64_t at,const void *p,uint64_t n){return buffer->writeBytes(at,p,n);}
+       } rops={buffer};
+-      static const uint8_t zero[4096]={};
++      const uint8_t *const zero=ramZeroPage();
+       uint64_t done=0,offset=block*512;
+       while(done<bytes) {
+         uint64_t at=offset+done,index=at/4096,skip=at&4095,n=4096-skip;
+diff --git a/SeedDisk.h b/SeedDisk.h
+index 5f5d374..dbba76f 100644
+--- a/SeedDisk.h
++++ b/SeedDisk.h
+@@ -70,7 +70,7 @@ template<class Ops> static bool seedImportSparse(SeedDisk &d, const uint8_t *p,
+ // the offline checks use); a larger one hashes its size and its nonzero pages with their indexes, so that hashing a 200 GiB disk of zeros
+ // does not take minutes. Sha is a SHA-256 context type with init/update/final through the callbacks.
+ template<class Ctx, class Init, class Update, class Final> static void seedIdentity(const SeedDisk &d, Ctx &ctx, Init init, Update update, Final fin, uint8_t out[32]) {
+-  static const uint8_t zero[4096] = {};
++  const uint8_t *const zero = ramZeroPage();
+   init(ctx);
+   if (d.bytes <= 0x80000000ULL) {
+     uint64_t next = 0;
+diff --git a/SparseDisk.h b/SparseDisk.h
+index 20cd248..cd8c06e 100644
+--- a/SparseDisk.h
++++ b/SparseDisk.h
+@@ -3,6 +3,17 @@
+ #include <stdint.h>
+ #include <stddef.h>
+ #include <string.h>
++#ifndef RAM_BLOCK_RO_CONST
++#if defined(__APPLE__)
++#define RAM_BLOCK_RO_CONST __attribute__((section("__DATA_CONST,__const")))
++#else
++#define RAM_BLOCK_RO_CONST
++#endif
++#endif
++static inline const uint8_t *ramZeroPage() {
++  static const uint8_t zero[4096] RAM_BLOCK_RO_CONST = {};
++  return zero;
++}
+ struct RamSparseDisk {
+   uint8_t **pages;
+   uint64_t bytes, resident;
+@@ -42,7 +53,7 @@ template<class Ops> static bool ramSparseImport(RamSparseDisk &d,const uint8_t *
+ // Caller serializes I/O. Ops performs genuine descriptor reads/writes and
+ // zero-initialized allocation. Short copies preserve truthful byte counts.
+ template<class Ops> static uint64_t ramSparseIO(RamSparseDisk &d,bool write,uint64_t offset,uint64_t length,Ops &ops,bool &noMemory) {
+-  static const uint8_t zero[4096]={};noMemory=false;
++  const uint8_t *const zero=ramZeroPage();noMemory=false;
+   if(!d.pages || !length || offset>d.bytes || length>d.bytes-offset)return 0;
+   uint64_t done=0;
+   while(done<length){
