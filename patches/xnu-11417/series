@@ -120,3 +120,4 @@ nuwa-appleid-compat-inject.patch
 nuwa-deferred-data-const.patch
 nuwa-staged-placeholder-cleanup.patch
 nuwa-32k-kernel-stack.patch
+native-union-root-checkdirs.patch

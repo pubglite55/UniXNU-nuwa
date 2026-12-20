@@ -31,10 +31,24 @@ volatile uint32_t native_touch_irq_stats[4];
 
 static void (*volatile gTouchSink)(void *);
 static void *volatile gTouchSinkContext;
+static volatile uint32_t gTouchDisplayAsleep = 0;
+static volatile uint32_t gTouchWakeKick = 0;
+
+#define NUWA_TOUCH_CONST __attribute__((section("__DATA_CONST,__const")))
+static const char kTouchRecoverLog[] NUWA_TOUCH_CONST = "NuwaFtm5Touch: recover tier=%u id=%02x:%02x ok=%u\n";
 
 extern "C" void native_touch_set_sink(void (*sink)(void *), void *context) {
     gTouchSinkContext = context;
     __atomic_store_n(&gTouchSink, sink, __ATOMIC_RELEASE);
+}
+
+extern "C" void nuwa_touch_on_display_sleep(void) {
+    __atomic_store_n(&gTouchDisplayAsleep, 1u, __ATOMIC_RELEASE);
+}
+
+extern "C" void nuwa_touch_on_display_wake(void) {
+    __atomic_store_n(&gTouchDisplayAsleep, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&gTouchWakeKick, 1u, __ATOMIC_RELEASE);
 }
 
 namespace {
@@ -313,8 +327,62 @@ void ftsStartSensing(const TouchPins &pins, bool thpOff) {
         pins.spiWrite(cmdThpOff, sizeof(cmdThpOff));
         IOSleep(10);
     }
+    hwregWrite(pins, 0x20000029u, 0x02u);
+    IOSleep(10);
     pins.spiWrite(scanOn, sizeof(scanOn));
     IOSleep(20);
+}
+
+void ftsHardwareReset(const TouchPins &pins) {
+    pins.set(kPinRst, false);
+    IOSleep(10);
+    pins.set(kPinRst, true);
+    IOSleep(50);
+    const uint8_t fifoCmd[1] = {0x87u};
+    uint8_t evt[8] = {};
+    for (unsigned i = 0; i < 30u; ++i) {
+        pins.spiWriteRead(fifoCmd, 1, evt, 8, true, nullptr);
+        if (evt[0] == 0x03u) break;
+        IOSleep(10);
+    }
+}
+
+bool ftsRecoverController(const TouchPins &pins, bool useRpmh, bool thpOff, bool forceRearm, uint32_t *tierOut) {
+    uint8_t id[2] = {}, dummy = 0;
+    hwregRead(pins, 0x20000000u, id, 2, &dummy);
+    uint32_t tier = NUWA_FTM5_TIER_REARM;
+    if (!nuwa_ftm5_chip_id_ok(id[0])) {
+        tier = NUWA_FTM5_TIER_SPI4;
+        spi4ModeSet(pins);
+        IOSleep(15);
+        hwregRead(pins, 0x20000000u, id, 2, &dummy);
+    }
+    if (!nuwa_ftm5_chip_id_ok(id[0])) {
+        tier = NUWA_FTM5_TIER_RESET;
+        ftsHardwareReset(pins);
+        spi4ModeSet(pins);
+        IOSleep(15);
+        hwregRead(pins, 0x20000000u, id, 2, &dummy);
+    }
+    if (!nuwa_ftm5_chip_id_ok(id[0]) && useRpmh) {
+        tier = NUWA_FTM5_TIER_RPMH_RESET;
+        (void)rpmhEnableRails();
+        ftsHardwareReset(pins);
+        spi4ModeSet(pins);
+        IOSleep(15);
+        hwregRead(pins, 0x20000000u, id, 2, &dummy);
+    }
+    const bool ok = nuwa_ftm5_chip_id_ok(id[0]);
+    if (tierOut) *tierOut = ok ? tier : static_cast<uint32_t>(NUWA_FTM5_TIER_FAILED);
+    if (ok && (forceRearm || tier != NUWA_FTM5_TIER_REARM)) {
+        ftsDrain(pins, 32u);
+        ftsStartSensing(pins, thpOff);
+        ftsDrain(pins, 16u);
+    }
+    if (tier != NUWA_FTM5_TIER_REARM || !ok) {
+        IOLog(kTouchRecoverLog, ok ? tier : static_cast<uint32_t>(NUWA_FTM5_TIER_FAILED), id[0], id[1], ok ? 1u : 0u);
+    }
+    return ok;
 }
 
 struct Stroke {
@@ -487,19 +555,40 @@ void touchThread(void *, wait_result_t) {
 
     nuwa_ftm5_state st;
     nuwa_ftm5_init(&st, static_cast<int>(superRes), static_cast<int>(flipX), static_cast<int>(flipY));
+    nuwa_ftm5_watchdog wd = {};
     nanoseconds_to_absolutetime(16000000ULL, &gKeepalive.keepaliveIntervalAbs);
     uint8_t fifo[NUWA_FTM5_MAX_EVENTS * 8];
     int ids[NUWA_FTM5_MAX_SLOTS], xs[NUWA_FTM5_MAX_SLOTS], ys[NUWA_FTM5_MAX_SLOTS];
     unsigned idleTicks = 0, enterLogs = 0, miscLogs = 0;
 
     for (;;) {
+        if (__atomic_exchange_n(&gTouchWakeKick, 0u, __ATOMIC_ACQ_REL) != 0u) {
+            native_touch_irq_stats[0] = native_touch_irq_stats[0] + 1u;
+            if (nuwa_ftm5_clear_contacts(&st)) publishContacts(0u, ids, xs, ys);
+            uint32_t tier = NUWA_FTM5_TIER_FAILED;
+            if (ftsRecoverController(pins, useRpmh != 0u, thpOff != 0u, true, &tier)) {
+                native_touch_irq_stats[1] = native_touch_irq_stats[1] + 1u;
+            }
+            native_touch_irq_stats[2] = tier;
+            nuwa_ftm5_watchdog_reset(&wd, NUWA_FTM5_RECOVER_COOLDOWN);
+            idleTicks = 0;
+        }
+        if (__atomic_load_n(&gTouchDisplayAsleep, __ATOMIC_ACQUIRE) != 0u) {
+            if (nuwa_ftm5_clear_contacts(&st)) publishContacts(0u, ids, xs, ys);
+            nuwa_ftm5_watchdog_reset(&wd, 0u);
+            IOSleep(20u);
+            continue;
+        }
         const bool irqLow = (pins.get(kPinIrq) == 0u);
+        bool gotEvent = false;
+        bool irqLowEmpty = false;
         if (irqLow || st.active_mask != 0u || (++idleTicks % 12u) == 0u) {
             native_touch_cost[0] = native_touch_cost[0] + 1u;
             native_touch_cost[1] = native_touch_cost[1] + 1u;
             const uint64_t readAt = mach_absolute_time();
             pins.spiWriteRead(fifoCmd, 1, fifo, 8, true, nullptr);
             if (fifo[0] != 0x00u && fifo[0] != 0xffu) {
+                gotEvent = true;
                 unsigned rem = fifo[7] & 0x1fu;
                 if (rem > NUWA_FTM5_MAX_EVENTS - 1u) rem = NUWA_FTM5_MAX_EVENTS - 1u;
                 if (rem > 0u) pins.spiWriteRead(fifoCmd, 1, &fifo[8], rem * 8u, true, nullptr);
@@ -537,6 +626,20 @@ void touchThread(void *, wait_result_t) {
                 }
                 native_touch_cost[5] = native_touch_cost[5] + 1u;
                 native_touch_cost[8] = native_touch_cost[8] + static_cast<uint32_t>(boot_mach_us(mach_absolute_time() - procAt));
+            } else if (irqLow) {
+                irqLowEmpty = true;
+            }
+        }
+        const int wdAction = nuwa_ftm5_watchdog_tick(&wd, st.active_mask != 0u ? 1 : 0, gotEvent ? 1 : 0, irqLowEmpty ? 1 : 0);
+        if (wdAction != 0) {
+            uint32_t tier = NUWA_FTM5_TIER_FAILED;
+            const bool forceRearm = (wdAction == 2);
+            const bool ok = ftsRecoverController(pins, useRpmh != 0u, thpOff != 0u, forceRearm, &tier);
+            if (forceRearm || tier != NUWA_FTM5_TIER_REARM || !ok) {
+                native_touch_irq_stats[3] = native_touch_irq_stats[3] + 1u;
+                native_touch_irq_stats[2] = tier;
+                if (ok) native_touch_irq_stats[1] = native_touch_irq_stats[1] + 1u;
+                nuwa_ftm5_watchdog_reset(&wd, NUWA_FTM5_RECOVER_COOLDOWN);
             }
         }
         maybeKeepalive(st);

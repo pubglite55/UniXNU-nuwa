@@ -460,6 +460,9 @@ def check_host_tests():
               '-I', str(DEVICE / 'package'), str(DEVICE / 'package/tests/nuwa_root_shell_host.c'), '-o', str(out / ('t_rsh' + suffix))],
              out / ('t_rsh' + suffix)),
             ([cc, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', *san,
+              '-I', str(DEVICE / 'package'), str(DEVICE / 'package/tests/nuwa_ftm5_host.c'), '-o', str(out / ('t_ftm5' + suffix))],
+             out / ('t_ftm5' + suffix)),
+            ([cc, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', *san,
               '-I', str(DEVICE / 'package'), str(DEVICE / 'package/tests/nuwa_appsync_host.c'), '-o', str(out / ('t_appsync' + suffix))],
              out / ('t_appsync' + suffix)),
             ([cc, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
@@ -508,6 +511,8 @@ def check_host_tests():
     print(f'  {appsync}')
     psci = run_cmd([sys.executable, str(DEVICE / 'scripts/check-nuwa-psci-idle-host.py'), '--cc', cc]).strip().splitlines()[-1]
     print(f'  {psci}')
+    checkdirs = run_cmd([sys.executable, str(DEVICE / 'scripts/check-union-root-checkdirs-host.py')]).strip().splitlines()[-1]
+    print(f'  {checkdirs}')
 
 
 def check_symbol_hygiene():

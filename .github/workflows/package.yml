@@ -153,6 +153,9 @@ jobs:
           python3 scripts/check-appsync-host.py
           xcrun clang -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Ipackage package/tests/nuwa_appsync_host.c -o "$RUNNER_TEMP/nuwa_appsync_host"
           "$RUNNER_TEMP/nuwa_appsync_host"
+          xcrun clang -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Ipackage package/tests/nuwa_ftm5_host.c -o "$RUNNER_TEMP/nuwa_ftm5_host"
+          "$RUNNER_TEMP/nuwa_ftm5_host"
+          python3 scripts/check-union-root-checkdirs-host.py
       - name: test device cust and root image tooling
         working-directory: device
         run: |

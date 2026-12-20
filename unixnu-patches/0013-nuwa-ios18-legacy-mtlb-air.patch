@@ -1,0 +1,954 @@
+diff --git a/scripts/build-adreno-metal-bridge.py b/scripts/build-adreno-metal-bridge.py
+index ffada25..e3d47a1 100644
+--- a/scripts/build-adreno-metal-bridge.py
++++ b/scripts/build-adreno-metal-bridge.py
+@@ -53,6 +53,7 @@ if args.target == 'ios18':
+     PATCHES.append(ROOT / 'scripts/data/nuwa-ios18-metal-buffer-4b-alignment.patch')
+     PATCHES.append(ROOT / 'scripts/data/nuwa-ios18-extended-range-fetch.patch')
+     PATCHES.append(ROOT / 'scripts/data/nuwa-ios18-extended-range-blend.patch')
++    PATCHES.append(ROOT / 'scripts/data/nuwa-ios18-legacy-mtlb-air.patch')
+ 
+ 
+ def git_tree(*steps):
+diff --git a/scripts/data/nuwa-ios18-legacy-mtlb-air.patch b/scripts/data/nuwa-ios18-legacy-mtlb-air.patch
+new file mode 100644
+index 0000000..75ebc42
+--- /dev/null
++++ b/scripts/data/nuwa-ios18-legacy-mtlb-air.patch
+@@ -0,0 +1,936 @@
++diff --git a/crates/metal2vulkan-air/src/bitcode/codes.rs b/crates/metal2vulkan-air/src/bitcode/codes.rs
++index 078c7af..b7b0ddd 100644
++--- a/crates/metal2vulkan-air/src/bitcode/codes.rs
+++++ b/crates/metal2vulkan-air/src/bitcode/codes.rs
++@@ -126,19 +126,21 @@ pub(crate) fn cst_unsupported(code: u32) -> Option<ConstantRecord> {
++ }
++ 
++ // ---- METADATA ----
+++pub(crate) const METADATA_STRING_OLD: u32 = 1;
++ pub(crate) const METADATA_VALUE: u32 = 2;
++ pub(crate) const METADATA_NODE: u32 = 3;
++ pub(crate) const METADATA_NAME: u32 = 4;
++ pub(crate) const METADATA_DISTINCT_NODE: u32 = 5;
++ pub(crate) const METADATA_KIND: u32 = 6;
+++pub(crate) const METADATA_OLD_NODE: u32 = 8;
+++pub(crate) const METADATA_OLD_FN_NODE: u32 = 9;
++ pub(crate) const METADATA_NAMED_NODE: u32 = 10;
++ pub(crate) const METADATA_STRINGS: u32 = 35;
++ pub(crate) const METADATA_GLOBAL_DECL_ATTACHMENT: u32 = 36;
++ pub(crate) const METADATA_INDEX_OFFSET: u32 = 38;
++ pub(crate) const METADATA_INDEX: u32 = 39;
++-/// Legacy metadata codes LLVM defines that the typed model refuses: STRING_OLD, KIND (in the
++-/// `METADATA` block rather than `METADATA_KIND`), OLD_NODE, OLD_FN_NODE.
++-pub(crate) const METADATA_UNSUPPORTED: &[u32] = &[1, 6, 8, 9];
+++/// Legacy metadata codes LLVM defines that the typed model refuses.
+++pub(crate) const METADATA_UNSUPPORTED: &[u32] = &[];
++ /// Debug-info records: each defines one metadata id, decoded as `Md::Debug`. LOCATION,
++ /// GENERIC_DEBUG, SUBRANGE … FIXED_POINT_TYPE, excluding the non-DI codes in between.
++ pub(crate) const METADATA_DEBUG: &[u32] = &[
++@@ -153,6 +155,8 @@ pub(crate) const METADATA_ATTACHMENT: u32 = 11;
++ pub(crate) const FUNC_DECLAREBLOCKS: u32 = 1;
++ pub(crate) const FUNC_BINOP: u32 = 2;
++ pub(crate) const FUNC_CAST: u32 = 3;
+++pub(crate) const FUNC_GEP_OLD: u32 = 4;
+++pub(crate) const FUNC_SELECT: u32 = 5;
++ pub(crate) const FUNC_EXTRACTELT: u32 = 6;
++ pub(crate) const FUNC_INSERTELT: u32 = 7;
++ pub(crate) const FUNC_SHUFFLEVEC: u32 = 8;
++@@ -165,10 +169,12 @@ pub(crate) const FUNC_UNREACHABLE: u32 = 15;
++ pub(crate) const FUNC_PHI: u32 = 16;
++ pub(crate) const FUNC_ALLOCA: u32 = 19;
++ pub(crate) const FUNC_LOAD: u32 = 20;
+++pub(crate) const FUNC_STORE_OLD: u32 = 24;
++ pub(crate) const FUNC_EXTRACTVAL: u32 = 26;
++ pub(crate) const FUNC_INSERTVAL: u32 = 27;
++ pub(crate) const FUNC_CMP2: u32 = 28;
++ pub(crate) const FUNC_VSELECT: u32 = 29;
+++pub(crate) const FUNC_INBOUNDS_GEP_OLD: u32 = 30;
++ pub(crate) const FUNC_DEBUG_LOC_AGAIN: u32 = 33;
++ pub(crate) const FUNC_CALL: u32 = 34;
++ pub(crate) const FUNC_DEBUG_LOC: u32 = 35;
++@@ -182,12 +188,11 @@ pub(crate) const FUNC_UNOP: u32 = 56;
++ pub(crate) const FUNC_FREEZE: u32 = 58;
++ pub(crate) const FUNC_ATOMICRMW: u32 = 59;
++ pub(crate) const FUNC_BLOCKADDR_USERS: u32 = 60;
++-/// Instruction codes LLVM defines outside the closed instruction set: GEP_OLD, SELECT (the
++-/// pre-`VSELECT` spelling), INVOKE, VAARG, STORE_OLD, INBOUNDS_GEP_OLD, INDIRECTBR, CMPXCHG_OLD,
++-/// ATOMICRMW_OLD, RESUME, LANDINGPAD_OLD, STOREATOMIC_OLD, LANDINGPAD, CLEANUPRET, CATCHRET,
++-/// CATCHPAD, CLEANUPPAD, CATCHSWITCH, OPERAND_BUNDLE, CALLBR.
+++/// Instruction codes LLVM defines outside the closed instruction set: INVOKE, VAARG, INDIRECTBR,
+++/// CMPXCHG_OLD, ATOMICRMW_OLD, RESUME, LANDINGPAD_OLD, STOREATOMIC_OLD, LANDINGPAD, CLEANUPRET,
+++/// CATCHRET, CATCHPAD, CLEANUPPAD, CATCHSWITCH, OPERAND_BUNDLE, CALLBR.
++ pub(crate) const FUNC_UNSUPPORTED: &[u32] = &[
++-    4, 5, 13, 23, 24, 30, 31, 37, 38, 39, 40, 42, 47, 48, 49, 50, 51, 52, 55, 57,
+++    13, 23, 31, 37, 38, 39, 40, 42, 47, 48, 49, 50, 51, 52, 55, 57,
++ ];
++ /// Debug records (`DEBUG_RECORD_VALUE` … `DEBUG_RECORD_LABEL`, LLVM 19+): debug info, which the IR
++ /// does not keep, like `DEBUG_LOC`.
++diff --git a/crates/metal2vulkan-air/src/bitcode/function.rs b/crates/metal2vulkan-air/src/bitcode/function.rs
++index dd59c31..2d17ab5 100644
++--- a/crates/metal2vulkan-air/src/bitcode/function.rs
+++++ b/crates/metal2vulkan-air/src/bitcode/function.rs
++@@ -123,6 +123,8 @@ pub(crate) struct FnCx<'c> {
++     pub keep_enums: bool,
++     /// Collect the constants each dropped marker call named ([`DecodedBody::marker_consts`]).
++     pub keep_marker_operands: bool,
+++    /// Allow legacy LLVM 3.x (module version 1) typed-pointer instructions and metadata.
+++    pub legacy_v1: bool,
++ }
++ 
++ /// A decoded body and the argument names from the function's symbol table.
++@@ -159,6 +161,7 @@ pub(crate) fn decode(
++         module_count,
++         next: module_count,
++         local: Vec::new(),
+++        local_pointee: Vec::new(),
++         insts: Vec::new(),
++         blocks: Vec::new(),
++         declared: None,
++@@ -175,10 +178,26 @@ pub(crate) fn decode(
++         ret,
++         func,
++     };
+++    let func_param_bcs: Option<&[u32]> = cx
+++        .values
+++        .iter()
+++        .find(|mv| {
+++            mv.id
+++                .and_then(|cid| cx.consts.get(cid))
+++                .is_some_and(|c| matches!(c.value, Const::FuncAddr(fid) if fid == func))
+++        })
+++        .and_then(|mv| mv.object_bc_type)
+++        .and_then(|obj_bc| cx.bc_types.params(u64::from(obj_bc)));
++     m.reserve(&mut d.local, params.len())?;
+++    m.reserve(&mut d.local_pointee, params.len())?;
++     for (i, &ty) in params.iter().enumerate() {
++         let a = crate::ir::ArgIdx::new(u32::try_from(i).map_err(|_| s.err(BitcodeError::BadType))?);
+++        let pt = func_param_bcs
+++            .and_then(|ps| ps.get(i).copied())
+++            .and_then(|pbc| cx.bc_types.pointee(u64::from(pbc)))
+++            .and_then(|ptbc| cx.bc_types.ty(u64::from(ptbc)));
++         d.local.push((Value::Arg(a), ty));
+++        d.local_pointee.push(pt);
++     }
++     d.next = d
++         .next
++@@ -203,6 +222,8 @@ struct FnDecoder {
++     next: u32,
++     /// Function-local values (arguments, constants, instruction results) from `module_count`.
++     local: Vec<(Value, TypeId)>,
+++    /// Typed-pointer pointee `TypeId` parallel to `local` (for legacy LLVM 3.x instructions).
+++    local_pointee: Vec<Option<TypeId>>,
++     insts: Vec<Inst>,
++     blocks: Vec<Block>,
++     declared: Option<u32>,
++@@ -316,12 +337,18 @@ impl FnDecoder {
++         };
++         let decoded = constants::decode(s, &mut ccx, u64::from(self.next), &prior, m)?;
++         m.reserve(&mut self.local, decoded.len())?;
+++        m.reserve(&mut self.local_pointee, decoded.len())?;
++         for c in decoded {
++             let ty = cx
++                 .consts
++                 .ty(c.id)
++                 .ok_or_else(|| s.err(BitcodeError::BadValueRef))?;
+++            let pt = cx
+++                .bc_types
+++                .pointee(u64::from(c.bc_type))
+++                .and_then(|p| cx.bc_types.ty(u64::from(p)));
++             self.local.push((Value::Const(c.id), ty));
+++            self.local_pointee.push(pt);
++             self.next = self
++                 .next
++                 .checked_add(1)
++@@ -368,6 +395,10 @@ impl FnDecoder {
++             metadata: local_md,
++             base,
++             named: &mut named,
+++            kinds: None,
+++            bc_types: Some(bc_types),
+++            types: cx.types,
+++            legacy_v1: cx.legacy_v1,
++         };
++         metadata::decode(s, &mut mcx, &value, &|_| false, m)?;
++         if !named.is_empty() {
++@@ -634,6 +665,23 @@ impl FnDecoder {
++         self.value_at(s, cx, id, ty, m)
++     }
++ 
+++    /// The typed-pointer pointee `TypeId` (or function `TypeId` for a function) of value `id`.
+++    fn pointee_of(&self, cx: &FnCx<'_>, id: u32) -> Option<TypeId> {
+++        match id.checked_sub(self.module_count) {
+++            None => {
+++                let mv = cx.values.get(id as usize)?;
+++                mv.object_bc_type
+++                    .and_then(|o| cx.bc_types.ty(u64::from(o)))
+++                    .or_else(|| {
+++                        mv.bc_type
+++                            .and_then(|b| cx.bc_types.pointee(u64::from(b)))
+++                            .and_then(|p| cx.bc_types.ty(u64::from(p)))
+++                    })
+++            }
+++            Some(l) => self.local_pointee.get(l as usize).copied().flatten(),
+++        }
+++    }
+++
++     /// A relative operand followed, when it is a forward reference, by its type.
++     fn pair(
++         &mut self,
++@@ -642,15 +690,33 @@ impl FnDecoder {
++         r: &mut Ops<'_>,
++         m: &mut Meter,
++     ) -> Result<(Value, TypeId), Error> {
+++        let (v, ty, _) = self.pair_with_pointee(s, cx, r, m)?;
+++        Ok((v, ty))
+++    }
+++
+++    /// Like [`pair`], also returning the operand's typed-pointer pointee (when known).
+++    fn pair_with_pointee(
+++        &mut self,
+++        s: &Stream<'_>,
+++        cx: &FnCx<'_>,
+++        r: &mut Ops<'_>,
+++        m: &mut Meter,
+++    ) -> Result<(Value, TypeId, Option<TypeId>), Error> {
++         let rel = r.next32(s)?;
++         let id = self.next.wrapping_sub(rel);
++         if id < self.next {
++-            return self
+++            let (v, ty) = self
++                 .get(cx.values, cx.consts, id)
++-                .ok_or_else(|| s.err(BitcodeError::BadValueRef));
+++                .ok_or_else(|| s.err(BitcodeError::BadValueRef))?;
+++            return Ok((v, ty, self.pointee_of(cx, id)));
++         }
++-        let ty = bc_ty(s, cx, r.next(s)?)?;
++-        Ok((self.forward(id, ty, m)?, ty))
+++        let raw_ty = r.next(s)?;
+++        let ty = bc_ty(s, cx, raw_ty)?;
+++        let pt = cx
+++            .bc_types
+++            .pointee(raw_ty)
+++            .and_then(|p| cx.bc_types.ty(u64::from(p)));
+++        Ok((self.forward(id, ty, m)?, ty, pt))
++     }
++ 
++     /// A defined value by absolute id (switch cases, alloca sizes).
++@@ -682,6 +748,19 @@ impl FnDecoder {
++         ty: TypeId,
++         kind: InstKind,
++         m: &mut Meter,
+++    ) -> Result<(), Error> {
+++        self.push_with_pointee(s, cx, code, ty, None, kind, m)
+++    }
+++
+++    fn push_with_pointee(
+++        &mut self,
+++        s: &Stream<'_>,
+++        cx: &mut FnCx<'_>,
+++        code: u32,
+++        ty: TypeId,
+++        pointee: Option<TypeId>,
+++        kind: InstKind,
+++        m: &mut Meter,
++     ) -> Result<(), Error> {
++         self.count_record(s, cx, code, m)?;
++         let id = InstId::new(
++@@ -693,7 +772,9 @@ impl FnDecoder {
++         self.insts.push(Inst { ty, kind });
++         if !matches!(cx.types.get(ty), Some(Type::Void)) {
++             grow(m, &mut self.local)?;
+++            grow(m, &mut self.local_pointee)?;
++             self.local.push((Value::Inst(id), ty));
+++            self.local_pointee.push(pointee);
++             self.next = self
++                 .next
++                 .checked_add(1)
++@@ -812,7 +893,12 @@ impl FnDecoder {
++             }
++             FUNC_CAST => {
++                 let (v, _) = self.pair(s, cx, &mut r, m)?;
++-                let to = bc_ty(s, cx, r.next(s)?)?;
+++                let to_bc = r.next(s)?;
+++                let to = bc_ty(s, cx, to_bc)?;
+++                let to_pt = cx
+++                    .bc_types
+++                    .pointee(to_bc)
+++                    .and_then(|p| cx.bc_types.ty(u64::from(p)));
++                 let op = match r.next(s)? {
++                     0 => CastOp::Trunc,
++                     1 => CastOp::ZExt,
++@@ -851,7 +937,7 @@ impl FnDecoder {
++                     }
++                 }
++                 r.end(s)?;
++-                self.push(s, cx, code, to, InstKind::Cast { op, v }, m)
+++                self.push_with_pointee(s, cx, code, to, to_pt, InstKind::Cast { op, v }, m)
++             }
++             FUNC_UNOP => {
++                 let (v, ty) = self.pair(s, cx, &mut r, m)?;
++@@ -944,8 +1030,29 @@ impl FnDecoder {
++                 };
++                 self.push(s, cx, code, res, kind, m)
++             }
+++            FUNC_SELECT if cx.legacy_v1 => {
+++                let (t, ty, pt) = self.pair_with_pointee(s, cx, &mut r, m)?;
+++                let f = self.typed(s, cx, &mut r, ty, m)?;
+++                let i1 = self.intern(cx, Type::Int(1), m)?;
+++                let c = self.typed(s, cx, &mut r, i1, m)?;
+++                r.end(s)?;
+++                self.push_with_pointee(
+++                    s,
+++                    cx,
+++                    code,
+++                    ty,
+++                    pt,
+++                    InstKind::Select {
+++                        c,
+++                        t,
+++                        f,
+++                        fmf: FastMath::NONE,
+++                    },
+++                    m,
+++                )
+++            }
++             FUNC_VSELECT => {
++-                let (t, ty) = self.pair(s, cx, &mut r, m)?;
+++                let (t, ty, pt) = self.pair_with_pointee(s, cx, &mut r, m)?;
++                 let f = self.typed(s, cx, &mut r, ty, m)?;
++                 let (c, _) = self.pair(s, cx, &mut r, m)?;
++                 let fmf = match r.opt() {
++@@ -953,7 +1060,7 @@ impl FnDecoder {
++                     None => FastMath::NONE,
++                 };
++                 r.end(s)?;
++-                self.push(s, cx, code, ty, InstKind::Select { c, t, f, fmf }, m)
+++                self.push_with_pointee(s, cx, code, ty, pt, InstKind::Select { c, t, f, fmf }, m)
++             }
++             FUNC_EXTRACTVAL => {
++                 let (agg, at) = self.pair(s, cx, &mut r, m)?;
++@@ -1059,9 +1166,7 @@ impl FnDecoder {
++                 let opty = bc_ty(s, cx, r.next(s)?)?;
++                 let count = self.absolute(s, cx, r.next(s)?, opty)?;
++                 let rec = r.next(s)?;
++-                if rec & (ALLOCA_INALLOCA | ALLOCA_SWIFTERROR) != 0
++-                    || rec & ALLOCA_EXPLICIT_TYPE == 0
++-                {
+++                if rec & (ALLOCA_INALLOCA | ALLOCA_SWIFTERROR) != 0 {
++                     return Err(s.unsupported(Feature::Instruction { code }));
++                 }
++                 let upper = rec >> ALLOCA_ALIGN_UPPER_SHIFT;
++@@ -1069,26 +1174,53 @@ impl FnDecoder {
++                     return Err(bad());
++                 }
++                 let align = align((rec & ALLOCA_ALIGN_LOWER) | (upper << 5)).ok_or_else(bad)?;
++-                let ty = bc_ty(s, cx, ty_raw)?;
+++                let ty = if rec & ALLOCA_EXPLICIT_TYPE != 0 {
+++                    bc_ty(s, cx, ty_raw)?
+++                } else if cx.legacy_v1 {
+++                    let pt = cx
+++                        .bc_types
+++                        .pointee(ty_raw)
+++                        .ok_or_else(|| s.err(BitcodeError::BadType))?;
+++                    bc_ty(s, cx, u64::from(pt))?
+++                } else {
+++                    return Err(s.unsupported(Feature::Instruction { code }));
+++                };
++                 let raw_space = match r.opt() {
++                     Some(sp) => u32::try_from(sp).map_err(|_| bad())?,
++                     None => cx.alloca_space,
++                 };
++                 let space = AddrSpace::from_raw(raw_space).map_err(|u| s.unsupported(u.feature))?;
++                 let ptr = self.intern(cx, Type::Ptr { space }, m)?;
++-                self.push(s, cx, code, ptr, InstKind::Alloca { ty, count, align }, m)
+++                self.push_with_pointee(
+++                    s,
+++                    cx,
+++                    code,
+++                    ptr,
+++                    Some(ty),
+++                    InstKind::Alloca { ty, count, align },
+++                    m,
+++                )
++             }
++             FUNC_LOAD | FUNC_LOADATOMIC => {
++-                let (ptr, _) = self.pair(s, cx, &mut r, m)?;
+++                let (ptr, _, ptr_pt) = self.pair_with_pointee(s, cx, &mut r, m)?;
++                 let fixed = if code == FUNC_LOAD { 2 } else { 4 };
++-                if r.left() == fixed {
++-                    // The typed-pointer spelling without an explicit type.
++-                    return Err(s.unsupported(Feature::Instruction { code }));
++-                }
++-                if r.left() != fixed + 1 {
+++                let (ty, res_pt) = if r.left() == fixed {
+++                    if !cx.legacy_v1 {
+++                        return Err(s.unsupported(Feature::Instruction { code }));
+++                    }
+++                    let ty = ptr_pt.ok_or_else(|| s.unsupported(Feature::Instruction { code }))?;
+++                    (ty, None)
+++                } else if r.left() == fixed + 1 {
+++                    let ty_bc = r.next(s)?;
+++                    let ty = bc_ty(s, cx, ty_bc)?;
+++                    let pt = cx
+++                        .bc_types
+++                        .pointee(ty_bc)
+++                        .and_then(|p| cx.bc_types.ty(u64::from(p)));
+++                    (ty, pt)
+++                } else {
++                     return Err(bad());
++-                }
++-                let ty = bc_ty(s, cx, r.next(s)?)?;
+++                };
++                 let align = align(r.next(s)?).ok_or_else(bad)?;
++                 let volatile = flag(s, code, r.next(s)?)?;
++                 let atomic = if code == FUNC_LOADATOMIC {
++@@ -1103,7 +1235,25 @@ impl FnDecoder {
++                     atomic,
++                     range: None,
++                 };
++-                self.push(s, cx, code, ty, kind, m)
+++                self.push_with_pointee(s, cx, code, ty, res_pt, kind, m)
+++            }
+++            FUNC_STORE_OLD if cx.legacy_v1 => {
+++                let (ptr, _, ptr_pt) = self.pair_with_pointee(s, cx, &mut r, m)?;
+++                let val_ty = ptr_pt.ok_or_else(|| s.unsupported(Feature::Instruction { code }))?;
+++                let val = self.typed(s, cx, &mut r, val_ty, m)?;
+++                if r.left() != 2 {
+++                    return Err(bad());
+++                }
+++                let align = align(r.next(s)?).ok_or_else(bad)?;
+++                let volatile = flag(s, code, r.next(s)?)?;
+++                let kind = InstKind::Store {
+++                    val,
+++                    ptr,
+++                    align,
+++                    volatile,
+++                    atomic: None,
+++                };
+++                self.push(s, cx, code, void, kind, m)
++             }
++             FUNC_STORE | FUNC_STOREATOMIC => {
++                 let (ptr, _) = self.pair(s, cx, &mut r, m)?;
++@@ -1200,14 +1350,24 @@ impl FnDecoder {
++                 };
++                 self.push(s, cx, code, res, kind, m)
++             }
++-            FUNC_GEP => {
++-                let flags = r.next(s)?;
++-                // inbounds (bit 0); nusw and nuw (bits 1, 2) are dropped.
++-                if flags & !7 != 0 {
++-                    return Err(bad());
++-                }
++-                let src_ty = bc_ty(s, cx, r.next(s)?)?;
++-                let (base, bt) = self.pair(s, cx, &mut r, m)?;
+++            FUNC_GEP | FUNC_GEP_OLD | FUNC_INBOUNDS_GEP_OLD
+++                if code == FUNC_GEP || cx.legacy_v1 =>
+++            {
+++                let (inbounds, explicit_src) = if code == FUNC_GEP {
+++                    let flags = r.next(s)?;
+++                    // inbounds (bit 0); nusw and nuw (bits 1, 2) are dropped.
+++                    if flags & !7 != 0 {
+++                        return Err(bad());
+++                    }
+++                    (flags & 1 != 0, Some(bc_ty(s, cx, r.next(s)?)?))
+++                } else {
+++                    (code == FUNC_INBOUNDS_GEP_OLD, None)
+++                };
+++                let (base, bt, base_pt) = self.pair_with_pointee(s, cx, &mut r, m)?;
+++                let src_ty = match explicit_src {
+++                    Some(t) => t,
+++                    None => base_pt.ok_or_else(|| s.unsupported(Feature::Instruction { code }))?,
+++                };
++                 let mut idx = Vec::new();
++                 m.reserve(&mut idx, r.left())?;
++                 while r.left() > 0 {
++@@ -1226,18 +1386,37 @@ impl FnDecoder {
++                     }
++                     _ => return Err(bad()),
++                 };
+++                let mut cur_pt = Some(src_ty);
+++                for &iv in idx.iter().skip(1) {
+++                    cur_pt = cur_pt.and_then(|ct| match cx.types.get(ct) {
+++                        Some(Type::Array { elem, .. } | Type::Vector { elem, .. }) => Some(*elem),
+++                        Some(Type::Struct { fields, .. }) => match iv {
+++                            Value::Const(cid) => match cx.consts.get(cid).map(|c| &c.value) {
+++                                Some(Const::Int(fi)) => {
+++                                    usize::try_from(*fi).ok().and_then(|i| fields.get(i).copied())
+++                                }
+++                                _ => None,
+++                            },
+++                            _ => None,
+++                        },
+++                        _ => None,
+++                    });
+++                }
++                 let ptr = self.intern(cx, Type::Ptr { space }, m)?;
++                 let kind = InstKind::Gep {
++                     src_ty,
++                     base,
++                     indices: idx.into_boxed_slice(),
++-                    inbounds: flags & 1 != 0,
+++                    inbounds,
++                 };
++-                self.push(s, cx, code, ptr, kind, m)
+++                self.push_with_pointee(s, cx, code, ptr, cur_pt, kind, m)
++             }
++             FUNC_CALL => self.call(s, cx, &mut r, m),
++             FUNC_DEBUG_LOC | FUNC_DEBUG_LOC_AGAIN | FUNC_BLOCKADDR_USERS => Ok(()),
++             c if FUNC_DEBUG_RECORDS.contains(&c) => Ok(()),
+++            FUNC_GEP_OLD | FUNC_SELECT | FUNC_STORE_OLD | FUNC_INBOUNDS_GEP_OLD => {
+++                Err(s.unsupported(Feature::Instruction { code }))
+++            }
++             c if FUNC_UNSUPPORTED.contains(&c) => Err(s.unsupported(Feature::Instruction { code })),
++             _ => Err(s.err(BitcodeError::UnknownRecord { block: B, code })),
++         }
++@@ -1278,7 +1457,12 @@ impl FnDecoder {
++     ) -> Result<(), Error> {
++         let code = FUNC_PHI;
++         let bad = || s.malformed(B, code);
++-        let ty = bc_ty(s, cx, r.next(s)?)?;
+++        let ty_bc = r.next(s)?;
+++        let ty = bc_ty(s, cx, ty_bc)?;
+++        let ty_pt = cx
+++            .bc_types
+++            .pointee(ty_bc)
+++            .and_then(|p| cx.bc_types.ty(u64::from(p)));
++         let n = r.left() / 2;
++         let fmf = if !r.left().is_multiple_of(2) {
++             let raw = r.ops.last().copied().ok_or_else(bad)?;
++@@ -1314,7 +1498,7 @@ impl FnDecoder {
++             incoming: incoming.into_boxed_slice(),
++             fmf,
++         };
++-        self.push(s, cx, code, ty, kind, m)
+++        self.push_with_pointee(s, cx, code, ty, ty_pt, kind, m)
++     }
++ 
++     /// `CALL: [paramattrs, cc, fmf?, fnty, callee, args...]`.
++@@ -1341,19 +1525,12 @@ impl FnDecoder {
++         } else {
++             FastMath::NONE
++         };
++-        if cc_info & CALL_EXPLICIT_TYPE == 0 {
++-            // The typed-pointer spelling that derives the function type from the callee.
+++        let explicit_fn_bc = if cc_info & CALL_EXPLICIT_TYPE != 0 {
+++            Some(r.next(s)?)
+++        } else if cx.legacy_v1 {
+++            None
+++        } else {
++             return Err(s.unsupported(Feature::Instruction { code }));
++-        }
++-        let fn_bc = r.next(s)?;
++-        let fn_ty = bc_ty(s, cx, fn_bc)?;
++-        let (ret, params, vararg) = match cx.types.get(fn_ty) {
++-            Some(Type::Function {
++-                ret,
++-                params,
++-                vararg,
++-            }) => (*ret, params.clone(), *vararg),
++-            _ => return Err(s.err(BitcodeError::BadType)),
++         };
++         match (cc_info & CALL_CCONV_MASK) >> CALL_CCONV_SHIFT {
++             CC_C | CC_FAST => {}
++@@ -1373,7 +1550,32 @@ impl FnDecoder {
++             (false, false, true) => TailKind::NoTail,
++             _ => return Err(bad()),
++         };
++-        let (callee, _) = self.pair(s, cx, r, m)?;
+++        let (callee, _, callee_pt) = self.pair_with_pointee(s, cx, r, m)?;
+++        let inferred_fn_bc: Option<u64> = match callee {
+++            Value::Const(cid) => cx
+++                .values
+++                .iter()
+++                .find(|mv| mv.id == Some(cid))
+++                .and_then(|mv| {
+++                    mv.object_bc_type
+++                        .map(u64::from)
+++                        .or_else(|| mv.bc_type.and_then(|b| cx.bc_types.pointee(u64::from(b))).map(u64::from))
+++                }),
+++            _ => None,
+++        };
+++        let fn_bc = explicit_fn_bc.or(inferred_fn_bc);
+++        let fn_ty = match fn_bc {
+++            Some(bc) => bc_ty(s, cx, bc)?,
+++            None => callee_pt.ok_or_else(|| s.unsupported(Feature::Instruction { code }))?,
+++        };
+++        let (ret, params, vararg) = match cx.types.get(fn_ty) {
+++            Some(Type::Function {
+++                ret,
+++                params,
+++                vararg,
+++            }) => (*ret, params.clone(), *vararg),
+++            _ => return Err(s.err(BitcodeError::BadType)),
+++        };
++         let target = self.callee(cx, callee, fn_ty);
++         let dropped = matches!(target, Target::Intrinsic(_, DeclClass::Drop(_)))
++             || executes_nothing(cx.consts, callee, (ret, &params, vararg), cx.types);
++@@ -1424,7 +1626,9 @@ impl FnDecoder {
++         let attrs = match list {
++             None => None,
++             Some(list) => {
++-                let bc_params = cx.bc_types.params(fn_bc).unwrap_or(&[]);
+++                let bc_params = fn_bc
+++                    .and_then(|bc| cx.bc_types.params(bc))
+++                    .unwrap_or(&[]);
++                 let bc_types = cx.bc_types;
++                 let pointee = |p: usize| {
++                     bc_params
++diff --git a/crates/metal2vulkan-air/src/bitcode/metadata.rs b/crates/metal2vulkan-air/src/bitcode/metadata.rs
++index b2e6de2..f2f0571 100644
++--- a/crates/metal2vulkan-air/src/bitcode/metadata.rs
+++++ b/crates/metal2vulkan-air/src/bitcode/metadata.rs
++@@ -18,11 +18,11 @@
++ 
++ use super::codes::*;
++ use super::stream::Stream;
++-use super::types::grow;
+++use super::types::{grow, BitcodeTypes};
++ use crate::budget::Meter;
++ use crate::error::BitcodeError;
++ use crate::error::{Error, Feature, Limit};
++-use crate::ir::{Arena, ConstId, Md, MdId, NamedMd, Symbols};
+++use crate::ir::{Arena, ConstId, Md, MdId, NamedMd, Symbols, Type, TypeTable};
++ 
++ /// The attachment kinds the IR keeps, by their module-local kind id.
++ #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
++@@ -42,6 +42,10 @@ pub(crate) struct MdCx<'c> {
++     /// Ids below it name module metadata, which is complete when a function block is read.
++     pub base: u32,
++     pub named: &'c mut Vec<NamedMd>,
+++    pub kinds: Option<&'c mut MdKinds>,
+++    pub bc_types: Option<&'c BitcodeTypes>,
+++    pub types: &'c TypeTable,
+++    pub legacy_v1: bool,
++ }
++ 
++ /// What a `METADATA_VALUE` operand resolves to.
++@@ -71,11 +75,23 @@ pub(crate) fn decode(
++     let mut pending_name: Option<crate::ir::Sym> = None;
++     // Nodes named by `GLOBAL_DECL_ATTACHMENT` records, checked once the block is complete.
++     let mut attached: Vec<MdId> = Vec::new();
+++    // Deferred inline `ValueAsMetadata` operands from LLVM 3.x `METADATA_OLD_NODE` records;
+++    // materialized after all block records so 0-based metadata indices stay exact.
+++    let mut deferred_values: Vec<(MdId, usize, ConstId)> = Vec::new();
++     s.records(m, B, |s, code, blob, m| {
++         if pending_name.is_some() && code != METADATA_NAMED_NODE {
++             return Err(s.malformed(B, code));
++         }
++         match code {
+++            METADATA_STRING_OLD if cx.legacy_v1 => {
+++                let sym = if let Some(bytes) = blob {
+++                    cx.symbols.intern(bytes, m)?
+++                } else {
+++                    let bytes = s.chars(m, B, code, 0)?;
+++                    cx.symbols.intern(&bytes, m)?
+++                };
+++                push(s, cx, Md::String(sym), m)
+++            }
++             METADATA_STRINGS => strings(s, cx, blob, m),
++             METADATA_NAME => {
++                 let name = s.chars(m, B, code, 0)?;
++@@ -122,6 +138,73 @@ pub(crate) fn decode(
++                     m,
++                 )
++             }
+++            METADATA_OLD_NODE | METADATA_OLD_FN_NODE if cx.legacy_v1 => {
+++                let ops = s.ops();
+++                if ops.len() % 2 != 0 {
+++                    return Err(s.malformed(B, code));
+++                }
+++                let node_local_id = MdId::new(
+++                    u32::try_from(cx.metadata.len()).map_err(|_| s.malformed(B, code))?,
+++                );
+++                let mut refs = Vec::new();
+++                m.reserve(&mut refs, ops.len() / 2)?;
+++                for pair in ops.chunks_exact(2) {
+++                    let (Some(&raw_ty), Some(&raw_val)) = (pair.first(), pair.get(1)) else {
+++                        return Err(s.malformed(B, code));
+++                    };
+++                    let ty_id = cx
+++                        .bc_types
+++                        .and_then(|bt| bt.ty(raw_ty))
+++                        .ok_or_else(|| s.err(BitcodeError::BadValueRef))?;
+++                    match cx.types.get(ty_id) {
+++                        Some(Type::Void) => refs.push(None),
+++                        Some(Type::Metadata) => refs.push(Some(MdId::new(
+++                            u32::try_from(raw_val).map_err(|_| s.malformed(B, code))?,
+++                        ))),
+++                        Some(_) => match value(raw_ty, raw_val) {
+++                            MdValue::Const(c) => {
+++                                let slot = refs.len();
+++                                refs.push(None);
+++                                grow(m, &mut deferred_values)?;
+++                                deferred_values.push((node_local_id, slot, c));
+++                            }
+++                            MdValue::Local => {
+++                                if code == METADATA_OLD_FN_NODE {
+++                                    refs.push(None);
+++                                } else {
+++                                    return Err(s.unsupported(Feature::BitcodeRecord { block: B, code }));
+++                                }
+++                            }
+++                            MdValue::Bad => return Err(s.err(BitcodeError::BadValueRef)),
+++                        },
+++                        None => return Err(s.err(BitcodeError::BadValueRef)),
+++                    }
+++                }
+++                push(
+++                    s,
+++                    cx,
+++                    Md::Node {
+++                        distinct: false,
+++                        ops: refs.into_boxed_slice(),
+++                    },
+++                    m,
+++                )
+++            }
+++            METADATA_KIND if cx.legacy_v1 => {
+++                let id = s.op(B, code, 0)?;
+++                let name = s.chars(m, B, code, 1)?;
+++                if let Some(kinds) = cx.kinds.as_deref_mut() {
+++                    match name.as_slice() {
+++                        b"llvm.loop" => kinds.loop_hints = Some(id),
+++                        b"range" => kinds.range = Some(id),
+++                        _ => {}
+++                    }
+++                }
+++                Ok(())
+++            }
+++            METADATA_STRING_OLD | METADATA_KIND | METADATA_OLD_NODE | METADATA_OLD_FN_NODE => {
+++                Err(s.unsupported(Feature::BitcodeRecord { block: B, code }))
+++            }
++             METADATA_VALUE => {
++                 let ty = s.op(B, code, 0)?;
++                 let v = s.op(B, code, 1)?;
++@@ -162,6 +245,18 @@ pub(crate) fn decode(
++     if pending_name.is_some() {
++         return Err(s.err(BitcodeError::BadMetadata));
++     }
+++    for (node_local_id, slot, c) in deferred_values {
+++        let synthetic = cx
+++            .base
+++            .checked_add(u32::try_from(cx.metadata.len()).map_err(|_| s.err(BitcodeError::BadMetadata))?)
+++            .ok_or_else(|| s.err(BitcodeError::BadMetadata))?;
+++        push(s, cx, Md::Value(c), m)?;
+++        if let Some(Md::Node { ops, .. }) = cx.metadata.get_mut(node_local_id) {
+++            if let Some(entry) = ops.get_mut(slot) {
+++                *entry = Some(MdId::new(synthetic));
+++            }
+++        }
+++    }
++     // Every reference must name metadata that exists once the block is complete.
++     let len = cx.base as usize + cx.metadata.len();
++     let in_range = |id: &MdId| (id.raw() as usize) < len;
++diff --git a/crates/metal2vulkan-air/src/bitcode/module.rs b/crates/metal2vulkan-air/src/bitcode/module.rs
++index 1755298..a3abeaf 100644
++--- a/crates/metal2vulkan-air/src/bitcode/module.rs
+++++ b/crates/metal2vulkan-air/src/bitcode/module.rs
++@@ -826,6 +826,7 @@ impl<'a> ModuleDecoder<'a> {
++             inst_total: &mut self.inst_total,
++             keep_enums: self.opts.enum_attrs,
++             keep_marker_operands: self.opts.drop_unused_markers,
+++            legacy_v1: self.version == Some(1),
++         };
++         let decoded = function::decode(s, &mut cx, func, m)?;
++         for (call, enums) in decoded.call_enums {
++@@ -1014,6 +1015,7 @@ impl<'a> ModuleDecoder<'a> {
++     fn metadata(&mut self, s: &mut Stream<'a>, m: &mut Meter) -> Result<(), Error> {
++         let ModuleParts {
++             symbols,
+++            types,
++             consts,
++             metadata,
++             named_md,
++@@ -1021,6 +1023,7 @@ impl<'a> ModuleDecoder<'a> {
++         } = &mut self.parts;
++         let values = &self.values;
++         let bc_types = self.bc_types.as_ref();
+++        let types: &crate::ir::TypeTable = types;
++         let consts: &crate::ir::ConstTable = consts;
++         let value = |ty: u64, id: u64| -> MdValue {
++             let found = (|| {
++@@ -1043,6 +1046,10 @@ impl<'a> ModuleDecoder<'a> {
++             metadata,
++             base: 0,
++             named: named_md,
+++            kinds: Some(&mut self.md_kinds),
+++            bc_types,
+++            types,
+++            legacy_v1: self.version == Some(1),
++         };
++         metadata::decode(s, &mut cx, &value, &global_object, m)
++     }
++diff --git a/crates/metal2vulkan-air/src/container/mtlb.rs b/crates/metal2vulkan-air/src/container/mtlb.rs
++index b3326f3..91a7def 100644
++--- a/crates/metal2vulkan-air/src/container/mtlb.rs
+++++ b/crates/metal2vulkan-air/src/container/mtlb.rs
++@@ -343,13 +343,30 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Metallib<'_>, Error> {
++         if list_end != end {
++             return Err(container_error(ContainerError::BadTag, at as u64));
++         }
++-        parsed.push(function(file, &header, at as u64, &list)?);
+++        parsed.push(function(&header, at as u64, &list)?);
++         at = end;
++     }
++     if at != entries_end {
++         return Err(container_error(ContainerError::BadOffset, 32));
++     }
++-    let (extended, _) = tags::read_list(file, at, file.len())?;
+++    // Legacy metallibs (<= 2.2) place the next section immediately after the function table with
+++    // no extended-header tag list; modern ones write at least `ENDT` before the next section.
+++    let ext_end = [
+++        header.public_metadata.offset,
+++        header.private_metadata.offset,
+++        header.bitcode.offset,
+++    ]
+++    .into_iter()
+++    .filter(|&o| o >= at as u64)
+++    .min()
+++    .map(offset)
+++    .transpose()?
+++    .unwrap_or(file.len());
+++    let (extended, _) = if at < ext_end {
+++        tags::read_list(file, at, ext_end)?
+++    } else {
+++        (Vec::new(), at)
+++    };
++     let mut linkage = linkage(file, &extended)?;
++     if header.file_type == FILE_TYPE_DYNAMIC {
++         let section = header.bitcode;
++@@ -360,6 +377,39 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Metallib<'_>, Error> {
++         );
++     }
++ 
+++    // Resolve bitcode slices. Legacy metallibs (<= 2.2) omit `MDSZ`, so each function spans from
+++    // its `OFFT` bitcode offset to the next distinct bitcode offset (or end of bitcode section).
+++    let starts: Vec<u64> = if parsed.iter().any(|p| p.bitcode_size.is_none()) {
+++        let mut s: Vec<u64> = parsed.iter().map(|p| p.bitcode_start).collect();
+++        s.sort_unstable();
+++        s.dedup();
+++        s
+++    } else {
+++        Vec::new()
+++    };
+++    for p in &mut parsed {
+++        let size = match p.bitcode_size {
+++            Some(sz) => sz,
+++            None => {
+++                let end = starts
+++                    .binary_search(&p.bitcode_start)
+++                    .ok()
+++                    .and_then(|idx| starts.get(idx + 1).copied())
+++                    .unwrap_or(header.bitcode.end());
+++                end.checked_sub(p.bitcode_start)
+++                    .ok_or_else(|| container_error(ContainerError::BadOffset, p.entry))?
+++            }
+++        };
+++        p.function.bitcode = p
+++            .bitcode_start
+++            .checked_add(size)
+++            .map(|e| (p.bitcode_start, e))
+++            .filter(|(_, e)| *e <= header.bitcode.end())
+++            .and_then(|(s, e)| Some((usize::try_from(s).ok()?, usize::try_from(e).ok()?)))
+++            .and_then(|(s, e)| file.get(s..e))
+++            .ok_or_else(|| container_error(ContainerError::BadOffset, p.entry))?;
+++    }
+++
++     // Function bitcode ranges are disjoint, so verifying every hash is linear in the file size. A
++     // dynamic library's functions, and a Core Image kernel library's, may share one range exactly,
++     // which is hashed once. A Core Image kernel library's `HASH` is not its module's SHA-256 (the
++@@ -539,6 +589,8 @@ struct Parsed<'a> {
++     entry: u64,
++     /// The function's bitcode.
++     bitcode_start: u64,
+++    /// Explicit `MDSZ` size, or `None` in legacy (`<= 2.2`) metallibs that omit `MDSZ`.
+++    bitcode_size: Option<u64>,
++     /// `OFFT`'s public-metadata offset, relative to the section.
++     public_at: u64,
++     /// `OFFT`'s private-metadata offset, relative to the section.
++@@ -548,7 +600,6 @@ struct Parsed<'a> {
++ /// Parse one function-table entry starting at `entry` from its tags. Metadata records are not read
++ /// here (see [`records`]).
++ fn function<'a>(
++-    file: &'a [u8],
++     header: &MtlbHeader,
++     entry: u64,
++     list: &[Tag<'a>],
++@@ -589,20 +640,16 @@ fn function<'a>(
++     }
++     let missing = || container_error(ContainerError::MissingTag, entry);
++     let (public_at, private_at, bitcode_at) = offsets.ok_or_else(missing)?;
++-    let size = size.ok_or_else(missing)?;
+++    if size.is_none() && header.version > (2, 2) {
+++        return Err(missing());
+++    }
++     let (air_version, language_version) = versions.ok_or_else(missing)?;
++ 
++     let bitcode_start = header
++         .bitcode
++         .offset
++         .checked_add(bitcode_at)
++-        .ok_or_else(|| container_error(ContainerError::BadOffset, entry))?;
++-    let bitcode = bitcode_start
++-        .checked_add(size)
++-        .map(|e| (bitcode_start, e))
++-        .filter(|(_, e)| *e <= header.bitcode.end())
++-        .and_then(|(s, e)| Some((usize::try_from(s).ok()?, usize::try_from(e).ok()?)))
++-        .and_then(|(s, e)| file.get(s..e))
+++        .filter(|&s| s <= header.bitcode.end())
++         .ok_or_else(|| container_error(ContainerError::BadOffset, entry))?;
++     Ok(Parsed {
++         function: LibraryFunction {
++@@ -611,13 +658,14 @@ fn function<'a>(
++             hash: hash.ok_or_else(missing)?,
++             air_version,
++             language_version,
++-            bitcode,
+++            bitcode: &[],
++             public: FunctionPublicMetadata::default(),
++             private: Vec::new(),
++             raw_tags,
++         },
++         entry,
++         bitcode_start,
+++        bitcode_size: size,
++         public_at,
++         private_at,
++     })
++diff --git a/crates/metal2vulkan-air/src/container/tests.rs b/crates/metal2vulkan-air/src/container/tests.rs
++index 483fa0d..808ba21 100644
++--- a/crates/metal2vulkan-air/src/container/tests.rs
+++++ b/crates/metal2vulkan-air/src/container/tests.rs
++@@ -1128,3 +1128,33 @@ fn both_metadata_size_conventions_parse_and_nothing_else() {
++         );
++     }
++ }
+++
+++#[test]
+++fn legacy_mtlb_without_mdsz_and_extended_header_parses() {
+++    let mut b = sample();
+++    b.version = (2, 1);
+++    b.extended.clear();
+++    for f in &mut b.functions {
+++        f.omit.push(*b"MDSZ");
+++    }
+++    let mut bytes = b.build();
+++    // Strip the 4-byte extended-header `ENDT` so `public_metadata` starts immediately after the
+++    // function list, matching legacy Xcode/Metal <= 2.2 archives.
+++    let fl_off = u64::from_le_bytes(bytes[24..32].try_into().unwrap()) as usize;
+++    let fl_len = u64::from_le_bytes(bytes[32..40].try_into().unwrap()) as usize;
+++    let ext_at = fl_off + 4 + fl_len;
+++    assert_eq!(&bytes[ext_at..ext_at + 4], b"ENDT");
+++    bytes.drain(ext_at..ext_at + 4);
+++    for hdr_off in [16usize, 40, 56, 72] {
+++        let v = u64::from_le_bytes(bytes[hdr_off..hdr_off + 8].try_into().unwrap()) - 4;
+++        bytes[hdr_off..hdr_off + 8].copy_from_slice(&v.to_le_bytes());
+++    }
+++    let lib = metallib(&bytes);
+++    assert_eq!(lib.header.version, (2, 1));
+++    assert!(lib.extended.is_empty());
+++    assert_eq!(lib.functions.len(), b.functions.len());
+++    for (parsed, spec) in lib.functions.iter().zip(&b.functions) {
+++        assert_eq!(parsed.name, spec.name);
+++        assert_eq!(parsed.bitcode, spec.bitcode.as_slice());
+++    }
+++}

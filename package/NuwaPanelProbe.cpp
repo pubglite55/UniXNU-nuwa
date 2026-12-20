@@ -21,6 +21,8 @@
 
 extern "C" int armcpu_spi_attach(uint32_t, bool, void (*)(void *), void *, uint32_t *, uint64_t *) __attribute__((weak_import));
 extern "C" int armcpu_spi_mask(uint32_t, bool) __attribute__((weak_import));
+extern "C" void nuwa_touch_on_display_sleep(void) __attribute__((weak_import));
+extern "C" void nuwa_touch_on_display_wake(void) __attribute__((weak_import));
 
 #define NUWA_PANEL_CONST __attribute__((section("__DATA_CONST,__const")))
 static const char kVblankAttachLog[] NUWA_PANEL_CONST = "nuwa-vblank: attached GIC SPI %u (DPU 9.0 INTF_1_TEAR RD_PTR)\n";
@@ -354,6 +356,7 @@ int panelSleepLocked() {
         nuwa_panel_stats[26] = 0u;
         __atomic_store_n(&gFixTeApplied, 0u, __ATOMIC_RELEASE);
         __atomic_store_n(&gPanelSleeping, 1u, __ATOMIC_RELEASE);
+        if (&nuwa_touch_on_display_sleep) nuwa_touch_on_display_sleep();
     }
     IOLog(kPanelSleepLog, rc);
     return rc;
@@ -419,6 +422,7 @@ int panelWakeLocked(uint32_t levelHint) {
                     (void)armcpu_spi_mask(nuwa_panel::kMdssGicIntid, false);
                 }
             }
+            if (&nuwa_touch_on_display_wake) nuwa_touch_on_display_wake();
         }
     }
     IOLog(kPanelWakeLog, rc);

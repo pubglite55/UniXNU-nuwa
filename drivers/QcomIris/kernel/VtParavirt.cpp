@@ -114,14 +114,10 @@ public:
     bool start(IOService *provider) override {
         if (!IOService::start(provider)) return false;
         setProperty("IOUserClientClass", "AppleVideoToolboxParavirtualizationUserClient");
-        // Video clients allowed to open this user client under the sandbox. native_sandbox_grant() compares
-        // proc_selfname() (at most 16 bytes) against each comma-separated entry: entries under 16 bytes match
-        // exactly, entries of 16 bytes or more match their first 16 bytes; "*" is not a wildcard there.
-        setProperty("NativeSandboxGrantProcess",
-                    "mediaserverd,VTDecoderXPCServ,VTEncoderXPCServ,videocodecd,mediaplaybackd,"
-                    "MobileSafari,com.apple.WebKit,WebContent,SpringBoard,backboardd,Photos,AVKit,"
-                    "Preferences,Videos,TV,Camera,mediaanalysisd,replayd,MobileSlideShow,MobilePhone,"
-                    "InputUI,kbd,avconferenced");
+        // Grant every process that opens VideoToolbox paravirtualization ("*" wildcard is supported by
+        // native_sandbox_grant() in patches/xnu-11417/zzzz-sheng-ipados27-bringup.patch, matching AGXAccelerator)
+        // so both system media daemons and third-party sandboxed video apps (e.g. Aweme/Douyin) can open it.
+        setProperty("NativeSandboxGrantProcess", "*");
         // Synchronously: a process that writes kern.vt_paravirt finds the service as soon as the write returns.
         registerService(kIOServiceSynchronous);
         return true;

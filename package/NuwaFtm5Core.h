@@ -16,6 +16,24 @@ enum {
     NUWA_FTM5_STD_MAX_Y = 3200,
     NUWA_FTM5_HID_MAX_X = 30480,
     NUWA_FTM5_HID_MAX_Y = 20320,
+    NUWA_FTM5_CHIP_ID_0 = 0x36,
+    NUWA_FTM5_HEALTH_IDLE_TICKS = 2500, /* ~10s at 4ms awake idle poll */
+    NUWA_FTM5_STUCK_IRQ_LIMIT = 64,     /* ~256ms of IRQ-low with empty FIFO */
+    NUWA_FTM5_RECOVER_COOLDOWN = 500,   /* ~2s minimum between watchdog recoveries */
+};
+
+enum nuwa_ftm5_recover_tier {
+    NUWA_FTM5_TIER_REARM = 0,
+    NUWA_FTM5_TIER_SPI4 = 1,
+    NUWA_FTM5_TIER_RESET = 2,
+    NUWA_FTM5_TIER_RPMH_RESET = 3,
+    NUWA_FTM5_TIER_FAILED = 0xff,
+};
+
+struct nuwa_ftm5_watchdog {
+    uint32_t health_ticks;
+    uint32_t empty_irq_reads;
+    uint32_t cooldown_ticks;
 };
 
 struct nuwa_ftm5_state {
@@ -90,6 +108,49 @@ static inline int nuwa_ftm5_process_event(struct nuwa_ftm5_state *st, const uint
             }
         }
         return 0;
+    }
+    return 0;
+}
+
+// Clear all active slots (e.g. before display sleep or controller reset). Returns 1 if any contact was active.
+static inline int nuwa_ftm5_clear_contacts(struct nuwa_ftm5_state *st) {
+    if (!st || st->active_mask == 0u) return 0;
+    st->active_mask = 0u;
+    return 1;
+}
+
+static inline int nuwa_ftm5_chip_id_ok(uint8_t id0) {
+    return id0 == (uint8_t)NUWA_FTM5_CHIP_ID_0;
+}
+
+static inline void nuwa_ftm5_watchdog_reset(struct nuwa_ftm5_watchdog *wd, uint32_t cooldown) {
+    if (!wd) return;
+    wd->health_ticks = 0u;
+    wd->empty_irq_reads = 0u;
+    wd->cooldown_ticks = cooldown;
+}
+
+// Advance awake watchdog by one poll tick. Returns:
+//   0 = no action, 1 = lightweight chip-ID health check, 2 = stuck-IRQ force re-arm/recovery.
+static inline int nuwa_ftm5_watchdog_tick(struct nuwa_ftm5_watchdog *wd, int has_active, int got_event, int irq_low_empty) {
+    if (!wd) return 0;
+    if (wd->cooldown_ticks > 0u) --wd->cooldown_ticks;
+    if (got_event || has_active) {
+        wd->health_ticks = 0u;
+        wd->empty_irq_reads = 0u;
+        return 0;
+    }
+    if (irq_low_empty) {
+        if (++wd->empty_irq_reads >= (uint32_t)NUWA_FTM5_STUCK_IRQ_LIMIT && wd->cooldown_ticks == 0u) {
+            nuwa_ftm5_watchdog_reset(wd, (uint32_t)NUWA_FTM5_RECOVER_COOLDOWN);
+            return 2;
+        }
+    } else {
+        wd->empty_irq_reads = 0u;
+    }
+    if (++wd->health_ticks >= (uint32_t)NUWA_FTM5_HEALTH_IDLE_TICKS && wd->cooldown_ticks == 0u) {
+        wd->health_ticks = 0u;
+        return 1;
     }
     return 0;
 }
