@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// Native iOS 18.6.2 (22G100) /System/Library/MediaCapture/H13ISP.mediacapture HAL plugin for Xiaomi 13 Pro (nuwa).
+// Native iOS 18.6.2 (22G100) /System/Library/MediaCapture/H16ISP.mediacapture HAL plugin for Xiaomi 13 Pro (nuwa).
 //
 // Loaded natively by cameracaptured / CMCapture.framework when the kernel publishes IOKit class
-// "AppleH13CamIn" (ProbeCameraDriverService table entry 1: "AppleH13CamIn" ->
-// "/System/Library/MediaCapture/H13ISP.mediacapture" -> "H13ISPCaptureDeviceCreate").
+// "AppleH16CamIn" (ProbeCameraDriverService table entry 0: "AppleH16CamIn" ->
+// "/System/Library/MediaCapture/H16ISP.mediacapture" -> "H16ISPCaptureDeviceCreate"). H16 is probed
+// before H13; the D64 dyld shared cache ships an Apple H13ISP.mediacapture that shadows that path.
 //
 // Phase 1 (mock pipeline verification):
 //   - PortTypeFront: 30 fps IOSurface-backed NV12/BGRA pure-white frames
@@ -2607,7 +2608,7 @@ static void nuwa_install_path_b1_hooks(void) {
  * Public entry point called by CMCapture.framework via dlsym
  * ============================================================================ */
 __attribute__((visibility("default")))
-OSStatus H13ISPCaptureDeviceCreate(CFAllocatorRef allocator, CFDictionaryRef options, CFTypeRef *deviceOut) {
+OSStatus H16ISPCaptureDeviceCreate(CFAllocatorRef allocator, CFDictionaryRef options, CFTypeRef *deviceOut) {
     (void)options;
     if (!deviceOut) return kNuwaErrParam;
     *deviceOut = NULL;
@@ -2618,7 +2619,7 @@ OSStatus H13ISPCaptureDeviceCreate(CFAllocatorRef allocator, CFDictionaryRef opt
         NuwaBaseObjectRef dev = NULL;
         OSStatus err = gCMDerivedObjectCreate(allocator, &kNuwaDeviceVTable, gDeviceClassID(), &dev);
         if (err != noErr || !dev) {
-            nuwa_cam_log("H13ISPCaptureDeviceCreate CMDerivedObjectCreate(device) failed err=%d", (int)err);
+            nuwa_cam_log("H16ISPCaptureDeviceCreate CMDerivedObjectCreate(device) failed err=%d", (int)err);
             return err ? err : kNuwaErrParam;
         }
         NuwaDeviceStorage *st = (NuwaDeviceStorage *)gCMBaseObjectGetDerivedStorage(dev);
@@ -2634,7 +2635,7 @@ OSStatus H13ISPCaptureDeviceCreate(CFAllocatorRef allocator, CFDictionaryRef opt
             if (front) CFRelease(front);
             if (back) CFRelease(back);
             CFRelease(dev);
-            nuwa_cam_log("H13ISPCaptureDeviceCreate stream creation failed err=%d", (int)err);
+            nuwa_cam_log("H16ISPCaptureDeviceCreate stream creation failed err=%d", (int)err);
             return err ? err : kNuwaErrParam;
         }
         const void *streams[2] = { front, back };
@@ -2643,13 +2644,18 @@ OSStatus H13ISPCaptureDeviceCreate(CFAllocatorRef allocator, CFDictionaryRef opt
         CFRelease(back);
 
         *deviceOut = dev;
-        nuwa_cam_log("H13ISPCaptureDeviceCreate OK dev=%p streams=2 (Front=WHITE, Back=BLUE)", dev);
+        nuwa_cam_log("H16ISPCaptureDeviceCreate OK dev=%p streams=2 (Front=WHITE, Back=BLUE)", dev);
         return noErr;
     }
 }
 
-/* Compatibility alias for tools that still resolve the generic entry name. */
+/* Compatibility aliases for tools that still resolve the H13 or generic entry name. */
+__attribute__((visibility("default")))
+OSStatus H13ISPCaptureDeviceCreate(CFAllocatorRef allocator, CFDictionaryRef options, CFTypeRef *deviceOut) {
+    return H16ISPCaptureDeviceCreate(allocator, options, deviceOut);
+}
+
 __attribute__((visibility("default")))
 OSStatus ISPCaptureDeviceCreate(CFAllocatorRef allocator, CFDictionaryRef options, CFTypeRef *deviceOut) {
-    return H13ISPCaptureDeviceCreate(allocator, options, deviceOut);
+    return H16ISPCaptureDeviceCreate(allocator, options, deviceOut);
 }

@@ -1,14 +1,16 @@
 diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
 --- a/bsd/kern/kern_exec.c
 +++ b/bsd/kern/kern_exec.c
-@@ -7887,7 +7887,55 @@ native_gpu_addon_prepare(proc_t p, user_addr_t scratch)
+@@ -7887,7 +7887,57 @@ native_gpu_addon_prepare(proc_t p, user_addr_t scratch)
  		native_gpu_addon4_stage = audio_stage;
  		native_gpu_addon4_status = audio_error;
  		printf("audio: plug-in mount stage %d status %d\n", audio_stage, audio_error);
  	}
-+	/* Camera HAL (nuwa iOS 18.6.2 22G100 / D64AP): expose the owner H13ISP.mediacapture
-+	 * plugin and sanitized D64 CMCapture plists. D64 has an empty /System/Library/MediaCapture,
-+	 * so union-mount over it; if absent, union-mount the owner camera/ prefix over /System/Library. */
++	/* Camera HAL (nuwa iOS 18.6.2 22G100 / D64AP): expose the owner H16ISP.mediacapture
++	 * plugin and sanitized D64 CMCapture plists. CMCapture probes AppleH16CamIn before H13,
++	 * so H16ISP.mediacapture is selected instead of the dyld shared cache's Apple H13 plugin.
++	 * D64 has an empty /System/Library/MediaCapture, so union-mount over it; if absent,
++	 * union-mount the owner camera/ prefix over /System/Library. */
 +	{
 +		uint32_t camera_enabled = 1;
 +		PE_parse_boot_argn("camera", &camera_enabled, sizeof(camera_enabled));
@@ -28,7 +30,7 @@ diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
 +				    camera_mc_source, sizeof(camera_mc_source),
 +				    camera_mc_point, sizeof(camera_mc_point),
 +				    "/System/Library/MediaCapture",
-+				    "/System/Library/MediaCapture/H13ISP.mediacapture",
++				    "/System/Library/MediaCapture/H16ISP.mediacapture",
 +				    &camera_hal_stage, &camera_hal_status);
 +			} else {
 +				static const char camera_lib_source[] = "/private/var/ngpu/camera";
@@ -37,7 +39,7 @@ diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
 +				    camera_lib_source, sizeof(camera_lib_source),
 +				    camera_lib_point, sizeof(camera_lib_point),
 +				    "/System/Library/Extensions",
-+				    "/System/Library/MediaCapture/H13ISP.mediacapture",
++				    "/System/Library/MediaCapture/H16ISP.mediacapture",
 +				    &camera_hal_stage, &camera_hal_status);
 +			}
 +			printf("camera: hal mount stage %d status %d (mc_dir=%d)\n",

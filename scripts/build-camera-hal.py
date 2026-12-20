@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Build /System/Library/MediaCapture/H13ISP.mediacapture for nuwa iOS 18.6.2 (22G100 / D64AP).
+"""Build /System/Library/MediaCapture/H16ISP.mediacapture for nuwa iOS 18.6.2 (22G100 / D64AP).
 
-Staged into gpuaddon.bin under camera/MediaCapture/H13ISP.mediacapture and camera/D64/<plists>
+Staged into gpuaddon.bin under camera/MediaCapture/H16ISP.mediacapture and camera/D64/<plists>
 so patches/xnu-11417/nuwa-camera-d64-mount.patch exposes them under /System/Library/MediaCapture
 and /System/Library/PrivateFrameworks/CMCapture.framework/D64 for cameracaptured when the kernel
-publishes IOKit class "AppleH13CamIn" (ProbeCameraDriverService entry 1 on 22G100).
+publishes IOKit classes "AppleH16CamIn" + "AppleH13CamIn" (ProbeCameraDriverService entries 0/1 on
+22G100, drained H16 first so the dyld shared cache's Apple H13ISP.mediacapture cannot shadow us).
 
 usage: build-camera-hal.py OUTPUT_DIR [ios18] --os-root OS_MOUNT [--plists-source DIR]
 """
@@ -70,11 +71,11 @@ def main():
     sanitizer = load_sanitizer(device)
     sanitize_report = sanitizer.sanitize_dir(plists_source, d64_dir, path_b1=True)
 
-    # 2. Compile the native H13ISP.mediacapture dylib (arm64e, iOS 18.6.2).
+    # 2. Compile the native H16ISP.mediacapture dylib (arm64e, iOS 18.6.2).
     sdk = subprocess.check_output(['xcrun', '--sdk', 'iphoneos', '--show-sdk-path'], text=True).strip()
     src = device / 'camera/NuwaIspCapture.m'
     vcp_cfg = device / 'camera/vcp_hevc.cfg'
-    dylib = mc_dir / 'H13ISP.mediacapture'
+    dylib = mc_dir / 'H16ISP.mediacapture'
     subprocess.run([
         'xcrun', 'clang',
         '-target', 'arm64e-apple-ios18.0',
@@ -85,7 +86,7 @@ def main():
         '-fvisibility=hidden',
         '-Wall', '-Wextra', '-Werror',
         '-dynamiclib',
-        '-install_name', '/System/Library/MediaCapture/H13ISP.mediacapture',
+        '-install_name', '/System/Library/MediaCapture/H16ISP.mediacapture',
         '-framework', 'Foundation',
         '-framework', 'CoreFoundation',
         '-framework', 'CoreMedia',
@@ -96,7 +97,7 @@ def main():
     ], check=True)
 
     exports = subprocess.check_output(['nm', '-gU', str(dylib)], text=True)
-    for symbol in ('_H13ISPCaptureDeviceCreate', '_ISPCaptureDeviceCreate'):
+    for symbol in ('_H16ISPCaptureDeviceCreate', '_H13ISPCaptureDeviceCreate', '_ISPCaptureDeviceCreate'):
         if symbol not in exports.split():
             raise SystemExit(f'Missing exported {symbol} in {dylib}')
 
@@ -128,6 +129,7 @@ def main():
 
     report = {
         'bundle_id': BUNDLE_ID,
+        'plugin': dylib.name,
         'target': args.target,
         'cdhash': cdhash,
         'sha256': hashlib.sha256(dylib.read_bytes()).hexdigest(),

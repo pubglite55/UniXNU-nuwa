@@ -565,7 +565,7 @@ if BUILD == '22G100':
     for directory in ('include', 'kernel', 'shim', 'src'):
         video_sources += sorted((iris / directory).glob('*.h'))
 
-    # Camera Phase 1 (iOS 18.6.2 22G100 / D64AP): AppleH13CamIn IOKit service for H13ISP.mediacapture.
+    # Camera Phase 1 (iOS 18.6.2 22G100 / D64AP): AppleH16CamIn + AppleH13CamIn IOKit services for H16ISP.mediacapture.
     compile_cpp(KITS / 'NuwaCameraProbe.cpp', OUT / 'NuwaCameraProbe.o', ('-I', str(KITS)))
     compile_cpp(KITS / 'NuwaCameraService.cpp', OUT / 'NuwaCameraService.o', ('-I', str(KITS)))
     camera_late = OUT / 'NuwaCameraService.late.o'

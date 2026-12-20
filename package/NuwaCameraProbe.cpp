@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// Registers and publishes AppleH13CamIn (NuwaCameraProbe.cpp) for iOS 18.6.2 (22G100 / D64AP)
-// cameracaptured / CMCapture.framework. Enabled by default (camera=1); pass camera=0 in boot-args to disable.
+// Registers and publishes AppleH16CamIn + AppleH13CamIn (NuwaCameraService.cpp) for iOS 18.6.2
+// (22G100 / D64AP) cameracaptured / CMCapture.framework. Enabled by default (camera=1); pass camera=0
+// in boot-args to disable.
 #include <IOKit/IOService.h>
 #include <IOKit/IOLib.h>
 #include <libkern/OSKextLib.h>
