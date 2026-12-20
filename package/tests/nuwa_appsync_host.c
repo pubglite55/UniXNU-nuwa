@@ -218,9 +218,42 @@ static void test_macho(void) {
     CHECK(!fat_code(fat, 0x4100)); // encrypted slice rejected
 }
 
+// Mirrors signingInfoWithApplicationIdentifier() in NuwaAppSync.m: a repaired
+// ad-hoc signature has no provisioning identity, so the in-memory signing info
+// handed to installd gets an application-identifier from the bundle Info.plist
+// (team-qualified when a team identifier entitlement exists). Existing values
+// are preserved unchanged.
+static int fill_application_identifier(const char *existing, const char *team,
+                                       const char *bundle_id, char *out, size_t cap) {
+    if (!out || cap == 0) return -1;
+    if (existing && existing[0]) {
+        snprintf(out, cap, "%s", existing);
+        return 0; // already present
+    }
+    if (!bundle_id || !bundle_id[0]) return -1; // cannot synthesize
+    if (team && team[0]) snprintf(out, cap, "%s.%s", team, bundle_id);
+    else snprintf(out, cap, "%s", bundle_id);
+    return 1; // synthesized
+}
+
+static void test_application_identifier(void) {
+    char out[128];
+    CHECK(fill_application_identifier(NULL, NULL, "com.jbprobe.minitest", out, sizeof(out)) == 1);
+    CHECK(strcmp(out, "com.jbprobe.minitest") == 0);
+    CHECK(fill_application_identifier(NULL, "TEAM123456", "com.example.app", out, sizeof(out)) == 1);
+    CHECK(strcmp(out, "TEAM123456.com.example.app") == 0);
+    CHECK(fill_application_identifier("TEAM.org.existing", NULL, "com.example.app", out, sizeof(out)) == 0);
+    CHECK(strcmp(out, "TEAM.org.existing") == 0);
+    CHECK(fill_application_identifier("", NULL, "com.example.app", out, sizeof(out)) == 1);
+    CHECK(strcmp(out, "com.example.app") == 0);
+    CHECK(fill_application_identifier(NULL, NULL, "", out, sizeof(out)) == -1);
+    CHECK(fill_application_identifier(NULL, "TEAM", NULL, out, sizeof(out)) == -1);
+}
+
 int main(void) {
     test_paths();
     test_macho();
+    test_application_identifier();
     if (failures) {
         fprintf(stderr, "FAIL: nuwa_appsync_host (%d/%d checks failed)\n", failures, checks);
         return 1;

@@ -58,6 +58,60 @@ static BOOL userBundle(NSURL *url) {
 // is the actual verifier that emits the 0xe8008019 failure. Hooking it directly
 // covers install paths that call the class method without our instance hook,
 // while still leaving non-user bundles on the native code path.
+static NSString *bundleIdentifierAtURL(NSURL *bundle) {
+    NSDictionary *plist = [NSDictionary dictionaryWithContentsOfURL:
+        [bundle URLByAppendingPathComponent:@"Info.plist"]];
+    if (![plist isKindOfClass:[NSDictionary class]]) return nil;
+    id identifier = plist[@"CFBundleIdentifier"];
+    return [identifier isKindOfClass:[NSString class]] && [(NSString *)identifier length] > 0
+        ? (NSString *)identifier : nil;
+}
+
+static NSString *bundleIdentifierForURL(NSURL *url) {
+    NSString *identifier = bundleIdentifierAtURL(url);
+    if (identifier) return identifier;
+    NSArray<NSString *> *parts = url.URLByResolvingSymlinksInPath.URLByStandardizingPath.pathComponents;
+    for (NSUInteger i = 0; i < parts.count; ++i) {
+        if ([parts[i] hasSuffix:@".app"] && parts[i].length > 4) {
+            NSURL *root = [NSURL fileURLWithPath:
+                [NSString pathWithComponents:[parts subarrayWithRange:NSMakeRange(0, i + 1)]]];
+            return bundleIdentifierAtURL(root);
+        }
+    }
+    return nil;
+}
+
+// A repaired ad-hoc signature has no provisioning identity, so libmis returns
+// no application-identifier entitlement. installd's
+// -[MIInstallableBundle _validateApplicationIdentifierForNewBundleSigningInfo:error:]
+// rejects such fresh installs ("Application is missing the application-identifier
+// entitlement."). Supply the identifier in the in-memory signing info for user
+// bundles only, as AppSync Unified does; the bundle on disk and its runtime
+// entitlements are unchanged.
+static id signingInfoWithApplicationIdentifier(id info, NSURL *url) {
+    if (![info isKindOfClass:[NSDictionary class]]) return info;
+    NSDictionary *source = (NSDictionary *)info;
+    id current = source[@"Entitlements"];
+    NSDictionary *entitlements = [current isKindOfClass:[NSDictionary class]] ? (NSDictionary *)current : nil;
+    id existing = entitlements[@"application-identifier"];
+    if ([existing isKindOfClass:[NSString class]] && [(NSString *)existing length] > 0) return info;
+    NSString *bundleIdentifier = bundleIdentifierForURL(url);
+    if (!bundleIdentifier) {
+        id signingIdentifier = source[@"SigningID"];
+        if ([signingIdentifier isKindOfClass:[NSString class]] && [(NSString *)signingIdentifier length] > 0)
+            bundleIdentifier = (NSString *)signingIdentifier;
+    }
+    if (!bundleIdentifier) return info;
+    id team = entitlements[@"com.apple.developer.team-identifier"];
+    NSString *applicationIdentifier = [team isKindOfClass:[NSString class]] && [(NSString *)team length] > 0
+        ? [NSString stringWithFormat:@"%@.%@", (NSString *)team, bundleIdentifier] : bundleIdentifier;
+    NSMutableDictionary *patched = [source mutableCopy];
+    NSMutableDictionary *updated = entitlements ? [entitlements mutableCopy] : [NSMutableDictionary dictionary];
+    updated[@"application-identifier"] = applicationIdentifier;
+    patched[@"Entitlements"] = [updated copy];
+    return [patched copy];
+}
+
 static id validateURL(id self, SEL command, NSURL *url, id options, NSError **error) {
     if (!classVerifierActive || !userBundle(url))
         return originalClassValidation(self, command, url, options, error);
@@ -75,7 +129,7 @@ static id validateURL(id self, SEL command, NSURL *url, id options, NSError **er
         if (info) result = info;
         return info != nil;
     }, error);
-    return valid ? result : nil;
+    return valid ? signingInfoWithApplicationIdentifier(result, url) : nil;
 }
 
 static BOOL validate(id self, SEL command, NSError **error) {

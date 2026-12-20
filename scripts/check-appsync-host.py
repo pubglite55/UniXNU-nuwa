@@ -25,6 +25,15 @@ HOST_TEST = DEVICE / 'package/tests/nuwa_appsync_host.c'
 #   +[MICodeSigningVerifier _validateSignatureAndCopyInfoForURL:withOptions:error:]
 #       @40@0:8@16@24^@32
 #   +[MICodeSigningVerifier codeSigningVerifierForBundle:] @24@0:8@16
+#   -[MICodeSigningVerifier _getMICodeSignerTypeFromMISInfoDict:codeSignerType:profileType:error:]
+#       B48@0:8@16^Q24^Q32^@40 (0x1bcbf2244): requires SignerType in the libmis info
+#       dict (0/1/2/4 accepted; libmis AllowAdHocSigning returns 1) and reads
+#       ValidatedBy{Profile,UniversalProfile,LocalProfile}. installd's
+#       -[MIInstallableBundle _validateApplicationIdentifierForNewBundleSigningInfo:error:]
+#       requires Entitlements["application-identifier"], which a repaired
+#       ad-hoc/unsigned bundle does not carry on disk (observed on 22G100 with
+#       PackageType=Developer: "Application is missing the application-identifier
+#       entitlement."), so NuwaAppSync.m supplies it in the in-memory info dict.
 EXPECTED_METHODS = {
     'performValidationWithError:': ('B', 1, ('^@',)),
     'bundle': ('@', 0, ()),
@@ -65,7 +74,13 @@ def check_adapter():
         raise SystemExit('NuwaAppSync.m does not install the class verifier hook')
     if 'classVerifierActive' not in source:
         raise SystemExit('NuwaAppSync.m lacks class hook state guard')
-    return 'NuwaAppSync ABI and path guards match 22G100 evidence'
+    for needle in ('signingInfoWithApplicationIdentifier', 'bundleIdentifierForURL',
+                   'CFBundleIdentifier', 'application-identifier',
+                   'com.apple.developer.team-identifier', 'patched[@"Entitlements"]',
+                   'return valid ? signingInfoWithApplicationIdentifier(result, url) : nil;'):
+        if needle not in source:
+            raise SystemExit(f'NuwaAppSync.m missing application-identifier signing info step: {needle}')
+    return 'NuwaAppSync ABI, path guards and signing-info repair match 22G100 evidence'
 
 
 def check_patch():
@@ -107,12 +122,15 @@ def check_build_script():
 def check_host_test():
     text = HOST_TEST.read_text(encoding='utf-8')
     for required in ('user_bundle_path', 'thin_code', 'fat_code', 'test_paths', 'test_macho',
-                     'LC_ENCRYPTION_INFO_64', 'FAT_CIGAM'):
+                     'LC_ENCRYPTION_INFO_64', 'FAT_CIGAM',
+                     'fill_application_identifier', 'test_application_identifier'):
         if required not in text:
             raise SystemExit(f'nuwa_appsync_host.c missing {required}')
     if 'cryptid != 0' not in text:
         raise SystemExit('nuwa_appsync_host.c must reject cryptid != 0')
-    return 'nuwa_appsync_host.c covers path, thin/fat Mach-O and FairPlay rejection'
+    if 'test_application_identifier();' not in text:
+        raise SystemExit('nuwa_appsync_host.c must run test_application_identifier()')
+    return 'nuwa_appsync_host.c covers path, thin/fat Mach-O, FairPlay and application-identifier synthesis'
 
 
 def main():
