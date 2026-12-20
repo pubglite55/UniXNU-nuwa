@@ -2,7 +2,7 @@
 // Pure C11 protocol, framing, argument tokenizer, and auth helpers for unixnu-shd (package/NuwaRootShell.c).
 // Shared between the arm64e iOS root daemon and package/tests/nuwa_root_shell_host.c.
 //
-// Wire protocol (TCP, default 127.0.0.1:2222 on nuwa iOS 18.6.2):
+// Wire protocol (TCP, default 127.0.0.1:2223 on nuwa iOS 18.6.2; 2222 is reserved for Dropbear):
 //   server -> client: "__READY__ unixnu-shd/1 uid=<uid> gid=<gid> auth=<0|1>\n"
 //   if auth=1: client sends "AUTH <token>\n"; server answers "__AUTH__ ok\n" or "__AUTH__ denied\n"
 //   command:   one LF-terminated line (CRLF accepted); command output bytes are followed by
@@ -38,7 +38,7 @@
 #define NUWA_SH_PROTOCOL_VERSION "1"
 #define NUWA_SH_READY_BANNER "__READY__ unixnu-shd/" NUWA_SH_PROTOCOL_VERSION
 #define NUWA_SH_DEFAULT_BIND "127.0.0.1"
-#define NUWA_SH_DEFAULT_PORT 2222u
+#define NUWA_SH_DEFAULT_PORT 2223u
 #define NUWA_SH_DEFAULT_MAX_CLIENTS 8u
 #define NUWA_SH_MAX_CLIENTS_LIMIT 32u
 #define NUWA_SH_MAX_LINE_BYTES 4096u

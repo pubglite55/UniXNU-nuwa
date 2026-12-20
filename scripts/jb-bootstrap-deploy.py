@@ -3,8 +3,8 @@
 
 Reads `.tmp/jb-bootstrap/FILELIST.tsv` and the matching `jbroot/` tree (produced
 by jb-ext, board #51) and deploys directories, regular files, symlinks, modes
-and owners to a device root (default /private/var/jb) using only unixnu-shd
-built-in commands:
+and owners to the canonical trust root (default /private/var/jb.app/jb, with
+/private/var/jb -> jb.app/jb) using only unixnu-shd built-in commands:
 
   mkdir -p <dir...>
   put <path> <nbytes>\n<raw bytes>   (then mv temporary -> final)
@@ -14,14 +14,15 @@ built-in commands:
   rm -rf <path>                      (cleanup best effort)
 
 Transport: the host talks to a unixnu-shd TCP listener on the device loopback
-(127.0.0.1:2222 by default) reachable through usbmuxd.  Pass --start-forward
-to launch `pymobiledevice3 usbmux forward <local-port> <port>` automatically;
-otherwise a forward is expected to be running already.
+(127.0.0.1:2223 by default; port 2222 is reserved for Dropbear) reachable
+through usbmuxd.  Pass --start-forward to launch
+`pymobiledevice3 usbmux forward <local-port> <port>` automatically; otherwise a
+forward is expected to be running already.
 
 Safety: DRY-RUN is the default.  --apply is required to open a socket or spawn
 a forward.  This script never flashes or reboots the device and this draft was
 not executed against a device by its author.  Note that running files from
-/private/var/jb still requires the Phase 2 kernel AMFI/trustcache path.
+/private/var/jb.app/jb still requires the Phase 2 kernel AMFI/trustcache path.
 """
 import argparse
 import hashlib
@@ -433,13 +434,15 @@ def plan_groups(entries: list, device_root: str) -> dict:
 
 def describe(args, entries: list, groups: dict) -> None:
     files_bytes = sum(e.size for e in groups['files'])
-    print(f'DRY-RUN: device_root={args.device_root} host={args.host}:{args.local_port} '
-          f'device_port={args.port} force={args.force}')
+    print(f'DRY-RUN: device_root={args.device_root} jb_link={args.jb_link or "(disabled)"} '
+          f'host={args.host}:{args.local_port} device_port={args.port} force={args.force}')
+    if args.jb_link and not args.no_jb_link:
+        print(f'jb_link: preflight symlink {args.jb_link} -> {posixpath.relpath(args.device_root, posixpath.dirname(args.jb_link))}')
     print(f'entries={len(entries)} dirs={len(groups["dirs"])} files={len(groups["files"])} '
           f'files_bytes={files_bytes} symlinks={len(groups["symlinks"])}')
     print(f'chmod_groups={len(groups["modes"])} chown_groups={len(groups["owners"])} '
           f'chown_paths={sum(len(v) for v in groups["owners"].values())}')
-    print('order: mkdir -p -> put+mv files -> symlink -> chown -> chmod')
+    print('order: jb_link preflight -> mkdir -p -> put+mv files -> symlink -> chown -> chmod')
     if args.verbose:
         for entry in entries:
             detail = entry.target if entry.kind == 'symlink' else (f'size={entry.size}' if entry.kind == 'file' else '')
@@ -452,6 +455,29 @@ def describe(args, entries: list, groups: dict) -> None:
             print(f'  ... {len(entries) - len(sample)} more entries (use --verbose to list all)')
 
 
+def ensure_jb_link(args, client: ShellClient) -> None:
+    if args.no_jb_link or not args.jb_link:
+        return
+    link = args.jb_link
+    target = posixpath.relpath(args.device_root, posixpath.dirname(link))
+    if link == args.device_root:
+        raise DeployError('--jb-link must differ from --device-root')
+    try:
+        output = client.run_cmd('stat', link)
+    except DeployError as exc:
+        if 'No such file or directory' not in str(exc):
+            raise
+        output = []
+    if output:
+        mode_field = next((tok.split('=', 1)[1] for tok in output[0].split() if tok.startswith('mode=')), '')
+        if not mode_field.startswith('l'):
+            raise DeployError(f'refusing to replace non-symlink {link} (mode={mode_field or "?"}); migrate it first')
+        print(f'jb_link: existing symlink {link} -> updating to {target}')
+    else:
+        print(f'jb_link: creating symlink {link} -> {target}')
+    client.run_cmd('symlink', '-f', target, link)
+
+
 def deploy(args, entries: list, groups: dict, client: ShellClient) -> None:
     dirs = groups['dirs']
     files = groups['files']
@@ -460,6 +486,9 @@ def deploy(args, entries: list, groups: dict, client: ShellClient) -> None:
     owners = groups['owners']
     temp_suffix = f'.unixnu-tmp-{os.getpid()}'
     print(f'APPLY: {client.banner} -> {args.device_root}')
+
+    # 0. Canonical trust layout: /private/var/jb -> jb.app/jb symlink preflight.
+    ensure_jb_link(args, client)
 
     # 1. Directories: device root plus every directory entry (mkdir -p is idempotent).
     dir_paths = [args.device_root]
@@ -531,10 +560,14 @@ def build_parser():
                         help='default: .tmp/jb-bootstrap under the workspace or repo root')
     parser.add_argument('--jbroot', type=Path, default=None)
     parser.add_argument('--filelist', type=Path, default=None)
-    parser.add_argument('--device-root', default='/private/var/jb')
+    parser.add_argument('--device-root', default='/private/var/jb.app/jb')
+    parser.add_argument('--jb-link', default='/private/var/jb',
+                        help='symlink path that must point at --device-root (default /private/var/jb)')
+    parser.add_argument('--no-jb-link', action='store_true',
+                        help='skip the --jb-link preflight/symlink creation')
     parser.add_argument('--host', default='127.0.0.1')
-    parser.add_argument('--port', type=int, default=2222, help='device listener port behind usbmux forward')
-    parser.add_argument('--local-port', type=int, default=2222, help='host port connected to (usbmux forward source)')
+    parser.add_argument('--port', type=int, default=2223, help='device listener port behind usbmux forward')
+    parser.add_argument('--local-port', type=int, default=2223, help='host port connected to (usbmux forward source)')
     parser.add_argument('--token', default=None)
     parser.add_argument('--token-file', default=None)
     parser.add_argument('--single', default=None, help='deploy one FILELIST entry (plus ancestor dirs), e.g. usr/bin/dash')
@@ -551,6 +584,8 @@ def build_parser():
 
 def run(args) -> int:
     args.device_root = clean_device_root(args.device_root)
+    if args.jb_link:
+        args.jb_link = clean_device_root(args.jb_link)
     if args.port < 1 or args.port > 65535 or args.local_port < 1 or args.local_port > 65535:
         raise DeployError('ports must be in 1..65535')
     bootstrap_dir = (args.bootstrap_dir or default_bootstrap_dir()).resolve()

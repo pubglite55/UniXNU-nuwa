@@ -5,11 +5,13 @@
 // provides a small built-in command set (ls/cat/stat/mkdir/rm/chmod/put/...) plus exec and PTY
 // shell spawning when a shell is installed under /private/var/jb or elsewhere.
 //
-// Listens on 127.0.0.1:2222 by default (override with --port/--bind or UNIXNU_SHELL_PORT/UNIXNU_SHELL_BIND).
+// Listens on 127.0.0.1:2223 by default (override with --port/--bind or UNIXNU_SHELL_PORT/UNIXNU_SHELL_BIND).
+// Port 2222 is left free for the bootstrap Dropbear listener.
 // Optional fixed token auth: --token, --token-file, UNIXNU_SHELL_TOKEN, or /private/var/ngpu/etc/shell.token
 // (empty token disables auth; loopback-only binding avoids LAN exposure).
-// Each accepted connection is handled by a forked child so disconnects, crashes, blocking exec calls,
-// and multiple clients are isolated. Large buffers are heap-allocated to keep stack frames shallow.
+// Each accepted connection runs in its own pthread session so disconnects, blocking exec calls, and
+// multiple clients are isolated without fork(); external programs use posix_spawn. Large buffers are
+// heap-allocated to keep stack frames shallow.
 
 #ifndef _DARWIN_C_SOURCE
 #define _DARWIN_C_SOURCE 1
@@ -25,7 +27,9 @@
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <poll.h>
+#include <pthread.h>
 #include <signal.h>
+#include <spawn.h>
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -43,6 +47,7 @@
 #include <unistd.h>
 
 #ifdef __APPLE__
+#include <dlfcn.h>
 #include <os/log.h>
 #endif
 
@@ -81,7 +86,10 @@ typedef struct pty_bridge {
 
 static unixnu_sh_config_t g_cfg;
 static volatile sig_atomic_t g_stop = 0;
-static pid_t g_children[NUWA_SH_MAX_CLIENTS_LIMIT];
+static pthread_mutex_t g_sessions_lock = PTHREAD_MUTEX_INITIALIZER;
+static size_t g_active_sessions = 0u;
+static pthread_mutex_t g_exec_lock = PTHREAD_MUTEX_INITIALIZER;
+static pid_t g_exec_pids[NUWA_SH_MAX_CLIENTS_LIMIT];
 
 #ifdef __APPLE__
 static os_log_t g_os_log;
@@ -94,24 +102,42 @@ static os_log_t g_os_log;
 #endif
 
 static void sh_log(const char *fmt, ...) NUWA_SH_PRINTF_LIKE(1, 2);
+static void sh_log_info(const char *fmt, ...) NUWA_SH_PRINTF_LIKE(1, 2);
 
 static void
-sh_log(const char *fmt, ...)
+sh_log_emit(bool is_error, const char *fmt, va_list ap)
 {
     char msg[384];
-    va_list ap;
-    va_start(ap, fmt);
     int n = vsnprintf(msg, sizeof msg, fmt, ap);
-    va_end(ap);
     if (n < 0) return;
     msg[sizeof msg - 1u] = '\0';
 #ifdef __APPLE__
     if (g_os_log != NULL) {
-        os_log_error(g_os_log, "[%{public}s] %{public}s", NUWA_SH_LOG_TAG, msg);
+        if (is_error) os_log_error(g_os_log, "[%{public}s] %{public}s", NUWA_SH_LOG_TAG, msg);
+        else os_log_info(g_os_log, "[%{public}s] %{public}s", NUWA_SH_LOG_TAG, msg);
     }
 #else
+    (void)is_error;
     fprintf(stderr, "[%s] %s\n", NUWA_SH_LOG_TAG, msg);
 #endif
+}
+
+static void
+sh_log(const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    sh_log_emit(true, fmt, ap);
+    va_end(ap);
+}
+
+static void
+sh_log_info(const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    sh_log_emit(false, fmt, ap);
+    va_end(ap);
 }
 
 static void
@@ -267,12 +293,6 @@ on_stop_signal(int sig)
 }
 
 static void
-on_chld_signal(int sig)
-{
-    (void)sig;
-}
-
-static void
 set_socket_flags(int fd)
 {
     if (fd < 0) return;
@@ -412,7 +432,7 @@ print_usage(FILE *out)
     fprintf(out,
         "usage: unixnu-shd [--port N] [--bind IP] [--token TOKEN | --token-file PATH]\n"
         "                  [--shell PATH] [--max-clients N] [--version] [--help]\n"
-        "defaults: bind=127.0.0.1 port=2222 max-clients=8 auth=disabled\n");
+        "defaults: bind=127.0.0.1 port=2223 max-clients=8 auth=disabled\n");
 }
 
 static int
@@ -757,7 +777,7 @@ mkdir_parents(const char *path)
     int r = mkdir(copy, 0755);
     if (r != 0 && errno == EEXIST) {
         struct stat st;
-        if (lstat(copy, &st) == 0 && S_ISDIR(st.st_mode)) r = 0;
+        if (stat(copy, &st) == 0 && S_ISDIR(st.st_mode)) r = 0;
     }
     int e = errno;
     free(copy);
@@ -868,8 +888,11 @@ cmd_rm(client_t *c, int argc, char **argv)
         if (unlink(path) == 0) continue;
         int err = errno;
         if (err == EISDIR || err == EPERM) {
-            if (rmdir(path) == 0) continue;
-            err = errno;
+            struct stat st;
+            if (lstat(path, &st) == 0 && S_ISDIR(st.st_mode)) {
+                if (rmdir(path) == 0) continue;
+                err = errno;
+            }
         }
         if (force && err == ENOENT) continue;
         (void)client_send_fmt(c, "ERR rm: %s: %s\n", path, strerror(err));
@@ -1225,79 +1248,107 @@ cmd_help(client_t *c)
     return client_send_str(c, text) ? 0 : 1;
 }
 
-static void
-reset_child_signals(void)
+static char *
+resolve_program_path(const char *prog)
 {
-    signal(SIGPIPE, SIG_DFL);
-    signal(SIGINT, SIG_DFL);
-    signal(SIGTERM, SIG_DFL);
-    signal(SIGHUP, SIG_DFL);
-    signal(SIGCHLD, SIG_DFL);
-    signal(SIGQUIT, SIG_DFL);
-}
-
-static void
-write_stderr_str(const char *s)
-{
-    if (s == NULL) return;
-    size_t len = strlen(s);
-    while (len > 0u) {
-        ssize_t n = write(2, s, len);
-        if (n > 0) {
-            s += (size_t)n;
-            len -= (size_t)n;
-        } else if (n < 0 && errno == EINTR) {
-            continue;
-        } else {
-            break;
+    if (prog == NULL || prog[0] == '\0') return NULL;
+    if (strchr(prog, '/') != NULL) return dup_str(prog);
+    const char *path = getenv("PATH");
+    if (path == NULL || path[0] == '\0') path = "/usr/bin:/bin:/usr/sbin:/sbin";
+    const char *p = path;
+    while (*p != '\0') {
+        const char *end = strchr(p, ':');
+        size_t len = end == NULL ? strlen(p) : (size_t)(end - p);
+        if (len > 0u) {
+            size_t plen = strlen(prog);
+            char *candidate = malloc(len + 1u + plen + 1u);
+            if (candidate == NULL) return NULL;
+            memcpy(candidate, p, len);
+            candidate[len] = '/';
+            memcpy(candidate + len + 1u, prog, plen + 1u);
+            if (access(candidate, X_OK) == 0) return candidate;
+            free(candidate);
         }
+        if (end == NULL) break;
+        p = end + 1;
     }
-}
-
-static void
-child_exec_error(const char *prefix, const char *path, int err)
-{
-    write_stderr_str("ERR ");
-    write_stderr_str(prefix);
-    write_stderr_str(" ");
-    write_stderr_str(path);
-    write_stderr_str(": ");
-    write_stderr_str(strerror(err));
-    write_stderr_str("\n");
+    return dup_str(prog);
 }
 
 static int
 run_external(client_t *c, int argc, char **argv)
 {
     if (argc <= 0 || argv == NULL || argv[0] == NULL) return 0;
-    pid_t pid = fork();
-    if (pid < 0) {
-        (void)client_send_fmt(c, "ERR exec: fork: %s\n", strerror(errno));
+    extern char **environ;
+    char *program = resolve_program_path(argv[0]);
+    if (program == NULL) {
+        (void)client_send_fmt(c, "ERR exec: out of memory\n");
         return 126;
     }
-    if (pid == 0) {
-        reset_child_signals();
-        int devnull = open("/dev/null", O_RDONLY);
-        if (devnull >= 0) {
-            (void)dup2(devnull, 0);
-            if (devnull > 2) close(devnull);
-        }
-        (void)dup2(c->fd, 1);
-        (void)dup2(c->fd, 2);
-        if (c->fd > 2) close(c->fd);
-        if (strchr(argv[0], '/') != NULL) execv(argv[0], argv);
-        else execvp(argv[0], argv);
-        int err = errno;
-        child_exec_error("exec", argv[0], err);
-        _exit(err == ENOENT ? 127 : 126);
+    posix_spawn_file_actions_t actions;
+    posix_spawnattr_t attr;
+    if (posix_spawn_file_actions_init(&actions) != 0) {
+        free(program);
+        (void)client_send_fmt(c, "ERR exec: spawn init failed\n");
+        return 126;
     }
+    if (posix_spawnattr_init(&attr) != 0) {
+        posix_spawn_file_actions_destroy(&actions);
+        free(program);
+        (void)client_send_fmt(c, "ERR exec: spawn attr init failed\n");
+        return 126;
+    }
+    short flags = (short)(POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK);
+    sigset_t empty_mask;
+    sigemptyset(&empty_mask);
+    sigset_t default_sigs;
+    sigemptyset(&default_sigs);
+    sigaddset(&default_sigs, SIGPIPE);
+    sigaddset(&default_sigs, SIGINT);
+    sigaddset(&default_sigs, SIGTERM);
+    sigaddset(&default_sigs, SIGHUP);
+    sigaddset(&default_sigs, SIGCHLD);
+    sigaddset(&default_sigs, SIGQUIT);
+    (void)posix_spawnattr_setflags(&attr, flags);
+    (void)posix_spawnattr_setsigmask(&attr, &empty_mask);
+    (void)posix_spawnattr_setsigdefault(&attr, &default_sigs);
+    (void)posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0);
+    (void)posix_spawn_file_actions_adddup2(&actions, c->fd, 1);
+    (void)posix_spawn_file_actions_adddup2(&actions, c->fd, 2);
+    if (c->fd > 2) (void)posix_spawn_file_actions_addclose(&actions, c->fd);
+
+    pid_t pid = 0;
+    int sr = posix_spawn(&pid, program, &actions, &attr, argv, environ);
+    posix_spawnattr_destroy(&attr);
+    posix_spawn_file_actions_destroy(&actions);
+    if (sr != 0) {
+        (void)client_send_fmt(c, "ERR exec: %s: %s\n", argv[0], strerror(sr));
+        free(program);
+        return sr == ENOENT ? 127 : 126;
+    }
+    free(program);
+    (void)pthread_mutex_lock(&g_exec_lock);
+    for (size_t i = 0u; i < NUWA_SH_MAX_CLIENTS_LIMIT; i++) {
+        if (g_exec_pids[i] <= 0) {
+            g_exec_pids[i] = pid;
+            break;
+        }
+    }
+    (void)pthread_mutex_unlock(&g_exec_lock);
+
     int status = 0;
     for (;;) {
         pid_t w = waitpid(pid, &status, 0);
         if (w == pid) break;
         if (w < 0 && errno == EINTR) continue;
-        if (w < 0) return 126;
+        if (w < 0) status = 0;
+        break;
     }
+    (void)pthread_mutex_lock(&g_exec_lock);
+    for (size_t i = 0u; i < NUWA_SH_MAX_CLIENTS_LIMIT; i++) {
+        if (g_exec_pids[i] == pid) g_exec_pids[i] = 0;
+    }
+    (void)pthread_mutex_unlock(&g_exec_lock);
     if (WIFEXITED(status)) return WEXITSTATUS(status);
     if (WIFSIGNALED(status)) return 128 + WTERMSIG(status);
     return 1;
@@ -1326,6 +1377,51 @@ resolve_shell_path(void)
     return NULL;
 }
 
+static bool
+pty_open_master(int *master_out, char *slave_path, size_t slave_cap)
+{
+    typedef int (*pty_int_fn)(int);
+    typedef char *(*pty_name_fn)(int);
+    pty_int_fn p_openpt = NULL;
+    pty_int_fn p_grantpt = NULL;
+    pty_int_fn p_unlockpt = NULL;
+    pty_name_fn p_ptsname = NULL;
+#ifdef __APPLE__
+    // iPhoneOS SDK marks the legacy PTY helpers API-unavailable; resolve them at runtime.
+    void *s_open = dlsym(RTLD_DEFAULT, "posix_openpt");
+    void *s_grant = dlsym(RTLD_DEFAULT, "grantpt");
+    void *s_unlock = dlsym(RTLD_DEFAULT, "unlockpt");
+    void *s_name = dlsym(RTLD_DEFAULT, "ptsname");
+    memcpy(&p_openpt, &s_open, sizeof p_openpt);
+    memcpy(&p_grantpt, &s_grant, sizeof p_grantpt);
+    memcpy(&p_unlockpt, &s_unlock, sizeof p_unlockpt);
+    memcpy(&p_ptsname, &s_name, sizeof p_ptsname);
+#else
+    p_openpt = posix_openpt;
+    p_grantpt = grantpt;
+    p_unlockpt = unlockpt;
+    p_ptsname = ptsname;
+#endif
+    if (p_openpt == NULL || p_grantpt == NULL || p_unlockpt == NULL || p_ptsname == NULL) {
+        errno = ENOSYS;
+        return false;
+    }
+    int master = p_openpt(O_RDWR | O_NOCTTY);
+    if (master < 0) return false;
+    if (p_grantpt(master) != 0 || p_unlockpt(master) != 0) {
+        close(master);
+        return false;
+    }
+    const char *sname = p_ptsname(master);
+    if (sname == NULL || !copy_str(slave_path, slave_cap, sname)) {
+        close(master);
+        errno = ENAMETOOLONG;
+        return false;
+    }
+    *master_out = master;
+    return true;
+}
+
 static int
 run_pty_shell(client_t *c, int argc, char **argv)
 {
@@ -1341,52 +1437,59 @@ run_pty_shell(client_t *c, int argc, char **argv)
     for (int i = 1; i < argc && nargs < NUWA_SH_MAX_ARGS + 1u; i++) exec_argv[nargs++] = argv[i];
     exec_argv[nargs] = NULL;
 
-    int master = posix_openpt(O_RDWR | O_NOCTTY);
-    if (master < 0) {
-        (void)client_send_fmt(c, "ERR pty: posix_openpt: %s\n", strerror(errno));
-        return 1;
-    }
-    if (grantpt(master) != 0 || unlockpt(master) != 0) {
-        (void)client_send_fmt(c, "ERR pty: grantpt/unlockpt: %s\n", strerror(errno));
-        close(master);
-        return 1;
-    }
+    int master = -1;
     char slave_path[128];
-    const char *sname = ptsname(master);
-    if (sname == NULL || !copy_str(slave_path, sizeof slave_path, sname)) {
-        (void)client_send_fmt(c, "ERR pty: ptsname failed\n");
+    if (!pty_open_master(&master, slave_path, sizeof slave_path)) {
+        (void)client_send_fmt(c, "ERR pty: open failed: %s\n", strerror(errno));
+        return 1;
+    }
+    extern char **environ;
+    posix_spawn_file_actions_t actions;
+    posix_spawnattr_t attr;
+    if (posix_spawn_file_actions_init(&actions) != 0) {
+        (void)client_send_fmt(c, "ERR pty: spawn init failed\n");
         close(master);
         return 1;
     }
-    pid_t pid = fork();
-    if (pid < 0) {
-        (void)client_send_fmt(c, "ERR pty: fork: %s\n", strerror(errno));
+    if (posix_spawnattr_init(&attr) != 0) {
+        posix_spawn_file_actions_destroy(&actions);
+        (void)client_send_fmt(c, "ERR pty: spawn attr init failed\n");
         close(master);
         return 1;
     }
-    if (pid == 0) {
-        reset_child_signals();
-        (void)setsid();
-        int slave = open(slave_path, O_RDWR);
-        if (slave < 0) {
-            child_exec_error("pty", slave_path, errno);
-            _exit(127);
-        }
-#ifdef TIOCSCTTY
-        (void)ioctl(slave, TIOCSCTTY, 0);
+    short flags = (short)(POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK);
+#ifdef POSIX_SPAWN_SETSID
+    flags = (short)(flags | POSIX_SPAWN_SETSID);
 #endif
-        (void)dup2(slave, 0);
-        (void)dup2(slave, 1);
-        (void)dup2(slave, 2);
-        if (slave > 2) close(slave);
-        if (master > 2) close(master);
-        if (c->fd > 2) close(c->fd);
-        (void)setenv("TERM", "xterm-256color", 1);
-        (void)setenv("SHELL", shell, 1);
-        execv(shell, exec_argv);
-        int err = errno;
-        child_exec_error("exec", shell, err);
-        _exit(err == ENOENT ? 127 : 126);
+    sigset_t empty_mask;
+    sigemptyset(&empty_mask);
+    sigset_t default_sigs;
+    sigemptyset(&default_sigs);
+    sigaddset(&default_sigs, SIGPIPE);
+    sigaddset(&default_sigs, SIGINT);
+    sigaddset(&default_sigs, SIGTERM);
+    sigaddset(&default_sigs, SIGHUP);
+    sigaddset(&default_sigs, SIGCHLD);
+    sigaddset(&default_sigs, SIGQUIT);
+    (void)posix_spawnattr_setflags(&attr, flags);
+    (void)posix_spawnattr_setsigmask(&attr, &empty_mask);
+    (void)posix_spawnattr_setsigdefault(&attr, &default_sigs);
+    (void)posix_spawn_file_actions_addopen(&actions, 0, slave_path, O_RDWR, 0);
+    (void)posix_spawn_file_actions_adddup2(&actions, 0, 1);
+    (void)posix_spawn_file_actions_adddup2(&actions, 0, 2);
+    if (master > 2) (void)posix_spawn_file_actions_addclose(&actions, master);
+    if (c->fd > 2) (void)posix_spawn_file_actions_addclose(&actions, c->fd);
+    (void)setenv("TERM", "xterm-256color", 1);
+    (void)setenv("SHELL", shell, 1);
+
+    pid_t pid = 0;
+    int sr = posix_spawn(&pid, shell, &actions, &attr, exec_argv, environ);
+    posix_spawnattr_destroy(&attr);
+    posix_spawn_file_actions_destroy(&actions);
+    if (sr != 0) {
+        (void)client_send_fmt(c, "ERR pty: %s: %s\n", shell, strerror(sr));
+        close(master);
+        return sr == ENOENT ? 127 : 126;
     }
 
     (void)set_nonblock(master, true);
@@ -1606,13 +1709,13 @@ handle_client(client_t *c)
         int rr = nuwa_sh_read_line(&c->reader, line, NUWA_SH_MAX_LINE_BYTES + 1u, &len);
         nuwa_sh_auth_result_t ar = rr == 1 ? nuwa_sh_auth_verify(line, c->cfg->token) : NUWA_SH_AUTH_DENIED;
         if (ar != NUWA_SH_AUTH_OK) {
-            sh_log("auth denied result=%d", (int)ar);
+            sh_log_info("auth denied result=%d", (int)ar);
             (void)nuwa_sh_send_auth(&c->writer, false);
             sleep_ms(50);
             free(line);
             return;
         }
-        sh_log("auth accepted");
+        sh_log_info("auth accepted");
         if (!nuwa_sh_send_auth(&c->writer, true)) {
             free(line);
             return;
@@ -1643,7 +1746,9 @@ handle_client(client_t *c)
             rc = 2;
         } else if (argc > 0u) {
             rc = run_command(c, (int)argc, argv, &close_after);
-            sh_log("cmd=%s argc=%u rc=%d", argv[0], (unsigned)argc, rc);
+            if (rc != 0) {
+                sh_log_info("cmd=%s argc=%u rc=%d", argv[0], (unsigned)argc, rc);
+            }
         }
         if (!c->io_error) (void)nuwa_sh_send_done(&c->writer, rc);
         if (close_after) break;
@@ -1651,75 +1756,48 @@ handle_client(client_t *c)
     free(line);
 }
 
-static void
-reap_children(void)
+typedef struct session_arg {
+    int fd;
+} session_arg_t;
+
+static void *
+client_thread_main(void *arg)
 {
-    for (size_t i = 0u; i < NUWA_SH_MAX_CLIENTS_LIMIT; i++) {
-        pid_t pid = g_children[i];
-        if (pid <= 0) continue;
-        int st = 0;
-        pid_t r = waitpid(pid, &st, WNOHANG);
-        if (r == pid) {
-            g_children[i] = 0;
-            if (WIFSIGNALED(st)) {
-                sh_log("client pid=%ld terminated signal=%d", (long)pid, WTERMSIG(st));
-            } else if (WIFEXITED(st) && WEXITSTATUS(st) != 0) {
-                sh_log("client pid=%ld exited rc=%d", (long)pid, WEXITSTATUS(st));
-            }
-        } else if (r < 0 && errno == ECHILD) {
-            g_children[i] = 0;
-        }
+    session_arg_t *sa = arg;
+    int cfd = sa->fd;
+    free(sa);
+    client_t *c = calloc(1u, sizeof *c);
+    if (c != NULL) {
+        c->fd = cfd;
+        c->cfg = &g_cfg;
+        handle_client(c);
+        free(c);
     }
+    close(cfd);
+    (void)pthread_mutex_lock(&g_sessions_lock);
+    if (g_active_sessions > 0u) g_active_sessions--;
+    (void)pthread_mutex_unlock(&g_sessions_lock);
+    return NULL;
 }
 
 static size_t
-count_children(void)
+active_sessions(void)
 {
-    size_t n = 0u;
-    for (size_t i = 0u; i < NUWA_SH_MAX_CLIENTS_LIMIT; i++) {
-        if (g_children[i] > 0) n++;
-    }
+    size_t n;
+    (void)pthread_mutex_lock(&g_sessions_lock);
+    n = g_active_sessions;
+    (void)pthread_mutex_unlock(&g_sessions_lock);
     return n;
 }
 
 static void
-claim_child_slot(pid_t pid)
+terminate_exec_child(void)
 {
+    (void)pthread_mutex_lock(&g_exec_lock);
     for (size_t i = 0u; i < NUWA_SH_MAX_CLIENTS_LIMIT; i++) {
-        if (g_children[i] <= 0) {
-            g_children[i] = pid;
-            return;
-        }
+        if (g_exec_pids[i] > 0) (void)kill(g_exec_pids[i], SIGTERM);
     }
-}
-
-static void
-terminate_children(void)
-{
-    size_t alive = 0u;
-    for (size_t i = 0u; i < NUWA_SH_MAX_CLIENTS_LIMIT; i++) {
-        if (g_children[i] > 0) {
-            (void)kill(g_children[i], SIGTERM);
-            alive++;
-        }
-    }
-    for (int round = 0; round < 50 && alive > 0u; round++) {
-        reap_children();
-        alive = count_children();
-        if (alive == 0u) break;
-        sleep_ms(10);
-    }
-    if (alive > 0u) {
-        for (size_t i = 0u; i < NUWA_SH_MAX_CLIENTS_LIMIT; i++) {
-            if (g_children[i] > 0) (void)kill(g_children[i], SIGKILL);
-        }
-        for (int round = 0; round < 20 && alive > 0u; round++) {
-            reap_children();
-            alive = count_children();
-            if (alive == 0u) break;
-            sleep_ms(10);
-        }
-    }
+    (void)pthread_mutex_unlock(&g_exec_lock);
 }
 
 int
@@ -1742,11 +1820,6 @@ main(int argc, char **argv)
     (void)sigaction(SIGTERM, &sa, NULL);
     (void)sigaction(SIGINT, &sa, NULL);
     (void)sigaction(SIGHUP, &sa, NULL);
-    memset(&sa, 0, sizeof sa);
-    sa.sa_handler = on_chld_signal;
-    sigemptyset(&sa.sa_mask);
-    sa.sa_flags = SA_NOCLDSTOP;
-    (void)sigaction(SIGCHLD, &sa, NULL);
 
     int lfd = socket(AF_INET, SOCK_STREAM, 0);
     if (lfd < 0) {
@@ -1785,7 +1858,6 @@ main(int argc, char **argv)
            (unsigned)g_cfg.max_clients, (unsigned long)getuid(), (unsigned long)getgid());
 
     while (!g_stop) {
-        reap_children();
         struct pollfd pfd;
         pfd.fd = lfd;
         pfd.events = POLLIN;
@@ -1817,7 +1889,7 @@ main(int argc, char **argv)
         set_socket_flags(cfd);
         char peer_ip[INET_ADDRSTRLEN] = "?";
         (void)inet_ntop(AF_INET, &peer.sin_addr, peer_ip, sizeof peer_ip);
-        if (count_children() >= g_cfg.max_clients) {
+        if (active_sessions() >= g_cfg.max_clients) {
             int busy_fd = cfd;
             nuwa_sh_writer_t bw;
             bw.write = fd_writer_cb;
@@ -1828,37 +1900,34 @@ main(int argc, char **argv)
                    (unsigned)g_cfg.max_clients);
             continue;
         }
-        pid_t pid = fork();
-        if (pid < 0) {
-            sh_log("fork failed errno=%d", errno);
+        session_arg_t *sarg = malloc(sizeof *sarg);
+        if (sarg == NULL) {
             close(cfd);
             sleep_ms(50);
             continue;
         }
-        if (pid == 0) {
-            close(lfd);
-            signal(SIGTERM, SIG_DFL);
-            signal(SIGINT, SIG_DFL);
-            signal(SIGHUP, SIG_DFL);
-            signal(SIGCHLD, SIG_DFL);
-            signal(SIGPIPE, SIG_IGN);
-            client_t *c = calloc(1u, sizeof *c);
-            if (c != NULL) {
-                c->fd = cfd;
-                c->cfg = &g_cfg;
-                handle_client(c);
-                free(c);
-            }
+        sarg->fd = cfd;
+        (void)pthread_mutex_lock(&g_sessions_lock);
+        g_active_sessions++;
+        (void)pthread_mutex_unlock(&g_sessions_lock);
+        pthread_t tid;
+        if (pthread_create(&tid, NULL, client_thread_main, sarg) != 0) {
+            (void)pthread_mutex_lock(&g_sessions_lock);
+            if (g_active_sessions > 0u) g_active_sessions--;
+            (void)pthread_mutex_unlock(&g_sessions_lock);
+            free(sarg);
             close(cfd);
-            _exit(0);
+            sh_log("pthread_create failed");
+            sleep_ms(50);
+            continue;
         }
-        close(cfd);
-        claim_child_slot(pid);
-        sh_log("accepted client pid=%ld from %s:%u", (long)pid, peer_ip, (unsigned)ntohs(peer.sin_port));
+        (void)pthread_detach(tid);
+        sh_log_info("accepted client from %s:%u", peer_ip, (unsigned)ntohs(peer.sin_port));
     }
 
     close(lfd);
-    terminate_children();
+    terminate_exec_child();
+    for (int round = 0; round < 50 && active_sessions() > 0u; round++) sleep_ms(10);
     sh_log("clean shutdown");
     return 0;
 }

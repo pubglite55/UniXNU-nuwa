@@ -306,8 +306,10 @@ test_parsers(void)
     CHECK(!nuwa_sh_parse_u64_dec(NULL, &u));
 
     uint16_t port = 0u;
+    CHECK(NUWA_SH_DEFAULT_PORT == 2223u);
     CHECK(nuwa_sh_parse_port("1", &port) && port == 1u);
     CHECK(nuwa_sh_parse_port("2222", &port) && port == 2222u);
+    CHECK(nuwa_sh_parse_port("2223", &port) && port == 2223u);
     CHECK(nuwa_sh_parse_port("65535", &port) && port == 65535u);
     CHECK(!nuwa_sh_parse_port("0", &port));
     CHECK(!nuwa_sh_parse_port("65536", &port));
