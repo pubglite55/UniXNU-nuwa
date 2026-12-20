@@ -60,7 +60,9 @@ def verify_native_services(files):
     member('bluetooth-lib/QcaBTType0.dylib', 0o755)
     member('bluetooth-lib/libFuxiAppleID.dylib', 0o755)
     member('wifi-bin/fuxi-anisetted', 0o755)
+    member('wifi-bin/unixnu-shd', 0o755)
     member('daemons/org.unixnu.fuxi.anisetted.plist', 0o644)
+    member('daemons/org.unixnu.shell.plist', 0o644)
     member('appsync/lib/UniXNUAppSync.dylib', 0o755)
     member('appsync/lib/libunixnu-ldid.dylib', 0o755)
     member('appsync/libexec/installd', 0o755)
@@ -88,13 +90,22 @@ def verify_native_services(files):
     require(ani_job.get('Label') == 'org.unixnu.fuxi.anisetted' and ani_job.get('UserName') == 'root' and
             ani_job.get('ProgramArguments', [])[:1] == ['/usr/libexec/fuxi-anisetted'],
             'missing or invalid org.unixnu.fuxi.anisetted launchd job')
+    shell_job = jobs.get(SYSTEM + 'LaunchDaemons/org.unixnu.shell.plist', {})
+    require(shell_job.get('Label') == 'org.unixnu.shell' and labels.count('org.unixnu.shell') == 1 and
+            shell_job.get('UserName') == 'root' and
+            shell_job.get('ProgramArguments') == ['/usr/libexec/unixnu-shd'] and
+            shell_job.get('RunAtLoad') is True and
+            shell_job.get('KeepAlive') == {'SuccessfulExit': False},
+            'missing or invalid org.unixnu.shell launchd job')
+    require(plistlib.loads(member('daemons/org.unixnu.shell.plist')) == shell_job,
+            'org.unixnu.shell daemon plist differs from launchd cache')
     plugin = 'audio/BTAudioHALPlugin.driver/'
     info = plistlib.loads(member(plugin + 'Info.plist'))
     require(info.get('CFBundleIdentifier') == 'com.apple.audio.BTAudioHALPlugin' and
             info.get('CFBundleExecutable') == 'BTAudioHALPlugin', 'invalid Bluetooth audio plugin')
     member(plugin + 'BTAudioHALPlugin', 0o755)
     member(plugin + '_CodeSignature/CodeResources')
-    print(f'PASS: {len(SERVICES)} native job definitions, 22G100 Bluetooth/AppSync/AppleID overlays and audio bundle (packaging only)')
+    print(f'PASS: {len(SERVICES)} native job definitions, 22G100 Bluetooth/AppSync/AppleID/root-shell overlays and audio bundle (packaging only)')
     return dict(launchd_sha256=hashlib.sha256(cache).hexdigest(), checked_jobs=sorted(SERVICES))
 
 

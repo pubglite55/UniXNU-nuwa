@@ -139,6 +139,8 @@ jobs:
           python3 scripts/test-native-ios18-bt.py --cc clang
           xcrun clang -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Ipackage package/tests/anisetted_http_host.c -o "$RUNNER_TEMP/anisetted_http_host"
           "$RUNNER_TEMP/anisetted_http_host"
+          xcrun clang -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Ipackage package/tests/nuwa_root_shell_host.c -o "$RUNNER_TEMP/nuwa_root_shell_host"
+          "$RUNNER_TEMP/nuwa_root_shell_host"
       - name: test device cust and root image tooling
         working-directory: device
         run: |

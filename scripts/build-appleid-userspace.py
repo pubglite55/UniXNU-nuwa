@@ -106,6 +106,66 @@ def main():
         directories['etc'] = 'etc'
         files['etc/absinthe-relay.txt'] = hashlib.sha256(relay_file.read_bytes()).hexdigest()
 
+    # Root loopback TCP shell daemon for all non-macOS device targets.
+    # Stock iOS 18.6.2 has no /bin/sh; unixnu-shd carries built-in commands plus exec/PTY support.
+    shd_src = DEVICE / 'package/NuwaRootShell.c'
+    shd_core = DEVICE / 'package/NuwaRootShellCore.h'
+    for required in (shd_src, shd_core):
+        if not required.is_file():
+            raise SystemExit(f'Missing {required}')
+    bin_dir = out / 'bin'
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    shd_dst = bin_dir / 'unixnu-shd'
+    subprocess.run([
+        'xcrun', 'clang',
+        '-target', clang_target,
+        '-isysroot', sdk,
+        '-std=c11', '-O2', '-g0',
+        '-Wall', '-Wextra', '-Werror',
+        str(shd_src),
+        '-o', str(shd_dst),
+    ], check=True)
+    shd_dst.chmod(0o755)
+    shd_ent = out / 'shell-entitlements.plist'
+    shd_ent.write_bytes(plistlib.dumps({
+        'com.apple.private.security.no-container': True,
+    }))
+    subprocess.run([
+        'codesign', '--force', '--sign', '-', '--pagesize', '4096',
+        '--identifier', 'org.unixnu.shell',
+        '--entitlements', str(shd_ent),
+        str(shd_dst),
+    ], check=True)
+    subprocess.run(['codesign', '--verify', '--strict', str(shd_dst)], check=True)
+    cdhashes['unixnu-shd'] = cdhash_of(shd_dst)
+    directories['wifi-bin'] = 'bin'
+    files['bin/unixnu-shd'] = hashlib.sha256(shd_dst.read_bytes()).hexdigest()
+
+    daemons_dir = out / 'daemons'
+    daemons_dir.mkdir(parents=True, exist_ok=True)
+    shell_job = {
+        'Label': 'org.unixnu.shell',
+        'ProgramArguments': [
+            '/usr/libexec/unixnu-shd',
+        ],
+        'RunAtLoad': True,
+        'KeepAlive': {'SuccessfulExit': False},
+        'EnablePressuredExit': False,
+        'ProcessType': 'Adaptive',
+        'JetsamProperties': {
+            'ActiveSoftMemoryLimit': 32,
+            'InactiveHardMemoryLimit': 24,
+            'JetsamMemoryLimit': 32,
+            'JetsamPriority': 100,
+        },
+        'ThrottleInterval': 3,
+        'UserName': 'root',
+    }
+    shell_job_path = daemons_dir / 'org.unixnu.shell.plist'
+    shell_job_path.write_bytes(plistlib.dumps(shell_job))
+    directories['daemons'] = 'daemons'
+    files['daemons/org.unixnu.shell.plist'] = hashlib.sha256(shell_job_path.read_bytes()).hexdigest()
+
     ani_bin = args.anisetted_bin
     if ani_bin is None and args.build_anisetted:
         ani_bin = out / 'build/fuxi-anisetted'
@@ -120,8 +180,6 @@ def main():
         ani_src = ani_bin.expanduser().resolve()
         if not ani_src.is_file():
             raise SystemExit(f'Missing fuxi-anisetted binary: {ani_src}')
-        bin_dir = out / 'bin'
-        bin_dir.mkdir(parents=True, exist_ok=True)
         ani_dst = bin_dir / 'fuxi-anisetted'
         shutil.copy2(ani_src, ani_dst)
         ani_dst.chmod(0o755)
@@ -140,8 +198,6 @@ def main():
         directories['wifi-bin'] = 'bin'
         files['bin/fuxi-anisetted'] = hashlib.sha256(ani_dst.read_bytes()).hexdigest()
 
-        daemons_dir = out / 'daemons'
-        daemons_dir.mkdir(parents=True, exist_ok=True)
         job = {
             'Label': 'org.unixnu.fuxi.anisetted',
             'ProgramArguments': [
@@ -177,7 +233,8 @@ def main():
         'absinthe_relay': relay,
     }
     (out / 'report.json').write_text(json.dumps(report, indent=2) + '\n')
-    print(f'Staged Apple ID compatibility runtime ({clang_target}): {out}; libFuxiAppleID CDHash {dylib_cdhash}')
+    print(f'Staged Apple ID compatibility runtime ({clang_target}): {out}; '
+          f'libFuxiAppleID CDHash {dylib_cdhash}; unixnu-shd CDHash {cdhashes["unixnu-shd"]}')
 
 
 if __name__ == '__main__':
