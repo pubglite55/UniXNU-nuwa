@@ -40,8 +40,11 @@ static const char lite_jobs[]=
  "com.apple.fairplayd.A2,com.apple.fairplayd.H2,com.apple.passd,com.apple.mobile.obliteration,com.apple.coreduetd,"
  // Advice and statistics services with nothing to advise on here (untagged-3f2bd680: PerfPowerServices alone held 1.8 of 7 CPUs while it
  // wrote its power database, BackgroundShortcutRunner 0.3 to 0.5 all boot, duetexpertd 0.17 in Safari). Temporarily disabled to measure.
+ // duetexpertd stays enabled: it hosts com.apple.proactive.FaceSuggestions.xpc (ATXFaceSuggestionServer), and while disabled PosterBoard's
+ // fetchFaceGalleryConfiguration / PosterKit complication-suggestion lookups fail with NSCocoaErrorDomain 4099 (xpc_error 3: No such process)
+ // and the gallery update is rejected as "Nil gallery" (wallpaper_save.log L4781-L4795, L13698-L13700 on 1dd253a).
  "com.apple.PerfPowerServices,com.apple.PerfPowerServicesExtended,com.apple.perfpowermetricd,com.apple.siriinferenced,"
- "com.apple.siriknowledged,com.apple.siriactionsd,com.apple.duetexpertd,com.apple.modelcatalogd,"
+ "com.apple.siriknowledged,com.apple.siriactionsd,com.apple.modelcatalogd,"
  // Spam/crash storms observed on 22G100 (7f6cdd8 SHLOG001 & live syslog, a5bf52e SHLOG001): voicemaild (vmd) burned 70% CPU and spammed
  // ~200 syslog lines/sec, nearbyd crash-looped every 10s, and lskdd/airplayd crashed 153 times in 2 minutes flooding msgbuf.
  // mobileassetd stays enabled: appstored's SystemAppBootstrapTask needs its com.apple.mobileassetd.v2 XPC service to look up

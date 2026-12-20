@@ -94,8 +94,8 @@ int main(void){
  reset();bad_owner=1;assert(run()==EINVAL&&closes==1&&opens==1);
  reset();close_error=EIO;assert(run()==EIO&&closes==1&&opens==1);
  reset();marker_exists=1;assert(!run()&&opens==2&&closes==1);
- /* lite=1 adds the built-in jobs while leaving IDS/AMS engagement/ADID and mobileassetd enabled by default. */
- reset();enabled=0;lite_arg=1;assert(!run()&&strstr((char*)written_data,"<key>com.apple.photoanalysisd</key><true/>")&&!strstr((char*)written_data,"com.apple.identityservicesd")&&!strstr((char*)written_data,"com.apple.amsengagementd")&&!strstr((char*)written_data,"com.apple.adid")&&!strstr((char*)written_data,"com.apple.mobileassetd")&&!strstr((char*)written_data,"watchdogd")&&written_size<sizeof(written_data));
+ /* lite=1 adds the built-in jobs while leaving IDS/AMS engagement/ADID, mobileassetd and duetexpertd enabled by default. */
+ reset();enabled=0;lite_arg=1;assert(!run()&&strstr((char*)written_data,"<key>com.apple.photoanalysisd</key><true/>")&&!strstr((char*)written_data,"com.apple.identityservicesd")&&!strstr((char*)written_data,"com.apple.amsengagementd")&&!strstr((char*)written_data,"com.apple.adid")&&!strstr((char*)written_data,"com.apple.mobileassetd")&&!strstr((char*)written_data,"com.apple.duetexpertd")&&!strstr((char*)written_data,"watchdogd")&&written_size<sizeof(written_data));
  reset();lite_arg=1;strcpy(disable_arg,"com.apple.locationd");assert(!run()&&strstr((char*)written_data,"watchdogd")&&strstr((char*)written_data,"com.apple.eyereliefd"));
  /* Compare the complete sch3 and sch4 policy bytes, including the default camera job. */
  reset();lite_arg=1;strcpy(disable_arg,"com.apple.cameracaptured");assert(!run());
