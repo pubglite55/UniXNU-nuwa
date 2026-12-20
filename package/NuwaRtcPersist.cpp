@@ -156,6 +156,28 @@ void adoptOffset(int64_t offset) {
     __atomic_store_n(&gHasOffset, 1u, __ATOMIC_RELEASE);
 }
 
+bool dataVolumeReady() {
+    char dir[24];
+    size_t n = 0;
+    for (; n + 1u < sizeof dir && kRtcOffsetPath[n]; ++n) dir[n] = kRtcOffsetPath[n];
+    dir[n] = '\0';
+    while (n > 0u && dir[n - 1u] != '/') --n;
+    if (n == 0u) return false;
+    dir[n - 1u] = '\0';
+    vfs_context_t ctx = vfs_context_kernel();
+    vnode_t vp = NULLVP;
+    const int error = vnode_open(dir, FREAD, 0, 0, &vp, ctx);
+    if (error != 0 || vp == NULLVP) return false;
+    mount_t mp = vnode_mount(vp);
+    bool ready = false;
+    if (mp) {
+        struct vfsstatfs *sb = vfs_statfs(mp);
+        ready = (vfs_flags(mp) & MNT_RDONLY) == 0 && sb != nullptr && strcmp(sb->f_mntonname, "/") != 0;
+    }
+    (void)vnode_close(vp, FREAD, ctx);
+    return ready;
+}
+
 bool readOffsetFile(uint8_t out[NUWA_RTC_RECORD_BYTES]) {
     __atomic_fetch_add(&gFileReads, 1u, __ATOMIC_RELAXED);
     vfs_context_t ctx = vfs_context_kernel();
@@ -182,6 +204,7 @@ bool readOffsetFile(uint8_t out[NUWA_RTC_RECORD_BYTES]) {
 
 bool writeOffsetFile(const uint8_t in[NUWA_RTC_RECORD_BYTES]) {
     __atomic_fetch_add(&gFileWrites, 1u, __ATOMIC_RELAXED);
+    if (!dataVolumeReady()) return false;
     vfs_context_t ctx = vfs_context_kernel();
     vnode_t vp = NULLVP;
     int error = vnode_open(kRtcOffsetPath, O_CREAT | FWRITE | O_NOFOLLOW, 0644, 0, &vp, ctx);
@@ -267,25 +290,35 @@ void registerClock() {
 void rtcPersistThread(void *, wait_result_t) {
     thread_set_thread_name(current_thread(), "nuwa-rtc-persist");
 
-    // Wait for the persistent Data volume and a valid read-only counter. If the weak state symbol is
-    // absent (a build without RamBlock), allow ~3 s for root/Data mounting instead of failing at once.
+    // Wait for the persistent Data volume, a writable /private/var/db mount and a valid read-only
+    // counter. native_data_persist_state 2/3 is set before APFS mounts Data, so it is only a
+    // precondition: the mount itself is checked through vnode_mount/vfs_statfs below.
+    bool data_ready = false;
     for (unsigned i = 0; i < 120u; ++i) {
-        bool data_ready;
+        bool state_ready;
         if (&native_data_persist_state != nullptr) {
             const uint32_t state = __atomic_load_n(&native_data_persist_state, __ATOMIC_RELAXED);
             __atomic_store_n(&gDataState, state, __ATOMIC_RELAXED);
-            data_ready = state == 2u || state == 3u;
+            if (state == 4u || state == 5u || state == 6u || state == 7u) {
+                __atomic_fetch_add(&gErrs, 1u, __ATOMIC_RELAXED);
+                return;
+            }
+            state_ready = state == 2u || state == 3u;
         } else {
-            data_ready = i >= 3u;
+            state_ready = i >= 3u;
         }
         if (__atomic_load_n(&gReady, __ATOMIC_ACQUIRE) == 0u && (i & 3u) == 0u) (void)openArbiter();
         uint32_t probe = 0;
         const bool raw_ready = readRaw(&probe) == 0;
-        if (data_ready && raw_ready) break;
+        data_ready = state_ready && raw_ready && dataVolumeReady();
+        if (data_ready) break;
         IOSleep(500);
     }
+    if (!data_ready) {
+        __atomic_fetch_add(&gErrs, 1u, __ATOMIC_RELAXED);
+        return;
+    }
     if (__atomic_load_n(&gReady, __ATOMIC_ACQUIRE) == 0u) return;
-    IOSleep(1500);
 
     uint32_t raw = 0;
     if (readRaw(&raw) != 0) {
@@ -301,6 +334,7 @@ void rtcPersistThread(void *, wait_result_t) {
     int64_t offset = 0, wall = 0;
     const nuwa_rtc_plan_t plan = nuwa_rtc_boot_plan(have_record, rec, raw, now_wall, &offset, &wall);
 
+    unsigned write_fail = 0;
     if (plan == NUWA_RTC_PLAN_RESTORE) {
         if (wall > now_wall) {
             __atomic_fetch_add(&gSelfSet, 1u, __ATOMIC_ACQ_REL);
@@ -315,11 +349,15 @@ void rtcPersistThread(void *, wait_result_t) {
         adoptOffset(offset);
         __atomic_store_n(&gCalibrated, 1u, __ATOMIC_RELEASE);
         const uint32_t generation = __atomic_load_n(&gOffsetGen, __ATOMIC_ACQUIRE);
-        if (!persistOffset(raw, offset, generation)) __atomic_fetch_add(&gErrs, 1u, __ATOMIC_RELAXED);
+        if (!persistOffset(raw, offset, generation)) {
+            __atomic_fetch_add(&gErrs, 1u, __ATOMIC_RELAXED);
+            write_fail = 1;
+        }
     }
 
     for (;;) {
-        IOSleep(2000);
+        const uint32_t sleep_ms = write_fail >= 5u ? 64000u : (2000u << write_fail);
+        IOSleep(sleep_ms);
         uint32_t current_raw = 0;
         if (readRaw(&current_raw) != 0) {
             __atomic_fetch_add(&gErrs, 1u, __ATOMIC_RELAXED);
@@ -339,7 +377,12 @@ void rtcPersistThread(void *, wait_result_t) {
             adoptOffset(next_offset);
             __atomic_store_n(&gCalibrated, 1u, __ATOMIC_RELAXED);
             const uint32_t generation = __atomic_load_n(&gOffsetGen, __ATOMIC_ACQUIRE);
-            if (!persistOffset(current_raw, next_offset, generation)) __atomic_fetch_add(&gErrs, 1u, __ATOMIC_RELAXED);
+            if (!persistOffset(current_raw, next_offset, generation)) {
+                __atomic_fetch_add(&gErrs, 1u, __ATOMIC_RELAXED);
+                ++write_fail;
+            } else {
+                write_fail = 0;
+            }
             continue;
         }
 
@@ -360,7 +403,12 @@ void rtcPersistThread(void *, wait_result_t) {
             if (!nuwa_rtc_wall_plausible(offset_now + (int64_t)current_raw) ||
                 !persistOffset(current_raw, offset_now, generation_now)) {
                 __atomic_fetch_add(&gErrs, 1u, __ATOMIC_RELAXED);
+                ++write_fail;
+            } else {
+                write_fail = 0;
             }
+        } else {
+            write_fail = 0;
         }
     }
 }
