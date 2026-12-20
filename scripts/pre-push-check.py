@@ -495,6 +495,14 @@ def check_host_tests():
                      str(DEVICE / 'package/tests/nuwa_panel_vblank_host.cpp'), '-o', str(panel_exe)])
             msg = run_cmd([str(panel_exe)]).strip().splitlines()[-1]
             print(f'  {msg}')
+            vt_policy_exe = out / ('t_vt_host_policy' + suffix)
+            run_cmd([cxx, '-std=c++17', '-O2', '-Wall', '-Wextra', '-Werror', *san,
+                     '-I', str(DEVICE / 'drivers/QcomIris/kernel'),
+                     str(DEVICE / 'drivers/QcomIris/tests/vt_host_policy_host.cpp'), '-o', str(vt_policy_exe)])
+            msg = run_cmd([str(vt_policy_exe), str(DEVICE / 'drivers/QcomIris/kernel/VtHost.cpp')]).strip().splitlines()[-1]
+            print(f'  {msg}')
+            ycbcr = run_cmd([sys.executable, str(DEVICE / 'scripts/check-ycbcr-matrix.py'), '--cxx', cxx]).strip().splitlines()[-1]
+            print(f'  {ycbcr}')
     batt_cmd = [sys.executable, str(DEVICE / 'scripts/check-battery-host.py'), '--cc', cc]
     if not san:
         batt_cmd.append('--no-sanitize')
@@ -513,6 +521,8 @@ def check_host_tests():
     print(f'  {psci}')
     checkdirs = run_cmd([sys.executable, str(DEVICE / 'scripts/check-union-root-checkdirs-host.py')]).strip().splitlines()[-1]
     print(f'  {checkdirs}')
+    board_overrides = run_cmd([sys.executable, str(DEVICE / 'scripts/check-board-overrides.py')]).strip().splitlines()[-1]
+    print(f'  {board_overrides}')
 
 
 def check_symbol_hygiene():

@@ -1,0 +1,41 @@
+diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
+index 0aa1a31..a851571 100644
+--- a/NativeBridgeMetalFrontend.mm
++++ b/NativeBridgeMetalFrontend.mm
+@@ -1800,16 +1800,28 @@ static bool b3a8Planes(IOSurfaceRef surface,size_t allocation,size_t planes[4])
+  gSurfaceB3a8++;
+  return true;
+ }
++// Default for a YCbCr surface whose IOSurfaceYCbCrMatrix property is absent or unknown.
++// 8-bit and 10-bit video-range decoder surfaces (420v/x420) at HD sizes (max dimension >= 960,
++// the target BWVideoFormat 420v mapping) are BT.709; SD video and full-range camera/photo
++// surfaces (420f/xf20 and others) keep BT.601. An explicit IOSurfaceYCbCrMatrix value wins.
++static uint32_t defaultSurfaceYCbCrMatrix(uint32_t pixelFormat,size_t width,size_t height) {
++ if(pixelFormat!=0x34323076u && pixelFormat!=0x78343230u)return 0;   // '420v', 'x420'
++ const size_t maxDim=width>height?width:height;
++ return maxDim>=960?1:0;
++}
+ static uint32_t surfaceYCbCrMatrix(IOSurfaceRef surface) {
+  CFTypeRef value=IOSurfaceCopyValue(surface,CFSTR("IOSurfaceYCbCrMatrix"));
+- if(!value)return 0;
+- uint32_t matrix=0;
+- if(CFGetTypeID(value)==CFStringGetTypeID()) {
+-  if(CFEqual(value,CFSTR("ITU_R_709_2")))matrix=1;
+-  else if(CFEqual(value,CFSTR("ITU_R_2020")))matrix=2;
+- }
+- CFRelease(value);
+- return matrix;
++ if(value) {
++  uint32_t matrix=0xFFFFFFFFu;
++  if(CFGetTypeID(value)==CFStringGetTypeID()) {
++   if(CFEqual(value,CFSTR("ITU_R_709_2")))matrix=1;
++   else if(CFEqual(value,CFSTR("ITU_R_2020")))matrix=2;
++   else if(CFEqual(value,CFSTR("ITU_R_601_4")) || CFEqual(value,CFSTR("SMPTE_C")) || CFEqual(value,CFSTR("SMPTE_240M_1995")))matrix=0;
++  }
++  CFRelease(value);
++  if(matrix!=0xFFFFFFFFu)return matrix;
++ }
++ return defaultSurfaceYCbCrMatrix(IOSurfaceGetPixelFormat(surface),IOSurfaceGetWidth(surface),IOSurfaceGetHeight(surface));
+ }
+ static uint32_t surfaceSeed(const void *context) {
+  return context ? IOSurfaceGetSeed((IOSurfaceRef)context) : 0;

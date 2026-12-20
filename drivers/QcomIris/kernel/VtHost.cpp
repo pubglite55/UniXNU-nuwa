@@ -49,6 +49,7 @@
 #include <stdarg.h>
 #include "VtWire.h"
 #include "VtDirect.h"
+#include "VtHostPolicy.h"
 #include "IrisMedia.h"
 #include <pexpert/pexpert.h>
 
@@ -2986,7 +2987,7 @@ int vt_host_message(void *host, const uint8_t *m, uint32_t n, const uint32_t *su
         createDecoder(c, h, m, n);
         break;
     case cc("eset"): case cc("emul"): case cc("epfr"):
-        replyStatus(c, h, 0);
+        replyStatus(c, h, vthost::encoderSessionReply(VtEncoder, s != nullptr));
         break;
     case cc("esta"): replyStatus(c, h, s ? startEncoder(s, m, n) : -12903); break;
     case cc("efrm"): {
@@ -3000,7 +3001,11 @@ int vt_host_message(void *host, const uint8_t *m, uint32_t n, const uint32_t *su
         break;
     }
     case cc("ecfr"):
-        if (s && s->workerRunning) {
+        if (!VtEncoder || !s) {
+            replyStatus(c, h, vthost::InvalidSession);
+            break;
+        }
+        if (s->workerRunning) {
             IOLockLock(s->lock);
             s->finishWanted = true;
             s->finishRequest = h.request;

@@ -474,6 +474,8 @@ QcaBluetooth = "build-nuwa-legacy-display-27.py"
   "vsync=120",
   "vsync-fixed=1",
   "no-lc=1",
+  # iOS 27 D94AP (iPhone17,2) logical geometry differs from 22G100 D64AP (1284x2778);
+  # keep the donor-profile 1320x2868 until DisplayAttributes/validateSwap rects change together.
   "fb-logical-w=1320",
   "fb-logical-h=2868",
   "dpu-scanout=2",
@@ -482,8 +484,9 @@ QcaBluetooth = "build-nuwa-legacy-display-27.py"
   "armcpu-edge=1",
   "cpufreq-boost-ms=80",
   "cpufreq-frame-ms=0",
-  "gpu-dcvs-min=8",
-  "gpu-preempt=1",
+  # Align GPU scheduling with 22G100/GpuPowerProbe defaults (mode 2 preemption, DCVS floor 1).
+  "gpu-dcvs-min=1",
+  "gpu-preempt=2",
   "tu-autotune=0",
   "wallpaper-freeze=1",
   "m2v-inline=0",
@@ -493,7 +496,7 @@ QcaBluetooth = "build-nuwa-legacy-display-27.py"
 [[os_overrides."ios-27.0.1-24A446".payload.extra_entries]]
 id = "xnu-usb-debug"
 title = "Boot (USB Debug Serial)"
-drop_args = ["usb"]
+drop_args = ["usb", "log-gpu", "wallpaper-freeze"]
 add_args = ["qcom-usb-debug=1", "qcom-usb-ctl=1"]
 
 ["os_overrides"."ios-27.0.1-24A446"."payload"."runtime"]

@@ -31,3 +31,6 @@ clang++ -std=gnu++20 -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=addres
 # The VideoToolbox host's direct CAPTURE layout checks (kernel/VtDirect.h).
 clang++ -std=gnu++20 -O1 -g -Wall -Werror -fsanitize=address,undefined -I"$root/kernel" "$root/tests/vt_direct_host.cpp" -o "$out/vt_direct_host"
 "$out/vt_direct_host"
+# The VideoToolbox host's encoder-session refusal policy and switch guards (kernel/VtHostPolicy.h).
+clang++ -std=gnu++20 -O1 -g -Wall -Werror -fsanitize=address,undefined -I"$root/kernel" "$root/tests/vt_host_policy_host.cpp" -o "$out/vt_host_policy_host"
+"$out/vt_host_policy_host" "$root/kernel/VtHost.cpp"
