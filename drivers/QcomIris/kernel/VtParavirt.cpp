@@ -120,7 +120,8 @@ public:
         setProperty("NativeSandboxGrantProcess",
                     "mediaserverd,VTDecoderXPCServ,VTEncoderXPCServ,videocodecd,mediaplaybackd,"
                     "MobileSafari,com.apple.WebKit,WebContent,SpringBoard,backboardd,Photos,AVKit,"
-                    "Preferences,Videos,TV,MobileSlideShow,MobilePhone,InputUI,kbd,avconferenced");
+                    "Preferences,Videos,TV,Camera,mediaanalysisd,replayd,MobileSlideShow,MobilePhone,"
+                    "InputUI,kbd,avconferenced");
         // Synchronously: a process that writes kern.vt_paravirt finds the service as soon as the write returns.
         registerService(kIOServiceSynchronous);
         return true;
