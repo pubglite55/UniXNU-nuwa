@@ -143,6 +143,8 @@ jobs:
           "$RUNNER_TEMP/nuwa_camera_fill_host"
           xcrun clang -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -I camera package/tests/nuwa_camera_dict_merge_host.c -o "$RUNNER_TEMP/nuwa_camera_dict_merge_host"
           "$RUNNER_TEMP/nuwa_camera_dict_merge_host"
+          xcrun clang -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -I camera package/tests/nuwa_camera_formats_host.c -o "$RUNNER_TEMP/nuwa_camera_formats_host"
+          "$RUNNER_TEMP/nuwa_camera_formats_host"
           python3 scripts/test-native-ios18-bt.py --cc clang
           xcrun clang -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Ipackage package/tests/anisetted_http_host.c -o "$RUNNER_TEMP/anisetted_http_host"
           "$RUNNER_TEMP/anisetted_http_host"

@@ -33,6 +33,7 @@
 
 #include "NuwaCameraFill.h"
 #include "NuwaCameraDictMerge.h"
+#include "NuwaCameraFormats.h"
 
 #if __has_feature(ptrauth_calls)
 #define NUWA_PA_DATA(disc) __ptrauth(ptrauth_key_process_independent_data, 1, disc)
@@ -236,53 +237,6 @@ typedef struct {
     void *queue;                 /* retained dispatch_queue_t via CFBridgingRetain */
     void *timer;                 /* retained dispatch_source_t via CFBridgingRetain */
 } NuwaStreamStorage;
-
-typedef struct {
-    int32_t sensorW;
-    int32_t sensorH;
-    int32_t fesW;       /* 0 if FES=false */
-    int32_t fesH;       /* 0 if FES=false */
-    int32_t maxFps;     /* exact VideoMaxFrameRate matched by csu_resolveFormatIndexForNamedStreamFormat */
-    uint8_t binned;
-    uint8_t sifr;
-    uint8_t sifrBin;    /* 1, 2, or 4 when sifr=1 */
-    uint8_t afSystem;   /* 2 = phase detection AF (matches both AutoFocusSystem=2 and omitted) */
-} NuwaStreamFormatSpec;
-
-/* Exact D64 (iPhone 14 Pro, 22G100) FigCaptureStreamFormats from CMCapture.framework/D64/AVCaptureSession.plist
- * (AVCaptureDevices[0] Back Camera -> PortTypeBack, [6] Front Camera -> PortTypeFront).
- * Every field matches CMCapture!csu_resolveFormatIndexForNamedStreamFormat. */
-static const NuwaStreamFormatSpec kNuwaBackFormats[] = {
-    /* Video-Binned-FES-240             */ { 2112, 1188, 1536,  864, 240, 1, 0, 0, 2 },
-    /* Video-FES-60                     */ { 4224, 2384, 2464, 1386,  60, 0, 1, 2, 2 },
-    /* Video-4by3-Low-Resolution        */ { 4224, 3024, 1440, 1080,  60, 0, 1, 2, 2 },
-    /* Photo                            */ { 4224, 3024,    0,    0,  60, 0, 1, 1, 2 },
-    /* Video-30                         */ { 4224, 2384,    0,    0,  30, 0, 1, 2, 2 },
-    /* Video-Binned-60                  */ { 2112, 1512,    0,    0,  60, 1, 0, 0, 2 },
-    /* Video-60                         */ { 4224, 2384,    0,    0,  60, 0, 1, 2, 2 },
-    /* Video-Binned-FES-60              */ { 2112, 1512, 1440, 1080,  60, 1, 0, 0, 2 },
-    /* Video-FullSensor-FES-30          */ { 4224, 3024, 2464, 1764,  30, 0, 1, 2, 2 },
-    /* Video-120                        */ { 4224, 2384, 2112, 1188, 120, 0, 0, 0, 2 },
-    /* Video-4by3-Medium-Resolution     */ { 4224, 3024, 2464, 1764,  60, 0, 1, 2, 2 },
-    /* Video-Binned-240                 */ { 2112, 1188,    0,    0, 240, 1, 0, 0, 2 },
-};
-
-static const NuwaStreamFormatSpec kNuwaFrontFormats[] = {
-    /* Video-FES-60                     */ { 4032, 2272, 2112, 1188,  60, 0, 0, 0, 2 },
-    /* Photo-3088x2316                  */ { 4032, 3024,    0,    0,  30, 0, 1, 1, 2 },
-    /* Video-4by3-Low-Resolution        */ { 4032, 3024, 1136,  852,  60, 0, 0, 0, 2 },
-    /* Photo                            */ { 4032, 3024,    0,    0,  30, 0, 1, 1, 2 },
-    /* Video-30                         */ { 4032, 2272,    0,    0,  30, 0, 1, 2, 2 },
-    /* Video-4by3-Binned-FES-60         */ { 2016, 1512, 1440, 1080,  60, 1, 1, 2, 2 },
-    /* Video-60                         */ { 4032, 2272,    0,    0,  60, 0, 0, 0, 2 },
-    /* Video-4by3-Binned-60             */ { 2016, 1512,    0,    0,  60, 1, 1, 2, 2 },
-    /* Video-Binned-120                 */ { 2016, 1136,    0,    0, 120, 1, 0, 0, 2 },
-    /* Video-FullSensor-FES-30          */ { 4032, 3024, 2112, 1584,  30, 0, 1, 2, 2 },
-    /* Video-Binned-FES-120             */ { 2016, 1136, 1536,  864, 120, 1, 0, 0, 2 },
-    /* Video-4by3-Medium-Resolution     */ { 4032, 3024, 2112, 1584,  30, 0, 1, 2, 2 },
-    /* Video-Binned-FES-SIFR-60         */ { 2016, 1136, 1536,  864,  60, 1, 1, 2, 2 },
-    /* Video-Binned-SIFR-60             */ { 2016, 1136,    0,    0,  60, 1, 1, 2, 2 },
-};
 
 static NSDictionary *nuwa_make_format_entry(const NuwaStreamFormatSpec *spec, bool isFront) {
     const int32_t outW = (spec->fesW > 0) ? spec->fesW : spec->sensorW;
@@ -1756,6 +1710,7 @@ static OSStatus nuwa_stream_set_property(NuwaBaseObjectRef obj, CFStringRef key,
     if ([k isEqualToString:@"FormatIndex"]) {
         if (value && [(__bridge id)value isKindOfClass:NSNumber.class]) {
             st->formatIndex = [(__bridge NSNumber *)value intValue];
+            nuwa_cam_log("stream(%s) FormatIndex=%d", st->isFront ? "Front" : "Back", st->formatIndex);
         }
     } else if ([k isEqualToString:@"MinimumFrameRate"]) {
         if (value && [(__bridge id)value isKindOfClass:NSNumber.class]) {
