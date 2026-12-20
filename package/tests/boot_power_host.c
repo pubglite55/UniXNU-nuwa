@@ -15,9 +15,15 @@ int main(void) {
   const unsigned off[] = {kPEHaltCPU, kPEUPSDelayHaltCPU};
   const unsigned reset[] = {kPERestartCPU, kPEPanicRestartCPU, kPEPanicRestartCPUNoCallouts};
   for (unsigned i = 0; i < sizeof off / sizeof off[0]; ++i) {
+    /* Halt must attempt SYSTEM_OFF even when FEATURES reports it unsupported. */
     unsigned before = calls;
-    assert(boot_power_dispatch(off[i], 0, 1, invoke) == -1 && calls == before);
+    assert(boot_power_dispatch(off[i], 0, 1, invoke) == -7 && calls == before + 1);
+    assert(last == 0x84000008u);
+    before = calls;
     assert(boot_power_dispatch(off[i], 1, 0, invoke) == -7 && calls == before + 1);
+    assert(last == 0x84000008u);
+    before = calls;
+    assert(boot_power_dispatch(off[i], 0, 0, invoke) == -7 && calls == before + 1);
     assert(last == 0x84000008u);
   }
   for (unsigned i = 0; i < sizeof reset / sizeof reset[0]; ++i) {
@@ -26,6 +32,12 @@ int main(void) {
     assert(boot_power_dispatch(reset[i], 0, 1, invoke) == -7 && calls == before + 1);
     assert(last == 0x84000009u);
   }
+  /* PSCI FEATURES probe: non-negative bitmask means available, negative errors do not. */
+  assert(boot_power_feature_available(0) == 1);
+  assert(boot_power_feature_available(1) == 1);
+  assert(boot_power_feature_available(0x80000000LL) == 1);
+  assert(boot_power_feature_available(-1) == 0);
+  assert(boot_power_feature_available(-2) == 0);
   const unsigned notifications[] = {kPEPanicSync, kPEPagingOff, kPEPanicBegin, kPEPanicEnd,
                                     kPEPanicDiagnosticsDone, kPEPanicDiagnosticsInProgress};
   unsigned before = calls;
