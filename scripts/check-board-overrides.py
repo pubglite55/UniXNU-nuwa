@@ -29,12 +29,14 @@ def main():
     board = tomllib.loads(text)
     base_args = board['payload']['kernel_args']
     base_cmdline = ' '.join(base_args)
-    require(len(base_cmdline) == 975, f'22G100 default kernel_args changed: {len(base_cmdline)} != 975 B')
+    require(len(base_cmdline) == 976, f'22G100 default kernel_args changed: {len(base_cmdline)} != 976 B')
     confirm_args = board['payload'].get('install', {}).get('confirm_args', [])
     confirm_cmdline = ' '.join(base_args + confirm_args)
     require(len(confirm_cmdline) < 1000,
             f'22G100 default+confirm kernel_args {len(confirm_cmdline)} B >= 1000 B')
     require('gpu-preempt=1' not in base_args, '22G100 default must not pin gpu-preempt=1')
+    require({'usb=2', 'aks-sls=3', 'log-sys=1', 'log-audio=1', 'charge-auth=0', 'cpufreq-boost-ms=350', 'cpufreq-frame-ms=180'} <= set(base_args),
+            '22G100 default is missing required USB/audio baseline args')
     require('wallpaper-freeze=1' in base_args, '22G100 default must keep wallpaper-freeze=1')
     require('fb-logical-w=1284' in base_args and 'fb-logical-h=2778' in base_args,
             '22G100 default fb-logical must stay 1284x2778')
@@ -49,8 +51,8 @@ def main():
         size = len(merged_cmdline(base_args, entry))
         sizes[name] = size
         require(size < 1000, f'22G100 extra_entry {name} cmdline {size} B >= 1000 B')
-    require(sizes['xnu-usb-debug'] == 972, f'22G100 xnu-usb-debug changed: {sizes["xnu-usb-debug"]} != 972 B')
-    require(sizes['xnu-ids'] == 986, f'22G100 xnu-ids changed: {sizes["xnu-ids"]} != 986 B')
+    require(sizes['xnu-usb-debug'] == 973, f'22G100 xnu-usb-debug changed: {sizes["xnu-usb-debug"]} != 973 B')
+    require(sizes['xnu-ids'] == 987, f'22G100 xnu-ids changed: {sizes["xnu-ids"]} != 987 B')
 
     overrides = board.get('os_overrides', {})
     for name, override in overrides.items():

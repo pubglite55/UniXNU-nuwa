@@ -116,7 +116,7 @@
   "log=1",
   # The Metal plugin reads log-gpu from kern.bootargs (the command line), not PE_builtin_boot_args.
   "log-gpu=1",
-  "log-wifi=1",
+  "log-audio=1",
   "log-sys=1",
   "smp=1",
   "armcpu-spi-ipi=1",
