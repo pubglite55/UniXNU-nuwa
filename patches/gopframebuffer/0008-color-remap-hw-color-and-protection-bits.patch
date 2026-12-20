@@ -1,0 +1,59 @@
+diff --git a/NativeLegacyDisplay.cpp b/NativeLegacyDisplay.cpp
+index 85cc13c..2b4ac98 100644
+--- a/NativeLegacyDisplay.cpp
++++ b/NativeLegacyDisplay.cpp
+@@ -1693,6 +1693,12 @@ public:
+         IOService::registerService(options);native_legacy_registration_observed(this);
+     }
+     bool isMainDisplay() override {return primary;}
++#if defined(NATIVE_LEGACY_PROTECTION_BITS) && NATIVE_LEGACY_PROTECTION_BITS
++    // IOMobileFramebuffer::protection_bits() defaults to 0x7, causing QuartzCore/WindowServer to allocate
++    // CPU-unmappable protected IOSurfaces (base == NULL) during DolbyVision/protected playback and abort in
++    // WSCompositeDestinationCreateWithMetalTexture. Advertise 0 (no Apple DCP hardware content protection).
++    uint64_t protectionBits() override {return 0;}
++#endif
+     // The render server paces its display timer by the minimum refresh interval in IOMFBDisplayRefresh (int-209: no vsync client ever
+     // registered, frames came every 16.7 ms), and the generic slot 301 fixes it at 1/60 s. With vsync=<Hz> it reports the panel's
+     // own rate instead; the maximum interval and the step keep the original values. Words in 32.32 seconds, then their mach times.
+@@ -2538,7 +2544,9 @@ public:
+     // Family slots whose IOMobileFramebufferLegacy code answers kIOReturnUnsupported and that macOS's display clients call to bring
+     // the display up, implemented as the virtual-machine display does. The mode is the one color and timing element published
+     // above; the active size stays the GOP mode the backend scans out.
+-    uint32_t colorRemapMode=6;   // what the family's get_color_remap_mode answers before any change
++    // Real Apple Silicon Macs report 0 (no color remap); a non-zero value makes QuartzCore's IOMFBDisplay::copy_surface()
++    // disable Metal GPU cloning and require an AppleM2Scaler device, freezing the built-in screen when mirroring.
++    uint32_t colorRemapMode=0;
+     IOReturn setDigitalOutMode(uint32_t colorID,uint32_t timingID) override {
+         if(colorID!=kDisplayColorID || timingID!=kDisplayTimingID)return kIOReturnBadArgument;
+         uint32_t width=0,height=0;getDisplayDimensions(&width,&height);
+@@ -2546,12 +2554,26 @@ public:
+         return kIOReturnSuccess;
+     }
+     IOReturn setDisplayDevice(uint32_t) override {return kIOReturnSuccess;}
+-    // No gamma hardware: the scanout is the surface as given. The family's get_gamma_table keeps answering unsupported.
+-    IOReturn setGammaTable(void *) override {return kIOReturnSuccess;}
++    // No gamma or color-matrix hardware: the scanout is the surface as given. By default (legacy-hw-color=1),
++    // accept gamma and color-matrix calls with kIOReturnSuccess (as Apple's virtual-machine display does):
++    // returning kIOReturnUnsupported causes macOS WindowServer to log "IOMFB was not able to set accessibility
++    // matrix." every ~18 ms and spin continuously. Pass legacy-hw-color=0 to answer kIOReturnUnsupported for
++    // color-pipeline experiments.
++    int8_t hwColorCached=-1;
++    bool legacyHwColorEnabled() {
++        int8_t cached=__atomic_load_n(&hwColorCached,__ATOMIC_ACQUIRE);
++        if(cached<0) {
++            static const char kArg[] __attribute__((section("__DATA_CONST,__const")))="legacy-hw-color";
++            unsigned v=1;PE_parse_boot_argn(kArg,&v,sizeof v);
++            cached=(v!=0)?1:0;
++            __atomic_store_n(&hwColorCached,cached,__ATOMIC_RELEASE);
++        }
++        return cached!=0;
++    }
++    IOReturn setGammaTable(void *) override {return legacyHwColorEnabled()?kIOReturnSuccess:kIOReturnUnsupported;}
+     IOReturn setColorRemapMode(uint32_t mode) override {colorRemapMode=mode;return kIOReturnSuccess;}
+     IOReturn getColorRemapMode(uint32_t *mode) override {if(!mode)return kIOReturnBadArgument;*mode=colorRemapMode;return kIOReturnSuccess;}
+-    // No color matrix hardware either; the compositor's matrix is accepted, as the virtual-machine display accepts it.
+-    IOReturn swapSetColorMatrix(void *,uint32_t,uint32_t) override {return kIOReturnSuccess;}
++    IOReturn swapSetColorMatrix(void *,uint32_t,uint32_t) override {return legacyHwColorEnabled()?kIOReturnSuccess:kIOReturnUnsupported;}
+ #endif
+ #define LEAF(n) __attribute__((noreturn,noinline)) void opaque##n() override { native_legacy_backend_guard(n,this,__builtin_return_address(0)); }
+     NATIVE_LEGACY_LEAVES(LEAF)

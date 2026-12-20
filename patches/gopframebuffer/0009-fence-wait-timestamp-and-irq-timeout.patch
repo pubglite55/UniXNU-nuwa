@@ -1,0 +1,31 @@
+diff --git a/NativeLegacyDisplay.cpp b/NativeLegacyDisplay.cpp
+index 2b4ac98..e78bfb5 100644
+--- a/NativeLegacyDisplay.cpp
++++ b/NativeLegacyDisplay.cpp
+@@ -74,6 +74,8 @@ extern "C" {volatile uint32_t native_legacy_surfaces[14];}
+ // [26] scaled latches, [27] scaled latch timeouts, [28..29] firmware output positions, [30..31] the first
+ // firmware address and stride word. See startDirect().
+ extern "C" {volatile uint32_t native_legacy_direct[32];}
++// Exported by GpuPowerProbe.cpp; updated when a direct-scanout swap begins waiting on a GPU fence so DCVS sees display-bound load.
++extern "C" volatile uint64_t native_legacy_last_display_wait;
+ // The words the scaler path writes, and therefore restores on the way back to the boot loader's picture. Namespace scope so the
+ // array has one definition whatever standard the kext is built with.
+ static constexpr uint32_t kScaleWords[]={0x00,0x08,0x38,0x100,0x104,0x108,0x110,0x114,0x118,0x120,0x124,0x128,
+@@ -1133,7 +1135,7 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
+             }
+             fenceFor=nullptr;return true;
+         }
+-        if(!fenceSince) {fenceSince=mach_absolute_time();native_legacy_direct[9]=native_legacy_direct[9]+1;stat(6);note(2,-1,request);}
++        if(!fenceSince) {fenceSince=mach_absolute_time();__atomic_store_n(&native_legacy_last_display_wait,fenceSince,__ATOMIC_RELAXED);native_legacy_direct[9]=native_legacy_direct[9]+1;stat(6);note(2,-1,request);}
+         uint64_t ns=0;absolutetime_to_nanoseconds(mach_absolute_time()-fenceSince,&ns);
+         if(ns>=250000000ull && !fenceSlow) {
+             gpuTraceEvent(GpuTraceDisplayFence,0,traceId(request),2,fenceTarget,submitted,retired,ns,detail[0],detail[1],detail[2]);
+@@ -1146,7 +1148,7 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
+             const bool useSurf=gopSurfaceFence && e1HaveSurf && !(e1Flags&((1u<<0)|(1u<<4)));
+             fenceWatchArmed=true;
+             native_adreno_arm_display_watch(e1SurfTarget[0],e1SurfTarget[1],fenceTarget,useSurf);
+-            fenceTimer->setTimeoutUS(2000);
++            fenceTimer->setTimeoutUS(8000);
+         } else {
+             fenceTimer->setTimeoutUS(200);
+         }
