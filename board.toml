@@ -204,6 +204,14 @@ trust_components = ["StaticTrustCache", "Cryptex1,SystemTrustCache"]
 # IOMFBDisplay::framebuffer_pixel_format and selecting the extended-range
 # b3a8 surface path that NativeLegacyDisplay::validateSwap rejects (zero swaps).
 # The Metal plugin still sets its runtime env overrides after init_debug.
+#
+# CA_DISABLE_DETACHED=1 is the only backboardd env value set here. It stops
+# CoreAnimation from submitting detached overlay layers (video/multi-layer
+# content) that the single-surface NativeLegacyDisplay::validateSwap rejects;
+# wh1stl3 verified it together with IOMFBNumLayers=1 on 20H392. It is
+# unrelated to the EDR/headroom path above.
+[payload.runtime.launchd_job_environment."com.apple.backboardd"]
+"CA_DISABLE_DETACHED" = "1"
 
 ["payload"."adt"]
 "chip_id" = "8110"
