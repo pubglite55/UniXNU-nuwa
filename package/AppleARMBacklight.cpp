@@ -63,9 +63,19 @@ constexpr uint8_t kAddress = 0x11, kBrtLsb = 0x04, kBrtMsb = 0x05;
 // scale, not an absolute brightness. kMidNits is CoreBrightness's own default.
 constexpr uint32_t kMinNits = 2, kMidNits = 140, kMaxNits = 500;
 constexpr uint32_t kMaxLevel = 2047, kPanelMinLevel = 2, kPanelMaxLevel = 0xbff, kPanelDefaultLevel = 0x5ff;
-constexpr uint32_t kStepMs = 16, kPollMs = 1, kStepDeadlineMs = 25, kAttachMs = 250, kAttachTries = 240, kSleepPowerDelayMs = 1500;
+constexpr uint32_t kStepMs = 16, kPollMs = 1, kStepDeadlineMs = 25, kAttachMs = 250, kAttachTries = 240, kSleepPowerDelayMs = 1500,
+                   kDisplayOffFadeMs = 185;
+// CoreBrightness sender-hook keys (native AdrenoMetal plugin in backboardd). __DATA_CONST,__const keeps them out of the
+// 22G100 native __TEXT __cstring allowance (24 B at baseline).
+#define SHENG_BACKLIGHT_RO_CONST __attribute__((section("__DATA_CONST,__const")))
+static const char kFuxiDisplayPowerKey[] SHENG_BACKLIGHT_RO_CONST = "fuxi-display-power";
+static const char kNuwaDisplayPowerKey[] SHENG_BACKLIGHT_RO_CONST = "nuwa-display-power";
+static const char kFuxiSliderKey[] SHENG_BACKLIGHT_RO_CONST = "fuxi-slider";
+#undef SHENG_BACKLIGHT_RO_CONST
 bool gPanel = false;
 volatile bool gDisplayPowered = true;
+volatile bool gForceSend = false;
+volatile bool gSliderAuthoritative = false;
 volatile uint64_t gDisplayOnTs = 0;
 volatile uint32_t gLastLit = kPanelDefaultLevel;
 
@@ -78,6 +88,13 @@ uint32_t curveLevel(uint32_t t) {
     const uint64_t t3 = (t2 * t + 32768ull) >> 16;
     const uint32_t level = kPanelMinLevel + (uint32_t)((t3 * (kPanelMaxLevel - kPanelMinLevel) + 32768ull) >> 16);
     return level < kPanelMinLevel ? kPanelMinLevel : level > kPanelMaxLevel ? kPanelMaxLevel : level;
+}
+
+// CoreBrightness slider position (0..65535) to the same panel level range.
+uint32_t levelForSlider(uint32_t position) {
+    if (position > 65535u) position = 65535u;
+    const uint32_t t = (uint32_t)(((uint64_t)position * 65536ull + 0x7fffu) / 0xffffu);
+    return curveLevel(t);
 }
 
 struct Window {IOMemoryMap *map; volatile uint32_t *va;};
@@ -324,11 +341,45 @@ class ShengBacklight : public IOService {
             nuwa_gpu_display_power(false);
         }
     }
+    // Display power transitions from backboardd's CoreBrightness hook (fuxi-display-power): keep the fuxi semantics —
+    // OFF hands brightness to dark only after the display is truly off and arms a delayed CPU/GPU downclock; ON restores
+    // gLastLit with a forced DCS write even when the value matches lastSent.
+    void onDisplayPower(bool on) {
+        if (!gPanel) return;
+        const bool wasOn = __atomic_exchange_n(&gDisplayPowered, on, __ATOMIC_ACQ_REL);
+        if (on) {
+            if (sleepPower) sleepPower->cancelTimeout();
+            nuwa_cpufreq_display_power(true);
+            nuwa_gpu_display_power(true);
+            uint32_t restore = __atomic_load_n(&gLastLit, __ATOMIC_ACQUIRE);
+            if (restore < kPanelMinLevel) restore = kPanelDefaultLevel;
+            if (!wasOn || !__atomic_load_n(&gDisplayOnTs, __ATOMIC_ACQUIRE)) {
+                const uint64_t wakeTs = mach_continuous_time();
+                __atomic_store_n(&gDisplayOnTs, wakeTs, __ATOMIC_RELEASE);
+                setProperty("displayOnContinuousTimestamp", (unsigned long long)wakeTs, 64);
+            }
+            publish(restore);
+            __atomic_store_n(&gForceSend, true, __ATOMIC_RELEASE);
+            __atomic_store_n(&gRequest, 1ull << 63 | (uint64_t)restore << 16, __ATOMIC_RELEASE);
+            if (request) request->setTimeoutUS(1);
+        } else {
+            if (sleepPower) sleepPower->setTimeoutMS(kSleepPowerDelayMs);
+            const uint32_t fadeMs = wasOn ? kDisplayOffFadeMs : 0u;
+            __atomic_store_n(&gForceSend, true, __ATOMIC_RELEASE);
+            __atomic_store_n(&gRequest, 1ull << 63 | (uint64_t)fadeMs, __ATOMIC_RELEASE);
+            if (request) request->setTimeoutUS(1);
+        }
+    }
     void setLevel(uint32_t value) {
+        if (gPanel) {
+            const bool powered = __atomic_load_n(&gDisplayPowered, __ATOMIC_ACQUIRE);
+            value = (!value && !powered) ? 0u : (value < kPanelMinLevel ? kPanelMinLevel : value > kPanelMaxLevel ? kPanelMaxLevel : value);
+        }
         target = lid_backlight_level(value, lid_backlight_dark(__atomic_load_n(&gLidClosed, __ATOMIC_ACQUIRE) != 0,
                                                               __atomic_load_n(&gSystemAsleep, __ATOMIC_ACQUIRE) != 0));
+        const bool force = __atomic_exchange_n(&gForceSend, false, __ATOMIC_ACQ_REL);
         if (gPanel) {
-            if (target == lastSent) return;
+            if (!force && target == lastSent) return;
             if (nuwa_panel_level && nuwa_panel_level(target) == 0) {
                 lastSent = target;
                 native_backlight_stats[2] = (int32_t)target;
@@ -338,6 +389,7 @@ class ShengBacklight : public IOService {
             }
             return;
         }
+        if (force) for (Engine &e : engine) e.written = -1;
         kick(0); kick(1);
         armTick();
     }
@@ -348,7 +400,10 @@ class ShengBacklight : public IOService {
         uint32_t next = self->to;
         if (elapsed < self->period)
             next = (uint32_t)((int64_t)self->from + ((int64_t)self->to - (int64_t)self->from) * (int64_t)elapsed / (int64_t)self->period);
-        if (next != self->level) {self->setLevel(next); self->level = next;}
+        if (next != self->level || __atomic_load_n(&gForceSend, __ATOMIC_ACQUIRE)) {
+            self->setLevel(next);
+            self->level = next;
+        }
         if (next != self->to) sender->setTimeoutMS(kStepMs);
     }
     // On the work loop: a fade from the level now shown to goal.
@@ -581,6 +636,11 @@ public:
     }
     using IOService::copyProperty;
     OSObject *copyDisplayTimestamp() const {
+        // A timestamp copy while the panel is powered down is CoreBrightness checking the wake clock; restore the panel
+        // in case the DisplayBrightnessFactor=1 notification was missed (fuxi copyDisplayTimestamp safety net).
+        if (gPanel && !__atomic_load_n(&gDisplayPowered, __ATOMIC_ACQUIRE)) {
+            const_cast<ShengBacklight *>(this)->onDisplayPower(true);
+        }
         uint64_t ts = __atomic_load_n(&gDisplayOnTs, __ATOMIC_ACQUIRE);
         if (!ts) {
             ts = mach_continuous_time();
@@ -599,8 +659,14 @@ public:
     IOReturn setProperties(OSObject *properties) override {
         OSDictionary *dictionary = OSDynamicCast(OSDictionary, properties);
         if (!dictionary) return kIOReturnBadArgument;
-        // Pre-lock auto-dim factor (0..65535): dims OLED level without mutating gLastLit or Control Center slider.
         if (gPanel) {
+            OSNumber *power = OSDynamicCast(OSNumber, dictionary->getObject(kFuxiDisplayPowerKey));
+            if (!power) power = OSDynamicCast(OSNumber, dictionary->getObject(kNuwaDisplayPowerKey));
+            if (power) {
+                onDisplayPower(power->unsigned32BitValue() != 0);
+                return kIOReturnSuccess;
+            }
+            // Pre-lock auto-dim factor (0..65535): dims OLED level without mutating gLastLit or Control Center slider.
             OSNumber *dim = OSDynamicCast(OSNumber, dictionary->getObject("nuwa-dim-factor"));
             if (!dim) dim = OSDynamicCast(OSNumber, dictionary->getObject("fuxi-dim-factor"));
             if (dim) {
@@ -620,19 +686,40 @@ public:
         // iPadOS 27 / iOS 18 sends signed 16.16 nits and ramps them itself (zero or less is the display going dark); iPadOS 17 sends a level and a
         // fade period in 16.16 seconds.
         const uint32_t top = maxLevel();
-        uint32_t goal;
+        uint32_t goal = 0;
         uint64_t milliseconds = 0;
-        if (OSNumber *nits = OSDynamicCast(OSNumber, dictionary->getObject("brightness-nits"))) {
-            goal = levelForNits((int32_t)nits->unsigned32BitValue());
-        } else if (OSNumber *brightness = OSDynamicCast(OSNumber, dictionary->getObject("brightness"))) {
-            OSNumber *fadePeriod = OSDynamicCast(OSNumber, dictionary->getObject("FadePeriod"));
-            const int32_t requested = (int32_t)brightness->unsigned32BitValue();
-            goal = requested < 0 ? 0 : (uint32_t)requested > top ? top : (uint32_t)requested;
-            if (gPanel && goal > 0 && goal < kPanelMinLevel) goal = kPanelMinLevel;
-            milliseconds = fadePeriod ? ((uint64_t)fadePeriod->unsigned32BitValue() * 1000) >> 16 : 0;
-            if (milliseconds > 5000) milliseconds = 5000;
-        } else {
-            return kIOReturnSuccess;
+        bool haveGoal = false;
+        if (gPanel) {
+            if (OSNumber *slider = OSDynamicCast(OSNumber, dictionary->getObject(kFuxiSliderKey))) {
+                // CoreBrightness slider position (0..65535) from the backboardd hook: once it arrives it is the sole
+                // authoritative brightness source, so lagged brightness-nits writes cannot fight the slider.
+                __atomic_store_n(&gSliderAuthoritative, true, __ATOMIC_RELEASE);
+                goal = levelForSlider(slider->unsigned32BitValue());
+                haveGoal = true;
+            } else if (__atomic_load_n(&gSliderAuthoritative, __ATOMIC_ACQUIRE)) {
+                return kIOReturnSuccess;
+            }
+        }
+        if (!haveGoal) {
+            if (OSNumber *nits = OSDynamicCast(OSNumber, dictionary->getObject("brightness-nits"))) {
+                goal = levelForNits((int32_t)nits->unsigned32BitValue());
+            } else if (OSNumber *brightness = OSDynamicCast(OSNumber, dictionary->getObject("brightness"))) {
+                OSNumber *fadePeriod = OSDynamicCast(OSNumber, dictionary->getObject("FadePeriod"));
+                const int32_t requested = (int32_t)brightness->unsigned32BitValue();
+                goal = requested < 0 ? 0 : (uint32_t)requested > top ? top : (uint32_t)requested;
+                if (gPanel && goal > 0 && goal < kPanelMinLevel) goal = kPanelMinLevel;
+                milliseconds = fadePeriod ? ((uint64_t)fadePeriod->unsigned32BitValue() * 1000) >> 16 : 0;
+                if (milliseconds > 5000) milliseconds = 5000;
+            } else {
+                return kIOReturnSuccess;
+            }
+            // Never allow a stale zero-nit request to blank an awake display; true dark happens via display power OFF.
+            if (gPanel && goal == 0 && __atomic_load_n(&gDisplayPowered, __ATOMIC_ACQUIRE)) {
+                uint32_t keep = __atomic_load_n(&gLastLit, __ATOMIC_ACQUIRE);
+                if (keep < kPanelMinLevel) keep = kPanelDefaultLevel;
+                publish(keep);
+                return kIOReturnSuccess;
+            }
         }
         if (gPanel) {
             if (goal == 0) {
