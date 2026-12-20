@@ -81,6 +81,7 @@ def main():
         '-target', 'arm64e-apple-ios18.0',
         '-isysroot', sdk,
         '-I', str(device / 'camera'),
+        '-I', str(device / 'package'),
         '-O2', '-g0',
         '-fobjc-arc',
         '-fvisibility=hidden',

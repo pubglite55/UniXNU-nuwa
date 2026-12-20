@@ -586,6 +586,8 @@ if BUILD == '22G100':
     video_sources += [KITS / 'NuwaCameraProbe.cpp', KITS / 'NuwaCameraService.cpp',
                       ROOT / 'scripts/build-camera-hal.py', ROOT / 'scripts/sanitize-camera-d64.py',
                       DEVICE / 'camera/NuwaIspCapture.m', DEVICE / 'camera/NuwaCameraFill.h',
+                      DEVICE / 'camera/NuwaCameraPattern.h', DEVICE / 'camera/NuwaCameraTiming.h',
+                      DEVICE / 'package/NuwaVcpCfgReady.h',
                       DEVICE / 'camera/vcp_hevc.cfg']
 
 compile_cpp(KITS / 'NuwaStage1Stubs.cpp', OUT / 'NuwaStage1Stubs.o', stub_flags)

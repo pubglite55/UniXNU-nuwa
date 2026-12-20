@@ -23,6 +23,8 @@
 #include <string.h>
 #include <time.h>
 
+#include "NuwaVcpCfgReady.h"
+
 extern "C" CFTypeRef MGCopyAnswer(CFStringRef key);
 
 enum : unsigned {
@@ -2847,14 +2849,15 @@ static void fuxi_install_akd_aps_hook(void) {
 
 #define FUXI_VCP_HEVC_CFG_PATH "/System/Library/MediaCapture/vcp_hevc.cfg"
 
+static bool fuxi_vcp_access_probe(const char *path) {
+    return access(path, R_OK) == 0;
+}
+
+/* Never latches absence: if the bindfs camera mount/file appears after first access(),
+ * later registration probes retry instead of staying on slow VCPHEVC defaults forever. */
 static bool fuxi_vcp_cfg_ready(void) {
     static int sReady = 0;
-    int st = __atomic_load_n(&sReady, __ATOMIC_ACQUIRE);
-    if (st == 0) {
-        st = (access(FUXI_VCP_HEVC_CFG_PATH, R_OK) == 0) ? 1 : -1;
-        __atomic_store_n(&sReady, st, __ATOMIC_RELEASE);
-    }
-    return st > 0;
+    return nuwa_vcp_cfg_ready_poll(&sReady, fuxi_vcp_access_probe, FUXI_VCP_HEVC_CFG_PATH);
 }
 
 static bool fuxi_is_vcp_domain(CFStringRef ident) {
@@ -2908,8 +2911,14 @@ static bool fuxi_prefs_source_is_vcp(id src) {
 }
 
 static void fuxi_install_vcphevc_config_hooks(void) {
+    static int sHooksInstalled = 0;
+    if (__atomic_load_n(&sHooksInstalled, __ATOMIC_ACQUIRE) > 0) return;
     if (!fuxi_vcp_cfg_ready()) {
-        os_log_error(gLog, "FuxiAppleID: VCPHEVC config absent at %{public}s (using encoder defaults)", FUXI_VCP_HEVC_CFG_PATH);
+        static int sWarned = 0;
+        if (__atomic_exchange_n(&sWarned, 1, __ATOMIC_RELAXED) == 0) {
+            os_log_error(gLog, "FuxiAppleID: VCPHEVC config absent at %{public}s (will retry on later registration; encoder defaults)",
+                         FUXI_VCP_HEVC_CFG_PATH);
+        }
         return;
     }
     unsigned hooked = 0;
@@ -3013,11 +3022,14 @@ static void fuxi_install_vcphevc_config_hooks(void) {
             hooked++;
         }
     }
+    __atomic_store_n(&sHooksInstalled, 1, __ATOMIC_RELEASE);
     os_log(gLog, "FuxiAppleID: VCPHEVC preference hooks installed (%u methods, cfg=%{public}s)", hooked, FUXI_VCP_HEVC_CFG_PATH);
 }
 
 static void fuxi_register_vcphevc_encoder(void) {
+    static int sRegistered = 0;
     fuxi_install_vcphevc_config_hooks();
+    if (__atomic_load_n(&sRegistered, __ATOMIC_ACQUIRE) > 0) return;
     void *codec = dlopen("/System/Library/VideoCodecs/VCPHEVC.videocodec", RTLD_NOW | RTLD_LOCAL);
     void *vt = dlopen("/System/Library/Frameworks/VideoToolbox.framework/VideoToolbox", RTLD_NOW | RTLD_GLOBAL);
     void *create = codec ? dlsym(codec, "HEVCVideoEncoder_CreateInstance") : NULL;
@@ -3039,6 +3051,7 @@ static void fuxi_register_vcphevc_encoder(void) {
     if (info) {
         int st = regFn(0x68766331u /* 'hvc1' */, info, create);
         CFRelease(info);
+        if (st == 0) __atomic_store_n(&sRegistered, 1, __ATOMIC_RELEASE);
         os_log(gLog, "FuxiAppleID: registered VCPHEVC software HEVC encoder ('hvc1' status=%d)", st);
     }
 }

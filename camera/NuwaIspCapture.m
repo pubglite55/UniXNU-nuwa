@@ -6,12 +6,17 @@
 // "/System/Library/MediaCapture/H16ISP.mediacapture" -> "H16ISPCaptureDeviceCreate"). H16 is probed
 // before H13; the D64 dyld shared cache ships an Apple H13ISP.mediacapture that shadows that path.
 //
-// Phase 1 (mock pipeline verification):
-//   - PortTypeFront: 30 fps IOSurface-backed NV12/BGRA pure-white frames
-//   - PortTypeBack:  30 fps IOSurface-backed NV12/BGRA vivid-blue frames
+// Phase 2A (mock test-pattern pipeline, default camera=1, zero camera hardware touches):
+//   - PortTypeFront: horizontally mirrored procedural test pattern (75% SMPTE bars,
+//     grayscale ramp + moving marker, checkerboard/slant lines, 24-bit block code).
+//   - PortTypeBack:  non-mirrored SMPTE bars/ramp/checkerboard + 24-bit block code.
+//   - Outputs: 420f/420v NV12, x420/xf20/x422 10-bit MSB-aligned biplanar, BGRA,
+//     L008/L016 and Bayer raw caps (bgg4/rgg4/grb4/gbr4/rggb/bxc8/bp10/12/14).
+//   - 60/120/240 fps timers + CMTime(1, fps) durations, dynamic simulated-3A
+//     metadata (ExposureTime/Gain/ISO/Lux/Focus/ExifOrientation/WhiteBalanceGain).
 //   - Full FigCaptureDevice + FigCaptureStream CMBaseObject vtables with exact 22G100 arm64e PAC diversities.
 //
-// Phase 2 will swap the PortTypeFront frame producer to live frames from SM8550 qcom,cam-sensor1.
+// Phase 2B will swap frame production to live frames from SM8550 QcomCamera when camera=2/3.
 #import <Foundation/Foundation.h>
 #import <CoreMedia/CoreMedia.h>
 #import <CoreVideo/CoreVideo.h>
@@ -32,8 +37,11 @@
 #endif
 
 #include "NuwaCameraFill.h"
+#include "NuwaCameraPattern.h"
+#include "NuwaCameraTiming.h"
 #include "NuwaCameraDictMerge.h"
 #include "NuwaCameraFormats.h"
+#include "NuwaVcpCfgReady.h"
 
 #if __has_feature(ptrauth_calls)
 #define NUWA_PA_DATA(disc) __ptrauth(ptrauth_key_process_independent_data, 1, disc)
@@ -192,7 +200,8 @@ static NSDictionary *nuwa_prop_desc(NSString *type, NSString *rw) {
 }
 
 /* ============================================================================
- * FigCaptureStream implementation (Front = pure white, Back = vivid blue)
+ * FigCaptureStream implementation (procedural test pattern: 75% SMPTE bars,
+ * grayscale ramp + moving marker, checkerboard/slant lines, 24-bit block code)
  * ============================================================================ */
 #define NUWA_FILLED_CACHE_CAP 16u
 
@@ -203,6 +212,7 @@ typedef struct {
     uint32_t w;
     uint32_t h;
     bool isFront;
+    uint64_t renderKey;
 } NuwaFilledSurfaceEntry;
 
 typedef struct {
@@ -429,6 +439,7 @@ static NSDictionary *nuwa_stream_supported_properties(void) {
         @"MaxExposureDuration": nuwa_prop_desc(@"Number", @"ReadWrite"),
         @"ExposureMode": nuwa_prop_desc(@"Number", @"ReadWrite"),
         @"FocusMode": nuwa_prop_desc(@"Number", @"ReadWrite"),
+        @"FocusPosition": nuwa_prop_desc(@"Number", @"ReadWrite"),
         @"WhiteBalanceMode": nuwa_prop_desc(@"Number", @"ReadWrite"),
         @"FlashMode": nuwa_prop_desc(@"String", @"ReadWrite"),
         @"AEStability": nuwa_prop_desc(@"Number", @"ReadWrite"),
@@ -443,41 +454,129 @@ static NSDictionary *nuwa_stream_supported_properties(void) {
     };
 }
 
+static bool nuwa_extra_double_value(NSDictionary *dict, NSString *key, double *out) {
+    if (![dict isKindOfClass:NSDictionary.class] || !key) return false;
+    id v = dict[key];
+    if (!v || v == [NSNull null] || ![v respondsToSelector:@selector(doubleValue)]) return false;
+    if (out) *out = [v doubleValue];
+    return true;
+}
+
+static double nuwa_extra_double(NSDictionary *dict, NSString *key, double fallback) {
+    double v = 0.0;
+    return nuwa_extra_double_value(dict, key, &v) ? v : fallback;
+}
+
+static double nuwa_stream_active_fps_locked(const NuwaStreamStorage *st) {
+    const NuwaStreamFormatSpec *table = st->isFront ? kNuwaFrontFormats : kNuwaBackFormats;
+    const size_t count = st->isFront ? (sizeof(kNuwaFrontFormats) / sizeof(kNuwaFrontFormats[0]))
+                                     : (sizeof(kNuwaBackFormats) / sizeof(kNuwaBackFormats[0]));
+    const size_t idx = (st->formatIndex >= 0 && (size_t)st->formatIndex < count)
+                           ? (size_t)st->formatIndex
+                           : 0u;
+    return nuwa_camera_effective_fps(st->maxFps, st->maxAllowedFps,
+                                     (double)table[idx].maxFps, st->minFps);
+}
+
+static void nuwa_stream_meta_sample_locked(const NuwaStreamStorage *st, NSDictionary *extra,
+                                           uint64_t frameNum, int64_t tsNs,
+                                           NuwaCameraMetaSample *out) {
+    const NuwaStreamFormatSpec *table = st->isFront ? kNuwaFrontFormats : kNuwaBackFormats;
+    const size_t count = st->isFront ? (sizeof(kNuwaFrontFormats) / sizeof(kNuwaFrontFormats[0]))
+                                     : (sizeof(kNuwaBackFormats) / sizeof(kNuwaBackFormats[0]));
+    const size_t idx = (st->formatIndex >= 0 && (size_t)st->formatIndex < count)
+                           ? (size_t)st->formatIndex
+                           : 0u;
+    NuwaCameraMetaInput in;
+    memset(&in, 0, sizeof(in));
+    in.role = st->isFront ? NUWA_LENS_FRONT : NUWA_LENS_BACK_WIDE;
+    in.format_index = st->formatIndex;
+    in.requested_max_fps = nuwa_stream_active_fps_locked(st);
+    in.max_allowed_fps = NUWA_CAMERA_FPS_MAX;
+    in.format_max_fps = (double)table[idx].maxFps;
+    in.min_fps = 1.0;
+    in.exposure_bias = nuwa_extra_double(extra, @"ExposureBias", 0.0);
+    in.focus_mode = (int32_t)nuwa_extra_double(extra, @"FocusMode", 2.0);
+    double fp = 0.0;
+    if (nuwa_extra_double_value(extra, @"FocusPosition", &fp) ||
+        nuwa_extra_double_value(extra, @"CurrentFocusPosition", &fp)) {
+        in.has_focus_position = 1;
+        in.focus_position = fp;
+    }
+    in.zoom_factor = nuwa_extra_double(extra, @"ZoomFactor", 1.0);
+    in.frame_num = frameNum;
+    in.timestamp_ns = tsNs;
+    nuwa_camera_compute_metadata(&in, out);
+}
+
 /* Must return a mutable dictionary: CMCapture!-[BWFigVideoCaptureStream
  * sourceNodeWillEmitVideoSampleBuffer:drivesCameraControls:deliversStills:]
  * (0x1b04e72dc -> 0x1b04e7368) mutates MetadataDictionary in-place via
  * setObject:forKeyedSubscript:. */
-static NSMutableDictionary *nuwa_make_frame_metadata(bool isFront, int32_t fmtIdx, double maxFps, CMTime pts, uint64_t frameNum) {
+static NSMutableDictionary *nuwa_make_frame_metadata(bool isFront, int32_t fmtIdx, double activeFps,
+                                                     CMTime pts, uint64_t frameNum,
+                                                     NSDictionary *extra, NSDictionary *stillOpts) {
     const NuwaStreamFormatSpec *table = isFront ? kNuwaFrontFormats : kNuwaBackFormats;
     const size_t count = isFront ? (sizeof(kNuwaFrontFormats) / sizeof(kNuwaFrontFormats[0]))
                                  : (sizeof(kNuwaBackFormats) / sizeof(kNuwaBackFormats[0]));
     size_t idx = (fmtIdx >= 0 && (size_t)fmtIdx < count) ? (size_t)fmtIdx : 0u;
     const NuwaStreamFormatSpec *spec = &table[idx];
-    int64_t tsNs = (pts.timescale > 0) ? (int64_t)(((__int128)pts.value * 1000000000LL) / pts.timescale) : 0;
+    const int64_t tsNs = (pts.timescale > 0) ? (int64_t)(((__int128)pts.value * 1000000000LL) / pts.timescale) : 0;
+
+    NuwaStreamStorage tmp;
+    memset(&tmp, 0, sizeof(tmp));
+    tmp.isFront = isFront;
+    tmp.formatIndex = fmtIdx;
+    tmp.maxFps = (activeFps > 0.0) ? activeFps : 30.0;
+    tmp.maxAllowedFps = NUWA_CAMERA_FPS_MAX;
+    tmp.minFps = 1.0;
+    NuwaCameraMetaSample m;
+    memset(&m, 0, sizeof(m));
+    nuwa_stream_meta_sample_locked(&tmp, extra, frameNum, tsNs, &m);
+    if (activeFps > 0.0) m.current_fps = activeFps;
+
+    const int role = isFront ? NUWA_LENS_FRONT : NUWA_LENS_BACK_WIDE;
     NSDictionary *unitRect = @{ @"X": @0.0, @"Y": @0.0, @"Width": @1.0, @"Height": @1.0 };
-    return [NSMutableDictionary dictionaryWithDictionary:@{
-        @"PortType": isFront ? @"PortTypeFront" : @"PortTypeBack",
-        @"SensorID": isFront ? @0x0514 : @0x0703,
+    NSMutableDictionary *meta = [NSMutableDictionary dictionaryWithDictionary:@{
+        @"PortType": [NSString stringWithUTF8String:nuwa_lens_port_type(role)],
+        @"SensorID": @(nuwa_lens_sensor_id(role)),
         @"RawSensorWidth": @(spec->sensorW),
         @"RawSensorHeight": @(spec->sensorH),
         @"QuadraBinningFactor": @1,
         @"FinalCropRect": [NSMutableDictionary dictionaryWithDictionary:unitRect],
         @"TotalSensorCropRect": [NSMutableDictionary dictionaryWithDictionary:unitRect],
         @"ValidBufferRect": [NSMutableDictionary dictionaryWithDictionary:unitRect],
-        @"ExposureTime": @(1.0 / 30.0),
-        @"CurrentFrameRate": @(maxFps > 0.0 ? maxFps : 30.0),
-        @"Gain": @1.0,
-        @"NormalizedSNR": @25.0,
-        @"LuxLevel": @500,
-        @"FocalLenIn35mmFilm": isFront ? @23 : @26,
+        @"ExposureTime": @(m.exposure_time),
+        @"CurrentFrameRate": @(m.current_fps),
+        @"Gain": @(m.gain),
+        @"ISOSpeedRating": @(m.iso),
+        @"Fnumber": @(m.fnumber),
+        @"NormalizedSNR": @(m.normalized_snr),
+        @"LuxLevel": @(m.lux_level),
+        @"FocalLenIn35mmFilm": @(m.focal_len_35mm),
         @"Timestamp": @(tsNs),
         @"FrameCount": @(frameNum),
-        @"FocusPosition": @128,
-        @"CurrentFocusPosition": @128,
-        @"AEStable": @YES,
-        @"AFStable": @YES,
-        @"AWBStable": @YES,
+        @"FocusPosition": @(m.focus_position),
+        @"CurrentFocusPosition": @(m.focus_position),
+        @"AEStable": @(m.ae_stable ? YES : NO),
+        @"AFStable": @(m.af_stable ? YES : NO),
+        @"AWBStable": @(m.awb_stable ? YES : NO),
+        @"ExifOrientation": @(m.exif_orientation),
+        @"ExposureBias": @(nuwa_extra_double(extra, @"ExposureBias", 0.0)),
+        @"WhiteBalanceGain": @{
+            @"Red": @(m.wb_red),
+            @"Green": @(m.wb_green),
+            @"Blue": @(m.wb_blue),
+        },
     }];
+    if (stillOpts) {
+        for (NSString *sk in @[ @"SettingsID", @"CaptureSettingsID", @"StillImageCaptureType",
+                                @"CaptureType", @"FlashMode", @"HDR", @"HDRMode",
+                                @"QualityPrioritization" ]) {
+            if (stillOpts[sk]) meta[sk] = stillOpts[sk];
+        }
+    }
+    return meta;
 }
 
 static NSDictionary *nuwa_color_info_for_params(NSString *outID,
@@ -620,9 +719,21 @@ static CVPixelBufferRef nuwa_create_filled_pixel_buffer(NuwaStreamStorage *st,
                                                         NSString *outputID,
                                                         NSDictionary *cfg,
                                                         CVPixelBufferPoolRef pool,
-                                                        bool stillOnly) {
-    uint32_t width = 1280u;
-    uint32_t height = 720u;
+                                                        bool stillOnly,
+                                                        uint64_t frameNum,
+                                                        NSDictionary *extra) {
+    const NuwaStreamFormatSpec *table = st->isFront ? kNuwaFrontFormats : kNuwaBackFormats;
+    const size_t count = st->isFront ? (sizeof(kNuwaFrontFormats) / sizeof(kNuwaFrontFormats[0]))
+                                     : (sizeof(kNuwaBackFormats) / sizeof(kNuwaBackFormats[0]));
+    const size_t fidx = (st->formatIndex >= 0 && (size_t)st->formatIndex < count)
+                            ? (size_t)st->formatIndex : 0u;
+    const NuwaStreamFormatSpec *fspec = &table[fidx];
+    const uint32_t defW = (uint32_t)((fspec->fesW > 0) ? fspec->fesW : fspec->sensorW);
+    const uint32_t defH = (uint32_t)((fspec->fesH > 0) ? fspec->fesH : fspec->sensorH);
+    uint32_t width = stillOnly ? defW : 1280u;
+    uint32_t height = stillOnly ? defH : 720u;
+    if (width < 64u) width = 1280u;
+    if (height < 64u) height = 720u;
     uint32_t pixfmt = NUWA_PIXFMT_420F;
     if ([cfg isKindOfClass:NSDictionary.class]) {
         id wObj = cfg[@"Width"] ?: cfg[@"OutputWidth"];
@@ -671,7 +782,7 @@ static CVPixelBufferRef nuwa_create_filled_pixel_buffer(NuwaStreamStorage *st,
                 uint64_t drops = __atomic_add_fetch(&st->poolDrops, 1ULL, __ATOMIC_RELAXED);
                 if (drops == 1ULL || (drops % 300ULL) == 0ULL) {
                     nuwa_cam_log("stream(%s) preview pool backpressure drop #%llu out=%s cr=%d maxBufs=%lu",
-                                 st->isFront ? "Front-WHITE" : "Back-BLUE",
+                                 st->isFront ? "Front-PATTERN" : "Back-PATTERN",
                                  (unsigned long long)drops,
                                  outputID ? outputID.UTF8String : "?",
                                  (int)cr, (unsigned long)maxBufs);
@@ -683,7 +794,7 @@ static CVPixelBufferRef nuwa_create_filled_pixel_buffer(NuwaStreamStorage *st,
         uint64_t drops = __atomic_add_fetch(&st->noPoolDrops, 1ULL, __ATOMIC_RELAXED);
         if (drops == 1ULL || (drops % 300ULL) == 0ULL) {
             nuwa_cam_log("stream(%s) preview waiting for graph BufferPool (skip #%llu out=%s)",
-                         st->isFront ? "Front-WHITE" : "Back-BLUE",
+                         st->isFront ? "Front-PATTERN" : "Back-PATTERN",
                          (unsigned long long)drops,
                          outputID ? outputID.UTF8String : "?");
         }
@@ -709,9 +820,68 @@ static CVPixelBufferRef nuwa_create_filled_pixel_buffer(NuwaStreamStorage *st,
     const uint32_t actualW = (uint32_t)CVPixelBufferGetWidth(pb);
     const uint32_t actualH = (uint32_t)CVPixelBufferGetHeight(pb);
 
-    /* Phase 1 outputs constant solid-color frames (Front=WHITE, Back=BLUE). Recycled
-     * pool IOSurfaces whose ID and modification seed are unchanged still hold the exact
-     * pixels we filled, so skip redundant 18-31 MB CPU memsets per frame. */
+    int32_t cs = 0;
+    if ([cfg isKindOfClass:NSDictionary.class] &&
+        [cfg[@"ColorSpace"] respondsToSelector:@selector(intValue)]) {
+        cs = [cfg[@"ColorSpace"] intValue];
+    }
+
+    NuwaPatternConfig pcfg;
+    memset(&pcfg, 0, sizeof(pcfg));
+    pcfg.width = actualW;
+    pcfg.height = actualH;
+    /* Virtual sensor canvas (D64AP): Back 4224x3024, Front 4032x3024. */
+    pcfg.src_width = st->isFront ? 4032u : 4224u;
+    pcfg.src_height = 3024u;
+    pcfg.zoom = nuwa_extra_double(extra, @"ZoomFactor", 1.0);
+    double scaleFactor = nuwa_extra_double(extra, @"VideoScaleFactor", 1.0);
+    double cropX = 0.0, cropY = 0.0, cropW = 1.0, cropH = 1.0;
+    if ([cfg isKindOfClass:NSDictionary.class]) {
+        double v = 0.0;
+        if (nuwa_extra_double_value(cfg, @"ZoomFactor", &v)) pcfg.zoom = v;
+        if (nuwa_extra_double_value(cfg, @"VideoScaleFactor", &v)) scaleFactor = v;
+        id cropObj = cfg[@"FinalCropRect"];
+        if ([cropObj isKindOfClass:NSDictionary.class]) {
+            NSDictionary *crd = (NSDictionary *)cropObj;
+            double x = 0.0, y = 0.0, w = 0.0, h = 0.0;
+            if (nuwa_extra_double_value(crd, @"X", &x) &&
+                nuwa_extra_double_value(crd, @"Y", &y) &&
+                (nuwa_extra_double_value(crd, @"Width", &w) || nuwa_extra_double_value(crd, @"width", &w)) &&
+                (nuwa_extra_double_value(crd, @"Height", &h) || nuwa_extra_double_value(crd, @"height", &h))) {
+                cropX = x;
+                cropY = y;
+                cropW = w;
+                cropH = h;
+            }
+        }
+    }
+    pcfg.scale_factor = scaleFactor;
+    pcfg.crop_x = cropX;
+    pcfg.crop_y = cropY;
+    pcfg.crop_w = cropW;
+    pcfg.crop_h = cropH;
+    pcfg.is_front = st->isFront ? 1 : 0;
+    pcfg.role = st->isFront ? NUWA_LENS_FRONT : NUWA_LENS_BACK_WIDE;
+    const bool isStillOut = ([outputID isEqualToString:@"StillImage"] ||
+                             [outputID isEqualToString:@"StillImageIntermediateTap"]);
+    pcfg.prefer_709 = nuwa_camera_matrix_is_709(actualFmt, (int32_t)actualW, (int32_t)actualH,
+                                                cs, isStillOut ? 1 : 0);
+    pcfg.full_range = nuwa_camera_pixfmt_is_full_range(actualFmt);
+    pcfg.frame_num = frameNum;
+    pcfg.is_still = stillOnly ? 1 : 0;
+    pcfg.color_space = (uint32_t)cs;
+
+    /* Periodically-changing procedural frames (frame code + moving marker) are not
+     * cacheable across frames; include frameNum/zoom in the key so the recycled
+     * IOSurface fast-skip can only trigger for an identical frame. */
+    uint64_t renderKey = ((uint64_t)actualFmt << 32) ^ ((uint64_t)actualW << 17) ^
+                         (uint64_t)actualH ^ (frameNum * 0x9E3779B97F4A7C15ULL);
+    renderKey ^= (uint64_t)(pcfg.is_front ? 0x100u : 0u) ^ (uint64_t)(stillOnly ? 0x200u : 0u);
+    double ztotal = pcfg.zoom * (pcfg.scale_factor > 0.0 ? pcfg.scale_factor : 1.0);
+    uint64_t zbits = 0;
+    memcpy(&zbits, &ztotal, sizeof(zbits));
+    renderKey ^= zbits;
+
     IOSurfaceRef surf = CVPixelBufferGetIOSurface(pb);
     const uint32_t surfID = surf ? IOSurfaceGetID(surf) : 0u;
     const uint32_t surfSeed = surf ? IOSurfaceGetSeed(surf) : 0u;
@@ -721,7 +891,7 @@ static CVPixelBufferRef nuwa_create_filled_pixel_buffer(NuwaStreamStorage *st,
             const NuwaFilledSurfaceEntry *e = &st->filledCache[i];
             if (e->surfaceID == surfID && e->surfaceSeed == surfSeed &&
                 e->fmt == actualFmt && e->w == actualW && e->h == actualH &&
-                e->isFront == st->isFront) {
+                e->isFront == st->isFront && e->renderKey == renderKey) {
                 alreadyFilled = true;
                 break;
             }
@@ -739,24 +909,28 @@ static CVPixelBufferRef nuwa_create_filled_pixel_buffer(NuwaStreamStorage *st,
                     static uint32_t sStrideWarn = 0;
                     if (__atomic_fetch_add(&sStrideWarn, 1u, __ATOMIC_RELAXED) < 8u) {
                         nuwa_cam_log("stream(%s) WARN planar fill skipped fmt=0x%08x %ux%u yPlane=%p yStride=%zu uvStride=%zu",
-                                     st->isFront ? "Front-WHITE" : "Back-BLUE",
+                                     st->isFront ? "Front-PATTERN" : "Back-PATTERN",
                                      (unsigned)actualFmt, actualW, actualH, yPlane, yStride, uvStride);
                     }
                 }
-                if (nuwa_camera_is_10bit_biplanar(actualFmt)) {
-                    nuwa_camera_fill_nv12_10bit(yPlane, yStride, uvPlane, uvStride,
-                                                actualW, actualH, actualFmt, st->isFront ? 1 : 0);
-                } else {
-                    nuwa_camera_fill_nv12(yPlane, yStride, uvPlane, uvStride,
-                                          actualW, actualH, actualFmt, st->isFront ? 1 : 0);
+                if (!nuwa_pattern_render_format(yPlane, yStride, uvPlane, uvStride, actualFmt, &pcfg)) {
+                    if (nuwa_camera_is_10bit_biplanar(actualFmt)) {
+                        nuwa_camera_fill_nv12_10bit(yPlane, yStride, uvPlane, uvStride,
+                                                    actualW, actualH, actualFmt, st->isFront ? 1 : 0);
+                    } else {
+                        nuwa_camera_fill_nv12(yPlane, yStride, uvPlane, uvStride,
+                                              actualW, actualH, actualFmt, st->isFront ? 1 : 0);
+                    }
                 }
             } else {
                 uint8_t *base = (uint8_t *)CVPixelBufferGetBaseAddress(pb);
                 size_t stride = CVPixelBufferGetBytesPerRow(pb);
-                if (actualFmt == NUWA_PIXFMT_BGRA && stride >= (size_t)actualW * 4u) {
-                    nuwa_camera_fill_bgra(base, stride, actualW, actualH, st->isFront ? 1 : 0);
-                } else if (base && stride > 0 && actualH > 0) {
-                    memset(base, st->isFront ? 0xFF : 0x00, stride * (size_t)actualH);
+                if (!nuwa_pattern_render_format(base, stride, NULL, 0, actualFmt, &pcfg)) {
+                    if (actualFmt == NUWA_PIXFMT_BGRA && stride >= (size_t)actualW * 4u) {
+                        nuwa_camera_fill_bgra(base, stride, actualW, actualH, st->isFront ? 1 : 0);
+                    } else if (base && stride > 0 && actualH > 0) {
+                        memset(base, 0x00, stride * (size_t)actualH);
+                    }
                 }
             }
             CVPixelBufferUnlockBaseAddress(pb, 0);
@@ -782,6 +956,7 @@ static CVPixelBufferRef nuwa_create_filled_pixel_buffer(NuwaStreamStorage *st,
                     .w = actualW,
                     .h = actualH,
                     .isFront = st->isFront,
+                    .renderKey = renderKey,
                 };
             }
         }
@@ -789,10 +964,6 @@ static CVPixelBufferRef nuwa_create_filled_pixel_buffer(NuwaStreamStorage *st,
         __atomic_fetch_add(&st->fillCacheHits, 1ULL, __ATOMIC_RELAXED);
     }
 
-    int32_t cs = 0;
-    if ([cfg isKindOfClass:NSDictionary.class] && [cfg[@"ColorSpace"] respondsToSelector:@selector(intValue)]) {
-        cs = [cfg[@"ColorSpace"] intValue];
-    }
     NSDictionary *colorInfo = nuwa_color_info_for_params(outputID ?: @"PrimaryScaler", actualFmt,
                                                          (int32_t)actualW, (int32_t)actualH, cs);
     CVBufferSetAttachments(pb, (__bridge CFDictionaryRef)colorInfo, kCVAttachmentMode_ShouldPropagate);
@@ -805,31 +976,50 @@ static void nuwa_deliver_frame(NuwaStreamStorage *st, bool stillOnly, NSDictiona
     NSDictionary *configs = nil;
     NSDictionary *handlers = nil;
     NSDictionary *pools = nil;
+    NSDictionary *extra = nil;
     CMBufferQueueRef stillQ = NULL;
     int32_t fmtIdx = 0;
-    double maxFps = 30.0;
+    double activeFps = 30.0;
     os_unfair_lock_lock(&st->lock);
     if (st->invalidated || (!stillOnly && !st->running)) {
         os_unfair_lock_unlock(&st->lock);
         return;
     }
     fmtIdx = st->formatIndex;
-    maxFps = st->maxFps;
+    activeFps = nuwa_stream_active_fps_locked(st);
     enabled = st->outputsEnabled ? [(__bridge NSDictionary *)st->outputsEnabled copy] : nil;
     configs = st->outputConfigs ? [(__bridge NSDictionary *)st->outputConfigs copy] : nil;
     handlers = st->outputHandlers ? [(__bridge NSDictionary *)st->outputHandlers copy] : nil;
     pools = st->bufferPools ? [(__bridge NSDictionary *)st->bufferPools copy] : nil;
+    extra = st->extraProps ? [(__bridge NSDictionary *)st->extraProps copy] : nil;
     if (stillOnly && st->stillBufferQueue) {
         stillQ = (CMBufferQueueRef)CFRetain(st->stillBufferQueue);
     }
     os_unfair_lock_unlock(&st->lock);
 
     CMTime pts = CMClockGetTime(CMClockGetHostTimeClock());
+    int32_t durNum = 1, durDen = 30;
+    nuwa_camera_cmtime_duration(activeFps, &durNum, &durDen);
+    const CMTime frameDuration = CMTimeMake(durNum, durDen);
+    const uint64_t frameSeq = __atomic_load_n(&st->framesSent, __ATOMIC_RELAXED) + 1ULL;
     bool delivered = false;
     if (handlers && handlers.count > 0) {
         for (NSString *outID in handlers) {
             if (stillOnly) {
-                if (![outID isEqualToString:@"StillImage"]) continue;
+                if (![outID isEqualToString:@"StillImage"] &&
+                    ![outID isEqualToString:@"StillImageIntermediateTap"] &&
+                    ![outID isEqualToString:@"StillImageRaw"]) {
+                    continue;
+                }
+                /* StillImage stays unconditional (Phase 1 verified); extra still taps
+                 * are delivered only when the client explicitly enabled that output. */
+                if (![outID isEqualToString:@"StillImage"] && enabled && enabled.count > 0) {
+                    id enObj = enabled[outID];
+                    if (!enObj || enObj == [NSNull null] ||
+                        ([enObj respondsToSelector:@selector(boolValue)] && ![enObj boolValue])) {
+                        continue;
+                    }
+                }
             } else {
                 if (![outID isEqualToString:@"PrimaryScaler"] &&
                     ![outID isEqualToString:@"SecondaryScaler"] &&
@@ -872,7 +1062,8 @@ static void nuwa_deliver_frame(NuwaStreamStorage *st, bool stillOnly, NSDictiona
                 }
             }
 
-            CVPixelBufferRef pb = nuwa_create_filled_pixel_buffer(st, outID, cfg, pool, stillOnly);
+            CVPixelBufferRef pb = nuwa_create_filled_pixel_buffer(st, outID, cfg, pool, stillOnly,
+                                                                   frameSeq, extra);
             if (!pb) continue;
 
             if (!stillOnly) {
@@ -885,13 +1076,8 @@ static void nuwa_deliver_frame(NuwaStreamStorage *st, bool stillOnly, NSDictiona
                 }
             }
 
-            uint64_t seq = __atomic_load_n(&st->framesSent, __ATOMIC_RELAXED) + 1ULL;
-            NSMutableDictionary *meta = nuwa_make_frame_metadata(st->isFront, fmtIdx, maxFps, pts, seq);
-            if (stillOnly && [stillOpts isKindOfClass:NSDictionary.class]) {
-                for (NSString *sk in @[ @"SettingsID", @"CaptureSettingsID", @"StillImageCaptureType", @"CaptureType" ]) {
-                    if (stillOpts[sk]) meta[sk] = stillOpts[sk];
-                }
-            }
+            NSMutableDictionary *meta = nuwa_make_frame_metadata(st->isFront, fmtIdx, activeFps,
+                                                                 pts, frameSeq, extra, stillOpts);
             CVBufferSetAttachment(pb, CFSTR("MetadataDictionary"), (__bridge CFDictionaryRef)meta,
                                   kCVAttachmentMode_ShouldPropagate);
 
@@ -904,7 +1090,7 @@ static void nuwa_deliver_frame(NuwaStreamStorage *st, bool stillOnly, NSDictiona
                 CMVideoFormatDescriptionRef fdesc = NULL;
                 if (CMVideoFormatDescriptionCreateForImageBuffer(kCFAllocatorDefault, pb, &fdesc) == noErr && fdesc) {
                     CMSampleTimingInfo timing = {
-                        .duration = CMTimeMake(1, 30),
+                        .duration = frameDuration,
                         .presentationTimeStamp = pts,
                         .decodeTimeStamp = kCMTimeInvalid,
                     };
@@ -936,10 +1122,10 @@ static void nuwa_deliver_frame(NuwaStreamStorage *st, bool stillOnly, NSDictiona
                     uint8_t b1 = (uint8_t)((pbFmt >> 16) & 0xffu);
                     uint8_t b2 = (uint8_t)((pbFmt >> 8) & 0xffu);
                     uint8_t b3 = (uint8_t)(pbFmt & 0xffu);
-                    nuwa_cam_log("stream(%s) delivered frame #%llu (sess=%llu) out=%s still=%d fmt=%c%c%c%c(0x%08x) %ux%u planar=%d/%lu pool=%d",
-                                 st->isFront ? "Front-WHITE" : "Back-BLUE",
+                    nuwa_cam_log("stream(%s) delivered frame #%llu (sess=%llu) out=%s still=%d fps=%.2f fmt=%c%c%c%c(0x%08x) %ux%u planar=%d/%lu pool=%d",
+                                 st->isFront ? "Front-PATTERN" : "Back-PATTERN",
                                  (unsigned long long)n, (unsigned long long)sn,
-                                 outID.UTF8String ?: "?", stillOnly ? 1 : 0,
+                                 outID.UTF8String ?: "?", stillOnly ? 1 : 0, activeFps,
                                  (b0 >= 32 && b0 < 127) ? (char)b0 : '?',
                                  (b1 >= 32 && b1 < 127) ? (char)b1 : '?',
                                  (b2 >= 32 && b2 < 127) ? (char)b2 : '?',
@@ -956,21 +1142,18 @@ static void nuwa_deliver_frame(NuwaStreamStorage *st, bool stillOnly, NSDictiona
 
     if (stillOnly && stillQ) {
         if (!delivered) {
-            CVPixelBufferRef pb = nuwa_create_filled_pixel_buffer(st, @"StillImage", nil, NULL, true);
+            NSDictionary *stillCfg = [configs isKindOfClass:NSDictionary.class] ? configs[@"StillImage"] : nil;
+            CVPixelBufferRef pb = nuwa_create_filled_pixel_buffer(st, @"StillImage", stillCfg, NULL, true,
+                                                                   frameSeq, extra);
             if (pb) {
-                uint64_t seq = __atomic_load_n(&st->framesSent, __ATOMIC_RELAXED) + 1ULL;
-                NSMutableDictionary *meta = nuwa_make_frame_metadata(st->isFront, fmtIdx, maxFps, pts, seq);
-                if ([stillOpts isKindOfClass:NSDictionary.class]) {
-                    for (NSString *sk in @[ @"SettingsID", @"CaptureSettingsID", @"StillImageCaptureType", @"CaptureType" ]) {
-                        if (stillOpts[sk]) meta[sk] = stillOpts[sk];
-                    }
-                }
+                NSMutableDictionary *meta = nuwa_make_frame_metadata(st->isFront, fmtIdx, activeFps,
+                                                                     pts, frameSeq, extra, stillOpts);
                 CVBufferSetAttachment(pb, CFSTR("MetadataDictionary"), (__bridge CFDictionaryRef)meta,
                                       kCVAttachmentMode_ShouldPropagate);
                 CMVideoFormatDescriptionRef fdesc = NULL;
                 if (CMVideoFormatDescriptionCreateForImageBuffer(kCFAllocatorDefault, pb, &fdesc) == noErr && fdesc) {
                     CMSampleTimingInfo timing = {
-                        .duration = CMTimeMake(1, 30),
+                        .duration = frameDuration,
                         .presentationTimeStamp = pts,
                         .decodeTimeStamp = kCMTimeInvalid,
                     };
@@ -981,7 +1164,7 @@ static void nuwa_deliver_frame(NuwaStreamStorage *st, bool stillOnly, NSDictiona
                         (void)CMBufferQueueEnqueue(stillQ, sbuf);
                         CFRelease(sbuf);
                         nuwa_cam_log("stream(%s) enqueued still frame into StillImageBufferQueue",
-                                     st->isFront ? "Front-WHITE" : "Back-BLUE");
+                                     st->isFront ? "Front-PATTERN" : "Back-PATTERN");
                     }
                     CFRelease(fdesc);
                 }
@@ -1000,6 +1183,19 @@ static void nuwa_stream_stop_timer_locked(NuwaStreamStorage *st) {
         dispatch_source_cancel(t);
     }
     st->running = false;
+}
+
+/* Safely reschedule the live dispatch timer when FormatIndex / MaximumFrameRate /
+ * MaximumAllowedFrameRate changes while the stream is running. */
+static void nuwa_stream_retimer_locked(NuwaStreamStorage *st, const char *reason) {
+    if (!st || !st->running || !st->timer) return;
+    const double fps = nuwa_stream_active_fps_locked(st);
+    const uint64_t intervalNs = nuwa_camera_interval_ns(fps);
+    dispatch_source_t timer = (dispatch_source_t)st->timer;
+    dispatch_source_set_timer(timer, DISPATCH_TIME_NOW, intervalNs, intervalNs / 10u);
+    nuwa_cam_log("stream(%s) RETIMER fps=%.2f intervalNs=%llu reason=%s",
+                 st->isFront ? "Front-PATTERN" : "Back-PATTERN",
+                 fps, (unsigned long long)intervalNs, reason ? reason : "?");
 }
 
 static void nuwa_stream_invalidate(NuwaBaseObjectRef obj) {
@@ -1035,7 +1231,7 @@ static void nuwa_stream_finalize(NuwaBaseObjectRef obj) {
 static CFStringRef nuwa_stream_copy_debug(NuwaBaseObjectRef obj) {
     NuwaStreamStorage *st = (NuwaStreamStorage *)gCMBaseObjectGetDerivedStorage(obj);
     return CFStringCreateWithFormat(kCFAllocatorDefault, NULL, CFSTR("<NuwaCaptureStream %p %s>"),
-                                    obj, (st && st->isFront) ? "Front-WHITE" : "Back-BLUE");
+                                    obj, (st && st->isFront) ? "Front-PATTERN" : "Back-PATTERN");
 }
 
 static NSDictionary *nuwa_default_output_configs(void);
@@ -1098,7 +1294,31 @@ static OSStatus nuwa_stream_copy_property(NuwaBaseObjectRef obj, CFStringRef key
             val = CFBridgingRetain(@0);
         }
     } else if ([k isEqualToString:@"WhiteBalanceGain"]) {
-        val = CFBridgingRetain(@{ @"Red": @1.0f, @"Green": @1.0f, @"Blue": @1.0f });
+        if (st->extraProps && CFDictionaryContainsKey((CFDictionaryRef)st->extraProps, key)) {
+            CFTypeRef found = CFDictionaryGetValue((CFDictionaryRef)st->extraProps, key);
+            val = found ? CFRetain(found)
+                        : CFBridgingRetain(@{ @"Red": @1.0f, @"Green": @1.0f, @"Blue": @1.0f });
+        } else {
+            NuwaCameraMetaSample m;
+            nuwa_stream_meta_sample_locked(st,
+                st->extraProps ? (__bridge NSDictionary *)st->extraProps : nil,
+                __atomic_load_n(&st->framesSent, __ATOMIC_RELAXED), 0, &m);
+            val = CFBridgingRetain(@{
+                @"Red": @(m.wb_red),
+                @"Green": @(m.wb_green),
+                @"Blue": @(m.wb_blue),
+            });
+        }
+    } else if ([k isEqualToString:@"FocusPosition"] ||
+               [k isEqualToString:@"CurrentFocusPosition"]) {
+        NuwaCameraMetaSample m;
+        nuwa_stream_meta_sample_locked(st,
+            st->extraProps ? (__bridge NSDictionary *)st->extraProps : nil,
+            __atomic_load_n(&st->framesSent, __ATOMIC_RELAXED), 0, &m);
+        val = CFBridgingRetain(@(m.focus_position));
+    } else if ([k isEqualToString:@"ExifOrientation"]) {
+        val = CFBridgingRetain(@(nuwa_lens_exif_orientation(st->isFront ? NUWA_LENS_FRONT
+                                                                        : NUWA_LENS_BACK_WIDE)));
     } else if ([k isEqualToString:@"SupportedColorSpaces"]) {
         val = CFBridgingRetain(@[ @0 ]);
     } else if ([k isEqualToString:@"VideoOutputsColorInfo"]) {
@@ -1709,23 +1929,40 @@ static OSStatus nuwa_stream_set_property(NuwaBaseObjectRef obj, CFStringRef key,
     }
     if ([k isEqualToString:@"FormatIndex"]) {
         if (value && [(__bridge id)value isKindOfClass:NSNumber.class]) {
-            st->formatIndex = [(__bridge NSNumber *)value intValue];
+            const NuwaStreamFormatSpec *table = st->isFront ? kNuwaFrontFormats : kNuwaBackFormats;
+            const size_t count = st->isFront ? (sizeof(kNuwaFrontFormats) / sizeof(kNuwaFrontFormats[0]))
+                                             : (sizeof(kNuwaBackFormats) / sizeof(kNuwaBackFormats[0]));
+            int32_t idx = [(__bridge NSNumber *)value intValue];
+            if (idx < 0 || (size_t)idx >= count) idx = 0;
+            st->formatIndex = idx;
             nuwa_cam_log("stream(%s) FormatIndex=%d", st->isFront ? "Front" : "Back", st->formatIndex);
+            if (st->running) {
+                nuwa_stream_retimer_locked(st, "FormatIndex");
+            }
         }
     } else if ([k isEqualToString:@"MinimumFrameRate"]) {
         if (value && [(__bridge id)value isKindOfClass:NSNumber.class]) {
             double v = [(__bridge NSNumber *)value doubleValue];
-            if (v >= 1.0 && v <= 60.0) st->minFps = v;
+            if (v >= 1.0 && v <= NUWA_CAMERA_FPS_MAX) {
+                st->minFps = v;
+                if (st->running) nuwa_stream_retimer_locked(st, "MinimumFrameRate");
+            }
         }
     } else if ([k isEqualToString:@"MaximumFrameRate"]) {
         if (value && [(__bridge id)value isKindOfClass:NSNumber.class]) {
             double v = [(__bridge NSNumber *)value doubleValue];
-            if (v >= 1.0 && v <= 60.0) st->maxFps = v;
+            if (v >= 1.0 && v <= NUWA_CAMERA_FPS_MAX) {
+                st->maxFps = v;
+                if (st->running) nuwa_stream_retimer_locked(st, "MaximumFrameRate");
+            }
         }
     } else if ([k isEqualToString:@"MaximumAllowedFrameRate"]) {
         if (value && [(__bridge id)value isKindOfClass:NSNumber.class]) {
             double v = [(__bridge NSNumber *)value doubleValue];
-            if (v >= 1.0 && v <= 60.0) st->maxAllowedFps = v;
+            if (v >= 1.0 && v <= NUWA_CAMERA_FPS_MAX) {
+                st->maxAllowedFps = v;
+                if (st->running) nuwa_stream_retimer_locked(st, "MaximumAllowedFrameRate");
+            }
         }
     } else if ([k isEqualToString:@"VideoOutputsEnabled"]) {
         nuwa_cf_merge_dict(&st->outputsEnabled, value, false, &oldPropToRelease);
@@ -1812,7 +2049,7 @@ static OSStatus nuwa_stream_set_property(NuwaBaseObjectRef obj, CFStringRef key,
             stillOpts = [(__bridge NSDictionary *)value copy];
         }
         nuwa_cam_log("stream(%s) %s opts=%s",
-                     st->isFront ? "Front-WHITE" : "Back-BLUE",
+                     st->isFront ? "Front-PATTERN" : "Back-PATTERN",
                      k.UTF8String, stillOpts ? stillOpts.description.UTF8String : "(null)");
     } else if ([k isEqualToString:@"MultipleOutputSupportEnabled"]) {
         if (value && [(__bridge id)value respondsToSelector:@selector(boolValue)]) {
@@ -1832,6 +2069,7 @@ static OSStatus nuwa_stream_set_property(NuwaBaseObjectRef obj, CFStringRef key,
                [k isEqualToString:@"MaxExposureDuration"] ||
                [k isEqualToString:@"ExposureMode"] ||
                [k isEqualToString:@"FocusMode"] ||
+               [k isEqualToString:@"FocusPosition"] ||
                [k isEqualToString:@"WhiteBalanceMode"] ||
                [k isEqualToString:@"FlashMode"] ||
                [k isEqualToString:@"AEStability"] ||
@@ -1900,10 +2138,8 @@ static OSStatus nuwa_stream_start(NuwaBaseObjectRef obj) {
         os_unfair_lock_unlock(&st->lock);
         return noErr;
     }
-    double fps = st->maxFps > 0.0 ? st->maxFps : 30.0;
-    if (fps < 1.0) fps = 1.0;
-    if (fps > 30.0) fps = 30.0;
-    uint64_t intervalNs = (uint64_t)(1000000000.0 / fps);
+    double fps = nuwa_stream_active_fps_locked(st);
+    uint64_t intervalNs = nuwa_camera_interval_ns(fps);
     __atomic_store_n(&st->startFramesSent, 0ULL, __ATOMIC_RELAXED);
     __atomic_store_n(&st->poolDrops, 0ULL, __ATOMIC_RELAXED);
     __atomic_store_n(&st->noPoolDrops, 0ULL, __ATOMIC_RELAXED);
@@ -1920,14 +2156,15 @@ static OSStatus nuwa_stream_start(NuwaBaseObjectRef obj) {
     CFTypeRef enabledSnap = st->outputsEnabled ? CFRetain(st->outputsEnabled) : NULL;
     CFTypeRef handlersSnap = st->outputHandlers ? CFRetain(st->outputHandlers) : NULL;
     CFTypeRef poolsSnap = st->bufferPools ? CFRetain(st->bufferPools) : NULL;
+    const int32_t startFmtIdx = st->formatIndex;
     os_unfair_lock_unlock(&st->lock);
 
     @autoreleasepool {
         NSString *enDesc = nuwa_format_enabled_dict(enabledSnap, false);
         NSString *hDesc = nuwa_format_dict_keys(handlersSnap, false);
         NSString *pDesc = nuwa_format_dict_keys(poolsSnap, false);
-        nuwa_cam_log("stream(%s) START fps=%.1f enabled=[%s] handlers=[%s] pools=[%s]",
-                     st->isFront ? "Front-WHITE" : "Back-BLUE", fps,
+        nuwa_cam_log("stream(%s) START fps=%.2f fmtIdx=%d enabled=[%s] handlers=[%s] pools=[%s]",
+                     st->isFront ? "Front-PATTERN" : "Back-PATTERN", fps, startFmtIdx,
                      enDesc.UTF8String ?: "-",
                      hDesc.UTF8String ?: "-",
                      pDesc.UTF8String ?: "-");
@@ -1992,7 +2229,7 @@ static OSStatus nuwa_stream_stop(NuwaBaseObjectRef obj) {
             });
         }
         nuwa_cam_log("stream(%s) STOP frames=%llu (sess=%llu hits=%llu poolDrops=%llu noPool=%llu)",
-                     st->isFront ? "Front-WHITE" : "Back-BLUE",
+                     st->isFront ? "Front-PATTERN" : "Back-PATTERN",
                      (unsigned long long)__atomic_load_n(&st->framesSent, __ATOMIC_RELAXED),
                      (unsigned long long)__atomic_load_n(&st->startFramesSent, __ATOMIC_RELAXED),
                      (unsigned long long)__atomic_load_n(&st->fillCacheHits, __ATOMIC_RELAXED),
@@ -2011,14 +2248,18 @@ static OSStatus nuwa_stream_add_attachments(NuwaBaseObjectRef obj, CMSampleBuffe
     NuwaStreamStorage *st = (NuwaStreamStorage *)gCMBaseObjectGetDerivedStorage(obj);
     if (!st) return noErr;
     if (!CMGetAttachment(sampleBuffer, CFSTR("MetadataDictionary"), NULL)) {
+        double activeFps = 30.0;
+        NSDictionary *extra = nil;
         os_unfair_lock_lock(&st->lock);
         int32_t fmtIdx = st->formatIndex;
-        double maxFps = st->maxFps;
+        activeFps = nuwa_stream_active_fps_locked(st);
+        extra = st->extraProps ? [(__bridge NSDictionary *)st->extraProps copy] : nil;
         os_unfair_lock_unlock(&st->lock);
         CMTime pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer);
         if (!CMTIME_IS_VALID(pts)) pts = CMClockGetTime(CMClockGetHostTimeClock());
         uint64_t seq = __atomic_load_n(&st->framesSent, __ATOMIC_RELAXED);
-        NSMutableDictionary *meta = nuwa_make_frame_metadata(st->isFront, fmtIdx, maxFps, pts, seq);
+        NSMutableDictionary *meta = nuwa_make_frame_metadata(st->isFront, fmtIdx, activeFps,
+                                                             pts, seq, extra, nil);
         CMSetAttachment(sampleBuffer, CFSTR("MetadataDictionary"), (__bridge CFDictionaryRef)meta,
                         kCMAttachmentMode_ShouldPropagate);
     }
@@ -2068,7 +2309,7 @@ static OSStatus nuwa_create_stream(CFAllocatorRef allocator, bool isFront, NuwaB
     st->formatIndex = 0;
     st->minFps = 15.0;
     st->maxFps = 30.0;
-    st->maxAllowedFps = 30.0;
+    st->maxAllowedFps = NUWA_CAMERA_FPS_MAX;
     st->multiOutputEnabled = true;
     st->portType = CFRetain(isFront ? CFSTR("PortTypeFront") : CFSTR("PortTypeBack"));
     st->supportedProps = CFBridgingRetain(nuwa_stream_supported_properties());
@@ -2441,14 +2682,15 @@ static int nuwa_inference_perform(id self, SEL _cmd, uint64_t connID,
 
 #define NUWA_VCP_HEVC_CFG_PATH "/System/Library/MediaCapture/vcp_hevc.cfg"
 
+static bool nuwa_vcp_access_probe(const char *path) {
+    return access(path, R_OK) == 0;
+}
+
+/* Latches only positive readiness; absence is re-probed on later registration
+ * attempts (mount/file timing can make the cfg appear after first access()). */
 static bool nuwa_vcp_cfg_ready(void) {
-    static int sReady = 0; /* 0=unknown, 1=ok, -1=absent */
-    int st = __atomic_load_n(&sReady, __ATOMIC_ACQUIRE);
-    if (st == 0) {
-        st = (access(NUWA_VCP_HEVC_CFG_PATH, R_OK) == 0) ? 1 : -1;
-        __atomic_store_n(&sReady, st, __ATOMIC_RELEASE);
-    }
-    return st > 0;
+    static int sReady = 0;
+    return nuwa_vcp_cfg_ready_poll(&sReady, nuwa_vcp_access_probe, NUWA_VCP_HEVC_CFG_PATH);
 }
 
 static bool nuwa_is_vcp_domain(CFStringRef ident) {
@@ -2507,8 +2749,14 @@ static bool nuwa_prefs_source_is_vcp(id src) {
  * and serve static compile-time non-tagged CFSTR("config") -> NUWA_VCP_HEVC_CFG_PATH so
  * VCPHEVC enables 8-thread WPP + fast RDO (~8.3s -> ~1s for 4032x3024 HEIC stills). */
 static void nuwa_install_vcphevc_config_hooks(void) {
+    static int sHooksInstalled = 0;
+    if (__atomic_load_n(&sHooksInstalled, __ATOMIC_ACQUIRE) > 0) return;
     if (!nuwa_vcp_cfg_ready()) {
-        nuwa_cam_log("VCPHEVC config absent at %s (using slow encoder defaults)", NUWA_VCP_HEVC_CFG_PATH);
+        static int sWarned = 0;
+        if (__atomic_exchange_n(&sWarned, 1, __ATOMIC_RELAXED) == 0) {
+            nuwa_cam_log("VCPHEVC config absent at %s (will retry on later device create; slow defaults)",
+                         NUWA_VCP_HEVC_CFG_PATH);
+        }
         return;
     }
     unsigned hooked = 0;
@@ -2612,11 +2860,21 @@ static void nuwa_install_vcphevc_config_hooks(void) {
             hooked++;
         }
     }
+    __atomic_store_n(&sHooksInstalled, 1, __ATOMIC_RELEASE);
     nuwa_cam_log("VCPHEVC preference hooks installed (%u methods, cfg=%s)", hooked, NUWA_VCP_HEVC_CFG_PATH);
 }
 
 static void nuwa_register_software_hevc(void) {
+    static int sRegistered = 0;
+    static int sAvcLogged = 0;
+    static int sUnavailableLogged = 0;
     nuwa_install_vcphevc_config_hooks();
+    if (__atomic_load_n(&sRegistered, __ATOMIC_ACQUIRE) > 0) return;
+    if (__atomic_exchange_n(&sAvcLogged, 1, __ATOMIC_RELAXED) == 0) {
+        const bool vcp_avc = (access("/System/Library/VideoCodecs/VCPH264.videocodec", R_OK) == 0);
+        nuwa_cam_log("software H.264 encoder path (VCPH264.videocodec) %s; VCPHEVC hvc1 remains primary",
+                     vcp_avc ? "present" : "absent");
+    }
     void *codec = dlopen("/System/Library/VideoCodecs/VCPHEVC.videocodec", RTLD_NOW | RTLD_LOCAL);
     void *vt = dlopen("/System/Library/Frameworks/VideoToolbox.framework/VideoToolbox", RTLD_NOW | RTLD_GLOBAL);
     void *create = codec ? dlsym(codec, "HEVCVideoEncoder_CreateInstance") : NULL;
@@ -2626,7 +2884,9 @@ static void nuwa_register_software_hevc(void) {
     CFStringRef *nameKey = vt ? (CFStringRef *)dlsym(vt, "kVTVideoEncoderList_EncoderName") : NULL;
     CFStringRef *hwKey = vt ? (CFStringRef *)dlsym(vt, "kVTVideoEncoderList_IsHardwareAccelerated") : NULL;
     if (!create || !regFn || !idKey || !nameKey || !hwKey || !*idKey || !*nameKey || !*hwKey) {
-        nuwa_cam_log("VCPHEVC software HEVC encoder unavailable (codec=%p vt=%p)", codec, vt);
+        if (__atomic_exchange_n(&sUnavailableLogged, 1, __ATOMIC_RELAXED) == 0) {
+            nuwa_cam_log("VCPHEVC software HEVC encoder unavailable (codec=%p vt=%p)", codec, vt);
+        }
         return;
     }
     const void *keys[] = { *idKey, *nameKey, *hwKey };
@@ -2638,6 +2898,7 @@ static void nuwa_register_software_hevc(void) {
     if (info) {
         int st = regFn(0x68766331u /* 'hvc1' */, info, create);
         CFRelease(info);
+        if (st == 0) __atomic_store_n(&sRegistered, 1, __ATOMIC_RELEASE);
         nuwa_cam_log("registered VCPHEVC software HEVC encoder ('hvc1' status=%d)", st);
     }
 }
@@ -2858,6 +3119,9 @@ OSStatus H16ISPCaptureDeviceCreate(CFAllocatorRef allocator, CFDictionaryRef opt
     *deviceOut = NULL;
     if (!nuwa_resolve_symbols()) return kNuwaErrNotSupported;
     nuwa_install_path_b1_hooks();
+    /* Retry VCPHEVC cfg hooks / encoder registration if the earlier one-shot
+     * attempt ran before /System/Library/MediaCapture/vcp_hevc.cfg was reachable. */
+    nuwa_register_software_hevc();
 
     @autoreleasepool {
         NuwaBaseObjectRef dev = NULL;
@@ -2888,7 +3152,7 @@ OSStatus H16ISPCaptureDeviceCreate(CFAllocatorRef allocator, CFDictionaryRef opt
         CFRelease(back);
 
         *deviceOut = dev;
-        nuwa_cam_log("H16ISPCaptureDeviceCreate OK dev=%p streams=2 (Front=WHITE, Back=BLUE)", dev);
+        nuwa_cam_log("H16ISPCaptureDeviceCreate OK dev=%p streams=2 (Front=PATTERN-mirror, Back=PATTERN bars+blockcode)", dev);
         return noErr;
     }
 }
