@@ -68,6 +68,7 @@ static NSString *bundleIdentifierAtURL(NSURL *bundle) {
 }
 
 static NSString *bundleIdentifierForURL(NSURL *url) {
+    if (![url isKindOfClass:[NSURL class]]) return nil;
     NSString *identifier = bundleIdentifierAtURL(url);
     if (identifier) return identifier;
     NSArray<NSString *> *parts = url.URLByResolvingSymlinksInPath.URLByStandardizingPath.pathComponents;

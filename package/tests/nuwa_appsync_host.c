@@ -222,7 +222,10 @@ static void test_macho(void) {
 // ad-hoc signature has no provisioning identity, so the in-memory signing info
 // handed to installd gets an application-identifier from the bundle Info.plist
 // (team-qualified when a team identifier entitlement exists). Existing values
-// are preserved unchanged.
+// are preserved unchanged. NOTE: this is a C-only mirror of the derivation;
+// the ObjC implementation (bundleIdentifierForURL .app root walk, SigningID
+// fallback, nil Entitlements creation, non-NSDictionary passthrough) is pinned
+// by static needles in scripts/check-appsync-host.py and compiled in ARM CI.
 static int fill_application_identifier(const char *existing, const char *team,
                                        const char *bundle_id, char *out, size_t cap) {
     if (!out || cap == 0) return -1;

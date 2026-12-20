@@ -80,6 +80,30 @@ def check_adapter():
                    'return valid ? signingInfoWithApplicationIdentifier(result, url) : nil;'):
         if needle not in source:
             raise SystemExit(f'NuwaAppSync.m missing application-identifier signing info step: {needle}')
+    # Static needles for the ObjC signing-info derivation that the C host test
+    # cannot exercise (it mirrors the logic in C; ARM CI compiles the ObjC).
+    for needle in (
+            'if (![url isKindOfClass:[NSURL class]]) return nil;',
+            'if (![plist isKindOfClass:[NSDictionary class]]) return nil;',
+            'plist[@"CFBundleIdentifier"]',
+            'hasSuffix:@".app"] && parts[i].length > 4',
+            '[NSString pathWithComponents:[parts subarrayWithRange:NSMakeRange(0, i + 1)]]',
+            'if (![info isKindOfClass:[NSDictionary class]]) return info;',
+            'source[@"Entitlements"]',
+            '[current isKindOfClass:[NSDictionary class]] ? (NSDictionary *)current : nil',
+            'entitlements[@"application-identifier"]',
+            'if ([existing isKindOfClass:[NSString class]] && [(NSString *)existing length] > 0) return info;',
+            'source[@"SigningID"]',
+            'if ([signingIdentifier isKindOfClass:[NSString class]] && [(NSString *)signingIdentifier length] > 0)',
+            'if (!bundleIdentifier) return info;',
+            'entitlements[@"com.apple.developer.team-identifier"]',
+            'NSMutableDictionary *patched = [source mutableCopy];',
+            'NSMutableDictionary *updated = entitlements ? [entitlements mutableCopy] : [NSMutableDictionary dictionary];',
+            'updated[@"application-identifier"] = applicationIdentifier;',
+            'patched[@"Entitlements"] = [updated copy];',
+            'return [patched copy];'):
+        if needle not in source:
+            raise SystemExit(f'NuwaAppSync.m signing-info ObjC branch missing: {needle}')
     return 'NuwaAppSync ABI, path guards and signing-info repair match 22G100 evidence'
 
 
