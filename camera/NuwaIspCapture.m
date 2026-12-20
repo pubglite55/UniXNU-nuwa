@@ -1533,6 +1533,29 @@ static NSString *nuwa_format_dict_keys(CFTypeRef ref, bool showNullTag) {
     return (keys.count > 0) ? [keys componentsJoinedByString:@","] : @"-";
 }
 
+static NSString *nuwa_format_handler_detail(CFTypeRef ref) {
+    if (!ref || CFGetTypeID(ref) != CFDictionaryGetTypeID()) return @"-";
+    NSDictionary *d = (__bridge NSDictionary *)ref;
+    NSArray<NSString *> *keys = nuwa_sorted_string_keys(d);
+    if (keys.count == 0) return @"-";
+    NSMutableArray<NSString *> *parts = [NSMutableArray arrayWithCapacity:keys.count];
+    NSUInteger total = 0;
+    for (NSString *outID in keys) {
+        id sub = d[outID];
+        if (![sub isKindOfClass:NSDictionary.class]) continue;
+        NSArray<NSString *> *subKeys = nuwa_sorted_string_keys((NSDictionary *)sub);
+        NSString *piece = [NSString stringWithFormat:@"%@:%@", outID,
+                           subKeys.count > 0 ? [subKeys componentsJoinedByString:@","] : @"-"];
+        total += piece.length + 1u;
+        if (total > 360u) {
+            [parts addObject:@"..."];
+            break;
+        }
+        [parts addObject:piece];
+    }
+    return (parts.count > 0) ? [parts componentsJoinedByString:@"|"] : @"-";
+}
+
 static NSString *nuwa_format_enabled_dict(CFTypeRef ref, bool showNullTag) {
     if (!ref) return showNullTag ? @"(null)" : @"-";
     if (ref == kCFNull || CFGetTypeID(ref) == CFNullGetTypeID()) {
@@ -1807,11 +1830,13 @@ static OSStatus nuwa_stream_set_property(NuwaBaseObjectRef obj, CFStringRef key,
                     psKeys = nuwa_format_dict_keys((__bridge CFTypeRef)ps, false);
                 }
             }
-            nuwa_cam_log("stream(%s) VideoOutputHandlers in=[%s] outputs=[%s] PrimaryScaler=[%s]",
+            NSString *detail = nuwa_format_handler_detail(st->outputHandlers);
+            nuwa_cam_log("stream(%s) VideoOutputHandlers in=[%s] outputs=[%s] PrimaryScaler=[%s] detail=%s",
                          st->isFront ? "Front" : "Back",
                          inKeys.UTF8String ?: "-",
                          outKeys.UTF8String ?: "-",
-                         psKeys.UTF8String ?: "-");
+                         psKeys.UTF8String ?: "-",
+                         detail.UTF8String ?: "-");
         }
     } else if ([k isEqualToString:@"BufferPoolsByOutput"]) {
         nuwa_cf_merge_dict(&st->bufferPools, value, false, &oldPropToRelease);
