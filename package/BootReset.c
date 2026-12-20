@@ -52,8 +52,8 @@ static int platform_halt_restart(unsigned type) {
                              platform_power_invoke);
 }
 void boot_reset_install_platform(void) {
-  platform_off_available = boot_power_feature_available((int32_t)psci(PsciFeatures, BootPowerOff));
-  platform_reset_available = boot_power_feature_available((int32_t)psci(PsciFeatures, BootPowerReset));
+  platform_off_available = boot_power_feature_available((int64_t)psci(PsciFeatures, BootPowerOff));
+  platform_reset_available = boot_power_feature_available((int64_t)psci(PsciFeatures, BootPowerReset));
   int (*expected)(unsigned) = NULL;
   const int installed = __atomic_compare_exchange_n(&PE_halt_restart, &expected,
       platform_halt_restart, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
