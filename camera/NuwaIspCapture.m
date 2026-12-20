@@ -32,6 +32,7 @@
 #endif
 
 #include "NuwaCameraFill.h"
+#include "NuwaCameraDictMerge.h"
 
 #if __has_feature(ptrauth_calls)
 #define NUWA_PA_DATA(disc) __ptrauth(ptrauth_key_process_independent_data, 1, disc)
@@ -884,13 +885,22 @@ static void nuwa_deliver_frame(NuwaStreamStorage *st, bool stillOnly, NSDictiona
             }
             if (!stillOnly && enabled && enabled.count > 0) {
                 id enObj = enabled[outID];
-                if (!enObj || ([enObj respondsToSelector:@selector(boolValue)] && ![enObj boolValue])) continue;
+                if (!enObj || enObj == [NSNull null] ||
+                    ([enObj respondsToSelector:@selector(boolValue)] && ![enObj boolValue])) {
+                    continue;
+                }
             }
 
             NSDictionary *outHandlers = handlers[outID];
             if (![outHandlers isKindOfClass:NSDictionary.class]) continue;
             id pbBlockObj = outHandlers[@"PixelBufferHandler"];
-            id sbBlockObj = outHandlers[@"SampleBufferHandler"] ?: outHandlers[@"DataBufferHandler"];
+            if (pbBlockObj == [NSNull null]) pbBlockObj = nil;
+            id sbBlockObj = outHandlers[@"SampleBufferHandler"];
+            if (sbBlockObj == [NSNull null]) sbBlockObj = nil;
+            if (!sbBlockObj) {
+                sbBlockObj = outHandlers[@"DataBufferHandler"];
+                if (sbBlockObj == [NSNull null]) sbBlockObj = nil;
+            }
             if (!pbBlockObj && !sbBlockObj) continue;
 
             NSDictionary *cfg = [configs isKindOfClass:NSDictionary.class] ? configs[outID] : nil;
@@ -1328,8 +1338,212 @@ static OSStatus nuwa_stream_copy_property(NuwaBaseObjectRef obj, CFStringRef key
 }
 
 static void nuwa_cf_replace(CFTypeRef *slot, CFTypeRef value) {
+    CFTypeRef next = value ? CFRetain(value) : NULL;
     if (*slot) CFRelease(*slot);
-    *slot = value ? CFRetain(value) : NULL;
+    *slot = next;
+}
+
+typedef struct {
+    bool copyBlocks;
+} NuwaCfMergeCtx;
+
+static NuwaDictIncomingKind nuwa_cf_classify_incoming(void *ctx, const void *val) {
+    (void)ctx;
+    if (!val) return NUWA_DICT_INCOMING_CLEAR;
+    CFTypeRef ref = (CFTypeRef)val;
+    if (ref == kCFNull || CFGetTypeID(ref) == CFNullGetTypeID()) {
+        return NUWA_DICT_INCOMING_CLEAR;
+    }
+    if (CFGetTypeID(ref) == CFDictionaryGetTypeID()) {
+        return NUWA_DICT_INCOMING_DICT;
+    }
+    return NUWA_DICT_INCOMING_IGNORE;
+}
+
+static NuwaDictValKind nuwa_cf_classify_value(void *ctx, const void *val) {
+    (void)ctx;
+    if (!val) return NUWA_DICT_VAL_NULL;
+    CFTypeRef ref = (CFTypeRef)val;
+    if (ref == kCFNull || CFGetTypeID(ref) == CFNullGetTypeID()) {
+        return NUWA_DICT_VAL_NULL;
+    }
+    if (CFGetTypeID(ref) == CFDictionaryGetTypeID()) {
+        return (CFDictionaryGetCount((CFDictionaryRef)ref) == 0)
+                   ? NUWA_DICT_VAL_EMPTY_DICT
+                   : NUWA_DICT_VAL_DICT;
+    }
+    return NUWA_DICT_VAL_SCALAR;
+}
+
+static void *nuwa_cf_mutable_copy_or_new(void *ctx, const void *existing_dict) {
+    (void)ctx;
+    if (existing_dict && CFGetTypeID((CFTypeRef)existing_dict) == CFDictionaryGetTypeID()) {
+        return (void *)CFDictionaryCreateMutableCopy(kCFAllocatorDefault, 0, (CFDictionaryRef)existing_dict);
+    }
+    return (void *)CFDictionaryCreateMutable(kCFAllocatorDefault, 0,
+                                             &kCFTypeDictionaryKeyCallBacks,
+                                             &kCFTypeDictionaryValueCallBacks);
+}
+
+static const void *nuwa_cf_dict_get(void *ctx, const void *dict, const void *key) {
+    (void)ctx;
+    if (!dict || !key) return NULL;
+    return CFDictionaryGetValue((CFDictionaryRef)dict, key);
+}
+
+static void nuwa_cf_dict_set(void *ctx, void *mut_dict, const void *key, const void *val) {
+    NuwaCfMergeCtx *mctx = (NuwaCfMergeCtx *)ctx;
+    if (!mut_dict || !key || !val) return;
+    if (mctx && mctx->copyBlocks) {
+        Class blockCls = objc_getClass("NSBlock");
+        id obj = (__bridge id)val;
+        if (blockCls && [obj isKindOfClass:blockCls]) {
+            id copied = [obj copy];
+            if (copied) {
+                CFDictionarySetValue((CFMutableDictionaryRef)mut_dict, key, (__bridge CFTypeRef)copied);
+                return;
+            }
+        }
+    }
+    CFDictionarySetValue((CFMutableDictionaryRef)mut_dict, key, val);
+}
+
+static void nuwa_cf_dict_remove(void *ctx, void *mut_dict, const void *key) {
+    (void)ctx;
+    if (!mut_dict || !key) return;
+    CFDictionaryRemoveValue((CFMutableDictionaryRef)mut_dict, key);
+}
+
+static size_t nuwa_cf_dict_count(void *ctx, const void *dict) {
+    (void)ctx;
+    if (!dict) return 0u;
+    CFIndex n = CFDictionaryGetCount((CFDictionaryRef)dict);
+    return (n > 0) ? (size_t)n : 0u;
+}
+
+typedef struct {
+    NuwaDictIterFn fn;
+    void *cb_ctx;
+} NuwaCfApplierCtx;
+
+static void nuwa_cf_applier(const void *key, const void *val, void *raw_ctx) {
+    NuwaCfApplierCtx *actx = (NuwaCfApplierCtx *)raw_ctx;
+    actx->fn(key, val, actx->cb_ctx);
+}
+
+static void nuwa_cf_dict_for_each(void *ctx, const void *dict, NuwaDictIterFn fn, void *cb_ctx) {
+    (void)ctx;
+    if (!dict || !fn) return;
+    NuwaCfApplierCtx actx = { .fn = fn, .cb_ctx = cb_ctx };
+    CFDictionaryApplyFunction((CFDictionaryRef)dict, nuwa_cf_applier, &actx);
+}
+
+static const void *nuwa_cf_finalize_immutable(void *ctx, void *mut_dict) {
+    (void)ctx;
+    if (!mut_dict) return NULL;
+    CFDictionaryRef imm = CFDictionaryCreateCopy(kCFAllocatorDefault, (CFDictionaryRef)mut_dict);
+    CFRelease((CFTypeRef)mut_dict);
+    return (const void *)imm;
+}
+
+static void nuwa_cf_release_mutable(void *ctx, void *mut_dict) {
+    (void)ctx;
+    if (mut_dict) {
+        CFRelease((CFTypeRef)mut_dict);
+    }
+}
+
+static void nuwa_cf_release_immutable(void *ctx, const void *dict) {
+    (void)ctx;
+    if (dict) {
+        CFRelease((CFTypeRef)dict);
+    }
+}
+
+static void nuwa_cf_merge_dict(CFTypeRef *slot,
+                               CFTypeRef incoming,
+                               bool mergeSubdicts,
+                               CFTypeRef *oldOut) {
+    if (oldOut) *oldOut = NULL;
+    if (!slot) return;
+    NuwaCfMergeCtx mctx = { .copyBlocks = mergeSubdicts };
+    const NuwaDictMergeOps ops = {
+        .ctx = &mctx,
+        .classify_incoming = nuwa_cf_classify_incoming,
+        .classify_value = nuwa_cf_classify_value,
+        .mutable_copy_or_new = nuwa_cf_mutable_copy_or_new,
+        .dict_get = nuwa_cf_dict_get,
+        .dict_set = nuwa_cf_dict_set,
+        .dict_remove = nuwa_cf_dict_remove,
+        .dict_count = nuwa_cf_dict_count,
+        .dict_for_each = nuwa_cf_dict_for_each,
+        .finalize_immutable = nuwa_cf_finalize_immutable,
+        .release_mutable = nuwa_cf_release_mutable,
+        .release_immutable = nuwa_cf_release_immutable,
+    };
+    const void *merged = NULL;
+    NuwaDictMergeStatus status = nuwa_dict_merge_apply(&ops, *slot, incoming, mergeSubdicts, &merged);
+    if (status == NUWA_DICT_MERGE_UNCHANGED) {
+        return;
+    }
+    CFTypeRef old = *slot;
+    *slot = (status == NUWA_DICT_MERGE_UPDATED) ? (CFTypeRef)merged : NULL;
+    if (old) {
+        if (oldOut) {
+            *oldOut = old;
+        } else {
+            CFRelease(old);
+        }
+    }
+}
+
+static NSArray<NSString *> *nuwa_sorted_string_keys(NSDictionary *dict) {
+    if (![dict isKindOfClass:NSDictionary.class] || dict.count == 0) return @[];
+    NSMutableArray<NSString *> *keys = [NSMutableArray arrayWithCapacity:dict.count];
+    for (id k in dict) {
+        if ([k isKindOfClass:NSString.class]) {
+            [keys addObject:(NSString *)k];
+        }
+    }
+    [keys sortUsingSelector:@selector(compare:)];
+    return keys;
+}
+
+static NSString *nuwa_format_dict_keys(CFTypeRef ref, bool showNullTag) {
+    if (!ref) return showNullTag ? @"(null)" : @"-";
+    if (ref == kCFNull || CFGetTypeID(ref) == CFNullGetTypeID()) {
+        return showNullTag ? @"<null>" : @"-";
+    }
+    if (CFGetTypeID(ref) != CFDictionaryGetTypeID()) {
+        return showNullTag ? @"<non-dict>" : @"-";
+    }
+    NSArray<NSString *> *keys = nuwa_sorted_string_keys((__bridge NSDictionary *)ref);
+    return (keys.count > 0) ? [keys componentsJoinedByString:@","] : @"-";
+}
+
+static NSString *nuwa_format_enabled_dict(CFTypeRef ref, bool showNullTag) {
+    if (!ref) return showNullTag ? @"(null)" : @"-";
+    if (ref == kCFNull || CFGetTypeID(ref) == CFNullGetTypeID()) {
+        return showNullTag ? @"<null>" : @"-";
+    }
+    if (CFGetTypeID(ref) != CFDictionaryGetTypeID()) {
+        return showNullTag ? @"<non-dict>" : @"-";
+    }
+    NSDictionary *d = (__bridge NSDictionary *)ref;
+    NSArray<NSString *> *keys = nuwa_sorted_string_keys(d);
+    if (keys.count == 0) return @"-";
+    NSMutableArray<NSString *> *parts = [NSMutableArray arrayWithCapacity:keys.count];
+    for (NSString *k in keys) {
+        id v = d[k];
+        if (!v || v == [NSNull null]) {
+            [parts addObject:[NSString stringWithFormat:@"%@=null", k]];
+        } else if ([v respondsToSelector:@selector(boolValue)]) {
+            [parts addObject:[NSString stringWithFormat:@"%@=%d", k, [v boolValue] ? 1 : 0]];
+        } else {
+            [parts addObject:[NSString stringWithFormat:@"%@=?", k]];
+        }
+    }
+    return [parts componentsJoinedByString:@","];
 }
 
 static NSDictionary *nuwa_default_meta_cfg(uint32_t pixfmt, bool isLtm, bool isDataBuf) {
@@ -1497,6 +1711,7 @@ static OSStatus nuwa_stream_set_property(NuwaBaseObjectRef obj, CFStringRef key,
     NSString *k = (__bridge NSString *)key;
     bool triggerStill = false;
     NSDictionary *stillOpts = nil;
+    CFTypeRef oldPropToRelease = NULL;
 
     os_unfair_lock_lock(&st->lock);
     if (st->invalidated) {
@@ -1523,10 +1738,15 @@ static OSStatus nuwa_stream_set_property(NuwaBaseObjectRef obj, CFStringRef key,
             if (v >= 1.0 && v <= 60.0) st->maxAllowedFps = v;
         }
     } else if ([k isEqualToString:@"VideoOutputsEnabled"]) {
-        nuwa_cf_replace(&st->outputsEnabled, value);
-        nuwa_cam_log("stream(%s) VideoOutputsEnabled=%s",
-                     st->isFront ? "Front" : "Back",
-                     value ? [(__bridge id)value description].UTF8String : "(null)");
+        nuwa_cf_merge_dict(&st->outputsEnabled, value, false, &oldPropToRelease);
+        @autoreleasepool {
+            NSString *inDesc = nuwa_format_enabled_dict(value, true);
+            NSString *mergedDesc = nuwa_format_enabled_dict(st->outputsEnabled, false);
+            nuwa_cam_log("stream(%s) VideoOutputsEnabled in=[%s] merged=[%s]",
+                         st->isFront ? "Front" : "Back",
+                         inDesc.UTF8String ?: "-",
+                         mergedDesc.UTF8String ?: "-");
+        }
     } else if ([k isEqualToString:@"VideoOutputConfigurations"]) {
         if (!value) {
             if (st->outputConfigs) CFRelease(st->outputConfigs);
@@ -1564,20 +1784,33 @@ static OSStatus nuwa_stream_set_property(NuwaBaseObjectRef obj, CFStringRef key,
                          st->isFront ? "Front" : "Back", summary.UTF8String);
         }
     } else if ([k isEqualToString:@"VideoOutputHandlers"]) {
-        nuwa_cf_replace(&st->outputHandlers, value);
-        if (value && [(__bridge id)value isKindOfClass:NSDictionary.class]) {
-            NSDictionary *d = (__bridge NSDictionary *)value;
-            id ps = d[@"PrimaryScaler"];
-            NSString *psKeys = [ps isKindOfClass:NSDictionary.class]
-                                   ? [[((NSDictionary *)ps).allKeys componentsJoinedByString:@","] copy]
-                                   : @"-";
-            nuwa_cam_log("stream(%s) VideoOutputHandlers outputs=[%s] PrimaryScaler=[%s]",
+        nuwa_cf_merge_dict(&st->outputHandlers, value, true, &oldPropToRelease);
+        @autoreleasepool {
+            NSString *inKeys = nuwa_format_dict_keys(value, true);
+            NSString *outKeys = nuwa_format_dict_keys(st->outputHandlers, false);
+            NSString *psKeys = @"-";
+            if (st->outputHandlers && CFGetTypeID(st->outputHandlers) == CFDictionaryGetTypeID()) {
+                id ps = ((__bridge NSDictionary *)st->outputHandlers)[@"PrimaryScaler"];
+                if ([ps isKindOfClass:NSDictionary.class] && ((NSDictionary *)ps).count > 0) {
+                    psKeys = nuwa_format_dict_keys((__bridge CFTypeRef)ps, false);
+                }
+            }
+            nuwa_cam_log("stream(%s) VideoOutputHandlers in=[%s] outputs=[%s] PrimaryScaler=[%s]",
                          st->isFront ? "Front" : "Back",
-                         [[d.allKeys componentsJoinedByString:@","] UTF8String],
-                         psKeys.UTF8String);
+                         inKeys.UTF8String ?: "-",
+                         outKeys.UTF8String ?: "-",
+                         psKeys.UTF8String ?: "-");
         }
     } else if ([k isEqualToString:@"BufferPoolsByOutput"]) {
-        nuwa_cf_replace(&st->bufferPools, value);
+        nuwa_cf_merge_dict(&st->bufferPools, value, false, &oldPropToRelease);
+        @autoreleasepool {
+            NSString *inKeys = nuwa_format_dict_keys(value, true);
+            NSString *poolKeys = nuwa_format_dict_keys(st->bufferPools, false);
+            nuwa_cam_log("stream(%s) BufferPoolsByOutput in=[%s] pools=[%s]",
+                         st->isFront ? "Front" : "Back",
+                         inKeys.UTF8String ?: "-",
+                         poolKeys.UTF8String ?: "-");
+        }
     } else if ([k isEqualToString:@"StillImageBufferQueue"]) {
         nuwa_cf_replace(&st->stillBufferQueue, value);
     } else if ([k isEqualToString:@"StillImageCaptureNow"] ||
@@ -1644,6 +1877,10 @@ static OSStatus nuwa_stream_set_property(NuwaBaseObjectRef obj, CFStringRef key,
     }
     os_unfair_lock_unlock(&st->lock);
 
+    if (oldPropToRelease) {
+        CFRelease(oldPropToRelease);
+    }
+
     if (triggerStill && st->queue) {
         dispatch_queue_t q = (__bridge dispatch_queue_t)st->queue;
         CFRetain(obj);
@@ -1688,9 +1925,24 @@ static OSStatus nuwa_stream_start(NuwaBaseObjectRef obj) {
     });
     st->timer = (void *)CFBridgingRetain(timer);
     dispatch_resume(timer);
+    CFTypeRef enabledSnap = st->outputsEnabled ? CFRetain(st->outputsEnabled) : NULL;
+    CFTypeRef handlersSnap = st->outputHandlers ? CFRetain(st->outputHandlers) : NULL;
+    CFTypeRef poolsSnap = st->bufferPools ? CFRetain(st->bufferPools) : NULL;
     os_unfair_lock_unlock(&st->lock);
 
-    nuwa_cam_log("stream(%s) START fps=%.1f", st->isFront ? "Front-WHITE" : "Back-BLUE", fps);
+    @autoreleasepool {
+        NSString *enDesc = nuwa_format_enabled_dict(enabledSnap, false);
+        NSString *hDesc = nuwa_format_dict_keys(handlersSnap, false);
+        NSString *pDesc = nuwa_format_dict_keys(poolsSnap, false);
+        nuwa_cam_log("stream(%s) START fps=%.1f enabled=[%s] handlers=[%s] pools=[%s]",
+                     st->isFront ? "Front-WHITE" : "Back-BLUE", fps,
+                     enDesc.UTF8String ?: "-",
+                     hDesc.UTF8String ?: "-",
+                     pDesc.UTF8String ?: "-");
+    }
+    if (enabledSnap) CFRelease(enabledSnap);
+    if (handlersSnap) CFRelease(handlersSnap);
+    if (poolsSnap) CFRelease(poolsSnap);
     if (gCMNotifCenter && gCMNotifPost) {
         gCMNotifPost(gCMNotifCenter(), CFSTR("StreamStarted"), obj, NULL);
     }
