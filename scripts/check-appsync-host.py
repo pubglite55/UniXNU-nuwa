@@ -71,7 +71,8 @@ def check_adapter():
 def check_patch():
     text = PATCH.read_text(encoding='utf-8')
     for needle in ('ASValidateUserBundle', 'flock(lock, LOCK_EX)', 'advisoryLockDenied',
-                   'pthread_mutex_lock(&processLock)', 'isEqual:@".."'):
+                   'pthread_mutex_lock(&processLock)', 'isEqual:@".."',
+                   '_Thread_local unsigned validationDepth'):
         if needle not in text:
             raise SystemExit(f'0012 patch missing {needle}')
     if 'return validate(error)' not in text:

@@ -1,11 +1,13 @@
 diff --git a/scripts/appsync/Signing.m b/scripts/appsync/Signing.m
-index a140ad5..a3adf3e 100644
+index a140ad5..c19e7cd 100644
 --- a/scripts/appsync/Signing.m
 +++ b/scripts/appsync/Signing.m
-@@ -165,6 +165,9 @@ static BOOL repair(NSURL *root, NSError **error) {
+@@ -164,7 +164,10 @@ static BOOL repair(NSURL *root, NSError **error) {
+     return YES;
  }
  
- BOOL ASValidateUserBundle(NSURL *url, BOOL (^validate)(NSError **), NSError **error) {
+-BOOL ASValidateUserBundle(NSURL *url, BOOL (^validate)(NSError **), NSError **error) {
++static BOOL ASValidateUserBundleLocked(NSURL *url, BOOL (^validate)(NSError **), NSError **error) {
 +    // Never follow an explicit parent-directory escape in the install URL.
 +    for (NSString *component in url.path.pathComponents)
 +        if ([component isEqual:@".."]) return validate(error);
@@ -37,7 +39,7 @@ index a140ad5..a3adf3e 100644
      BOOL valid = NO;
      @try {
          NSError *validationError = nil, *signingError = nil;
-@@ -188,7 +207,8 @@ BOOL ASValidateUserBundle(NSURL *url, BOOL (^validate)(NSError **), NSError **er
+@@ -188,8 +207,23 @@ BOOL ASValidateUserBundle(NSURL *url, BOOL (^validate)(NSError **), NSError **er
          }
          if (error) *error = valid ? nil : (signingError ?: validationError);
      } @finally {
@@ -47,3 +49,18 @@ index a140ad5..a3adf3e 100644
          close(lock);
      }
      return valid;
+ }
++
++BOOL ASValidateUserBundle(NSURL *url, BOOL (^validate)(NSError **), NSError **error) {
++    // Nested bundles (frameworks/extensions) can re-enter on the same thread
++    // from the native verifier. Do not re-lock/recurse; let native validation
++    // handle the nested call and let the top-level call repair the whole tree.
++    static _Thread_local unsigned validationDepth = 0;
++    if (validationDepth > 0) return validate(error);
++    ++validationDepth;
++    @try {
++        return ASValidateUserBundleLocked(url, validate, error);
++    } @finally {
++        --validationDepth;
++    }
++}
