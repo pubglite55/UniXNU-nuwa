@@ -26,11 +26,13 @@ int kernel_thread_start(void (*main)(void *, wait_result_t), void *, thread_t *t
 static IOLock deviceLock;
 static struct qcom_iris_core core;
 static unsigned maps, unmaps;
+static uint64_t lastMapLength;
 bool QcomIrisDeviceReady(void) { return true; }
 IOLock *QcomIrisDeviceLock(void) { return &deviceLock; }
 struct qcom_iris_core *QcomIrisDeviceCore(void) { return &core; }
 int QcomIrisDeviceMap(IOMemoryDescriptor *memory, uint64_t offset, uint64_t length, QcomIrisBuffer *b) {
     b->memory = memory; b->offset = offset; b->bytes = length; b->iova = 0x10000000u + 0x1000000u * ++maps;
+    lastMapLength = length;
     return 0;
 }
 void QcomIrisDeviceRelease(QcomIrisBuffer *) { ++unmaps; }
@@ -251,6 +253,53 @@ static void stream(uint32_t depth, uint32_t fourcc, uint32_t rowBytes) {
     CHECK(iris_media_close(IrisMediaDecoder, id) != 0);
 }
 
+/* A direct CAPTURE pool surface holds the plane data alone (384x224 NV12: 129024 bytes, luma 86016 + chroma 43008) while
+ * the device's buffer length is its 4 KiB rounding (131072). The device maps the descriptor's pages (131072 bytes mapped from
+ * the page-aligned base) and is still given buffer_size 131072. Anything shorter than the plane data is refused. */
+static void directShortBuffer(void) {
+    memset(&asked, 0, sizeof asked);
+    seenCount = 0;
+    uint32_t id = 0;
+    CHECK(iris_media_open(IrisMediaDecoder, &id) == 0 && id);
+    V4l2Format f = {};
+    f.type = Output; f.width = 350; f.height = 206; f.pixelformat = 0x34363248; f.num_planes = 1;
+    CHECK(io(id, IocSFmt, &f, sizeof f) == 0 && asked.open == 1 && asked.format == 1);
+    uint32_t request[5] = {4, Output, 2, 0, 0};
+    CHECK(io(id, IocReqbufs, request, sizeof request) == 0 && request[0] == 4);
+    uint32_t type = Output;
+    CHECK(io(id, IocStreamon, &type, 4) == 0 && asked.startIn == 1);
+    struct qcom_iris_stream_info info = {};
+    info.coded_width = 350; info.coded_height = 206; info.crop_width = 350; info.crop_height = 206;
+    info.output_width = 384; info.output_height = 224; info.output_min_count = 2;
+    info.output_size = 131072; info.bit_depth = 8 << 16 | 8; info.supported = true;
+    ops->settings_change(ops->context, session, &info);
+    pump();
+    CHECK(seenCount == 1 && seen[0].kind == 2 && seen[0].event == 5);
+    V4l2Format c = {}; c.type = Capture;
+    CHECK(io(id, IocGFmt, &c, sizeof c) == 0 && c.width == 384 && c.height == 224 && c.pixelformat == 0x3231564e &&
+          c.planes[0].bytesperline == 384 && c.planes[0].sizeimage == 131072);
+    uint32_t captures[5] = {2, Capture, 2, 0, 0};
+    CHECK(io(id, IocReqbufs, captures, sizeof captures) == 0 && captures[0] == 2);
+    V4l2Buffer p = {}; p.type = Capture; p.index = 0;
+    CHECK(io(id, IocQuerybuf, &p, sizeof p) == 0 && p.plane.length == 131072);
+    IOMemoryDescriptor picture[2];
+    picture[0].length = 129024;   /* the plane data alone */
+    p.plane.m = 0x3000;
+    const unsigned mappedBefore = maps;
+    CHECK(iris_media_qbuf(IrisMediaDecoder, id, &p, &picture[0]) == 0 && maps == mappedBefore + 1 && lastMapLength == 129024);
+    CHECK(picture[0].flushes == 1 && picture[0].flushed == 129024);
+    picture[1].length = 129023;   /* one byte short of the plane data */
+    p.index = 1; p.plane.m = 0x3001;
+    CHECK(iris_media_qbuf(IrisMediaDecoder, id, &p, &picture[1]) == 22 && maps == mappedBefore + 1);
+    picture[1].length = 129024;
+    CHECK(iris_media_qbuf(IrisMediaDecoder, id, &p, &picture[1]) == 0 && maps == mappedBefore + 2 && lastMapLength == 129024);
+    CHECK(asked.queuedOut == 0);
+    type = Capture;
+    CHECK(io(id, IocStreamon, &type, 4) == 0 && asked.startOut == 1 && asked.queuedOut == 2 && lastOut.size == 131072);
+    const unsigned before = unmaps;
+    CHECK(iris_media_close(IrisMediaDecoder, id) == 0 && unmaps == before + 2);
+}
+
 int main(void) {
     CHECK(iris_media_devices() == 1 && iris_media_is_up(IrisMediaDecoder) && !strcmp(iris_media_card(IrisMediaDecoder), "iris decoder"));
     iris_media_set_sink(IrisMediaDecoder, sink, nullptr);
@@ -290,6 +339,7 @@ int main(void) {
     uint32_t vp9Delay[2] = {0x00990b8e, 1};
     CHECK(io(id, IocSCtrl, vp9Delay, sizeof vp9Delay) == 0);
     CHECK(iris_media_close(IrisMediaDecoder, id) == 0);
-    printf("media: decoder device: formats, buffers, queueing, source change, pictures, drain and resume, failure, close; NV12, P010, AV1, VP9 delay: ok\n");
+    directShortBuffer();
+    printf("media: decoder device: formats, buffers, queueing, source change, pictures, drain and resume, failure, close; NV12, P010, AV1, VP9 delay, direct short descriptor: ok\n");
     return 0;
 }

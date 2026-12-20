@@ -48,6 +48,7 @@
 #include <kern/thread.h>
 #include <stdarg.h>
 #include "VtWire.h"
+#include "VtDirect.h"
 #include "IrisMedia.h"
 #include <pexpert/pexpert.h>
 
@@ -180,11 +181,7 @@ constexpr unsigned FrameTimes = 256;   // frames given to the device and not yet
 constexpr uint32_t OutputBytes = 2u << 20;
 
 // --- IOSurface, through the guest process's own IOSurfaceRootUserClient ----------------------------------------------------
-struct SurfaceView {
-    uint64_t base = 0, size = 0;
-    uint32_t id = 0, format = 0, planes = 0;
-    struct { uint64_t width, height, offset, bytesPerRow; } plane[2] = {};
-};
+using SurfaceView = vtdirect::Surface;
 constexpr uint32_t LockResultBytes = 0xc68;
 
 IOService *surfaceRoot() {
@@ -307,7 +304,8 @@ struct Client;
 // pages at every QBUF. Not MMAP: a host buffer comes out of the media_host pool, which a virtual device shares once at boot and two 4K
 // decoders (a lock screen's video and its still) outgrew; ours come from the guest's memory, as many as the codec asks.
 struct Mapped {
-    uint64_t length = 0;
+    uint64_t length = 0;                    // the device's buffer length (QUERYBUF's plane length)
+    uint32_t dataLength = 0;                // direct CAPTURE: the plane data bytes mapped from the surface (<= length)
     IOBufferMemoryDescriptor *buffer = nullptr, *sg = nullptr;   // the bytes; their {start, length} list (physically contiguous)
     uint64_t sgAddress = 0;
     uint32_t sgBytes = 0, sgCapacity = 0;   // sgCapacity: what m.sg holds (a direct slot keeps its list from surface to surface)
@@ -760,14 +758,11 @@ int directMode() {
 bool directAllowed() { return directMode() == 1; }
 bool directLayout() { return directMode() != 0; }
 
-// Whether a pool surface lies as the device's CAPTURE layout does: one plane of `length` bytes from the luma's first byte, the
-// chroma at captureStride rows times captureHeight after it, both planes captureStride a row, page aligned.
+// Whether a pool surface lies as the device's CAPTURE layout does: one plane of planeBytes from the luma's first byte, the
+// chroma at captureStride * captureHeight after it, both planes captureStride a row, page aligned, and room for the plane data
+// within the surface. `length` is the device's buffer length (the plane data rounded up to 4 KiB).
 bool surfaceFits(const Session *s, const SurfaceView &v, uint64_t length) {
-    const bool format = s->captureP010 ? v.format == cc("x420") || v.format == cc("xf20")
-                                       : v.format == 875704438 || v.format == 875704422;   // 420v, 420f
-    return format && v.planes == 2 && v.plane[0].bytesPerRow == s->captureStride && v.plane[1].bytesPerRow == s->captureStride &&
-           v.plane[1].offset == v.plane[0].offset + uint64_t(s->captureStride) * s->captureHeight &&
-           v.plane[0].offset + length <= v.size && !((v.base + v.plane[0].offset) & 4095) && !(length & 4095);
+    return vtdirect::surfaceFits(v, s->captureP010, s->captureStride, s->captureHeight, length);
 }
 
 // Dfub: the guest's pending pixel buffers `uuids` (taken with Dbuf, never handed over) back to its pool.
@@ -803,7 +798,8 @@ bool takeSurface(Session *s, unsigned index) {
         forgetSurfaces(s, &uuid, 1);
         return false;
     }
-    IOMemoryDescriptor *memory = IOMemoryDescriptor::withAddressRange(view.base + view.plane[0].offset, m.length,
+    const uint64_t dataBytes = vtdirect::planeBytes(s->captureStride, s->captureHeight);
+    IOMemoryDescriptor *memory = IOMemoryDescriptor::withAddressRange(view.base + view.plane[0].offset, dataBytes,
                                                                        kIODirectionInOut, s->client->task);
     if (!memory || memory->prepare() != kIOReturnSuccess) {
         OSSafeReleaseNULL(memory);
@@ -812,8 +808,10 @@ bool takeSurface(Session *s, unsigned index) {
         return false;
     }
     m.memory = memory;
+    m.dataLength = uint32_t(dataBytes);
     if (!scatter(m, memory)) {
         m.memory = nullptr;
+        m.dataLength = 0;
         memory->complete();
         memory->release();
         forgetSurfaces(s, &uuid, 1);
@@ -821,7 +819,7 @@ bool takeSurface(Session *s, unsigned index) {
     }
     // The device writes the pages by DMA, past the guest's caches: whatever lines of them the guest holds dirty (the pool's own
     // clearing, an earlier frame's reader) go to memory now, before the device's frame would be overwritten by their eviction.
-    memory->performOperation(kIOMemoryIncoherentIOFlush, 0, m.length);
+    memory->performOperation(kIOMemoryIncoherentIOFlush, 0, dataBytes);
     m.bytes = reinterpret_cast<uint8_t *>(uintptr_t(view.base + view.plane[0].offset));   // echoed by the device, never read here
     memcpy(m.uuid, uuid, 16);
     return true;
@@ -831,6 +829,7 @@ bool takeSurface(Session *s, unsigned index) {
 // physically contiguous allocation per frame being what a fragmented guest fails first.
 void dropSurface(Mapped &m) {
     if (m.memory) { m.memory->complete(); m.memory->release(); m.memory = nullptr; }
+    m.dataLength = 0;
     m.bytes = nullptr;
 }
 
@@ -986,7 +985,7 @@ bool emitFrame(Session *s, unsigned index, int64_t frame, uint32_t bytesused) {
     if (s->direct) {
         // Decoded in place: the surface goes as it is, once no line the guest's caches hold of it (prefetched while the device
         // wrote) can stand in for what the device put there.
-        if (buffer.memory) buffer.memory->performOperation(kIOMemoryIncoherentIOFlush, 0, buffer.length);
+        if (buffer.memory) buffer.memory->performOperation(kIOMemoryIncoherentIOFlush, 0, buffer.dataLength ? buffer.dataLength : buffer.length);
         const bool sync = syncFrame(s, frame);
         const uint64_t request = __atomic_fetch_add(&s->nextHostRequest, 1, __ATOMIC_RELAXED);
         Writer e(message, sizeof message);

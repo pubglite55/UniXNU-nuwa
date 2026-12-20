@@ -276,6 +276,14 @@ uint32_t outputBytes(const Media *m) {
     return bytes > m->info.output_size ? bytes : m->info.output_size;
 }
 
+/* The bytes the VPU writes into a CAPTURE buffer (luma rows, then chroma rows), without the 4 KiB rounding of its buffer
+ * length. A pool surface may hold exactly these bytes (the device's buffer length is their page-rounded size). */
+uint32_t outputDataBytes(const Media *m) {
+    const uint32_t stride = tenBit(m) ? alignUp(m->info.output_width * 2, 256) : m->info.output_width;
+    const uint32_t height = m->info.output_height;
+    return uint32_t(uint64_t(stride) * height + uint64_t(stride) * ((height + 1) / 2));
+}
+
 /* ---- the ioctls (the lock held) ---- */
 int setFormat(Media *m, V4l2Format *f) {
     if (f->type != TypeOutputMplane) return Einval;   /* the CAPTURE format is the firmware's (NV12 at its alignment) */
@@ -519,19 +527,28 @@ int iris_media_qbuf(unsigned device, uint32_t session, void *v4l2_buffer, IOMemo
         const bool input = b->type == TypeOutputMplane;
         const unsigned count = input ? m->inCount : b->type == TypeCaptureMplane ? m->outCount : 0;
         const uint32_t need = input ? m->inSize : m->haveInfo ? outputBytes(m) : 0;
-        if (b->index >= count || !need || b->plane.length < need || memory->getLength() < need) r = Einval;
+        /* A CAPTURE memory descriptor may be the plane data alone (a direct pool surface: 129024 bytes for 384x224 NV12) while
+         * the device's buffer length is its 4 KiB rounding (131072). QcomIrisDeviceMap maps whole pages from the page-aligned
+         * base, so the plane data descriptor covers the device's length whenever its page-rounded size does; the descriptor is
+         * never mapped past its own length. */
+        const uint32_t dataNeed = input || !m->haveInfo ? need : outputDataBytes(m);
+        const uint64_t memoryBytes = memory->getLength();
+        const uint64_t mappedPages = (memoryBytes + 4095) & ~uint64_t(4095);
+        if (b->index >= count || !need || b->plane.length < need || memoryBytes < dataNeed ||
+            (memoryBytes < need && mappedPages < need)) r = Einval;
         else {
             Slot &slot = (input ? m->in : m->out)[b->index];
             if (slot.queued) r = Ebusy;
             else {
+                const uint64_t mapBytes = memoryBytes < need ? memoryBytes : need;
                 if (slot.mapped && slot.memory != memory) unmapSlot(slot);
                 if (!slot.mapped) {
-                    if (QcomIrisDeviceMap(memory, 0, need, &slot.map)) r = Enomem;
+                    if (QcomIrisDeviceMap(memory, 0, mapBytes, &slot.map)) r = Enomem;
                     else {
                         slot.mapped = true;
                         slot.memory = memory;
                         /* newly given memory: nothing of the CPU's may be written back over what the VPU writes later */
-                        if (!input) cacheSync(memory, need);
+                        if (!input) cacheSync(memory, mapBytes);
                     }
                 }
                 if (!r) {
