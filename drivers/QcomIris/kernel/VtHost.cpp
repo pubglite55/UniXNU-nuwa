@@ -680,6 +680,32 @@ bool parameterSets(Session *s, const ImageDescription &d) {
         }
         return true;
     }
+    if (find(d.extensions, d.extensionsSize, cc("vpcC"), ext)) {
+        if (ext.size < 12 || ext.body[0] != 1) return false;
+        s->nalLength = 0;   // raw VP9 frame or superframe passthrough (no Annex-B start codes)
+        s->parameterSetsSize = 0;
+        s->tenBit = ((ext.body[6] >> 4) & 0x0f) == 10;
+        return true;
+    }
+    if (find(d.extensions, d.extensionsSize, cc("av1C"), ext)) {
+        if (ext.size < 4 || (ext.body[0] & 0x80) == 0) return false;
+        s->nalLength = 0;   // raw AV1 OBU passthrough (no Annex-B start codes)
+        s->tenBit = ((ext.body[2] >> 6) & 1) != 0;
+        const uint32_t obuLen = ext.size - 4;
+        if (obuLen) {
+            if (obuLen > OutputBytes) return false;
+            if (obuLen > s->parameterSetsCapacity) {
+                uint8_t *bytes = static_cast<uint8_t *>(IOMalloc(obuLen));
+                if (!bytes) return false;
+                if (s->parameterSets) IOFree(s->parameterSets, s->parameterSetsCapacity);
+                s->parameterSets = bytes;
+                s->parameterSetsCapacity = obuLen;
+            }
+            memcpy(s->parameterSets, ext.body + 4, obuLen);
+            s->parameterSetsSize = obuLen;
+        }
+        return true;
+    }
     return false;
 }
 
@@ -2221,25 +2247,50 @@ bool hevcOffered() {
     return offered != 0;
 }
 
+bool vp9Offered() {
+    static int offered = -1;
+    if (offered < 0) {
+        int value = 1;
+        PE_parse_boot_argn("vt-vp9", &value, sizeof value);
+        offered = value != 0;
+    }
+    return offered != 0;
+}
+
+bool av1Offered() {
+    static int offered = -1;
+    if (offered < 0) {
+        int value = 1;
+        PE_parse_boot_argn("vt-av1", &value, sizeof value);
+        offered = value != 0;
+    }
+    return offered != 0;
+}
+
 void decoderList(Client *c, const Header &h) {
     Plist *p = new Plist();
     uint8_t *buffer = static_cast<uint8_t *>(IOMallocZero(4096));
     if (p && buffer) {
-        // H.264 and HEVC: what the iris media decoder takes (ENUM_FMT) and VideoToolbox can describe for it.
-        static const char *const codecs[2][3] = {
+        // H.264, HEVC, VP9, and AV1: what the SM8550 iris media decoder supports.
+        static const char *const codecs[4][3] = {
             {"avc1", "com.unixnu.videodecoder.iris.avc", "UniXNU Video Decoder - AVC (iris)"},
             {"hvc1", "com.unixnu.videodecoder.iris.hevc", "UniXNU Video Decoder - HEVC (iris)"},
+            {"vp09", "com.unixnu.videodecoder.iris.vp9", "UniXNU Video Decoder - VP9 (iris)"},
+            {"av01", "com.unixnu.videodecoder.iris.av1", "UniXNU Video Decoder - AV1 (iris)"},
         };
-        int entries[2];
-        for (int i = 0; i < 2; ++i) {
-            const int type = p->string(codecs[i][0]);
-            const int keys[5] = {p->string("VTCodecType"), p->string("CMClassImplementationName"), p->string("IsPreferredInternalPlugin"),
-                                 p->string("VTRating"), p->string("CMClassImplementationID")};
-            const int values[5] = {p->array(&type, 1), p->string(codecs[i][2]), p->boolean(false), p->integer(400), p->string(codecs[i][1])};
-            entries[i] = p->dict(keys, values, 5);
+        int entries[4], count = 0;
+        if (decoderDevice() != ~0u) {
+            const bool allow[4] = {true, hevcOffered(), vp9Offered(), av1Offered()};
+            for (int i = 0; i < 4; ++i) {
+                if (!allow[i]) continue;
+                const int type = p->string(codecs[i][0]);
+                const int keys[5] = {p->string("VTCodecType"), p->string("CMClassImplementationName"), p->string("IsPreferredInternalPlugin"),
+                                     p->string("VTRating"), p->string("CMClassImplementationID")};
+                const int values[5] = {p->array(&type, 1), p->string(codecs[i][2]), p->boolean(false), p->integer(400), p->string(codecs[i][1])};
+                entries[count++] = p->dict(keys, values, 5);
+            }
         }
-        // vt-hevc=0 leaves HEVC unlisted, and with it to VideoToolbox's own decoder.
-        const int list = p->array(entries, decoderDevice() == ~0u ? 0 : hevcOffered() ? 2 : 1);
+        const int list = p->array(entries, count);
         Writer w(buffer, 4096);
         w.header(h.type, FlagReply, h.uuid, h.request);
         w.plist(cc(",dec"), *p, list);
@@ -2359,6 +2410,20 @@ bool decodableFormat(const ImageDescription &d) {
         if (record.size < 23) return false;
         const uint8_t chroma = record.body[16] & 3, lumaDepth = (record.body[17] & 7) + 8, chromaDepth = (record.body[18] & 7) + 8;
         return chroma == 1 && lumaDepth <= 10 && chromaDepth <= 10;
+    }
+    if (find(d.extensions, d.extensionsSize, cc("vpcC"), record)) {
+        if (record.size < 12 || record.body[0] != 1) return false;
+        const uint8_t profile = record.body[4], bitDepth = (record.body[6] >> 4) & 0x0f;
+        return (profile == 0 || profile == 2) && (bitDepth == 8 || bitDepth == 10);
+    }
+    if (find(d.extensions, d.extensionsSize, cc("av1C"), record)) {
+        if (record.size < 4 || (record.body[0] & 0x80) == 0) return false;
+        const uint8_t seqProfile = (record.body[1] >> 5) & 7;
+        const uint8_t twelveBit = (record.body[2] >> 5) & 1;
+        const uint8_t monochrome = (record.body[2] >> 4) & 1;
+        const uint8_t chromaSubX = (record.body[2] >> 3) & 1;
+        const uint8_t chromaSubY = (record.body[2] >> 2) & 1;
+        return seqProfile == 0 && !twelveBit && !monochrome && chromaSubX == 1 && chromaSubY == 1;
     }
     return false;
 }
@@ -2486,8 +2551,10 @@ int startSession(Session *s, const uint8_t *m, uint32_t n, bool fresh) {
     Param fds;
     ImageDescription d;
     if (!param(m, n, cc(",fds"), fds) || !imageDescription(fds.value, fds.size, d)) return -12902;
-    if (d.codec != cc("avc1") && d.codec != cc("hvc1") && d.codec != cc("hev1")) return -12906;
-    if (d.codec != cc("avc1") && !hevcOffered()) return -12906;   // not listed: VideoToolbox decodes it itself
+    if (d.codec != cc("avc1") && d.codec != cc("hvc1") && d.codec != cc("hev1") && d.codec != cc("vp09") && d.codec != cc("av01")) return -12906;
+    if ((d.codec == cc("hvc1") || d.codec == cc("hev1")) && !hevcOffered()) return -12906;
+    if (d.codec == cc("vp09") && !vp9Offered()) return -12906;
+    if (d.codec == cc("av01") && !av1Offered()) return -12906;
     if (!decodableFormat(d)) return -12910;   // kVTVideoDecoderUnsupportedDataFormatErr
     if (!parameterSets(s, d)) {
         trace("vt configuration refused: codec %08x extensions %u copied %u capacity %u",
@@ -2513,7 +2580,10 @@ int startSession(Session *s, const uint8_t *m, uint32_t n, bool fresh) {
     auto refuse = [s](int error) { closeDevice(s); return error; };
     registerSession(s);
     s->fast = true;
-    if (!decodableSize(s, d.codec == cc("avc1") ? cc("462H") : cc("CVEH"))) { teardown(s); return -12910; }
+    const uint32_t v4l2Codec = d.codec == cc("avc1") ? cc("462H") :
+                               d.codec == cc("vp09") ? cc("09PV") :
+                               d.codec == cc("av01") ? cc("10VA") : cc("CVEH");
+    if (!decodableSize(s, v4l2Codec)) { teardown(s); return -12910; }
     uint32_t subscription[8] = {EventSourceChange, 0, 0, 0, 0, 0, 0, 0};
     r = ioctl(s, IocSubscribeEvent, subscription, sizeof subscription, 0);
     if (r) failed(2, r);
@@ -2523,7 +2593,7 @@ int startSession(Session *s, const uint8_t *m, uint32_t n, bool fresh) {
     f.type = TypeOutputMplane;
     f.width = d.width;
     f.height = d.height;
-    f.pixelformat = d.codec == cc("avc1") ? cc("462H") : cc("CVEH");   // V4L2_PIX_FMT_H264 'H264', _HEVC 'HEVC' (little endian)
+    f.pixelformat = v4l2Codec;   // V4L2_PIX_FMT_H264 'H264', _HEVC 'HEVC', _VP9 'VP90', _AV1 'AV01' (little endian)
     f.num_planes = 1;
     f.planes[0].sizeimage = OutputBytes;
     r = ioctl(s, IocSFmt, &f, sizeof f, sizeof f);
@@ -2577,8 +2647,47 @@ int64_t presentationUs(const Atom &sbuf) {
     return value / timescale * 1000000 + value % timescale * 1000000 / timescale;
 }
 
+// Return true if an AV1 low-overhead OBU sample already carries an OBU_SEQUENCE_HEADER (type 1).
+bool av1HasSequenceHeader(const uint8_t *p, uint32_t size) {
+    uint32_t off = 0;
+    for (unsigned n = 0; n < 8 && off < size; ++n) {
+        const uint8_t hdr = p[off++];
+        if (hdr & 0x80u) return false;   // obu_forbidden_bit must be 0
+        const uint8_t obuType = (hdr >> 3) & 0x0fu;
+        const bool hasExt = (hdr & 0x04u) != 0;
+        const bool hasSize = (hdr & 0x02u) != 0;
+        if (hasExt) {
+            if (off >= size) return false;
+            ++off;
+        }
+        if (obuType == 1u) return true;   // OBU_SEQUENCE_HEADER
+        if (!hasSize) return false;
+        uint64_t obuSize = 0;
+        bool done = false;
+        for (unsigned k = 0; k < 5 && off < size; ++k) {
+            const uint8_t b = p[off++];
+            obuSize |= uint64_t(b & 0x7fu) << (7u * k);
+            if ((b & 0x80u) == 0) { done = true; break; }
+        }
+        if (!done || obuSize > uint64_t(size - off)) return false;
+        off += uint32_t(obuSize);
+    }
+    return false;
+}
+
 // Whether a sample is a sync sample: its first VCL NAL unit an HEVC IRAP picture (types 16-23) or an H.264 IDR one (5).
 bool syncSample(const Session *s, const uint8_t *p, const uint8_t *end) {
+    if (s->nalLength == 0) {
+        if (s->codec == cc("vp09")) {
+            if (p >= end || (p[0] >> 6) != 2u) return false;
+            const uint32_t profile = ((p[0] >> 5) & 1u) | (((p[0] >> 4) & 1u) << 1);
+            const uint32_t showExisting = (profile == 3u) ? ((p[0] >> 2) & 1u) : ((p[0] >> 3) & 1u);
+            if (showExisting) return false;
+            const uint32_t frameType = (profile == 3u) ? ((p[0] >> 1) & 1u) : ((p[0] >> 2) & 1u);
+            return frameType == 0;
+        }
+        return true;   // AV1 OBU: let sequence/keyframe OBUs pass conservatively
+    }
     while (uint32_t(end - p) > s->nalLength) {
         uint32_t length = 0;
         for (uint32_t i = 0; i < s->nalLength; ++i) length = length << 8 | p[i];
@@ -2676,8 +2785,12 @@ int queueFrame(Session *s, const uint8_t *m, uint32_t n) {
     uint32_t at = 0;
     const uint8_t start[4] = {0, 0, 0, 1};
     if (!s->parametersSent) {
-        memcpy(bytes, s->parameterSets, s->parameterSetsSize);
-        at = s->parameterSetsSize;
+        const bool skipDupSeq = s->codec == cc("av01") && s->parameterSetsSize &&
+                                av1HasSequenceHeader(sdat.body, sdat.size);
+        if (s->parameterSetsSize && !skipDupSeq) {
+            memcpy(bytes, s->parameterSets, s->parameterSetsSize);
+            at = s->parameterSetsSize;
+        }
         s->parametersSent = true;
     }
     const uint32_t prefix = at;
@@ -2685,7 +2798,12 @@ int queueFrame(Session *s, const uint8_t *m, uint32_t n) {
     // The temporal layer of the frame's first VCL NAL unit (HEVC types 0-31; nuh_temporal_id_plus1 the low 3 bits of byte 2).
     uint8_t tid = 0;
     bool vcl = !hevcSession(s);
-    while (uint32_t(end - p) > s->nalLength) {
+    if (s->nalLength == 0) {
+        if (at + sdat.size <= capacity) {
+            memcpy(bytes + at, sdat.body, sdat.size);
+            at += sdat.size;
+        } else failed(7, int32_t(sdat.size));
+    } else while (uint32_t(end - p) > s->nalLength) {
         uint32_t length = 0;
         for (uint32_t i = 0; i < s->nalLength; ++i) length = length << 8 | p[i];
         p += s->nalLength;

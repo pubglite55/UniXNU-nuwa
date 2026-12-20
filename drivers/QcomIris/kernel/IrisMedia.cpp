@@ -32,7 +32,7 @@ enum : uint32_t {
     CidMinBuffersForCapture = 0x00980927, CidDisplayDelay = 0x00990b8d, CidDisplayDelayEnable = 0x00990b8e,
     DecCmdStart = 0, DecCmdStop = 1,
     EvtError = 0, EvtDqbuf = 1, EvtEvent = 2,
-    FourccH264 = 0x34363248, FourccHevc = 0x43564548, FourccVp9 = 0x30395056, FourccNv12 = 0x3231564e, FourccP010 = 0x30313050,
+    FourccH264 = 0x34363248, FourccHevc = 0x43564548, FourccVp9 = 0x30395056, FourccAv1 = 0x31305641, FourccNv12 = 0x3231564e, FourccP010 = 0x30313050,
     FrmsizeStepwise = 3,
 };
 /* Linux errno values, as the ioctls return them. */
@@ -179,16 +179,18 @@ void outputDone(void *, struct qcom_iris_session *is, const struct qcom_iris_fra
     Slot &slot = m->out[f->index];
     slot.queued = false;
     uint32_t flags = 0;
+    const bool noshowOnly = f->noshow && !f->error;
+    const uint32_t dataSize = noshowOnly ? 0 : f->data_size;
     if (f->error) flags |= BufFlagError;
     if (f->keyframe) flags |= BufFlagKeyframe;
     if (f->last) flags |= BufFlagLast;
-    if (f->data_size) iris_media_stats[11] = iris_media_stats[11] + 1;
+    if (dataSize) iris_media_stats[11] = iris_media_stats[11] + 1;
     if (f->error) iris_media_stats[12] = iris_media_stats[12] + 1;
     if (f->last && m->draining) {
         m->draining = false;
         m->eos = true;
     }
-    noteBuffer(m, TypeCaptureMplane, f->index, slot, f->data_size, flags, f->timestamp);
+    noteBuffer(m, TypeCaptureMplane, f->index, slot, dataSize, flags, f->timestamp);
     if (f->last && m->eos) { m->eos = false; noteEvent(m, EvtEvent, EventEos); }
 }
 void settingsChange(void *, struct qcom_iris_session *is, const struct qcom_iris_stream_info *info) {
@@ -281,6 +283,7 @@ int setFormat(Media *m, V4l2Format *f) {
     if (f->pixelformat == FourccH264) m->codec = QcomIrisCodecH264;
     else if (f->pixelformat == FourccHevc) m->codec = QcomIrisCodecHevc;
     else if (f->pixelformat == FourccVp9) m->codec = QcomIrisCodecVp9;
+    else if (f->pixelformat == FourccAv1) m->codec = QcomIrisCodecAv1;
     else return Einval;
     if (f->width < MinWidth || f->height < MinHeight || f->width > MaxWidth || f->height > MaxHeight) return Einval;
     m->codecSet = true;
@@ -306,7 +309,8 @@ int getFormat(Media *m, V4l2Format *f) {
     if (type == TypeOutputMplane) {
         if (!m->codecSet) return Einval;
         f->width = m->width; f->height = m->height;
-        f->pixelformat = m->codec == QcomIrisCodecH264 ? FourccH264 : m->codec == QcomIrisCodecHevc ? FourccHevc : FourccVp9;
+        f->pixelformat = m->codec == QcomIrisCodecH264 ? FourccH264 : m->codec == QcomIrisCodecHevc ? FourccHevc :
+                         m->codec == QcomIrisCodecVp9 ? FourccVp9 : FourccAv1;
         f->planes[0].sizeimage = m->inSize;
         return 0;
     }
@@ -404,9 +408,11 @@ int getControl(Media *m, uint32_t *control) {   /* struct v4l2_control: id, valu
     return 0;
 }
 /* V4L2_CID_MPEG_VIDEO_DEC_DISPLAY_DELAY_ENABLE with a delay of 0: the pictures in decode order, each as soon as it is decoded
- * (H.264 and HEVC, before the input streams). Any other delay is the firmware's own: display order. */
+ * (before the input streams). Any other delay is the firmware's own: display order. */
 int setControl(Media *m, uint32_t *control) {   /* struct v4l2_control: id, value */
-    if (!m->opened || m->inputOn || (m->codec != QcomIrisCodecH264 && m->codec != QcomIrisCodecHevc)) return Einval;
+    if (!m->opened || m->inputOn ||
+        (m->codec != QcomIrisCodecH264 && m->codec != QcomIrisCodecHevc &&
+         m->codec != QcomIrisCodecVp9 && m->codec != QcomIrisCodecAv1)) return Einval;
     if (control[0] == CidDisplayDelayEnable) m->delayEnabled = control[1] != 0;
     else if (control[0] == CidDisplayDelay) m->delay = control[1];
     else return Einval;
@@ -414,7 +420,7 @@ int setControl(Media *m, uint32_t *control) {   /* struct v4l2_control: id, valu
 }
 int enumFramesizes(uint32_t *sizes) {   /* struct v4l2_frmsizeenum: index, pixel_format, type, stepwise (6), reserved */
     if (sizes[0]) return Einval;
-    if (sizes[1] != FourccH264 && sizes[1] != FourccHevc && sizes[1] != FourccVp9) return Einval;
+    if (sizes[1] != FourccH264 && sizes[1] != FourccHevc && sizes[1] != FourccVp9 && sizes[1] != FourccAv1) return Einval;
     sizes[2] = FrmsizeStepwise;
     sizes[3] = MinWidth; sizes[4] = MaxWidth; sizes[5] = 1;
     sizes[6] = MinHeight; sizes[7] = MaxHeight; sizes[8] = 1;

@@ -110,7 +110,7 @@ static u32 iris_dec_bitstream_buffer_size(struct iris_inst *inst)
     if (num_mbs > NUM_MBS_4K) {
         div_factor = 4;
         base_res_mbs = caps->max_mbpf;
-    } else if (inst->codec == V4L2_PIX_FMT_VP9) {
+    } else if (inst->codec == V4L2_PIX_FMT_VP9 || inst->codec == V4L2_PIX_FMT_AV1) {
         div_factor = 1;
     }
     frame_size = base_res_mbs * (16 * 16) * 3 / 2 / div_factor;
@@ -165,7 +165,7 @@ struct view {
 };
 static void view(struct view *v, const struct qcom_iris_buffer_query *q)
 {
-    static const u32 codecs[] = {V4L2_PIX_FMT_H264, V4L2_PIX_FMT_HEVC, V4L2_PIX_FMT_VP9};
+    static const u32 codecs[] = {V4L2_PIX_FMT_H264, V4L2_PIX_FMT_HEVC, V4L2_PIX_FMT_VP9, V4L2_PIX_FMT_AV1};
     __builtin_memset(v, 0, sizeof *v);
     v->caps.max_mbpf = q->max_mbpf;
     v->caps.max_frame_width = 8192;   /* platform_inst_cap_sm8550 */
@@ -199,6 +199,7 @@ static void view(struct view *v, const struct qcom_iris_buffer_query *q)
     v->inst.fw_caps[BITRATE_MODE].value = q->bitrate_mode;
     v->inst.fw_caps[FRAME_RC_ENABLE].value = q->frame_rc;
     v->inst.fw_caps[ROTATION].value = q->rotation;
+    v->inst.fw_caps[DRAP].value = q->drap;
     v->inst.hfi_rc_type = q->rc_type;
     v->inst.hfi_layer_type = q->layer_type;
     v->inst.hfi_layer_count = q->layer_count;

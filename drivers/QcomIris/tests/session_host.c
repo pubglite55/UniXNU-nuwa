@@ -209,9 +209,141 @@ static void encoder(void)
     printf("session: encoder open, format, capabilities, input and output start, dynamic bitrate, close: ok\n");
 }
 
+static void regressions(void)
+{
+    /* 1. VP9 codec_align is 32 (1280x720 -> 1280x736). */
+    {
+        static struct qcom_iris_session s;
+        uint32_t header_id = 0, packet_id = 0;
+        count = 0;
+        qcom_iris_session_init(&s, &ops, &header_id, &packet_id, 3, false, QcomIrisCodecVp9, 4);
+        assert(!qcom_iris_session_open(&s));
+        assert(!qcom_iris_decoder_set_format(&s, 1280, 720));
+        assert(s.src_width == 1280 && s.src_height == 736);
+        assert(!qcom_iris_session_close(&s));
+    }
+    /* 2. HEVC HFI_PROP_TIER is preserved and AV1-only caps are not sent on HEVC sessions. */
+    {
+        static struct qcom_iris_session s;
+        uint32_t header_id = 0, packet_id = 0;
+        count = 0; changed = false;
+        qcom_iris_session_init(&s, &ops, &header_id, &packet_id, 4, false, QcomIrisCodecHevc, 4);
+        assert(!qcom_iris_session_open(&s));
+        assert(!qcom_iris_decoder_set_format(&s, 1920, 1080));
+        const unsigned before = count;
+        assert(!qcom_iris_decoder_start_input(&s));
+        unsigned tier_pkts = 0;
+        for (unsigned i = before; i < count; ++i) {
+            assert(sent[i].type != HFI_PROP_AV1_FILM_GRAIN_PRESENT &&
+                   sent[i].type != HFI_PROP_AV1_SUPER_BLOCK_ENABLED &&
+                   sent[i].type != HFI_PROP_AV1_DRAP_CONFIG &&
+                   sent[i].type != HFI_PROP_AV1_OP_POINT &&
+                   sent[i].type != HFI_PROP_UBWC_STRIDE_SCANLINE);
+            if (sent[i].type == HFI_PROP_TIER) {
+                assert(sent[i].payload0 == 1);   /* HEVC default tier, not clobbered to AV1's 0 */
+                ++tier_pkts;
+            }
+        }
+        assert(tier_pkts >= 1);
+        begin(&s);
+        const uint32_t resolution = 1920u << 16 | 1088, crop[2] = {0, 8}, depth = (10u << 16) | 10,
+                       frames = HFI_BITMASK_FRAME_MBS_ONLY_FLAG, min = 12, tier = 1;
+        add(HFI_PROP_BITSTREAM_RESOLUTION, HFI_PORT_BITSTREAM, 0, HFI_PAYLOAD_U32, &resolution, 4);
+        add(HFI_PROP_CROP_OFFSETS, HFI_PORT_BITSTREAM, 0, HFI_PAYLOAD_64_PACKED, crop, 8);
+        add(HFI_PROP_LUMA_CHROMA_BIT_DEPTH, HFI_PORT_BITSTREAM, 0, HFI_PAYLOAD_U32, &depth, 4);
+        add(HFI_PROP_CODED_FRAMES, HFI_PORT_BITSTREAM, 0, HFI_PAYLOAD_U32, &frames, 4);
+        add(HFI_PROP_BUFFER_FW_MIN_OUTPUT_COUNT, HFI_PORT_BITSTREAM, 0, HFI_PAYLOAD_U32, &min, 4);
+        add(HFI_PROP_TIER, HFI_PORT_BITSTREAM, 0, HFI_PAYLOAD_U32_ENUM, &tier, 4);
+        add(HFI_CMD_SETTINGS_CHANGE, HFI_PORT_BITSTREAM, HFI_FW_FLAGS_SUCCESS, HFI_PAYLOAD_NONE, NULL, 0);
+        finish(&s);
+        assert(changed && s.caps[QcomIrisCapTier].value == tier && s.caps[QcomIrisCapBitDepth].value == depth);
+        assert(!qcom_iris_session_close(&s));
+    }
+    /* 3. AV1 decoder: codec enum, PARTIAL buffer (no NON_COMV), UBWC_STRIDE_SCANLINE, DRC DPB release, PSC_LAST. */
+    {
+        static struct qcom_iris_session s;
+        uint32_t header_id = 0, packet_id = 0;
+        count = 0; output_count = 0; allocated = 0; released = 0; changed = false;
+        qcom_iris_session_init(&s, &ops, &header_id, &packet_id, 5, false, QcomIrisCodecAv1, 4);
+        assert(!qcom_iris_session_open(&s));
+        assert(sent[1].type == HFI_PROP_CODEC && sent[1].payload0 == HFI_CODEC_DECODE_AV1);
+        assert(!qcom_iris_decoder_set_format(&s, 1920, 1080));
+        assert(s.src_width == 1920 && s.src_height == 1088);
+        const unsigned before = count;
+        assert(!qcom_iris_decoder_start_input(&s));
+        bool saw_partial = false, saw_non_comv = false;
+        for (unsigned i = before; i < count; ++i) {
+            if (sent[i].type == HFI_CMD_BUFFER && sent[i].buffer.type == HFI_BUFFER_PARTIAL_DATA) saw_partial = true;
+            if (sent[i].type == HFI_CMD_BUFFER && sent[i].buffer.type == HFI_BUFFER_NON_COMV) saw_non_comv = true;
+        }
+        assert(saw_partial && !saw_non_comv);
+        assert(find(before, HFI_PROP_AV1_FILM_GRAIN_PRESENT, HFI_PORT_BITSTREAM) >= 0);
+        assert(find(before, HFI_PROP_AV1_SUPER_BLOCK_ENABLED, HFI_PORT_BITSTREAM) >= 0);
+        begin(&s);
+        const uint32_t resolution = 1920u << 16 | 1088, crop[2] = {0, 8}, depth = (10u << 16) | 10,
+                       frames = HFI_BITMASK_FRAME_MBS_ONLY_FLAG, min = 10, fg = 1, sb = 1;
+        add(HFI_PROP_BITSTREAM_RESOLUTION, HFI_PORT_BITSTREAM, 0, HFI_PAYLOAD_U32, &resolution, 4);
+        add(HFI_PROP_CROP_OFFSETS, HFI_PORT_BITSTREAM, 0, HFI_PAYLOAD_64_PACKED, crop, 8);
+        add(HFI_PROP_LUMA_CHROMA_BIT_DEPTH, HFI_PORT_BITSTREAM, 0, HFI_PAYLOAD_U32, &depth, 4);
+        add(HFI_PROP_CODED_FRAMES, HFI_PORT_BITSTREAM, 0, HFI_PAYLOAD_U32, &frames, 4);
+        add(HFI_PROP_BUFFER_FW_MIN_OUTPUT_COUNT, HFI_PORT_BITSTREAM, 0, HFI_PAYLOAD_U32, &min, 4);
+        add(HFI_PROP_AV1_FILM_GRAIN_PRESENT, HFI_PORT_BITSTREAM, 0, HFI_PAYLOAD_U32, &fg, 4);
+        add(HFI_PROP_AV1_SUPER_BLOCK_ENABLED, HFI_PORT_BITSTREAM, 0, HFI_PAYLOAD_U32, &sb, 4);
+        add(HFI_CMD_SETTINGS_CHANGE, HFI_PORT_BITSTREAM, HFI_FW_FLAGS_SUCCESS, HFI_PAYLOAD_NONE, NULL, 0);
+        finish(&s);
+        assert(changed && s.caps[QcomIrisCapFilmGrain].value == 1 && s.caps[QcomIrisCapSuperBlock].value == 1);
+        const unsigned out_before = count;
+        assert(!qcom_iris_decoder_start_output(&s, 1920, 1088));
+        assert(find(out_before, HFI_PROP_UBWC_STRIDE_SCANLINE, HFI_PORT_RAW) >= 0);
+        const int fg_idx = find(out_before, HFI_PROP_AV1_FILM_GRAIN_PRESENT, HFI_PORT_RAW);
+        const int sb_idx = find(out_before, HFI_PROP_AV1_SUPER_BLOCK_ENABLED, HFI_PORT_RAW);
+        assert(fg_idx >= 0 && sent[fg_idx].payload0 == 1);
+        assert(sb_idx >= 0 && sent[sb_idx].payload0 == 1);
+        /* Unsupported encoder codec rejected before issuing HFI_CMD_OPEN. */
+        {
+            static struct qcom_iris_session es;
+            uint32_t eh = 0, ep = 0;
+            const unsigned enc_before = count;
+            qcom_iris_session_init(&es, &ops, &eh, &ep, 6, true, QcomIrisCodecAv1, 4);
+            assert(qcom_iris_session_open(&es) < 0 && count == enc_before);
+        }
+        /* PSC_LAST with zero data_size while streaming must not set f.error. */
+        buffer_done(&s, HFI_BUFFER_RAW, HFI_PORT_RAW, 0, 0x62000000, 0, HFI_BUF_FW_FLAG_PSC_LAST, 0, 0);
+        assert(output_count == 1 && !outputs[0].error);
+        /* HFI_GEN2_PICTURE_NOSHOW (hidden reference frame) must set f.noshow, not f.error or f.keyframe,
+         * whether data_size is zero or non-zero; real corruption still sets f.error. */
+        output_count = 0;
+        buffer_done(&s, HFI_BUFFER_RAW, HFI_PORT_RAW, 1, 0x62001000, 4096, 0, HFI_GEN2_PICTURE_NOSHOW | HFI_GEN2_PICTURE_I, 100);
+        assert(output_count == 1 && outputs[0].noshow && !outputs[0].error && !outputs[0].keyframe);
+        buffer_done(&s, HFI_BUFFER_RAW, HFI_PORT_RAW, 2, 0x62002000, 0, 0, HFI_GEN2_PICTURE_NOSHOW, 100);
+        assert(output_count == 2 && outputs[1].noshow && !outputs[1].error && !outputs[1].keyframe);
+        begin(&s);
+        const uint32_t ns_pic = HFI_GEN2_PICTURE_NOSHOW;
+        add(HFI_INFO_DATA_CORRUPT, HFI_PORT_RAW, 0, HFI_PAYLOAD_NONE, NULL, 0);
+        add(HFI_PROP_PICTURE_TYPE, HFI_PORT_RAW, 0, HFI_PAYLOAD_U32, &ns_pic, 4);
+        struct qcom_iris_hfi_buffer cb = {.type = HFI_BUFFER_RAW, .index = 3, .base_address = 0x62003000, .data_size = 4096, .timestamp = 100};
+        add(HFI_CMD_BUFFER, HFI_PORT_RAW, 0, HFI_PAYLOAD_STRUCTURE, &cb, sizeof cb);
+        finish(&s);
+        assert(output_count == 3 && outputs[2].noshow && outputs[2].error);
+        /* DRC DPB release on start_output. */
+        s.state = QcomIrisInputStreaming;
+        s.sub_state = QcomIrisSubDrc | QcomIrisSubDrcLast | QcomIrisSubInputPause | QcomIrisSubOutputPause;
+        const unsigned drc_before = count;
+        assert(!qcom_iris_decoder_start_output(&s, 1920, 1088));
+        bool released_dpb = false;
+        for (unsigned i = drc_before; i < count; ++i)
+            if (sent[i].type == HFI_CMD_BUFFER && sent[i].buffer.type == HFI_BUFFER_DPB &&
+                (sent[i].buffer.flags & HFI_BUF_HOST_FLAG_RELEASE)) released_dpb = true;
+        assert(released_dpb);
+        assert(!qcom_iris_session_close(&s) && released == allocated);
+    }
+    printf("session: regressions (VP9 align, HEVC tier, AV1 partial/UBWC, PSC_LAST, DRC DPB): ok\n");
+}
+
 int main(void)
 {
     decoder();
     encoder();
+    regressions();
     return 0;
 }

@@ -63,7 +63,7 @@ struct qcom_iris_frame {
     uint64_t timestamp;
     uint32_t hfi_flags;              /* HFI_BUF_FW_FLAG_* */
     uint32_t picture_type;           /* HFI_GEN2_PICTURE_* (0 when the firmware sent none) */
-    bool error, last, keyframe;
+    bool error, last, keyframe, noshow;
 };
 /* What a settings change says about the stream (iris_hfi_gen2_read_input_subcr_params). */
 struct qcom_iris_stream_info {
@@ -103,7 +103,7 @@ struct qcom_iris_cap_value {
 };
 struct qcom_iris_subscription {
     uint32_t bitstream_resolution, crop_offsets[2], bit_depth, coded_frames, fw_min_count, pic_order_cnt, color_info, profile, level,
-        tier;
+        tier, film_grain, super_block;
 };
 enum {QcomIrisInternalMax = 64};
 struct qcom_iris_internal {

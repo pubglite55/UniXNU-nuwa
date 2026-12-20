@@ -64,7 +64,7 @@ int qcom_iris_queue_write(const struct qcom_iris_queues *q, const void *packet, 
     const uint32_t write_idx = h->write_idx * 4, read_idx = h->read_idx * 4;
     if (!packet || !size || (size & 3) || write_idx >= QCOM_IRIS_IFACEQ_QUEUE_SIZE || read_idx >= QCOM_IRIS_IFACEQ_QUEUE_SIZE) return -1;
     const uint32_t empty = write_idx < read_idx ? read_idx - write_idx : QCOM_IRIS_IFACEQ_QUEUE_SIZE - (write_idx - read_idx);
-    if (empty < size) return -1;
+    if (empty <= size) return -1;
     h->tx_req = 0;
     uint32_t new_write = write_idx + size;
     if (new_write < QCOM_IRIS_IFACEQ_QUEUE_SIZE) {

@@ -70,6 +70,10 @@ int main(void)
     assert(header(QcomIrisCmdQ)->write_idx == 64 / 4 && !memcmp(queue(QcomIrisCmdQ), buffer + 40, 64));
     header(QcomIrisCmdQ)->read_idx = header(QcomIrisCmdQ)->write_idx + 25;   /* 100 bytes free */
     assert(qcom_iris_queue_write(&queues, buffer, 104) == -1);
+    header(QcomIrisCmdQ)->read_idx = header(QcomIrisCmdQ)->write_idx + 26;   /* exactly 104 bytes: full/empty ambiguity guard */
+    assert(qcom_iris_queue_write(&queues, buffer, 104) == -1);
+    header(QcomIrisCmdQ)->read_idx = header(QcomIrisCmdQ)->write_idx + 27;   /* 108 bytes free: leaves 4-byte gap */
+    assert(!qcom_iris_queue_write(&queues, buffer, 104));
 
     /* messages: empty, one read, one across the end, and one too large dropped */
     uint8_t in[QCOM_IRIS_CORE_PKT_SIZE];
