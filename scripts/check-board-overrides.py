@@ -29,7 +29,11 @@ def main():
     board = tomllib.loads(text)
     base_args = board['payload']['kernel_args']
     base_cmdline = ' '.join(base_args)
-    require(len(base_cmdline) == 987, f'22G100 default kernel_args changed: {len(base_cmdline)} != 987 B')
+    require(len(base_cmdline) == 975, f'22G100 default kernel_args changed: {len(base_cmdline)} != 975 B')
+    confirm_args = board['payload'].get('install', {}).get('confirm_args', [])
+    confirm_cmdline = ' '.join(base_args + confirm_args)
+    require(len(confirm_cmdline) < 1000,
+            f'22G100 default+confirm kernel_args {len(confirm_cmdline)} B >= 1000 B')
     require('gpu-preempt=1' not in base_args, '22G100 default must not pin gpu-preempt=1')
     require('wallpaper-freeze=1' in base_args, '22G100 default must keep wallpaper-freeze=1')
     require('fb-logical-w=1284' in base_args and 'fb-logical-h=2778' in base_args,
@@ -40,13 +44,13 @@ def main():
     require('log-gpu' in base_extras['xnu-usb-debug'].get('drop_args', []) and
             'wallpaper-freeze' in base_extras['xnu-usb-debug'].get('drop_args', []),
             '22G100 xnu-usb-debug must drop log-gpu and wallpaper-freeze')
-    sizes = {'default': len(base_cmdline)}
+    sizes = {'default': len(base_cmdline), 'default+confirm': len(confirm_cmdline)}
     for name, entry in base_extras.items():
         size = len(merged_cmdline(base_args, entry))
         sizes[name] = size
         require(size < 1000, f'22G100 extra_entry {name} cmdline {size} B >= 1000 B')
-    require(sizes['xnu-usb-debug'] == 984, f'22G100 xnu-usb-debug changed: {sizes["xnu-usb-debug"]} != 984 B')
-    require(sizes['xnu-ids'] == 998, f'22G100 xnu-ids changed: {sizes["xnu-ids"]} != 998 B')
+    require(sizes['xnu-usb-debug'] == 972, f'22G100 xnu-usb-debug changed: {sizes["xnu-usb-debug"]} != 972 B')
+    require(sizes['xnu-ids'] == 986, f'22G100 xnu-ids changed: {sizes["xnu-ids"]} != 986 B')
 
     overrides = board.get('os_overrides', {})
     for name, override in overrides.items():
@@ -57,6 +61,11 @@ def main():
         cmdline = ' '.join(args)
         require(len(cmdline) < 1000, f'{name} override kernel_args {len(cmdline)} B >= 1000 B')
         sizes[name] = len(cmdline)
+        override_confirm = payload.get('install', {}).get('confirm_args', confirm_args)
+        override_confirm_cmdline = ' '.join(args + override_confirm)
+        require(len(override_confirm_cmdline) < 1000,
+                f'{name} override+confirm kernel_args {len(override_confirm_cmdline)} B >= 1000 B')
+        sizes[f'{name}+confirm'] = len(override_confirm_cmdline)
         for extra in payload.get('extra_entries', []):
             merged = merged_cmdline(args, extra)
             require(len(merged) < 1000,
