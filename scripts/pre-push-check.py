@@ -392,6 +392,14 @@ def find_c_compiler():
     return None, None
 
 
+def find_cxx_compiler():
+    for name in ('clang++', 'g++'):
+        path = shutil.which(name)
+        if path:
+            return name, path
+    return None, None
+
+
 def check_host_tests():
     step('5. Host C unit tests')
     cc_name, cc = find_c_compiler()
@@ -467,6 +475,16 @@ def check_host_tests():
         for cmd, exe in tests:
             run_cmd(cmd)
             msg = run_cmd([str(exe)]).strip().splitlines()[-1]
+            print(f'  {msg}')
+        cxx_name, cxx = find_cxx_compiler()
+        if not cxx:
+            print('  WARN: neither clang++ nor g++ found in PATH; skipping C++ host tests')
+        else:
+            panel_exe = out / ('t_panel_vblank' + suffix)
+            run_cmd([cxx, '-std=c++17', '-O2', '-Wall', '-Wextra', '-Werror', *san,
+                     '-I', str(DEVICE / 'package'),
+                     str(DEVICE / 'package/tests/nuwa_panel_vblank_host.cpp'), '-o', str(panel_exe)])
+            msg = run_cmd([str(panel_exe)]).strip().splitlines()[-1]
             print(f'  {msg}')
     batt_cmd = [sys.executable, str(DEVICE / 'scripts/check-battery-host.py'), '--cc', cc]
     if not san:

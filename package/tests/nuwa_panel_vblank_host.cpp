@@ -1,0 +1,116 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+// Host tests for the SM8550 MDSS/DPU 9.0 INTF_1_TEAR VBlank IRQ constants and
+// Samsung E6 DCS standby/wakeup commands in package/NuwaPanelCore.h.
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+
+#include "../NuwaPanelCore.h"
+
+static unsigned checks;
+
+#define CHECK(x) do { \
+    if (!(x)) { \
+        std::fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #x); \
+        std::exit(1); \
+    } \
+    ++checks; \
+} while (0)
+
+static void test_registers(void)
+{
+    using namespace nuwa_panel;
+    CHECK(kMdssBase == 0x0ae00000ull);
+    CHECK(kMdssSize == 0x2000u);
+    CHECK(kMdssHwIntrStatus == 0x010u);
+    CHECK(kMdssIntrMdpBit == (1u << 0));
+    CHECK(kMdpIntrEnOff == 0x1010u);
+    CHECK(kMdpIntrClearOff == 0x1018u);
+    CHECK(kIntf1Base == 0x0ae36000ull);
+    CHECK(kIntf1Bytes == 0x1000u);
+    CHECK(kIntf1TearIntrEn == 0x800u);
+    CHECK(kIntf1TearIntrStatus == 0x804u);
+    CHECK(kIntf1TearIntrClear == 0x808u);
+    CHECK(kIntf1TearRdPtrBit == (1u << 2));
+    CHECK(kMdssGicIntid == 32u + 83u);
+    CHECK(kMdssGicIntid == 115u);
+    // GIC_SPI 83 -> INTID 32+83; MDP tear physical page = MDP base 0x0ae01000 + 0x35800 = 0x0ae36800.
+    CHECK(kIntf1Base + kIntf1TearIntrEn == 0x0ae36800ull);
+    CHECK(kMdssBase + kMdssHwIntrStatus == 0x0ae00010ull);
+    CHECK(kMdssBase + kMdpIntrEnOff == 0x0ae01010ull);
+    CHECK(kMdssBase + kMdpIntrClearOff == 0x0ae01018ull);
+}
+
+static void test_irq_helpers(void)
+{
+    using namespace nuwa_panel;
+    CHECK(!mdssStatusIsMdp(0u));
+    CHECK(mdssStatusIsMdp(kMdssIntrMdpBit));
+    CHECK(mdssStatusIsMdp(kMdssIntrMdpBit | (1u << 4)));
+    CHECK(!mdssStatusIsMdp(kMdssIntrMdpBit << 1));
+
+    CHECK(!tearStatusSawEvent(0u));
+    CHECK(tearStatusSawEvent(kIntf1TearRdPtrBit));
+    CHECK(tearStatusSawEvent(kIntf1TearRdPtrBit | 0x101u));
+    CHECK(!tearStatusSawEvent(~kIntf1TearRdPtrBit));
+
+    CHECK(tearIrqEnableBits(0u, true) == kIntf1TearRdPtrBit);
+    CHECK(tearIrqEnableBits(0x100u, true) == 0x104u);
+    CHECK(tearIrqEnableBits(0xffffffu, true) == 0xffffffu);
+    CHECK(tearIrqEnableBits(0xffffffu, false) == (0xffffffu & ~kIntf1TearRdPtrBit));
+    CHECK(tearIrqEnableBits(0x101u, false) == 0x101u);
+
+    CHECK(!vblankSpuriousFault(0u));
+    CHECK(!vblankSpuriousFault(256u));
+    CHECK(vblankSpuriousFault(257u));
+    CHECK(vblankSpuriousFault(0xffffffffu));
+}
+
+static void test_dcs_standby(void)
+{
+    using namespace nuwa_panel;
+    CHECK(kDcsDisplayOff == 0x28u);
+    CHECK(kDcsSleepIn == 0x10u);
+    CHECK(kDcsSleepOut == 0x11u);
+    CHECK(kDcsDisplayOn == 0x29u);
+
+    uint32_t words[8] = {};
+    const DcsCmd off = makeShortDcs(kDcsDisplayOff);
+    CHECK(off.dt == 0x05u && off.len == 1u && off.data[0] == 0x28u);
+    CHECK(packDcsWords(off, words, 8u) == 1u);
+    CHECK(words[0] == 0x80050028u);
+
+    const DcsCmd slp = makeShortDcs(kDcsSleepIn);
+    CHECK(packDcsWords(slp, words, 8u) == 1u);
+    CHECK(words[0] == 0x80050010u);
+
+    const DcsCmd out = makeShortDcs(kDcsSleepOut);
+    CHECK(packDcsWords(out, words, 8u) == 1u);
+    CHECK(words[0] == 0x80050011u);
+
+    const DcsCmd on = makeShortDcs(kDcsDisplayOn);
+    CHECK(packDcsWords(on, words, 8u) == 1u);
+    CHECK(words[0] == 0x80050029u);
+
+    // Brightness 0 (0x39, 3 bytes: 0x51 0x00 0x00) is sent before 0x28/0x10 standby.
+    const DcsCmd b0 = makeBrightnessCmd(0u);
+    CHECK(b0.dt == 0x39u && b0.len == 3u && b0.data[0] == 0x51u && b0.data[1] == 0u && b0.data[2] == 0u);
+    CHECK(packDcsWords(b0, words, 8u) == 2u);
+    CHECK(words[0] == 0xc0390003u);
+    CHECK(words[1] == 0x00000051u);
+
+    // Existing 120Hz DBV gate remains: 80-nit threshold is DBV 328.
+    CHECK(kPeakRefreshDbvThreshold == 328u);
+    CHECK(!wantsPeakRefresh(0u));
+    CHECK(!wantsPeakRefresh(328u));
+    CHECK(wantsPeakRefresh(329u));
+}
+
+int main(void)
+{
+    test_registers();
+    test_irq_helpers();
+    test_dcs_standby();
+    std::printf("PASS: nuwa_panel_vblank_host (%u checks)\n", checks);
+    return 0;
+}

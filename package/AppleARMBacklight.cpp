@@ -45,6 +45,8 @@ extern "C" {volatile int32_t native_backlight_request[6];}
 extern "C" int armcpu_spi_attach(uint32_t, bool, void (*)(void *), void *, uint32_t *, uint64_t *) __attribute__((weak_import));
 extern "C" int nuwa_panel_open(void) __attribute__((weak_import));
 extern "C" int nuwa_panel_level(uint32_t) __attribute__((weak_import));
+extern "C" int nuwa_panel_sleep(void) __attribute__((weak_import));
+extern "C" int nuwa_panel_wake(void) __attribute__((weak_import));
 extern "C" uint64_t mach_continuous_time(void);
 extern "C" void nuwa_cpufreq_display_power(bool on);
 extern "C" void nuwa_gpu_display_power(bool on);
@@ -380,7 +382,14 @@ class ShengBacklight : public IOService {
         const bool force = __atomic_exchange_n(&gForceSend, false, __ATOMIC_ACQ_REL);
         if (gPanel) {
             if (!force && target == lastSent) return;
-            if (nuwa_panel_level && nuwa_panel_level(target) == 0) {
+            bool ok = false;
+            if (target == 0) {
+                ok = nuwa_panel_sleep ? (nuwa_panel_sleep() == 0) : (nuwa_panel_level && nuwa_panel_level(0) == 0);
+            } else {
+                if (nuwa_panel_wake) (void)nuwa_panel_wake();
+                ok = nuwa_panel_level && nuwa_panel_level(target) == 0;
+            }
+            if (ok) {
                 lastSent = target;
                 native_backlight_stats[2] = (int32_t)target;
                 bump(15);

@@ -168,6 +168,11 @@ jobs:
           xcrun clang -std=c11 -Wall -Wextra -Werror -Ipackage package/tests/wifi_scan_host.c -o "$RUNNER_TEMP/wifi_scan_host"
           "$RUNNER_TEMP/wifi_scan_host"
           python3 scripts/check-ath12k-reg-5ghz.py --work-dir "$RUNNER_TEMP/ath12k-reg-5ghz" --cc clang
+      - name: test nuwa panel vblank host logic
+        working-directory: device
+        run: |
+          xcrun clang++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -Ipackage package/tests/nuwa_panel_vblank_host.cpp -o "$RUNNER_TEMP/nuwa_panel_vblank_host"
+          "$RUNNER_TEMP/nuwa_panel_vblank_host"
       - name: apply device Ath12kWifi patches
         working-directory: device/drivers/Ath12kWifi
         run: |

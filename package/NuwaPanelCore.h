@@ -56,6 +56,38 @@ constexpr uint32_t kTearAutorefresh = 0x2b4u;
 
 constexpr uint32_t kVsyncCountMask = 0x7ffffu;
 
+// SM8550 MDSS / DPU 9.0 CMD-mode INTF_1 TEAR RD_PTR VBlank IRQ (mainline Linux dpu_hw_interrupts.c + dpu_9_0_sm8550.h):
+//   GIC_SPI 83 (INTID 115) -> MDSS_HW_INTR_STATUS (0x0ae00010, bit 0 = MDP)
+//   MDP_INTF_REV_7xxx_TEAR_OFF(1) = 0x35800 w.r.t. MDP base 0x0ae01000 -> phys 0x0ae36800
+//   EN=+0x800, STATUS=+0x804, CLEAR=+0x808 inside page 0x0ae36000; intr_tear_rd_ptr = BIT(2).
+constexpr uint64_t kMdssBase = 0x0ae00000ull;
+constexpr uint32_t kMdssSize = 0x2000u; /* 0x0ae00000 MDSS + 0x0ae01000 MDP top INTR regs */
+constexpr uint32_t kMdssHwIntrStatus = 0x010u;
+constexpr uint32_t kMdssIntrMdpBit = 1u << 0;
+constexpr uint32_t kMdpIntrEnOff = 0x1010u;
+constexpr uint32_t kMdpIntrClearOff = 0x1018u;
+constexpr uint32_t kIntf1TearIntrEn = 0x800u;
+constexpr uint32_t kIntf1TearIntrStatus = 0x804u;
+constexpr uint32_t kIntf1TearIntrClear = 0x808u;
+constexpr uint32_t kIntf1TearRdPtrBit = 1u << 2;
+constexpr uint32_t kMdssGicIntid = 32u + 83u;
+
+inline constexpr bool mdssStatusIsMdp(uint32_t status) {
+    return (status & kMdssIntrMdpBit) != 0u;
+}
+
+inline constexpr bool tearStatusSawEvent(uint32_t status) {
+    return (status & kIntf1TearRdPtrBit) != 0u;
+}
+
+inline constexpr uint32_t tearIrqEnableBits(uint32_t enableReg, bool enable) {
+    return enable ? (enableReg | kIntf1TearRdPtrBit) : (enableReg & ~kIntf1TearRdPtrBit);
+}
+
+inline constexpr bool vblankSpuriousFault(uint32_t spurious) {
+    return spurious > 256u;
+}
+
 inline uint32_t halveVsyncCount(uint32_t reg) {
     const uint32_t count = reg & kVsyncCountMask;
     if (count <= 1u) return reg;
@@ -67,6 +99,16 @@ struct DcsCmd {
     uint8_t len;
     uint8_t data[16];
 };
+
+// MIPI DCS short write (0x05) command: display off (0x28), sleep in (0x10), sleep out (0x11), display on (0x29).
+inline constexpr DcsCmd makeShortDcs(uint8_t code) {
+    return DcsCmd{0x05u, 1u, {code}};
+}
+
+constexpr uint8_t kDcsDisplayOff = 0x28u;
+constexpr uint8_t kDcsSleepIn = 0x10u;
+constexpr uint8_t kDcsSleepOut = 0x11u;
+constexpr uint8_t kDcsDisplayOn = 0x29u;
 
 // Encodes one MIPI DCS packet into 32-bit TPG FIFO words (returns word count, 0 on error).
 inline unsigned packDcsWords(const DcsCmd &cmd, uint32_t *outWords, unsigned maxWords) {

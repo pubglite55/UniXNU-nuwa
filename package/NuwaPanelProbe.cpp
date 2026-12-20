@@ -19,6 +19,15 @@
 #include <stdint.h>
 #include "NuwaPanelCore.h"
 
+extern "C" int armcpu_spi_attach(uint32_t, bool, void (*)(void *), void *, uint32_t *, uint64_t *) __attribute__((weak_import));
+extern "C" int armcpu_spi_mask(uint32_t, bool) __attribute__((weak_import));
+
+#define NUWA_PANEL_CONST __attribute__((section("__DATA_CONST,__const")))
+static const char kVblankAttachLog[] NUWA_PANEL_CONST = "nuwa-vblank: attached GIC SPI %u (DPU 9.0 INTF_1_TEAR RD_PTR)\n";
+static const char kVblankNonMdpLog[] NUWA_PANEL_CONST = "nuwa-vblank: non-MDP MDSS IRQ pending (0x%x), skipping SPI %u attach\n";
+static const char kPanelSleepLog[] NUWA_PANEL_CONST = "nuwa-panel: DSI 0x28+0x10 standby enter rc=%d\n";
+static const char kPanelWakeLog[] NUWA_PANEL_CONST = "nuwa-panel: DSI 0x11+0x29 standby exit rc=%d\n";
+
 // Layout:
 //   [0] stage (0 off, 1 surveyed, 2 DCS sent, 3 TE sync adjusted; negative: -1 map fail, -2 DSI0 off, -3 timeout)
 //   [1] requested mode (nuwa-panel-hz), [2] nuwa-te-sync
@@ -152,6 +161,22 @@ IOLock *gDsiLock = nullptr;
 IOMemoryMap *gDsiMap = nullptr;
 volatile uint32_t *gDsi = nullptr;
 uint32_t gLastLevel = 0xffffffffu;
+IOMemoryMap *gMdssMap = nullptr;
+volatile uint32_t *gMdss = nullptr;
+IOMemoryMap *gIntf1Map = nullptr;
+volatile uint32_t *gIntf1 = nullptr;
+volatile uint32_t gVblankInitTried = 0;
+volatile uint32_t gVblankEnabled = 0;
+volatile uint32_t gVblankWanted = 0;
+volatile uint32_t gVblankSuspended = 0;
+volatile uint32_t gVblankFaulted = 0;
+volatile uint32_t gVblankSpurious = 0;
+volatile uint64_t gVblankIrqs = 0;
+volatile uint64_t gLastVblankAbs = 0;
+void (*volatile gVblankCb)(void *) = nullptr;
+void *volatile gVblankCtx = nullptr;
+volatile uint32_t gPanelSleeping = 0;
+volatile uint32_t gFixTeApplied = 0;
 
 int ensureDsi() {
     IOLock *lock = __atomic_load_n(&gDsiLock, __ATOMIC_ACQUIRE);
@@ -180,6 +205,226 @@ int ensureDsi() {
     return rc;
 }
 
+void ensureIntf1Map() {
+    if (gIntf1) return;
+    IOMemoryMap *map = mapMmio(nuwa_panel::kIntf1Base, nuwa_panel::kIntf1Bytes);
+    if (map) {
+        gIntf1Map = map;
+        gIntf1 = reinterpret_cast<volatile uint32_t *>(map->getVirtualAddress());
+    }
+}
+
+void vblankApplyHw(bool enable) {
+    if (!__atomic_load_n(&gVblankEnabled, __ATOMIC_ACQUIRE) || !gIntf1) return;
+    if (__atomic_load_n(&gVblankFaulted, __ATOMIC_ACQUIRE) != 0u) return;
+    const uint32_t cur = mmioRd(gIntf1, nuwa_panel::kIntf1TearIntrEn);
+    if (enable) {
+        mmioWr(gIntf1, nuwa_panel::kIntf1TearIntrClear, nuwa_panel::kIntf1TearRdPtrBit);
+        mmioWr(gIntf1, nuwa_panel::kIntf1TearIntrEn,
+               nuwa_panel::tearIrqEnableBits(cur, true));
+    } else {
+        mmioWr(gIntf1, nuwa_panel::kIntf1TearIntrEn,
+               nuwa_panel::tearIrqEnableBits(cur, false));
+        mmioWr(gIntf1, nuwa_panel::kIntf1TearIntrClear, nuwa_panel::kIntf1TearRdPtrBit);
+    }
+}
+
+void vblankTripFault() {
+    __atomic_store_n(&gVblankFaulted, 1u, __ATOMIC_RELEASE);
+    if (gIntf1) {
+        mmioWr(gIntf1, nuwa_panel::kIntf1TearIntrEn,
+               nuwa_panel::tearIrqEnableBits(mmioRd(gIntf1, nuwa_panel::kIntf1TearIntrEn), false));
+        mmioWr(gIntf1, nuwa_panel::kIntf1TearIntrClear, nuwa_panel::kIntf1TearRdPtrBit);
+    }
+    if (__atomic_load_n(&gVblankEnabled, __ATOMIC_ACQUIRE) != 0u && &armcpu_spi_mask) {
+        (void)armcpu_spi_mask(nuwa_panel::kMdssGicIntid, true);
+    }
+}
+
+void nuwaMdssVblankIrq(void *) {
+    if (!gMdss || !gIntf1) return;
+    if (__atomic_load_n(&gVblankSuspended, __ATOMIC_ACQUIRE) != 0u ||
+        __atomic_load_n(&gVblankFaulted, __ATOMIC_ACQUIRE) != 0u) {
+        mmioWr(gIntf1, nuwa_panel::kIntf1TearIntrEn,
+               nuwa_panel::tearIrqEnableBits(mmioRd(gIntf1, nuwa_panel::kIntf1TearIntrEn), false));
+        mmioWr(gIntf1, nuwa_panel::kIntf1TearIntrClear, nuwa_panel::kIntf1TearRdPtrBit);
+        if (__atomic_load_n(&gVblankFaulted, __ATOMIC_ACQUIRE) != 0u && &armcpu_spi_mask) {
+            (void)armcpu_spi_mask(nuwa_panel::kMdssGicIntid, true);
+        }
+        return;
+    }
+    const uint32_t mdssSt = mmioRd(gMdss, nuwa_panel::kMdssHwIntrStatus);
+    if (!nuwa_panel::mdssStatusIsMdp(mdssSt)) {
+        if (nuwa_panel::vblankSpuriousFault(__atomic_add_fetch(&gVblankSpurious, 1u, __ATOMIC_RELAXED))) {
+            vblankTripFault();
+        }
+        return;
+    }
+    const uint32_t tearSt = mmioRd(gIntf1, nuwa_panel::kIntf1TearIntrStatus);
+    if (nuwa_panel::tearStatusSawEvent(tearSt)) {
+        mmioWr(gIntf1, nuwa_panel::kIntf1TearIntrClear, nuwa_panel::kIntf1TearRdPtrBit);
+        __atomic_store_n(&gLastVblankAbs, mach_absolute_time(), __ATOMIC_RELEASE);
+        __atomic_add_fetch(&gVblankIrqs, 1ull, __ATOMIC_RELAXED);
+        void (*cb)(void *) = __atomic_load_n(&gVblankCb, __ATOMIC_ACQUIRE);
+        void *ctx = __atomic_load_n(&gVblankCtx, __ATOMIC_ACQUIRE);
+        if (cb) cb(ctx);
+    } else if (nuwa_panel::vblankSpuriousFault(__atomic_add_fetch(&gVblankSpurious, 1u, __ATOMIC_RELAXED))) {
+        vblankTripFault();
+    }
+}
+
+void ensureVblankInit() {
+    uint32_t expected = 0u;
+    if (!__atomic_compare_exchange_n(&gVblankInitTried, &expected, 1u, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        while (__atomic_load_n(&gVblankInitTried, __ATOMIC_ACQUIRE) == 1u) IOSleep(1);
+        return;
+    }
+    if (!&armcpu_spi_attach) {
+        __atomic_store_n(&gVblankInitTried, 2u, __ATOMIC_RELEASE);
+        return;
+    }
+    if (!gMdss) {
+        gMdssMap = mapMmio(nuwa_panel::kMdssBase, nuwa_panel::kMdssSize);
+        if (gMdssMap) gMdss = reinterpret_cast<volatile uint32_t *>(gMdssMap->getVirtualAddress());
+    }
+    ensureIntf1Map();
+    if (!gMdss || !gIntf1) {
+        if (gMdssMap) { gMdssMap->release(); gMdssMap = nullptr; gMdss = nullptr; }
+        if (gIntf1Map) { gIntf1Map->release(); gIntf1Map = nullptr; gIntf1 = nullptr; }
+        __atomic_store_n(&gVblankInitTried, 2u, __ATOMIC_RELEASE);
+        return;
+    }
+    mmioWr(gMdss, nuwa_panel::kMdpIntrEnOff, 0u);
+    mmioWr(gMdss, nuwa_panel::kMdpIntrClearOff, 0xffffffffu);
+    mmioWr(gIntf1, nuwa_panel::kIntf1TearIntrEn, 0u);
+    mmioWr(gIntf1, nuwa_panel::kIntf1TearIntrClear, 0xffffffffu);
+    const uint32_t preSt = mmioRd(gMdss, nuwa_panel::kMdssHwIntrStatus);
+    if ((preSt & ~nuwa_panel::kMdssIntrMdpBit) != 0u) {
+        IOLog(kVblankNonMdpLog, preSt, nuwa_panel::kMdssGicIntid);
+        __atomic_store_n(&gVblankInitTried, 2u, __ATOMIC_RELEASE);
+        return;
+    }
+    if (armcpu_spi_attach(nuwa_panel::kMdssGicIntid, false, nuwaMdssVblankIrq, nullptr, nullptr, nullptr) == 0) {
+        __atomic_store_n(&gVblankEnabled, 1u, __ATOMIC_RELEASE);
+        IOLog(kVblankAttachLog, nuwa_panel::kMdssGicIntid);
+    }
+    __atomic_store_n(&gVblankInitTried, 2u, __ATOMIC_RELEASE);
+}
+
+void vblankSuspendForDsi(bool suspend) {
+    if (suspend) {
+        __atomic_store_n(&gVblankSuspended, 1u, __ATOMIC_RELEASE);
+        vblankApplyHw(false);
+    } else {
+        __atomic_store_n(&gVblankSuspended, 0u, __ATOMIC_RELEASE);
+        if (__atomic_load_n(&gVblankWanted, __ATOMIC_ACQUIRE) != 0u) vblankApplyHw(true);
+    }
+}
+
+int panelSleepLocked() {
+    if (__atomic_load_n(&gPanelSleeping, __ATOMIC_ACQUIRE) != 0u) return 0;
+    if (!gDsi) return -1;
+    const nuwa_panel::DcsCmd b0 = nuwa_panel::makeBrightnessCmd(0u);
+    const nuwa_panel::DcsCmd off = nuwa_panel::makeShortDcs(nuwa_panel::kDcsDisplayOff);
+    const nuwa_panel::DcsCmd slp = nuwa_panel::makeShortDcs(nuwa_panel::kDcsSleepIn);
+    int rc = sendSequence(gDsi, &b0, 1) == 0 ? 0 : -3;
+    if (rc == 0) {
+        IOSleep(10);
+        rc = sendSequence(gDsi, &off, 1) == 0 ? 0 : -3;
+    }
+    if (rc == 0) {
+        IOSleep(20);
+        rc = sendSequence(gDsi, &slp, 1) == 0 ? 0 : -3;
+    }
+    if (rc == 0) {
+        IOSleep(120);
+        __atomic_store_n(&gVblankSuspended, 1u, __ATOMIC_RELEASE);
+        vblankApplyHw(false);
+        if (gIntf1) {
+            const uint32_t base = nuwa_panel_stats[15];
+            if (base && mmioRd(gIntf1, nuwa_panel::kTearSyncCfgVsync) != base) {
+                mmioWr(gIntf1, nuwa_panel::kTearSyncCfgVsync, base);
+                nuwa_panel_stats[21] = mmioRd(gIntf1, nuwa_panel::kTearSyncCfgVsync);
+            }
+        }
+        if (__atomic_load_n(&gVblankEnabled, __ATOMIC_ACQUIRE) != 0u && &armcpu_spi_mask) {
+            (void)armcpu_spi_mask(nuwa_panel::kMdssGicIntid, true);
+        }
+        nuwa_panel_stats[24] = 60u;
+        nuwa_panel_stats[26] = 0u;
+        __atomic_store_n(&gFixTeApplied, 0u, __ATOMIC_RELEASE);
+        __atomic_store_n(&gPanelSleeping, 1u, __ATOMIC_RELEASE);
+    }
+    IOLog(kPanelSleepLog, rc);
+    return rc;
+}
+
+int panelWakeLocked(uint32_t levelHint) {
+    if (__atomic_load_n(&gPanelSleeping, __ATOMIC_ACQUIRE) == 0u) return 0;
+    if (!gDsi) return -1;
+    const nuwa_panel::DcsCmd out = nuwa_panel::makeShortDcs(nuwa_panel::kDcsSleepOut);
+    const nuwa_panel::DcsCmd on = nuwa_panel::makeShortDcs(nuwa_panel::kDcsDisplayOn);
+    int rc = sendSequence(gDsi, &out, 1) == 0 ? 0 : -3;
+    if (rc == 0) {
+        IOSleep(120);
+        rc = sendSequence(gDsi, &on, 1) == 0 ? 0 : -3;
+    }
+    if (rc == 0) {
+        IOSleep(20);
+        const uint32_t mode = nuwa_panel_stats[1];
+        const uint32_t lvl = levelHint ? levelHint
+                          : (gLastLevel != 0xffffffffu ? gLastLevel : nuwa_panel::kPanelDefaultLevel);
+        if (mode == 120u || mode == 121u || mode == 122u) {
+            const bool high = (mode == 120u || mode == 121u) ? true : nuwa_panel::wantsPeakRefresh(lvl);
+            if (high) {
+                rc = sendSequence(gDsi, nuwa_panel::kFixTe120,
+                                  sizeof(nuwa_panel::kFixTe120) / sizeof(nuwa_panel::kFixTe120[0])) == 0 ? 0 : -3;
+                if (rc == 0) __atomic_store_n(&gFixTeApplied, 1u, __ATOMIC_RELEASE);
+            } else {
+                __atomic_store_n(&gFixTeApplied, 0u, __ATOMIC_RELEASE);
+            }
+            if (rc == 0) {
+                const nuwa_panel::DcsCmd *seq = (mode == 120u) ? nuwa_panel::kManual120
+                                             : (high ? nuwa_panel::kAuto120 : nuwa_panel::kManual60);
+                const size_t count = (seq == nuwa_panel::kManual60)
+                    ? sizeof(nuwa_panel::kManual60) / sizeof(nuwa_panel::kManual60[0])
+                    : (seq == nuwa_panel::kManual120)
+                        ? sizeof(nuwa_panel::kManual120) / sizeof(nuwa_panel::kManual120[0])
+                        : sizeof(nuwa_panel::kAuto120) / sizeof(nuwa_panel::kAuto120[0]);
+                rc = sendSequence(gDsi, seq, count) == 0 ? 0 : -3;
+            }
+            if (rc == 0) {
+                nuwa_panel_stats[24] = high ? 120u : 60u;
+                nuwa_panel_stats[25] = nuwa_panel_stats[25] + 1u;
+                if (gIntf1 && nuwa_panel_stats[2] == 1u) {
+                    const uint32_t base = nuwa_panel_stats[15];
+                    const uint32_t updated = high ? nuwa_panel::halveVsyncCount(base) : base;
+                    if (updated && mmioRd(gIntf1, nuwa_panel::kTearSyncCfgVsync) != updated) {
+                        mmioWr(gIntf1, nuwa_panel::kTearSyncCfgVsync, updated);
+                        nuwa_panel_stats[21] = mmioRd(gIntf1, nuwa_panel::kTearSyncCfgVsync);
+                    }
+                }
+            }
+        }
+        if (rc == 0) {
+            gLastLevel = lvl;
+            nuwa_panel_stats[26] = lvl;
+            __atomic_store_n(&gPanelSleeping, 0u, __ATOMIC_RELEASE);
+            __atomic_store_n(&gVblankSuspended, 0u, __ATOMIC_RELEASE);
+            if (__atomic_load_n(&gVblankEnabled, __ATOMIC_ACQUIRE) != 0u) {
+                if (gIntf1) mmioWr(gIntf1, nuwa_panel::kIntf1TearIntrClear, nuwa_panel::kIntf1TearRdPtrBit);
+                if (__atomic_load_n(&gVblankWanted, __ATOMIC_ACQUIRE) != 0u) vblankApplyHw(true);
+                else vblankApplyHw(false);
+                if (__atomic_load_n(&gVblankFaulted, __ATOMIC_ACQUIRE) == 0u && &armcpu_spi_mask) {
+                    (void)armcpu_spi_mask(nuwa_panel::kMdssGicIntid, false);
+                }
+            }
+        }
+    }
+    IOLog(kPanelWakeLog, rc);
+    return rc;
+}
+
 }  // namespace
 
 extern "C" int nuwa_panel_open(void) {
@@ -196,43 +441,120 @@ extern "C" int nuwa_panel_level(uint32_t level) {
     if (err != 0) return err;
     const uint32_t clamped = level > nuwa_panel::kPanelMaxLevel ? nuwa_panel::kPanelMaxLevel : level;
     const uint32_t mode = nuwa_panel_stats[1];
-    IOMemoryMap *intfMap = nullptr;
-    volatile uint32_t *intf = nullptr;
-    if (mode == 122u) {
-        intfMap = mapMmio(nuwa_panel::kIntf1Base, nuwa_panel::kIntf1Bytes);
-        if (intfMap) intf = reinterpret_cast<volatile uint32_t *>(intfMap->getVirtualAddress());
+    ensureIntf1Map();
+    IOLockLock(gDsiLock);
+    if (clamped == 0u) {
+        const int rc = panelSleepLocked();
+        IOLockUnlock(gDsiLock);
+        return rc;
+    }
+    const bool waking = __atomic_load_n(&gPanelSleeping, __ATOMIC_ACQUIRE) != 0u;
+    if (waking) {
+        const int wrc = panelWakeLocked(clamped);
+        if (wrc != 0) {
+            IOLockUnlock(gDsiLock);
+            return wrc;
+        }
     }
     const nuwa_panel::DcsCmd cmd = nuwa_panel::makeBrightnessCmd(clamped);
-    IOLockLock(gDsiLock);
     int rc = sendSequence(gDsi, &cmd, 1) == 0 ? 0 : -3;
-    if (rc == 0 && mode == 122u) {
-        const bool first = (gLastLevel == 0xffffffffu);
-        const bool wasHigh = first ? true : nuwa_panel::wantsPeakRefresh(gLastLevel);
-        const bool wantHigh = nuwa_panel::wantsPeakRefresh(clamped);
+    if (rc == 0) {
+        if (!waking && mode == 122u) {
+            const bool first = (gLastLevel == 0xffffffffu);
+            const bool wasHigh = first ? true : nuwa_panel::wantsPeakRefresh(gLastLevel);
+            const bool wantHigh = nuwa_panel::wantsPeakRefresh(clamped);
+            if (wantHigh != wasHigh) {
+                const nuwa_panel::DcsCmd *seq = wantHigh ? nuwa_panel::kAuto120 : nuwa_panel::kManual60;
+                const size_t count = wantHigh ? sizeof(nuwa_panel::kAuto120) / sizeof(nuwa_panel::kAuto120[0])
+                                              : sizeof(nuwa_panel::kManual60) / sizeof(nuwa_panel::kManual60[0]);
+                vblankSuspendForDsi(true);
+                int swRc = 0;
+                if (wantHigh && __atomic_load_n(&gFixTeApplied, __ATOMIC_ACQUIRE) == 0u) {
+                    swRc = sendSequence(gDsi, nuwa_panel::kFixTe120,
+                                        sizeof(nuwa_panel::kFixTe120) / sizeof(nuwa_panel::kFixTe120[0]));
+                    if (swRc == 0) __atomic_store_n(&gFixTeApplied, 1u, __ATOMIC_RELEASE);
+                }
+                if (swRc == 0) {
+                    swRc = sendSequence(gDsi, seq, count);
+                    if (swRc == 0) {
+                        if (!wantHigh) __atomic_store_n(&gFixTeApplied, 0u, __ATOMIC_RELEASE);
+                        nuwa_panel_stats[24] = wantHigh ? 120u : 60u;
+                        nuwa_panel_stats[25] = nuwa_panel_stats[25] + 1u;
+                        if (gIntf1 && nuwa_panel_stats[2] == 1u) {
+                            const uint32_t base = nuwa_panel_stats[15];
+                            const uint32_t updated = wantHigh ? nuwa_panel::halveVsyncCount(base) : base;
+                            if (updated && mmioRd(gIntf1, nuwa_panel::kTearSyncCfgVsync) != updated) {
+                                mmioWr(gIntf1, nuwa_panel::kTearSyncCfgVsync, updated);
+                                nuwa_panel_stats[21] = mmioRd(gIntf1, nuwa_panel::kTearSyncCfgVsync);
+                            }
+                        }
+                    }
+                }
+                vblankSuspendForDsi(false);
+            }
+        }
         gLastLevel = clamped;
         nuwa_panel_stats[26] = clamped;
         nuwa_panel_stats[27] = nuwa_panel::kPeakRefreshDbvThreshold;
-        if (wantHigh != wasHigh) {
-            const nuwa_panel::DcsCmd *seq = wantHigh ? nuwa_panel::kAuto120 : nuwa_panel::kManual60;
-            const size_t count = wantHigh ? sizeof(nuwa_panel::kAuto120) / sizeof(nuwa_panel::kAuto120[0])
-                                          : sizeof(nuwa_panel::kManual60) / sizeof(nuwa_panel::kManual60[0]);
-            if (sendSequence(gDsi, seq, count) == 0) {
-                nuwa_panel_stats[24] = wantHigh ? 120u : 60u;
-                nuwa_panel_stats[25] = nuwa_panel_stats[25] + 1u;
-                if (intf && nuwa_panel_stats[2] == 1u) {
-                    const uint32_t base = nuwa_panel_stats[15];
-                    const uint32_t updated = wantHigh ? nuwa_panel::halveVsyncCount(base) : base;
-                    if (updated && mmioRd(intf, nuwa_panel::kTearSyncCfgVsync) != updated) {
-                        mmioWr(intf, nuwa_panel::kTearSyncCfgVsync, updated);
-                        nuwa_panel_stats[21] = mmioRd(intf, nuwa_panel::kTearSyncCfgVsync);
-                    }
-                }
-            }
-        }
     }
     IOLockUnlock(gDsiLock);
-    if (intfMap) intfMap->release();
     return rc;
+}
+
+extern "C" int nuwa_panel_sleep(void) {
+    const int err = ensureDsi();
+    if (err != 0) return err;
+    ensureIntf1Map();
+    IOLockLock(gDsiLock);
+    const int rc = panelSleepLocked();
+    IOLockUnlock(gDsiLock);
+    return rc;
+}
+
+extern "C" int nuwa_panel_wake(void) {
+    const int err = ensureDsi();
+    if (err != 0) return err;
+    ensureIntf1Map();
+    IOLockLock(gDsiLock);
+    const int rc = panelWakeLocked(gLastLevel != 0xffffffffu ? gLastLevel : nuwa_panel::kPanelDefaultLevel);
+    IOLockUnlock(gDsiLock);
+    return rc;
+}
+
+extern "C" int sheng_dpu_vblank_register(void (*cb)(void *), void *ctx) {
+    if (!cb) {
+        __atomic_store_n(&gVblankCb, nullptr, __ATOMIC_RELEASE);
+        __atomic_store_n(&gVblankCtx, nullptr, __ATOMIC_RELEASE);
+        return 0;
+    }
+    ensureVblankInit();
+    if (__atomic_load_n(&gVblankEnabled, __ATOMIC_ACQUIRE) == 0u) return -1;
+    __atomic_store_n(&gVblankCtx, ctx, __ATOMIC_RELEASE);
+    __atomic_store_n(&gVblankCb, cb, __ATOMIC_RELEASE);
+    return 0;
+}
+
+extern "C" void sheng_dpu_vblank_arm(bool enable) {
+    if (__atomic_load_n(&gVblankEnabled, __ATOMIC_ACQUIRE) == 0u) return;
+    const uint32_t want = enable ? 1u : 0u;
+    const uint32_t prev = __atomic_exchange_n(&gVblankWanted, want, __ATOMIC_ACQ_REL);
+    if (prev != want && __atomic_load_n(&gVblankSuspended, __ATOMIC_ACQUIRE) == 0u) {
+        vblankApplyHw(enable);
+    }
+}
+
+extern "C" uint64_t sheng_dpu_vblank_last_abs(void) {
+    return __atomic_load_n(&gLastVblankAbs, __ATOMIC_ACQUIRE);
+}
+
+extern "C" void nuwa_vblank_get_stats(uint32_t *enabled, uint32_t *armed, uint64_t *irqs,
+                                      uint32_t *spurious, uint32_t *faulted, uint32_t *suspended) {
+    if (enabled) *enabled = __atomic_load_n(&gVblankEnabled, __ATOMIC_RELAXED);
+    if (armed) *armed = __atomic_load_n(&gVblankWanted, __ATOMIC_RELAXED);
+    if (irqs) *irqs = __atomic_load_n(&gVblankIrqs, __ATOMIC_RELAXED);
+    if (spurious) *spurious = __atomic_load_n(&gVblankSpurious, __ATOMIC_RELAXED);
+    if (faulted) *faulted = __atomic_load_n(&gVblankFaulted, __ATOMIC_RELAXED);
+    if (suspended) *suspended = __atomic_load_n(&gVblankSuspended, __ATOMIC_RELAXED);
 }
 
 extern "C" void sheng_dpu_probe(void) {
@@ -312,6 +634,7 @@ extern "C" void sheng_dpu_probe(void) {
                                   sizeof(nuwa_panel::kManual120) / sizeof(nuwa_panel::kManual120[0]));
             }
         }
+        if (rc == 0) __atomic_store_n(&gFixTeApplied, 1u, __ATOMIC_RELEASE);
         IOLockUnlock(gDsiLock);
         if (rc != 0) {
             nuwa_panel_stats[0] = uint32_t(int32_t(-3));
