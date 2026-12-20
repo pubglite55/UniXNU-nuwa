@@ -62,12 +62,22 @@ int findPpid(uint32_t ppid, int *owner_out) {
 
 int flashRead8(void *, uint8_t reg, uint8_t *val) {
     if (gApid < 0) return -19;
-    return br_read8(gObs.va, &gArb, gApid, reg, val);
+    int rc = br_read8(gObs.va, &gArb, gApid, reg, val);
+    for (unsigned retry = 0; rc == 2 && retry < 3u; ++retry) {
+        IODelay(50);
+        rc = br_read8(gObs.va, &gArb, gApid, reg, val);
+    }
+    return rc;
 }
 
 int flashWrite8(void *, uint8_t reg, uint8_t val) {
     if (gApid < 0 || gOwner != gArb.ee) return -13;
-    return br_write8(gChn.va, gApid, reg, val);
+    int rc = br_write8(gChn.va, gApid, reg, val);
+    for (unsigned retry = 0; rc == 2 && retry < 3u; ++retry) {
+        IODelay(50);
+        rc = br_write8(gChn.va, gApid, reg, val);
+    }
+    return rc;
 }
 
 void flashSleepUs(void *, uint32_t us) {
@@ -123,7 +133,7 @@ struct sysctl_oid flashOid;
 
 void flashThread(void *, wait_result_t) {
     thread_set_thread_name(current_thread(), "nuwa-flash");
-    IOSleep(18000);
+    IOSleep(21000);
     gArb.ee = 0;
     if (!mapWindow(gCore, kCore, 0x3000) || !mapWindow(gCnfg, kCnfg, 0x4000)) { fail(1, -12); return; }
     gArb.core = gCore.va; gArb.cnfg = gCnfg.va;
@@ -147,6 +157,10 @@ void flashThread(void *, wait_result_t) {
     gDev.bus.write8 = flashWrite8;
     gDev.bus.sleep_us = flashSleepUs;
     int rc = nuwa_flash_probe_and_init(&gDev);
+    for (unsigned retry = 0; rc && retry < 3u; ++retry) {
+        IOSleep(200);
+        rc = nuwa_flash_probe_and_init(&gDev);
+    }
     syncStats(rc);
     if (rc) { fail(5, rc); return; }
     native_flash_stats[0] = 2;

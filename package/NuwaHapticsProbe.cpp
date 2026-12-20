@@ -72,13 +72,23 @@ int findPpid(uint32_t ppid, int *owner_out) {
 int spmiRead8(void *, nuwa_hap_block_t blk, uint8_t reg, uint8_t *val) {
     const unsigned idx = static_cast<unsigned>(blk);
     if (idx >= 3u || gApid[idx] < 0) return -19;
-    return br_read8(gObs.va, &gArb, gApid[idx], reg, val);
+    int rc = br_read8(gObs.va, &gArb, gApid[idx], reg, val);
+    for (unsigned retry = 0; rc == 2 && retry < 3u; ++retry) {
+        IODelay(50);
+        rc = br_read8(gObs.va, &gArb, gApid[idx], reg, val);
+    }
+    return rc;
 }
 
 int spmiWrite8(void *, nuwa_hap_block_t blk, uint8_t reg, uint8_t val) {
     const unsigned idx = static_cast<unsigned>(blk);
     if (idx >= 3u || gApid[idx] < 0 || gOwner[idx] != gArb.ee) return -13;
-    return br_write8(gChn.va, gApid[idx], reg, val);
+    int rc = br_write8(gChn.va, gApid[idx], reg, val);
+    for (unsigned retry = 0; rc == 2 && retry < 3u; ++retry) {
+        IODelay(50);
+        rc = br_write8(gChn.va, gApid[idx], reg, val);
+    }
+    return rc;
 }
 
 void spmiSleepUs(void *, uint32_t us) {
@@ -137,6 +147,10 @@ void workerThread(void *, wait_result_t) {
     gDev.has_hbst = (gApid[2] >= 0) ? 1u : 0u;
 
     int rc = nuwa_hap_probe_and_init(&gDev);
+    for (unsigned retry = 0; rc && retry < 3u; ++retry) {
+        IOSleep(200);
+        rc = nuwa_hap_probe_and_init(&gDev);
+    }
     syncStats(rc);
     if (rc) { fail(5, rc); return; }
 
