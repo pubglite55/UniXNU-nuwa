@@ -1,0 +1,136 @@
+diff --git a/NativeLegacyDisplay.cpp b/NativeLegacyDisplay.cpp
+index e78bfb5..906319d 100644
+--- a/NativeLegacyDisplay.cpp
++++ b/NativeLegacyDisplay.cpp
+@@ -411,6 +411,9 @@ static uint8_t *halfTable() {
+     return table;
+ }
+ // Rows of RGBA half floats to the scanout's BGRA rows (alpha opaque). Returns false when the table cannot be made or a row runs past either end.
++// IOMobileFramebufferLegacy::hotPlug_notify(unsigned long long): the digital out state IOMobileFramebufferGetDigitalOutState answers
++// (bound by the build for both macOS and iOS/iPadOS; start_hardware reports the connected panel plugged in).
++extern "C" void native_legacy_hotplug_notify(void *display,uint64_t state);
+ #if defined(NATIVE_LEGACY_MACOS) && NATIVE_LEGACY_MACOS
+ // macOS: the family's swap-info sender (swap_info_notify_dispatch_gated, bound by the build) and this kernel's own async result
+ // sender (protected in IOUserClient.h).
+@@ -422,8 +425,6 @@ IOReturn nativeSendAsyncResult(io_user_reference_t *reference,IOReturn result,io
+ // are passed as their integer values.
+ extern "C" OSObject *native_legacy_ioav_timing(const void *data,uint32_t standardType,uint32_t timingStandard);
+ extern "C" void native_legacy_ioav_timing_colors(OSObject *timing,OSArray *colors);
+-// IOMobileFramebufferLegacy::hotPlug_notify(unsigned long long) (macOS): the digital out state IOMobileFramebufferGetDigitalOutState answers.
+-extern "C" void native_legacy_hotplug_notify(void *display,uint64_t state);
+ // The request fields validateSwap reads (rectangles, layer masks, options, dimensions, surfaces), for the rejection report of the board probe.
+ extern "C" const unsigned native_legacy_request_layout[6]={kRequestRect0,kRequestRect1,kRequestMasks,kRequestOptions,kRequestDims,kRequestSurfaces};
+ extern "C" OSObject *native_legacy_ioav_color(uint32_t standardType,uint32_t depth,uint32_t encoding,uint32_t range,uint32_t eotf,
+@@ -1630,7 +1631,6 @@ public:
+             gPhase1E1Written = 0;
+             obsSet(0,3);
+         }
+-        publishOneLayer();
+         unsigned pllMode=1;PE_parse_boot_argn("gop-vsync-pll",&pllMode,sizeof(pllMode));
+         gopVsyncPll=(pllMode!=0);
+         unsigned latch2Stage=1;PE_parse_boot_argn("gop-latch-2stage",&latch2Stage,sizeof(latch2Stage));
+@@ -1688,6 +1688,9 @@ public:
+     void registerService(IOOptionBits options=0) override {
+         unsigned enabled=0;PE_parse_boot_argn("offline-legacy-register",&enabled,sizeof(enabled));
+         if(enabled!=1)native_legacy_backend_guard(84,this,__builtin_return_address(0));
++        // Publish IOMFBNumLayers before IOService::registerService matches clients: CoreAnimation reads MaxNumLayers while
++        // attaching the display and otherwise asks the absent IOSurfaceAccelerator to clone a layer (backboardd abort).
++        publishOneLayer();
+         // Nothing in the family publishes IOMFBDisplayRefresh (its platform subclass does), and without it the render server keeps its own
+         // 1/60 s heartbeat (int-210: refresh=0). Publish it before any client can find the display, only when vsync asks for more.
+         unsigned hz=native_legacy_refresh_hz();
+@@ -2359,6 +2362,13 @@ public:
+                 // The panel is always connected: reported plugged in, as Apple's virtual-machine display does in start_hardware. While the
+                 // state stays unplugged, WindowServer keeps this display disabled and composites a virtual main display (macOS-DroidVM).
+                 if(valid)native_legacy_hotplug_notify(this,1);
++#else
++                if(valid) {
++                    publishDisplayAttributesIOS(width,height);
++                    publishDisplayModeIOS(width,height);
++                    // CoreDisplay/QuartzCore reads IOMobileFramebufferGetDigitalOutState: report the connected panel plugged in.
++                    native_legacy_hotplug_notify(this,1);
++                }
+ #endif
+             }
+         }
+@@ -2580,6 +2590,80 @@ public:
+ #define LEAF(n) __attribute__((noreturn,noinline)) void opaque##n() override { native_legacy_backend_guard(n,this,__builtin_return_address(0)); }
+     NATIVE_LEGACY_LEAVES(LEAF)
+ #undef LEAF
++#if !defined(NATIVE_LEGACY_MACOS) || !NATIVE_LEGACY_MACOS
++    // iOS/iPadOS display publication: CoreDisplay and QuartzCore read DisplayAttributes from the display service to derive
++    // the mode list and native format; they do not read macOS's ColorElements/TimingElements. Publish only the attributes
++    // this GOP framebuffer actually knows, with no Transport/EDR/ICC/ColorElements/TimingElements keys. Every key string
++    // lives in __DATA_CONST,__const because native __TEXT has only 24 bytes of slack on 22G100.
++    static bool putNumber(OSDictionary *d,const char *key,uint64_t value,unsigned bits=32) {
++        OSNumber *n=OSNumber::withNumber(value,bits);bool ok=n && d->setObject(key,n);OSSafeReleaseNULL(n);return ok;
++    }
++    static OSDictionary *point(uint32_t x,uint32_t y,const char *kx,const char *ky) {
++        OSDictionary *d=OSDictionary::withCapacity(3);
++        if(d && (!putNumber(d,kx,x) || !putNumber(d,ky,y)))OSSafeReleaseNULL(d);
++        return d;
++    }
++    static bool putPoint(OSDictionary *d,const char *key,uint32_t x,uint32_t y,const char *kx,const char *ky) {
++        OSDictionary *v=point(x,y,kx,ky);bool ok=v && d->setObject(key,v);OSSafeReleaseNULL(v);return ok;
++    }
++    bool publishDisplayAttributesIOS(uint32_t width,uint32_t height) {
++        static const char kSupportsPQEOTF[] __attribute__((section("__DATA_CONST,__const")))="SupportsPQEOTF";
++        static const char kDefaultColorSpaceIsSRGB[] __attribute__((section("__DATA_CONST,__const")))="DefaultColorSpaceIsSRGB";
++        static const char kChromaticity[] __attribute__((section("__DATA_CONST,__const")))="Chromaticity";
++        static const char kDefaultWhitePoint[] __attribute__((section("__DATA_CONST,__const")))="DefaultWhitePoint";
++        static const char kDisplayAttributes[] __attribute__((section("__DATA_CONST,__const")))="DisplayAttributes";
++        static const char kNativeFormatHorizontalPixels[] __attribute__((section("__DATA_CONST,__const")))="NativeFormatHorizontalPixels";
++        static const char kNativeFormatVerticalPixels[] __attribute__((section("__DATA_CONST,__const")))="NativeFormatVerticalPixels";
++        static const char kPreciseAspectRatio[] __attribute__((section("__DATA_CONST,__const")))="PreciseAspectRatio";
++        static const char kContinuousFrequencySupport[] __attribute__((section("__DATA_CONST,__const")))="ContinuousFrequencySupport";
++        static const char kSupportsStandby[] __attribute__((section("__DATA_CONST,__const")))="SupportsStandby";
++        static const char kX[] __attribute__((section("__DATA_CONST,__const")))="X";
++        static const char kY[] __attribute__((section("__DATA_CONST,__const")))="Y";
++        static const char kRed[] __attribute__((section("__DATA_CONST,__const")))="Red";
++        static const char kGreen[] __attribute__((section("__DATA_CONST,__const")))="Green";
++        static const char kBlue[] __attribute__((section("__DATA_CONST,__const")))="Blue";
++        static const char kGamma[] __attribute__((section("__DATA_CONST,__const")))="Gamma";
++        OSDictionary *attributes=OSDictionary::withCapacity(12),*chromaticity=OSDictionary::withCapacity(3);
++        OSDictionary *white=point(20493,21561,kX,kY);
++        bool done=false;
++        do {
++            if(!attributes || !chromaticity || !white)break;
++            if(!putPoint(chromaticity,kRed,41943,21627,kX,kY) ||
++               !putPoint(chromaticity,kGreen,19661,39322,kX,kY) ||
++               !putPoint(chromaticity,kBlue,9830,3932,kX,kY) ||
++               !putNumber(white,kGamma,144179) ||
++               !attributes->setObject(kSupportsPQEOTF,kOSBooleanFalse) ||
++               !attributes->setObject(kDefaultColorSpaceIsSRGB,kOSBooleanFalse) ||
++               !attributes->setObject(kChromaticity,chromaticity) ||
++               !attributes->setObject(kDefaultWhitePoint,white) ||
++               !putNumber(attributes,kNativeFormatHorizontalPixels,width) ||
++               !putNumber(attributes,kNativeFormatVerticalPixels,height) ||
++               !putNumber(attributes,kPreciseAspectRatio,height?(((uint64_t)width<<16)/height):0) ||
++               !putNumber(attributes,kContinuousFrequencySupport,3) ||
++               !attributes->setObject(kSupportsStandby,kOSBooleanTrue))break;
++            done=setProperty(kDisplayAttributes,attributes);
++        } while(false);
++        OSSafeReleaseNULL(attributes);OSSafeReleaseNULL(chromaticity);OSSafeReleaseNULL(white);
++        return done;
++    }
++    void publishDisplayModeIOS(uint32_t width,uint32_t height) {
++        static const char kDisplayWidth[] __attribute__((section("__DATA_CONST,__const")))="DisplayWidth";
++        static const char kDisplayHeight[] __attribute__((section("__DATA_CONST,__const")))="DisplayHeight";
++        setProperty(kDisplayWidth,width,32);setProperty(kDisplayHeight,height,32);
++    }
++    // Real Apple Silicon displays report 0 (no color remap); a non-zero value makes QuartzCore's IOMFBDisplay::copy_surface()
++    // disable Metal GPU cloning and require an AppleM2Scaler device, freezing the screen when mirroring.
++    uint32_t colorRemapMode=0;
++    // iOS display clients may pass any color/timing IDs; publish the active mode dimensions and accept them.
++    IOReturn setDigitalOutMode(uint32_t,uint32_t) override {
++        uint32_t width=0,height=0;getDisplayDimensions(&width,&height);
++        publishDisplayModeIOS(width,height);
++        return kIOReturnSuccess;
++    }
++    IOReturn setDisplayDevice(uint32_t) override {return kIOReturnSuccess;}
++    IOReturn setColorRemapMode(uint32_t mode) override {colorRemapMode=mode;return kIOReturnSuccess;}
++    IOReturn getColorRemapMode(uint32_t *mode) override {if(!mode)return kIOReturnBadArgument;*mode=colorRemapMode;return kIOReturnSuccess;}
++#endif
+ };
+ OSDefineMetaClassAndStructors(NativeLegacyDisplay,IOMobileFramebufferLegacy)
+ extern "C" void native_legacy_direct_snapshot(void) {

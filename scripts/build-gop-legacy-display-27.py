@@ -88,9 +88,14 @@ PROTOTYPES = {
     # Slot 366: swap_wait_gated calls it (this only, result logged) after a swap waited 5 s, then cancels its own queue (slot 367).
     'cancelSwapsAfterTimeout': 'bool cancelSwapsAfterTimeout()',
     # Slot 316 initializes optional family state and returns void; x0 is not an IOSurface result.
-    'create_default_fb_surface': 'void create_default_fb_surface()'}
+    'create_default_fb_surface': 'void create_default_fb_surface()',
+    'setDisplayDevice': 'IOReturn setDisplayDevice(uint32_t)',
+    'setDigitalOutMode': 'IOReturn setDigitalOutMode(uint32_t,uint32_t)',
+    'setColorRemapMode': 'IOReturn setColorRemapMode(uint32_t)',
+    'getColorRemapMode': 'IOReturn getColorRemapMode(uint32_t *)',
+    'protectionBits': 'uint64_t protectionBits()'}
 # A macOS fixture carries its own prototypes (the reference labels plus the family hooks it implements).
-PROTOTYPES = abi.get('prototypes', PROTOTYPES)
+PROTOTYPES = {**PROTOTYPES, **abi.get('prototypes', {})}
 by_slot = {slot: name for name, slot in abi['methods'].items()}
 PURE_TARGET = int(abi['pure_target'], 16) if 'pure_target' in abi else slots[214][0]
 pure = {i for i, (t, _) in enumerate(slots) if t == PURE_TARGET}
@@ -108,6 +113,7 @@ MACOS_CONSTANTS = ('#define NATIVE_LEGACY_MACOS 1\n'
     f"static constexpr unsigned kLegacySwapInfoTime={D.get('swap_info_time', 0)},kLegacySwapInfoHeld={D.get('swap_info_held', 0)};\n"
     f"static constexpr unsigned kNotifyAsyncReference={N.get('async_reference', 0)},kNotifyMask={N.get('mask', 0)},kNotifyLastTime={N.get('last_time', 0)};\n"
     ) if MACOS else ''
+PROTECTION_BITS = '#define NATIVE_LEGACY_PROTECTION_BITS 1\n' if 'protectionBits' in abi['methods'] else ''
 header = f'''// SPDX-License-Identifier: BSD-2-Clause-Patent
 // Opaque ABI storage for the original iPadOS 27 (24A446) class, generated from {ABI_PATH.name}. Each original slot is declared
 // under a name whose pointer-authentication discriminator is the original slot's diversity (the names below), so original
@@ -122,7 +128,7 @@ static constexpr unsigned kLegacyVsyncClients={D['vsync_clients']};
 static constexpr unsigned kRequestRect0={R['rect0']},kRequestRect1={R['rect1']},kRequestMasks={R['masks']},kRequestOptions={R['options']},kRequestDims={R['dims']},kRequestSurfaces={R['surfaces']};
 #define NATIVE_LEGACY_LEAVES(LEAF) {leaves}
 #define NATIVE_LEGACY_DEFAULT_SURFACE 1
-#define NATIVE_LEGACY_CANCEL_SWAPS 1
+{PROTECTION_BITS}#define NATIVE_LEGACY_CANCEL_SWAPS 1
 {MACOS_CONSTANTS}static constexpr unsigned kLegacyDefaultSurface={D['default_surface']};
 {''.join(renames)}class IOMobileFramebufferLegacy : public IOService {{
  OSDeclareAbstractStructors(IOMobileFramebufferLegacy)

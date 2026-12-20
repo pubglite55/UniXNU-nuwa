@@ -96,8 +96,13 @@ PROTOTYPES = {
     'applyStateRequest': 'int applyStateRequest(OriginalLegacyStateRequest *,bool)',
     'cancelSwapsAfterTimeout': 'bool cancelSwapsAfterTimeout()',
     'create_default_fb_surface': 'void create_default_fb_surface()',
+    'setDisplayDevice': 'IOReturn setDisplayDevice(uint32_t)',
+    'setDigitalOutMode': 'IOReturn setDigitalOutMode(uint32_t,uint32_t)',
+    'setColorRemapMode': 'IOReturn setColorRemapMode(uint32_t)',
+    'getColorRemapMode': 'IOReturn getColorRemapMode(uint32_t *)',
+    'protectionBits': 'uint64_t protectionBits()'
 }
-PROTOTYPES = abi.get('prototypes', PROTOTYPES)
+PROTOTYPES = {**PROTOTYPES, **abi.get('prototypes', {})}
 by_slot = {slot: name for name, slot in abi['methods'].items()}
 PURE_TARGET = int(abi['pure_target'], 16) if 'pure_target' in abi else slots[214][0]
 pure = {i for i, (t, _) in enumerate(slots) if t == PURE_TARGET}
@@ -109,6 +114,7 @@ for base, (name, suffix) in abi['names'].items():
     renames.append(f'#define {base} {name}\n')
 leaves = ' '.join(f'LEAF({i})' for i in abi['leaves'])
 HAS_DEFAULT_SURFACE = 'default_surface' in D and 'surface_root' in D
+PROTECTION_BITS = '#define NATIVE_LEGACY_PROTECTION_BITS 1\n' if 'protectionBits' in abi['methods'] else ''
 HAS_ALLOCATION_BINDING = '_native_legacy_surface_allocation' in abi['bindings']
 default_surface_decl = ('extern "C" OSObject *native_legacy_default_surface_create(OSObject *,uint32_t,uint32_t);\n'
                         if HAS_DEFAULT_SURFACE else '')
@@ -145,7 +151,7 @@ struct OriginalLegacyStateRequest {{uint32_t skipRequested,requested,skipPowered
 static constexpr unsigned kLegacyVsyncClients={D['vsync_clients']};
 static constexpr unsigned kRequestRect0={R['rect0']},kRequestRect1={R['rect1']},kRequestMasks={R['masks']},kRequestOptions={R['options']},kRequestDims={R['dims']},kRequestSurfaces={R['surfaces']},kRequestNext={R['next']};
 #define NATIVE_LEGACY_LEAVES(LEAF) {leaves}
-{default_surface_consts}#define NATIVE_LEGACY_CANCEL_SWAPS 1
+{default_surface_consts}{PROTECTION_BITS}#define NATIVE_LEGACY_CANCEL_SWAPS 1
 {''.join(renames)}class IOMobileFramebufferLegacy : public IOService {{
  OSDeclareAbstractStructors(IOMobileFramebufferLegacy)
  unsigned char originalPrivate[{abi['instance_size']}-sizeof(IOService)];

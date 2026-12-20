@@ -1534,7 +1534,12 @@
   "collectCompletionReports": 358,
   "applyStateRequest": 375,
   "create_default_fb_surface": 316,
-  "cancelSwapsAfterTimeout": 366
+  "cancelSwapsAfterTimeout": 366,
+  "setDisplayDevice": 185,
+  "setDigitalOutMode": 187,
+  "setColorRemapMode": 208,
+  "getColorRemapMode": 209,
+  "protectionBits": 263
  },
  "leaves": [
   214,
@@ -1558,7 +1563,8 @@
   "_native_legacy_vsync_notify": "0xfffffff00a193754",
   "_native_legacy_set_refresh_properties": "0xfffffff00a197928",
   "_native_legacy_surface_create": "0xfffffff00a346e88",
-  "_native_legacy_surface_allocate": "0xfffffff00a331884"
+  "_native_legacy_surface_allocate": "0xfffffff00a331884",
+  "_native_legacy_hotplug_notify": "0xfffffff00a193a28"
  },
  "checks": [
   [
@@ -1691,16 +1697,8 @@
    "opaque184_100232",
    "Ev"
   ],
-  "opaque185": [
-   "opaque185_166234",
-   "Ev"
-  ],
   "isMainDisplay": [
    "isMainDisplay_177863",
-   "Ev"
-  ],
-  "opaque187": [
-   "opaque187_160122",
    "Ev"
   ],
   "opaque188": [
@@ -1781,14 +1779,6 @@
   ],
   "opaque207": [
    "opaque207_106009",
-   "Ev"
-  ],
-  "opaque208": [
-   "opaque208_155571",
-   "Ev"
-  ],
-  "opaque209": [
-   "opaque209_129156",
    "Ev"
   ],
   "opaque210": [
@@ -2001,10 +1991,6 @@
   ],
   "opaque262": [
    "opaque262_183416",
-   "Ev"
-  ],
-  "opaque263": [
-   "opaque263_161875",
    "Ev"
   ],
   "opaque264": [
@@ -2465,6 +2451,26 @@
   ],
   "create_default_fb_surface": [
    "create_default_fb_surface",
+   "Ev"
+  ],
+  "setDisplayDevice": [
+   "opaque289_156203",
+   "Ej"
+  ],
+  "setDigitalOutMode": [
+   "opaque291_220910",
+   "Ejj"
+  ],
+  "setColorRemapMode": [
+   "opaque312_238157",
+   "Ej"
+  ],
+  "getColorRemapMode": [
+   "opaque313_224351",
+   "EPj"
+  ],
+  "protectionBits": [
+   "opaque263_161875",
    "Ev"
   ]
  },
