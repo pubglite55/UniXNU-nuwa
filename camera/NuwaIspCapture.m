@@ -1361,10 +1361,22 @@ static NuwaDictIncomingKind nuwa_cf_classify_incoming(void *ctx, const void *val
 }
 
 static NuwaDictValKind nuwa_cf_classify_value(void *ctx, const void *val) {
-    (void)ctx;
+    NuwaCfMergeCtx *mctx = (NuwaCfMergeCtx *)ctx;
     if (!val) return NUWA_DICT_VAL_NULL;
     CFTypeRef ref = (CFTypeRef)val;
-    if (ref == kCFNull || CFGetTypeID(ref) == CFNullGetTypeID()) {
+    /* Pointer compare only: VideoOutputHandlers sub-values are ObjC blocks and
+     * CFGetTypeID() is undefined for non-CF objects (NSNull is kCFNull). */
+    if (ref == kCFNull) return NUWA_DICT_VAL_NULL;
+    if (mctx && mctx->copyBlocks) {
+        id obj = (__bridge id)ref;
+        Class blockCls = objc_getClass("NSBlock");
+        if (blockCls && [obj isKindOfClass:blockCls]) return NUWA_DICT_VAL_SCALAR;
+        if ([obj isKindOfClass:NSDictionary.class]) {
+            return (((NSDictionary *)obj).count == 0) ? NUWA_DICT_VAL_EMPTY_DICT : NUWA_DICT_VAL_DICT;
+        }
+        return NUWA_DICT_VAL_SCALAR;
+    }
+    if (CFGetTypeID(ref) == CFNullGetTypeID()) {
         return NUWA_DICT_VAL_NULL;
     }
     if (CFGetTypeID(ref) == CFDictionaryGetTypeID()) {
