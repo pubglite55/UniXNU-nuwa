@@ -67,10 +67,7 @@ static const char lite_jobs[]=
 // scaled timebase itself, signatures are authenticated per block at first use, the cover touchpad takes a lone contact, the
 // scheduler's two-cluster matrix, the boot payload's memory returned, the thermal probe (sampled every 100 ms) and the level macOS
 // reads from it, and the board clock. The Metal plugin reads its own switches from kern.bootargs, so they stay on the command line.
-// The deep APFS read path leaves less than one exception frame (848 B) of a 16 KiB kernel stack; a second stack page keeps the
-// UFS PRDT path off the overflow panic. stack_init (osfmk/kern/stack.c) parses kernel_stack_pages from this built-in list, so the
-// command line keeps its bytes. See patches/shengufs/nuwa-prdt-stack-fix.patch for the frame reduction that comes with it.
-char PE_builtin_boot_args[]="owner-staged-apps=1 owner-dataprotect=1 uefi-watchdog=1 appsync=1 sched_preemption_disable_debug_mode=0 interrupt-masked-debug-mode=0 validation_disables=0x11040 nuwa-panel-hz=122 nuwa-te-sync=1 vm_compressor=2 jetsam-min-mb=128 kernel_stack_pages=2"
+char PE_builtin_boot_args[]="owner-staged-apps=1 owner-dataprotect=1 uefi-watchdog=1 appsync=1 sched_preemption_disable_debug_mode=0 interrupt-masked-debug-mode=0 validation_disables=0x11040 nuwa-panel-hz=122 nuwa-te-sync=1 vm_compressor=2 jetsam-min-mb=128"
 #if XNU_TARGET_OS_OSX
     " timebase-user=1 cs-lazy=1 keyboard-lone=1 armcpu-edge=1 boot-payload-release=1 thermal=1 thermal-ms=100 thermal-level=1 board-clock=7 gpu-pool=0"
 #endif
