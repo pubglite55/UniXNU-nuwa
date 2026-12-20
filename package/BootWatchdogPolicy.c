@@ -50,7 +50,7 @@ static const char lite_jobs[]=
 // The board's always-on switches (pexpert/gen/bootargs.c reads them after the command line, which wins), so the boot loader's line,
 // at most 1000 bytes, carries only what changes between images: the staged system apps' view over /Applications (their icons), the
 // data-protection class kept on the unencrypted Data volume (PosterBoard's wallpaper store), and the camera daemon enabled for the
-// Phase 1 AppleH16CamIn + AppleH13CamIn services and H16ISP.mediacapture HAL (pass camera=0 in boot-args to disable the service and mount).
+// Phase 1 AppleH16CamIn service and H16ISP.mediacapture HAL (pass camera=0 in boot-args to disable the service and mount).
 // The scheduler hygiene checks of a development kernel are off, as a shipping (release) kernel has none. Their default mode (2)
 // panics: an interrupts-off window of 786 us in a work queue thread's priority change panicked the board (untagged-203fd45bf).
 // Mode 1 (trace) reports only to kdebug and DTrace, which nothing on this board records, and keeps the whole measurement: every outermost

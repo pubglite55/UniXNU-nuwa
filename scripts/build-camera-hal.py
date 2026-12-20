@@ -4,8 +4,8 @@
 Staged into gpuaddon.bin under camera/MediaCapture/H16ISP.mediacapture and camera/D64/<plists>
 so patches/xnu-11417/nuwa-camera-d64-mount.patch exposes them under /System/Library/MediaCapture
 and /System/Library/PrivateFrameworks/CMCapture.framework/D64 for cameracaptured when the kernel
-publishes IOKit classes "AppleH16CamIn" + "AppleH13CamIn" (ProbeCameraDriverService entries 0/1 on
-22G100, drained H16 first so the dyld shared cache's Apple H13ISP.mediacapture cannot shadow us).
+publishes IOKit class "AppleH16CamIn" (ProbeCameraDriverService entry 0 on 22G100, drained before
+H13 so the dyld shared cache's Apple H13ISP.mediacapture cannot shadow us).
 
 usage: build-camera-hal.py OUTPUT_DIR [ios18] --os-root OS_MOUNT [--plists-source DIR]
 """
