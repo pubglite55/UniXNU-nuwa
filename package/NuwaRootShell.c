@@ -23,6 +23,7 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdarg.h>
@@ -150,6 +151,114 @@ sleep_ms(unsigned ms)
     (void)nanosleep(&ts, NULL);
 }
 
+typedef struct path_vec {
+    char **items;
+    size_t len;
+    size_t cap;
+} path_vec_t;
+
+static void
+path_vec_clear(path_vec_t *v)
+{
+    if (v->items != NULL) {
+        for (size_t i = 0u; i < v->len; i++) free(v->items[i]);
+        free(v->items);
+    }
+    v->items = NULL;
+    v->len = 0u;
+    v->cap = 0u;
+}
+
+static bool
+path_vec_push_owned(path_vec_t *v, char *owned)
+{
+    if (owned == NULL) return false;
+    if (v->len == v->cap) {
+        size_t next = v->cap == 0u ? 64u : v->cap * 2u;
+        if (next < v->cap) {
+            free(owned);
+            return false;
+        }
+        char **items = realloc(v->items, next * sizeof *items);
+        if (items == NULL) {
+            free(owned);
+            return false;
+        }
+        v->items = items;
+        v->cap = next;
+    }
+    v->items[v->len++] = owned;
+    return true;
+}
+
+static bool
+path_vec_push_copy(path_vec_t *v, const char *s)
+{
+    return path_vec_push_owned(v, dup_str(s));
+}
+
+static char *
+path_join_child(const char *dir, const char *name)
+{
+    size_t dl = strlen(dir);
+    size_t nl = strlen(name);
+    bool slash = dl > 0u && dir[dl - 1u] == '/';
+    size_t need = dl + (slash ? 0u : 1u) + nl + 1u;
+    char *out = malloc(need);
+    if (out == NULL) return NULL;
+    memcpy(out, dir, dl);
+    size_t pos = dl;
+    if (!slash) out[pos++] = '/';
+    memcpy(out + pos, name, nl);
+    out[pos + nl] = '\0';
+    return out;
+}
+
+// Iteratively collect root and all descendants (pre-order, heap vector, never follows symlinks).
+static int
+collect_tree(const char *root, path_vec_t *out)
+{
+    if (!path_vec_push_copy(out, root)) {
+        errno = ENOMEM;
+        return -1;
+    }
+    for (size_t i = 0u; i < out->len; i++) {
+        struct stat st;
+        if (lstat(out->items[i], &st) != 0) return -1;
+        if (!S_ISDIR(st.st_mode)) continue;
+        DIR *dir = opendir(out->items[i]);
+        if (dir == NULL) return -1;
+        struct dirent *de;
+        while ((de = readdir(dir)) != NULL) {
+            if (strcmp(de->d_name, ".") == 0 || strcmp(de->d_name, "..") == 0) continue;
+            char *child = path_join_child(out->items[i], de->d_name);
+            if (child == NULL) {
+                closedir(dir);
+                errno = ENOMEM;
+                return -1;
+            }
+            if (!path_vec_push_owned(out, child)) {
+                closedir(dir);
+                errno = ENOMEM;
+                return -1;
+            }
+        }
+        closedir(dir);
+    }
+    return 0;
+}
+
+static bool
+recursive_path_forbidden(const char *p)
+{
+    if (p == NULL || p[0] == '\0') return true;
+    if (strcmp(p, ".") == 0 || strcmp(p, "..") == 0) return true;
+    for (const char *q = p; *q != '\0'; q++) {
+        if (*q != '/') return false;
+    }
+    return true;
+}
+
 static void
 on_stop_signal(int sig)
 {
@@ -171,6 +280,10 @@ set_socket_flags(int fd)
 #ifdef SO_NOSIGPIPE
     int one = 1;
     (void)setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
+#endif
+#ifdef TCP_NODELAY
+    int nodelay = 1;
+    (void)setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &nodelay, sizeof nodelay);
 #endif
 }
 
@@ -612,8 +725,9 @@ cmd_stat(client_t *c, int argc, char **argv)
     }
     char ms[11];
     format_mode(st.st_mode, ms);
-    bool ok = client_send_fmt(c, "path=%s mode=%s uid=%lu gid=%lu size=%llu nlink=%lu\n",
-                              argv[1], ms, (unsigned long)st.st_uid, (unsigned long)st.st_gid,
+    bool ok = client_send_fmt(c, "path=%s mode=%s octal=0%o uid=%lu gid=%lu size=%llu nlink=%lu\n",
+                              argv[1], ms, (unsigned)(st.st_mode & 07777u),
+                              (unsigned long)st.st_uid, (unsigned long)st.st_gid,
                               (unsigned long long)st.st_size, (unsigned long)st.st_nlink);
     return ok ? 0 : 1;
 }
@@ -696,25 +810,69 @@ static int
 cmd_rm(client_t *c, int argc, char **argv)
 {
     bool force = false;
+    bool recursive = false;
     int i = 1;
-    if (i < argc && strcmp(argv[i], "-f") == 0) {
-        force = true;
+    while (i < argc && argv[i][0] == '-' && argv[i][1] != '\0') {
+        if (strcmp(argv[i], "--") == 0) {
+            i++;
+            break;
+        }
+        for (const char *p = argv[i] + 1; *p != '\0'; p++) {
+            if (*p == 'f') force = true;
+            else if (*p == 'r' || *p == 'R') recursive = true;
+            else {
+                (void)client_send_fmt(c, "ERR usage: rm [-rf] <path...>\n");
+                return 2;
+            }
+        }
         i++;
     }
     if (i >= argc) {
-        (void)client_send_fmt(c, "ERR usage: rm [-f] <path...>\n");
+        (void)client_send_fmt(c, "ERR usage: rm [-rf] <path...>\n");
         return 2;
     }
     int rc = 0;
     for (; i < argc; i++) {
-        if (unlink(argv[i]) == 0) continue;
+        const char *path = argv[i];
+        if (recursive) {
+            if (recursive_path_forbidden(path)) {
+                (void)client_send_fmt(c, "ERR rm: refusing recursive removal of %s\n", path);
+                rc = 1;
+                continue;
+            }
+            path_vec_t v;
+            memset(&v, 0, sizeof v);
+            if (collect_tree(path, &v) != 0) {
+                int e = errno;
+                path_vec_clear(&v);
+                if (force && e == ENOENT) continue;
+                (void)client_send_fmt(c, "ERR rm: %s: %s\n", path, strerror(e));
+                rc = 1;
+                continue;
+            }
+            for (size_t k = v.len; k > 0u; k--) {
+                const char *p = v.items[k - 1u];
+                struct stat st;
+                bool is_dir = lstat(p, &st) == 0 && S_ISDIR(st.st_mode);
+                if ((is_dir ? rmdir(p) : unlink(p)) != 0) {
+                    int e = errno;
+                    if (force && e == ENOENT) continue;
+                    (void)client_send_fmt(c, "ERR rm: %s: %s\n", p, strerror(e));
+                    rc = 1;
+                    break;
+                }
+            }
+            path_vec_clear(&v);
+            continue;
+        }
+        if (unlink(path) == 0) continue;
         int err = errno;
         if (err == EISDIR || err == EPERM) {
-            if (rmdir(argv[i]) == 0) continue;
+            if (rmdir(path) == 0) continue;
             err = errno;
         }
         if (force && err == ENOENT) continue;
-        (void)client_send_fmt(c, "ERR rm: %s: %s\n", argv[i], strerror(err));
+        (void)client_send_fmt(c, "ERR rm: %s: %s\n", path, strerror(err));
         rc = 1;
     }
     return rc;
@@ -761,6 +919,114 @@ cmd_chmod(client_t *c, int argc, char **argv)
         }
     }
     return rc;
+}
+
+static int
+cmd_ln(client_t *c, int argc, char **argv)
+{
+    bool symbolic = strcmp(argv[0], "symlink") == 0;
+    bool force = false;
+    int i = 1;
+    while (i < argc && argv[i][0] == '-' && argv[i][1] != '\0') {
+        for (const char *p = argv[i] + 1; *p != '\0'; p++) {
+            if (*p == 's') symbolic = true;
+            else if (*p == 'f') force = true;
+            else {
+                (void)client_send_fmt(c, "ERR usage: ln [-sf] <target> <link> | symlink [-f] <target> <link>\n");
+                return 2;
+            }
+        }
+        i++;
+    }
+    if (argc - i != 2 || argv[i][0] == '\0' || argv[i + 1][0] == '\0') {
+        (void)client_send_fmt(c, "ERR usage: ln [-sf] <target> <link> | symlink [-f] <target> <link>\n");
+        return 2;
+    }
+    const char *target = argv[i];
+    const char *linkpath = argv[i + 1];
+    if (force) {
+        if (unlink(linkpath) != 0 && errno != ENOENT) {
+            (void)client_send_fmt(c, "ERR ln: %s: %s\n", linkpath, strerror(errno));
+            return 1;
+        }
+    }
+    int r = symbolic ? symlink(target, linkpath) : link(target, linkpath);
+    if (r != 0) {
+        (void)client_send_fmt(c, "ERR %s: %s: %s\n", argv[0], linkpath, strerror(errno));
+        return 1;
+    }
+    return 0;
+}
+
+static int
+cmd_chown(client_t *c, int argc, char **argv)
+{
+    bool recursive = false;
+    int i = 1;
+    if (i < argc && strcmp(argv[i], "-R") == 0) {
+        recursive = true;
+        i++;
+    }
+    if (argc - i < 2) {
+        (void)client_send_fmt(c, "ERR usage: chown [-R] <uid>[:<gid>] <path...>\n");
+        return 2;
+    }
+    int64_t uid_i = -1;
+    int64_t gid_i = -1;
+    if (!nuwa_sh_parse_owner_spec(argv[i], &uid_i, &gid_i)) {
+        (void)client_send_fmt(c, "ERR chown: invalid owner/group: %s\n", argv[i]);
+        return 2;
+    }
+    uid_t uid = uid_i < 0 ? (uid_t)-1 : (uid_t)uid_i;
+    gid_t gid = gid_i < 0 ? (gid_t)-1 : (gid_t)gid_i;
+    int rc = 0;
+    for (i++; i < argc; i++) {
+        const char *path = argv[i];
+        if (!recursive) {
+            if (lchown(path, uid, gid) != 0) {
+                (void)client_send_fmt(c, "ERR chown: %s: %s\n", path, strerror(errno));
+                rc = 1;
+            }
+            continue;
+        }
+        if (recursive_path_forbidden(path)) {
+            (void)client_send_fmt(c, "ERR chown: refusing recursive chown on %s\n", path);
+            rc = 1;
+            continue;
+        }
+        path_vec_t v;
+        memset(&v, 0, sizeof v);
+        if (collect_tree(path, &v) != 0) {
+            int e = errno;
+            path_vec_clear(&v);
+            (void)client_send_fmt(c, "ERR chown: %s: %s\n", path, strerror(e));
+            rc = 1;
+            continue;
+        }
+        for (size_t k = 0u; k < v.len; k++) {
+            if (lchown(v.items[k], uid, gid) != 0) {
+                (void)client_send_fmt(c, "ERR chown: %s: %s\n", v.items[k], strerror(errno));
+                rc = 1;
+                break;
+            }
+        }
+        path_vec_clear(&v);
+    }
+    return rc;
+}
+
+static int
+cmd_mv(client_t *c, int argc, char **argv)
+{
+    if (argc != 3 || argv[1][0] == '\0' || argv[2][0] == '\0') {
+        (void)client_send_fmt(c, "ERR usage: mv <src> <dst>\n");
+        return 2;
+    }
+    if (rename(argv[1], argv[2]) != 0) {
+        (void)client_send_fmt(c, "ERR mv: %s -> %s: %s\n", argv[1], argv[2], strerror(errno));
+        return 1;
+    }
+    return 0;
 }
 
 static int
@@ -941,12 +1207,16 @@ cmd_help(client_t *c)
         "  ls [-la] [path...]           list files\n"
         "  cat <path...>                print file contents\n"
         "  stat <path>                  lstat metadata\n"
-        "  mkdir [-p] <dir...>          create directory\n"
+        "  mkdir [-p] <dir...>          create directory (with parents with -p)\n"
         "  rmdir <dir...>               remove empty directory\n"
-        "  rm [-f] <path...>            remove file or empty directory\n"
+        "  rm [-rf] <path...>           remove file or directory tree (-r)\n"
         "  touch <path...>              create/update file\n"
-        "  chmod <octal> <path...>      change mode\n"
-        "  put <path> <nbytes>          write raw bytes from stream to file\n"
+        "  chmod <octal> <path...>      change mode (755 or 0o755)\n"
+        "  chown [-R] <uid>[:<gid>] <path...>  change owner/group (numeric/root/mobile/staff/wheel/_sshd)\n"
+        "  ln [-sf] <target> <link>     create symlink (-s) or hardlink; -f replaces link\n"
+        "  symlink [-f] <target> <link> symlink alias\n"
+        "  mv <src> <dst>               rename path\n"
+        "  put <path> <nbytes>          write raw bytes from stream to file (64 MiB cap)\n"
         "  exec <program> [args...]     run command (stdin=/dev/null)\n"
         "  sh [args...] | pty [args...] spawn interactive shell on a PTY (if installed)\n"
         "  ps [args...]                 delegate to /bin/ps\n"
@@ -1283,6 +1553,9 @@ run_command(client_t *c, int argc, char **argv, bool *close_after)
     if (strcmp(cmd, "rm") == 0) return cmd_rm(c, argc, argv);
     if (strcmp(cmd, "touch") == 0) return cmd_touch(c, argc, argv);
     if (strcmp(cmd, "chmod") == 0) return cmd_chmod(c, argc, argv);
+    if (strcmp(cmd, "chown") == 0) return cmd_chown(c, argc, argv);
+    if (strcmp(cmd, "ln") == 0 || strcmp(cmd, "symlink") == 0) return cmd_ln(c, argc, argv);
+    if (strcmp(cmd, "mv") == 0) return cmd_mv(c, argc, argv);
     if (strcmp(cmd, "put") == 0) return cmd_put(c, argc, argv, close_after);
     if (strcmp(cmd, "exit") == 0) return cmd_exit(c, argc, argv, close_after);
     if (strcmp(cmd, "env") == 0) return cmd_env(c);

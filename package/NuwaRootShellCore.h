@@ -5,8 +5,26 @@
 // Wire protocol (TCP, default 127.0.0.1:2222 on nuwa iOS 18.6.2):
 //   server -> client: "__READY__ unixnu-shd/1 uid=<uid> gid=<gid> auth=<0|1>\n"
 //   if auth=1: client sends "AUTH <token>\n"; server answers "__AUTH__ ok\n" or "__AUTH__ denied\n"
-//   command:   one line (LF or CRLF); command output bytes are followed by "__DONE__ <rc>\n"
-//   put <path> <nbytes>: after the command line newline, the client sends exactly <nbytes> raw bytes.
+//   command:   one LF-terminated line (CRLF accepted); command output bytes are followed by
+//              "__DONE__ <rc>\n" where <rc> is 0..255. Unknown commands return rc=127.
+//   put <path> <nbytes>:
+//              after the command line's terminating '\n', the client writes exactly <nbytes> raw
+//              bytes (decimal uint64, at most NUWA_SH_MAX_PUT_BYTES = 64 MiB). The daemon reads
+//              them from the same stream (including any bytes already buffered after the line),
+//              writes <path> with O_TRUNC|O_CREAT 0644, emits "OK put <path> <nbytes>\n" and
+//              "__DONE__ 0\n". A short read/read error closes the session. Use "mv" for atomic
+//              replacement of an existing path after putting a temporary file.
+//   Deploy built-ins:
+//     mkdir -p <dir...>                     create directories, ignoring existing dirs
+//     put <path> <nbytes>                   raw file upload as above
+//     mv <src> <dst>                        rename() (same filesystem)
+//     ln [-sf] <target> <link>              symlink (-s) or hardlink; -f unlinks existing link
+//     symlink [-f] <target> <link>          symlink alias
+//     chown [-R] <uid>[:<gid>] <path...>    lchown(); numeric or root/mobile/wheel/staff/_sshd
+//     chmod <octal> <path...>               mode accepts 755 or 0o755; numeric/sticky bits allowed
+//     rm [-rf] <path...>                    -r removes directory trees iteratively (never '/')
+//     stat <path>                           lstat mode/octal/uid/gid/size/nlink
+//     mkdir -p, chown -R and rm -r use heap path vectors, not recursion or large stack frames.
 //   Everything is executed by the root daemon; this is a loopback-only administrative shell channel.
 #ifndef NUWA_ROOT_SHELL_CORE_H
 #define NUWA_ROOT_SHELL_CORE_H
@@ -333,6 +351,8 @@ nuwa_sh_parse_octal_mode(const char *s, uint32_t *out)
 {
     if (out != NULL) *out = 0u;
     if (s == NULL || *s == '\0') return false;
+    if (s[0] == '0' && (s[1] == 'o' || s[1] == 'O')) s += 2;
+    if (*s == '\0') return false;
     uint32_t val = 0u;
     for (const char *p = s; *p != '\0'; p++) {
         if (*p < '0' || *p > '7') return false;
@@ -341,6 +361,69 @@ nuwa_sh_parse_octal_mode(const char *s, uint32_t *out)
         val = val * 8u + d;
     }
     if (out != NULL) *out = val;
+    return true;
+}
+
+static inline bool
+nuwa_sh_parse_uid_or_name(const char *s, size_t len, int64_t *out)
+{
+    if (out != NULL) *out = -1;
+    if (s == NULL || len == 0u) return false;
+    if ((len == 4u && strncmp(s, "root", 4u) == 0) || (len == 5u && strncmp(s, "wheel", 5u) == 0)) {
+        if (out != NULL) *out = 0;
+        return true;
+    }
+    if (len == 6u && strncmp(s, "mobile", 6u) == 0) {
+        if (out != NULL) *out = 501;
+        return true;
+    }
+    if (len == 5u && strncmp(s, "staff", 5u) == 0) {
+        if (out != NULL) *out = 20;
+        return true;
+    }
+    if (len == 5u && strncmp(s, "_sshd", 5u) == 0) {
+        if (out != NULL) *out = 75;
+        return true;
+    }
+    uint64_t val = 0ULL;
+    for (size_t i = 0u; i < len; i++) {
+        if (s[i] < '0' || s[i] > '9') return false;
+        uint64_t d = (uint64_t)(s[i] - '0');
+        if (val > (UINT64_MAX - d) / 10ULL) return false;
+        val = val * 10ULL + d;
+    }
+    if (val > 0xffffffffULL) return false;
+    if (out != NULL) *out = (int64_t)val;
+    return true;
+}
+
+// Parse chown-style "uid[:gid]" / "uid.gid" (numeric or root/mobile/staff/wheel/_sshd).
+// Either side may be omitted (":gid" or "uid:"); omitted sides produce -1 ("unchanged").
+// Returns false for empty specs, unknown names, or values above 32 bits.
+static inline bool
+nuwa_sh_parse_owner_spec(const char *spec, int64_t *uid_out, int64_t *gid_out)
+{
+    if (uid_out != NULL) *uid_out = -1;
+    if (gid_out != NULL) *gid_out = -1;
+    if (spec == NULL || *spec == '\0') return false;
+    const char *sep = strchr(spec, ':');
+    if (sep == NULL) sep = strchr(spec, '.');
+    if (sep == NULL) {
+        int64_t uid = -1;
+        if (!nuwa_sh_parse_uid_or_name(spec, strlen(spec), &uid)) return false;
+        if (uid_out != NULL) *uid_out = uid;
+        return true;
+    }
+    if (strchr(sep + 1, ':') != NULL || strchr(sep + 1, '.') != NULL) return false;
+    int64_t uid = -1;
+    int64_t gid = -1;
+    size_t ulen = (size_t)(sep - spec);
+    size_t glen = strlen(sep + 1);
+    if (ulen == 0u && glen == 0u) return false;
+    if (ulen > 0u && !nuwa_sh_parse_uid_or_name(spec, ulen, &uid)) return false;
+    if (glen > 0u && !nuwa_sh_parse_uid_or_name(sep + 1, glen, &gid)) return false;
+    if (uid_out != NULL) *uid_out = uid;
+    if (gid_out != NULL) *gid_out = gid;
     return true;
 }
 

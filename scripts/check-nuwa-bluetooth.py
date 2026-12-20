@@ -95,7 +95,10 @@ def verify_native_services(files):
             shell_job.get('UserName') == 'root' and
             shell_job.get('ProgramArguments') == ['/usr/libexec/unixnu-shd'] and
             shell_job.get('RunAtLoad') is True and
-            shell_job.get('KeepAlive') == {'SuccessfulExit': False},
+            shell_job.get('KeepAlive') == {'SuccessfulExit': False} and
+            shell_job.get('ThrottleInterval') == 3 and
+            shell_job.get('EnablePressuredExit') is False and
+            shell_job.get('ProcessType') == 'Adaptive',
             'missing or invalid org.unixnu.shell launchd job')
     require(plistlib.loads(member('daemons/org.unixnu.shell.plist')) == shell_job,
             'org.unixnu.shell daemon plist differs from launchd cache')

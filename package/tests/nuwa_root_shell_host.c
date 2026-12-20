@@ -316,8 +316,12 @@ test_parsers(void)
 
     uint32_t mode = 1u;
     CHECK(nuwa_sh_parse_octal_mode("755", &mode) && mode == 0755u);
+    CHECK(nuwa_sh_parse_octal_mode("0o755", &mode) && mode == 0755u);
+    CHECK(nuwa_sh_parse_octal_mode("0O4755", &mode) && mode == 04755u);
     CHECK(nuwa_sh_parse_octal_mode("0777", &mode) && mode == 0777u);
     CHECK(nuwa_sh_parse_octal_mode("0", &mode) && mode == 0u);
+    CHECK(!nuwa_sh_parse_octal_mode("0o", &mode));
+    CHECK(!nuwa_sh_parse_octal_mode("0o8", &mode));
     CHECK(!nuwa_sh_parse_octal_mode("888", &mode));
     CHECK(!nuwa_sh_parse_octal_mode("10000", &mode));
     CHECK(!nuwa_sh_parse_octal_mode("", &mode));
@@ -325,6 +329,75 @@ test_parsers(void)
     // A put size larger than the protocol cap is still a valid u64 but rejected by the cap.
     CHECK(nuwa_sh_parse_u64_dec("67108865", &u) && u > NUWA_SH_MAX_PUT_BYTES);
     CHECK(nuwa_sh_parse_u64_dec("67108864", &u) && u == NUWA_SH_MAX_PUT_BYTES);
+}
+
+static void
+test_owner_specs(void)
+{
+    int64_t uid = 9;
+    int64_t gid = 9;
+    CHECK(nuwa_sh_parse_owner_spec("0:0", &uid, &gid) && uid == 0 && gid == 0);
+    CHECK(nuwa_sh_parse_owner_spec("501:501", &uid, &gid) && uid == 501 && gid == 501);
+    CHECK(nuwa_sh_parse_owner_spec("root:root", &uid, &gid) && uid == 0 && gid == 0);
+    CHECK(nuwa_sh_parse_owner_spec("root", &uid, &gid) && uid == 0 && gid == -1);
+    CHECK(nuwa_sh_parse_owner_spec("mobile:mobile", &uid, &gid) && uid == 501 && gid == 501);
+    CHECK(nuwa_sh_parse_owner_spec("_sshd:_sshd", &uid, &gid) && uid == 75 && gid == 75);
+    CHECK(nuwa_sh_parse_owner_spec("wheel:staff", &uid, &gid) && uid == 0 && gid == 20);
+    CHECK(nuwa_sh_parse_owner_spec("0:", &uid, &gid) && uid == 0 && gid == -1);
+    CHECK(nuwa_sh_parse_owner_spec(":0", &uid, &gid) && uid == -1 && gid == 0);
+    CHECK(nuwa_sh_parse_owner_spec("0.501", &uid, &gid) && uid == 0 && gid == 501);
+    CHECK(nuwa_sh_parse_owner_spec("4294967295:4294967295", &uid, &gid) &&
+          uid == 4294967295LL && gid == 4294967295LL);
+    CHECK(!nuwa_sh_parse_owner_spec("", &uid, &gid));
+    CHECK(!nuwa_sh_parse_owner_spec(NULL, &uid, &gid));
+    CHECK(!nuwa_sh_parse_owner_spec(":", &uid, &gid));
+    CHECK(!nuwa_sh_parse_owner_spec(".", &uid, &gid));
+    CHECK(!nuwa_sh_parse_owner_spec("bogus", &uid, &gid));
+    CHECK(!nuwa_sh_parse_owner_spec("0:bogus", &uid, &gid));
+    CHECK(!nuwa_sh_parse_owner_spec("0:0:0", &uid, &gid));
+    CHECK(!nuwa_sh_parse_owner_spec("4294967296:0", &uid, &gid));
+    CHECK(!nuwa_sh_parse_owner_spec("0:-1", &uid, &gid));
+}
+
+static void
+test_deploy_command_lines(void)
+{
+    char buf[256];
+    char *argv[NUWA_SH_MAX_ARGS + 1u];
+    size_t argc = 0u;
+
+    load_line(buf, sizeof buf, "symlink /var/jb/usr/bin/bash bin/bash");
+    CHECK(nuwa_sh_split_args(buf, argv, NUWA_SH_MAX_ARGS, &argc) == 0 && argc == 3u);
+    CHECK(strcmp(argv[0], "symlink") == 0 && strcmp(argv[1], "/var/jb/usr/bin/bash") == 0 &&
+          strcmp(argv[2], "bin/bash") == 0);
+
+    load_line(buf, sizeof buf, "ln -sf \"/var/jb/usr/bin/a b\" '/private/var/jb/bin/a b'");
+    CHECK(nuwa_sh_split_args(buf, argv, NUWA_SH_MAX_ARGS, &argc) == 0 && argc == 4u);
+    CHECK(strcmp(argv[0], "ln") == 0 && strcmp(argv[1], "-sf") == 0 &&
+          strcmp(argv[2], "/var/jb/usr/bin/a b") == 0 && strcmp(argv[3], "/private/var/jb/bin/a b") == 0);
+
+    load_line(buf, sizeof buf, "chown -R 501:501 /private/var/jb/var/mobile");
+    CHECK(nuwa_sh_split_args(buf, argv, NUWA_SH_MAX_ARGS, &argc) == 0 && argc == 4u);
+    int64_t uid = -1;
+    int64_t gid = -1;
+    CHECK(strcmp(argv[0], "chown") == 0 && strcmp(argv[1], "-R") == 0 &&
+          nuwa_sh_parse_owner_spec(argv[2], &uid, &gid) && uid == 501 && gid == 501 &&
+          strcmp(argv[3], "/private/var/jb/var/mobile") == 0);
+
+    load_line(buf, sizeof buf, "mkdir -p /private/var/jb/etc/dropbear /private/var/jb/var/run");
+    CHECK(nuwa_sh_split_args(buf, argv, NUWA_SH_MAX_ARGS, &argc) == 0 && argc == 4u);
+
+    load_line(buf, sizeof buf, "rm -rf /private/var/jb/tmp");
+    CHECK(nuwa_sh_split_args(buf, argv, NUWA_SH_MAX_ARGS, &argc) == 0 && argc == 3u);
+    CHECK(strcmp(argv[0], "rm") == 0 && strcmp(argv[1], "-rf") == 0);
+
+    load_line(buf, sizeof buf, "put /private/var/jb/usr/bin/dash 75656");
+    CHECK(nuwa_sh_split_args(buf, argv, NUWA_SH_MAX_ARGS, &argc) == 0 && argc == 3u);
+    uint64_t size = 0u;
+    CHECK(nuwa_sh_parse_u64_dec(argv[2], &size) && size == 75656u && size <= NUWA_SH_MAX_PUT_BYTES);
+
+    load_line(buf, sizeof buf, "stat /private/var/jb");
+    CHECK(nuwa_sh_split_args(buf, argv, NUWA_SH_MAX_ARGS, &argc) == 0 && argc == 2u);
 }
 
 int
@@ -336,6 +409,8 @@ main(void)
     test_auth();
     test_split_args();
     test_parsers();
+    test_owner_specs();
+    test_deploy_command_lines();
     printf("PASS: nuwa_root_shell_host (%u checks)\n", checks);
     return 0;
 }
