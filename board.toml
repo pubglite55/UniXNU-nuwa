@@ -151,7 +151,7 @@
   "cpufreq-boost=1",
   "cpufreq-boost-ms=350",
   "cpufreq-frame-ms=180",
-  "gpu-preempt=1",
+  "wallpaper-freeze=1",
   "tu-autotune=0",
   "m2v-inline=0",
   "usb=2",
@@ -160,7 +160,7 @@
 [["payload"."extra_entries"]]
 "id" = "xnu-usb-debug"
 "title" = "Boot (USB Debug Serial)"
-"drop_args" = ["usb", "log-gpu"]
+"drop_args" = ["usb", "log-gpu", "wallpaper-freeze"]
 "add_args" = ["qcom-usb-debug=1", "qcom-usb-ctl=1"]
 
 # Escape hatch to isolate identityservicesd explicitly if needed; default boot keeps IDS/AMS/ADID active.

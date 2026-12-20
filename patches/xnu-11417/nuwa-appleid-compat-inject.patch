@@ -6,7 +6,7 @@ diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
 index e5a9563..a1d2c90 100644
 --- a/bsd/kern/kern_exec.c
 +++ b/bsd/kern/kern_exec.c
-@@ -1333,6 +1333,66 @@ grade:
+@@ -1333,6 +1333,67 @@ grade:
  	}
  #endif
  
@@ -39,6 +39,7 @@ index e5a9563..a1d2c90 100644
 +						"/System/Applications/Preferences.app/Preferences",
 +						"/Applications/AppStore.app/AppStore",
 +						"/System/Applications/AppStore.app/AppStore",
++						"/usr/libexec/videocodecd",
 +					};
 +					for (size_t i = 0; i < sizeof(fuxi_appleid_targets) / sizeof(fuxi_appleid_targets[0]); ++i) {
 +						if (strcmp(fpath, fuxi_appleid_targets[i]) == 0) {
@@ -73,7 +74,7 @@ index e5a9563..a1d2c90 100644
  	/* Copy in arguments/environment from the old process */
  	error = exec_extract_strings(imgp);
  	if (error) {
-@@ -6100,6 +6160,52 @@ exec_extract_strings(struct image_params *imgp)
+@@ -6100,6 +6161,52 @@ exec_extract_strings(struct image_params *imgp)
  		imgp->ip_envc++;
  	}
  
@@ -126,7 +127,7 @@ index e5a9563..a1d2c90 100644
  	/* Save space for envv[] NULL terminator */
  	if (imgp->ip_argspace < new_ptr_size) {
  		error = E2BIG;
-@@ -7982,6 +8088,22 @@ done:
+@@ -7982,6 +8089,22 @@ done:
  		}
  	}
  

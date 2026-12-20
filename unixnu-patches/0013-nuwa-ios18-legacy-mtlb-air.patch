@@ -12,10 +12,10 @@ index ffada25..e3d47a1 100644
  def git_tree(*steps):
 diff --git a/scripts/data/nuwa-ios18-legacy-mtlb-air.patch b/scripts/data/nuwa-ios18-legacy-mtlb-air.patch
 new file mode 100644
-index 0000000..75ebc42
+index 0000000..0be61cc
 --- /dev/null
 +++ b/scripts/data/nuwa-ios18-legacy-mtlb-air.patch
-@@ -0,0 +1,936 @@
+@@ -0,0 +1,1238 @@
 +diff --git a/crates/metal2vulkan-air/src/bitcode/codes.rs b/crates/metal2vulkan-air/src/bitcode/codes.rs
 +index 078c7af..b7b0ddd 100644
 +--- a/crates/metal2vulkan-air/src/bitcode/codes.rs
@@ -779,6 +779,308 @@ index 0000000..75ebc42
 +         };
 +         metadata::decode(s, &mut cx, &value, &global_object, m)
 +     }
++diff --git a/crates/metal2vulkan-air/src/canon/legacy_sampler.rs b/crates/metal2vulkan-air/src/canon/legacy_sampler.rs
++new file mode 100644
++index 0000000..7664ee6
++--- /dev/null
+++++ b/crates/metal2vulkan-air/src/canon/legacy_sampler.rs
++@@ -0,0 +1,266 @@
+++//! Legacy inline `inttoptr` constexpr samplers.
+++//!
+++//! Older AIR (`air64-apple-ios8.0.0`, module version 1) encodes a `constexpr sampler`
+++//! directly as a constant expression `ptr addrspace(2) inttoptr(i64)` rather than a
+++//! constant global listed in `!air.sampler_states`. The memory plan classifies every
+++//! `Const::Expr` as a byte pointer (`Class::Byte`), which conflicts with the sampler
+++//! handle class (`HandleAsPointer`).
+++//!
+++//! This pass lifts each `ptr addrspace(2) inttoptr(v)` constant whose 64-bit word is a
+++//! one-word sampler state (bit 63 set and decodable by [`SamplerState::from_words`]) into
+++//! a constant `i64` global in [`AddrSpace::Constant`], records the
+++//! `(GlobalId, SamplerState)` pair, and rewrites instruction operands to reference that
+++//! global via [`Const::GlobalAddr`].
+++
+++use std::collections::BTreeMap;
+++
+++use crate::abi::{SamplerState, StaticSampler};
+++use crate::budget::Meter;
+++use crate::error::Error;
+++use crate::ir::{
+++    AddrSpace, CastOp, Const, ConstExpr, ConstId, Constant, FuncId, Global, GlobalId, Linkage,
+++    ModuleParts, Type,
+++};
+++
+++use super::rewrite::{apply, invariant, scoped, BodyEdit};
+++
+++/// Lift inline `ptr addrspace(2) inttoptr(i64)` one-word constexpr samplers in `func`'s
+++/// body into constant globals, returning the lifted [`StaticSampler`]s.
+++pub(super) fn lift(
+++    mut parts: ModuleParts,
+++    func: FuncId,
+++    m: &mut Meter,
+++) -> Result<(ModuleParts, Vec<StaticSampler>), Error> {
+++    let body = parts
+++        .funcs
+++        .get_mut(func)
+++        .and_then(|f| f.body.take())
+++        .ok_or_else(|| invariant("the entry has no body"))?;
+++
+++    // Collect every inline `ptr addrspace(2) inttoptr(i64)` constant operand in `body`
+++    // whose word decodes as a one-word sampler state (bit 63 set).
+++    let mut found: BTreeMap<ConstId, (u64, SamplerState)> = BTreeMap::new();
+++    for inst in body.insts.values() {
+++        m.tick(1)?;
+++        let mut inspect = |v: crate::ir::Value| -> Result<(), Error> {
+++            let crate::ir::Value::Const(cid) = v else {
+++                return Ok(());
+++            };
+++            if found.contains_key(&cid) {
+++                return Ok(());
+++            }
+++            let Some(constant) = parts.consts.get(cid) else {
+++                return Ok(());
+++            };
+++            if !matches!(
+++                parts.types.get(constant.ty),
+++                Some(Type::Ptr {
+++                    space: AddrSpace::Constant
+++                })
+++            ) {
+++                return Ok(());
+++            }
+++            let Const::Expr(ConstExpr::Cast {
+++                op: CastOp::IntToPtr,
+++                ops: [inner],
+++            }) = &constant.value
+++            else {
+++                return Ok(());
+++            };
+++            let Some(Const::Int(val)) = parts.consts.get(*inner).map(|c| &c.value) else {
+++                return Ok(());
+++            };
+++            if (*val >> 63) == 0 {
+++                return Ok(());
+++            }
+++            let Some(state) = SamplerState::from_words([*val & !(1u64 << 63), 0]) else {
+++                return Ok(());
+++            };
+++            found.insert(cid, (*val, state));
+++            Ok(())
+++        };
+++        let mut err = None;
+++        inst.kind.for_each_value(|v| {
+++            if err.is_none() {
+++                if let Err(e) = inspect(v) {
+++                    err = Some(e);
+++                }
+++            }
+++        });
+++        if let Some(e) = err {
+++            return Err(e);
+++        }
+++    }
+++
+++    if found.is_empty() {
+++        if let Some(f) = parts.funcs.get_mut(func) {
+++            f.body = Some(body);
+++        }
+++        return Ok((parts, Vec::new()));
+++    }
+++
+++    let i64_ty = parts.types.intern(Type::Int(64), m)?;
+++    let ptr_const_ty = parts.types.intern(
+++        Type::Ptr {
+++            space: AddrSpace::Constant,
+++        },
+++        m,
+++    )?;
+++
+++    // Create one constant global per distinct one-word sampler value.
+++    let mut val_to_global: BTreeMap<u64, GlobalId> = BTreeMap::new();
+++    let mut samplers: Vec<StaticSampler> = Vec::new();
+++    let mut cmap: BTreeMap<ConstId, ConstId> = BTreeMap::new();
+++
+++    for (&cid, &(val, state)) in &found {
+++        let gid = if let Some(&existing) = val_to_global.get(&val) {
+++            existing
+++        } else {
+++            let idx = val_to_global.len();
+++            let init_c = parts.consts.intern(
+++                Constant {
+++                    ty: i64_ty,
+++                    value: Const::Int(val),
+++                },
+++                m,
+++            )?;
+++            let name_bytes = format!("__nuwa_legacy_sampler_{idx}");
+++            let name = parts.symbols.intern(name_bytes.as_bytes(), m)?;
+++            let gid = parts.globals.push(
+++                Global {
+++                    name,
+++                    value_ty: i64_ty,
+++                    space: AddrSpace::Constant,
+++                    constant: true,
+++                    init: Some(init_c),
+++                    externally_initialized: false,
+++                    visibility: Default::default(),
+++                    unnamed_addr: Default::default(),
+++                    linkage: Linkage::Internal,
+++                    align: None,
+++                    section: None,
+++                },
+++                m,
+++            )?;
+++            val_to_global.insert(val, gid);
+++            samplers.push(StaticSampler { global: gid, state });
+++            gid
+++        };
+++        let addr_c = parts.consts.intern(
+++            Constant {
+++                ty: ptr_const_ty,
+++                value: Const::GlobalAddr(gid),
+++            },
+++            m,
+++        )?;
+++        cmap.insert(cid, addr_c);
+++    }
+++
+++    let rebuilt = scoped(m, |m, held| {
+++        let edit = BodyEdit::keep_all(&body, m, held)?;
+++        apply(&body, &edit, &|c| cmap.get(&c).copied().unwrap_or(c), m)
+++    })?;
+++    body.release(m);
+++
+++    if let Some(f) = parts.funcs.get_mut(func) {
+++        f.body = Some(rebuilt);
+++    }
+++    Ok((parts, samplers))
+++}
+++
+++#[cfg(test)]
+++mod tests {
+++    use super::*;
+++    use crate::budget::Budget;
+++    use crate::ir::build::ModuleBuilder;
+++    use crate::ir::{InstKind, IntPredicate, Value};
+++
+++    fn run_lift(val: u64) -> Result<(ModuleParts, FuncId, ConstId, Vec<StaticSampler>), Error> {
+++        let mut b = ModuleBuilder::new();
+++        let i1 = b.int(1);
+++        let i64t = b.int(64);
+++        let cptr = b.ptr(AddrSpace::Constant);
+++        let inner = match b.const_int(i64t, val) {
+++            Value::Const(c) => c,
+++            _ => unreachable!(),
+++        };
+++        let inttoptr = b.constant(
+++            cptr,
+++            Const::Expr(ConstExpr::Cast {
+++                op: CastOp::IntToPtr,
+++                ops: [inner],
+++            }),
+++        );
+++        let fty = b.fn_ty(i1, &[]);
+++        let mut f = b.define("k", fty);
+++        let p = Value::Const(inttoptr);
+++        let cmp = f.push(
+++            i1,
+++            InstKind::ICmp {
+++                pred: IntPredicate::Eq,
+++                a: p,
+++                b: p,
+++            },
+++        );
+++        f.ret(Some(cmp));
+++        let func = f.finish();
+++        let module = b.finish().unwrap();
+++        let parts = module.into_parts();
+++        let mut m = Meter::new(&Budget::default());
+++        let (parts, samplers) = lift(parts, func, &mut m)?;
+++        Ok((parts, func, inttoptr, samplers))
+++    }
+++
+++    #[test]
+++    fn lifts_inline_one_word_sampler_into_constant_global() {
+++        let val = 0x8000_0000_0000_0a49u64;
+++        let (parts, func, old_cid, samplers) = run_lift(val).unwrap();
+++        assert_eq!(samplers.len(), 1);
+++        let expected = SamplerState::from_words([val & !(1u64 << 63), 0]).unwrap();
+++        assert_eq!(samplers[0].state, expected);
+++
+++        let gid = samplers[0].global;
+++        let global = parts.globals.get(gid).unwrap();
+++        assert_eq!(global.space, AddrSpace::Constant);
+++        assert!(global.constant);
+++        assert!(matches!(
+++            global.init.and_then(|c| parts.consts.get(c).map(|c| &c.value)),
+++            Some(Const::Int(v)) if *v == val
+++        ));
+++
+++        let body = parts.funcs.get(func).unwrap().body.as_ref().unwrap();
+++        let inst = body.insts.values().next().unwrap();
+++        let mut saw_global_addr = false;
+++        inst.kind.for_each_value(|v| {
+++            if let Value::Const(cid) = v {
+++                assert_ne!(cid, old_cid);
+++                if matches!(
+++                    parts.consts.get(cid).map(|c| &c.value),
+++                    Some(Const::GlobalAddr(g)) if *g == gid
+++                ) {
+++                    saw_global_addr = true;
+++                }
+++            }
+++        });
+++        assert!(saw_global_addr);
+++    }
+++
+++    #[test]
+++    fn leaves_non_sampler_inttoptr_untouched() {
+++        for val in [0x0000_0000_0000_0a49u64, 0xffff_ffff_ffff_ffffu64] {
+++            let (parts, func, old_cid, samplers) = run_lift(val).unwrap();
+++            assert!(samplers.is_empty());
+++            let body = parts.funcs.get(func).unwrap().body.as_ref().unwrap();
+++            let inst = body.insts.values().next().unwrap();
+++            let mut saw_original = false;
+++            inst.kind.for_each_value(|v| {
+++                if let Value::Const(cid) = v {
+++                    if cid == old_cid {
+++                        saw_original = true;
+++                    }
+++                }
+++            });
+++            assert!(saw_original);
+++        }
+++    }
+++}
++diff --git a/crates/metal2vulkan-air/src/canon/mod.rs b/crates/metal2vulkan-air/src/canon/mod.rs
++index 222020c..3e04571 100644
++--- a/crates/metal2vulkan-air/src/canon/mod.rs
+++++ b/crates/metal2vulkan-air/src/canon/mod.rs
++@@ -127,6 +127,7 @@ mod global_builtin;
++ mod inline;
++ mod interface;
++ mod legacy_matrix;
+++mod legacy_sampler;
++ mod link;
++ #[cfg(test)]
++ mod link_tests;
++@@ -880,6 +881,9 @@ pub fn specialize_dynamic(
++     let absent_handles = interface::absent_arguments(&mut parts, func, &ep, &absent, m)?;
++     // What nothing observes goes before pruning, so nothing it alone reaches is kept.
++     interface::unobserved_code(&mut parts, func, &ep, m)?;
+++    // Legacy inline `ptr addrspace(2) inttoptr(...)` one-word constexpr samplers lifted
+++    // into constant globals before pruning.
+++    let (parts, legacy_samplers) = legacy_sampler::lift(parts, func, m)?;
++     let pruned = prune::prune(parts, func, m)?;
++     // A program-scope binding whose global the entry still reaches was read other than as a
++     // buffer parameter.
++@@ -893,6 +897,7 @@ pub fn specialize_dynamic(
++         Some((pruned.gmap.get(global.index()).copied().flatten()?, state))
++     };
++     let mut static_samplers: Vec<_> = abi.static_samplers.iter().filter_map(kept).collect();
+++    static_samplers.extend(legacy_samplers.iter().filter_map(kept));
++     // A function a table can hold is numbered whole, what the entry reaches of it or not; a
++     // private function's or a library symbol's as far as the entry reaches it, as the stage's
++     // own (Metal numbers none of a private function whose call a function constant removed).
 +diff --git a/crates/metal2vulkan-air/src/container/mtlb.rs b/crates/metal2vulkan-air/src/container/mtlb.rs
 +index b3326f3..91a7def 100644
 +--- a/crates/metal2vulkan-air/src/container/mtlb.rs

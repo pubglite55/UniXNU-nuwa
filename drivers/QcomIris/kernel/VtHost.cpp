@@ -2223,11 +2223,16 @@ void supportedProperties(Client *c, const Header &h) {
     Plist *p = new Plist();
     uint8_t buffer[384];
     if (!p) return;
-    const int typeKeys[2] = {p->string("PropertyType"), p->string("ReadWriteStatus")};
-    const int typeValues[2] = {p->string("Boolean"), p->string("ReadOnly")};
-    const int names[1] = {p->string(h.type == cc("dsup") ? "UsingHardwareAcceleratedVideoDecoder" : "UsingHardwareAcceleratedVideoEncoder")};
-    const int values[1] = {p->dict(typeKeys, typeValues, 2)};
-    const int supported = p->dict(names, values, 1);
+    int supported = 0;
+    if (h.type == cc("esup") && !VtEncoder) {
+        supported = p->dict(nullptr, nullptr, 0);
+    } else {
+        const int typeKeys[2] = {p->string("PropertyType"), p->string("ReadWriteStatus")};
+        const int typeValues[2] = {p->string("Boolean"), p->string("ReadOnly")};
+        const int names[1] = {p->string(h.type == cc("dsup") ? "UsingHardwareAcceleratedVideoDecoder" : "UsingHardwareAcceleratedVideoEncoder")};
+        const int values[1] = {p->dict(typeKeys, typeValues, 2)};
+        supported = p->dict(names, values, 1);
+    }
     Writer w(buffer, sizeof buffer);
     w.header(h.type, FlagReply, h.uuid, h.request);
     w.s32(cc(",err"), 0);
@@ -2976,7 +2981,10 @@ int vt_host_message(void *host, const uint8_t *m, uint32_t n, const uint32_t *su
     switch (h.type) {
     case cc("decs"): decoderList(c, h); break;
     case cc("encs"): encoderList(c, h); break;
-    case cc("+enc"): createDecoder(c, h, m, n); break;
+    case cc("+enc"):
+        if (!VtEncoder) { replyStatus(c, h, -12906); break; }
+        createDecoder(c, h, m, n);
+        break;
     case cc("eset"): case cc("emul"): case cc("epfr"):
         replyStatus(c, h, 0);
         break;
@@ -3033,6 +3041,7 @@ int vt_host_message(void *host, const uint8_t *m, uint32_t n, const uint32_t *su
         supportedProperties(c, h);
         break;
     case cc("dcop"): case cc("ecop"): {
+        if (h.type == cc("ecop") && !VtEncoder) { replyStatus(c, h, -12900); break; }
         // Properties the session asks of the codec. The one it has is that it runs on hardware; anything else (an HEVC encoder
         // session asks MVHEVCVideoLayerIDs, the layers of a multiview stream) is kVTPropertyNotSupportedErr, as a codec without it
         // answers.
