@@ -307,6 +307,8 @@ test_parsers(void)
 
     uint16_t port = 0u;
     CHECK(NUWA_SH_DEFAULT_PORT == 2223u);
+    CHECK(NUWA_SH_DEFAULT_SESSION_TIMEOUT_SEC == 0u);
+    CHECK(NUWA_SH_MAX_SESSION_TIMEOUT_SEC == 86400u);
     CHECK(nuwa_sh_parse_port("1", &port) && port == 1u);
     CHECK(nuwa_sh_parse_port("2222", &port) && port == 2222u);
     CHECK(nuwa_sh_parse_port("2223", &port) && port == 2223u);
@@ -362,6 +364,30 @@ test_owner_specs(void)
 }
 
 static void
+test_recursive_paths(void)
+{
+    CHECK(nuwa_sh_recursive_path_forbidden(""));
+    CHECK(nuwa_sh_recursive_path_forbidden(NULL));
+    CHECK(nuwa_sh_recursive_path_forbidden("/"));
+    CHECK(nuwa_sh_recursive_path_forbidden("////"));
+    CHECK(nuwa_sh_recursive_path_forbidden("."));
+    CHECK(nuwa_sh_recursive_path_forbidden(".."));
+    CHECK(nuwa_sh_recursive_path_forbidden("/."));
+    CHECK(nuwa_sh_recursive_path_forbidden("/.."));
+    CHECK(nuwa_sh_recursive_path_forbidden("/private/var/jb/.."));
+    CHECK(nuwa_sh_recursive_path_forbidden("/private/var/../etc"));
+    CHECK(nuwa_sh_recursive_path_forbidden("foo/../bar"));
+    CHECK(nuwa_sh_recursive_path_forbidden("foo/./bar"));
+    CHECK(nuwa_sh_recursive_path_forbidden("./foo"));
+    CHECK(nuwa_sh_recursive_path_forbidden("../foo"));
+    CHECK(!nuwa_sh_recursive_path_forbidden("/private/var/jb"));
+    CHECK(!nuwa_sh_recursive_path_forbidden("/private/var/jb/"));
+    CHECK(!nuwa_sh_recursive_path_forbidden("relative/path"));
+    CHECK(!nuwa_sh_recursive_path_forbidden("/private/var/jb..name"));
+    CHECK(!nuwa_sh_recursive_path_forbidden("/private/var/.hidden"));
+}
+
+static void
 test_deploy_command_lines(void)
 {
     char buf[256];
@@ -412,6 +438,7 @@ main(void)
     test_split_args();
     test_parsers();
     test_owner_specs();
+    test_recursive_paths();
     test_deploy_command_lines();
     printf("PASS: nuwa_root_shell_host (%u checks)\n", checks);
     return 0;

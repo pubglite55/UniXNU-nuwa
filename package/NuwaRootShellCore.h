@@ -18,11 +18,11 @@
 //     mkdir -p <dir...>                     create directories, ignoring existing dirs
 //     put <path> <nbytes>                   raw file upload as above
 //     mv <src> <dst>                        rename() (same filesystem)
-//     ln [-sf] <target> <link>              symlink (-s) or hardlink; -f unlinks existing link
+//     ln [-sf] <target> <link>              symlink (-s) or hardlink; -f unlinks existing link; -- ends options
 //     symlink [-f] <target> <link>          symlink alias
 //     chown [-R] <uid>[:<gid>] <path...>    lchown(); numeric or root/mobile/wheel/staff/_sshd
 //     chmod <octal> <path...>               mode accepts 755 or 0o755; numeric/sticky bits allowed
-//     rm [-rf] <path...>                    -r removes directory trees iteratively (never '/')
+//     rm [-rf] <path...>                    -r removes directory trees iteratively (never '/' or '.'/'..' components)
 //     stat <path>                           lstat mode/octal/uid/gid/size/nlink
 //     mkdir -p, chown -R and rm -r use heap path vectors, not recursion or large stack frames.
 //   Everything is executed by the root daemon; this is a loopback-only administrative shell channel.
@@ -41,6 +41,8 @@
 #define NUWA_SH_DEFAULT_PORT 2223u
 #define NUWA_SH_DEFAULT_MAX_CLIENTS 8u
 #define NUWA_SH_MAX_CLIENTS_LIMIT 32u
+#define NUWA_SH_DEFAULT_SESSION_TIMEOUT_SEC 0u
+#define NUWA_SH_MAX_SESSION_TIMEOUT_SEC 86400u
 #define NUWA_SH_MAX_LINE_BYTES 4096u
 #define NUWA_SH_MAX_ARGS 32u
 #define NUWA_SH_MAX_TOKEN_BYTES 128u
@@ -425,6 +427,30 @@ nuwa_sh_parse_owner_spec(const char *spec, int64_t *uid_out, int64_t *gid_out)
     if (uid_out != NULL) *uid_out = uid;
     if (gid_out != NULL) *gid_out = gid;
     return true;
+}
+
+// Recursive rm/chown must never accept an empty/all-slash path or any "." / ".."
+// component: otherwise a path such as "/private/var/jb/.." would walk out of the
+// requested subtree and delete or re-own its parent.
+static inline bool
+nuwa_sh_recursive_path_forbidden(const char *path)
+{
+    if (path == NULL || path[0] == '\0') return true;
+    bool any = false;
+    const char *p = path;
+    while (*p != '\0') {
+        while (*p == '/') p++;
+        if (*p == '\0') break;
+        any = true;
+        const char *start = p;
+        while (*p != '\0' && *p != '/') p++;
+        size_t len = (size_t)(p - start);
+        if ((len == 1u && start[0] == '.') ||
+            (len == 2u && start[0] == '.' && start[1] == '.')) {
+            return true;
+        }
+    }
+    return !any;
 }
 
 #endif /* NUWA_ROOT_SHELL_CORE_H */

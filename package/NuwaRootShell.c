@@ -57,6 +57,9 @@
 #ifndef O_CLOEXEC
 #define O_CLOEXEC 0
 #endif
+#ifndef O_NOFOLLOW
+#define O_NOFOLLOW 0
+#endif
 
 #define NUWA_SH_LOG_TAG "org.unixnu.shell"
 
@@ -67,6 +70,7 @@ typedef struct unixnu_sh_config {
     bool auth_required;
     char shell_path[PATH_MAX];
     size_t max_clients;
+    size_t session_timeout_sec;
 } unixnu_sh_config_t;
 
 typedef struct client {
@@ -90,6 +94,7 @@ static pthread_mutex_t g_sessions_lock = PTHREAD_MUTEX_INITIALIZER;
 static size_t g_active_sessions = 0u;
 static pthread_mutex_t g_exec_lock = PTHREAD_MUTEX_INITIALIZER;
 static pid_t g_exec_pids[NUWA_SH_MAX_CLIENTS_LIMIT];
+static pthread_mutex_t g_env_lock = PTHREAD_MUTEX_INITIALIZER;
 
 #ifdef __APPLE__
 static os_log_t g_os_log;
@@ -277,12 +282,7 @@ collect_tree(const char *root, path_vec_t *out)
 static bool
 recursive_path_forbidden(const char *p)
 {
-    if (p == NULL || p[0] == '\0') return true;
-    if (strcmp(p, ".") == 0 || strcmp(p, "..") == 0) return true;
-    for (const char *q = p; *q != '\0'; q++) {
-        if (*q != '/') return false;
-    }
-    return true;
+    return nuwa_sh_recursive_path_forbidden(p);
 }
 
 static void
@@ -349,10 +349,33 @@ fd_writer_cb(void *ctx, const unsigned char *buf, size_t len)
 }
 
 static int
+wait_readable_timeout(int fd, size_t timeout_sec)
+{
+    if (timeout_sec == 0u) return 1;
+    struct pollfd pfd;
+    pfd.fd = fd;
+    pfd.events = POLLIN;
+    pfd.revents = 0;
+    int ms = timeout_sec > (size_t)(INT_MAX / 1000) ? INT_MAX : (int)(timeout_sec * 1000u);
+    for (;;) {
+        int pr = poll(&pfd, 1, ms);
+        if (pr < 0 && errno == EINTR) continue;
+        if (pr < 0) return -1;
+        return pr == 0 ? 0 : 1;
+    }
+}
+
+static int
 client_fill(void *ctx, unsigned char *buf, size_t cap)
 {
     client_t *c = ctx;
     for (;;) {
+        int ready = wait_readable_timeout(c->fd, c->cfg != NULL ? c->cfg->session_timeout_sec : 0u);
+        if (ready == 0) {
+            sh_log_info("session idle timeout after %u s", (unsigned)c->cfg->session_timeout_sec);
+            return 0;
+        }
+        if (ready < 0) return -1;
         ssize_t n = read(c->fd, buf, cap);
         if (n >= 0) {
             if ((unsigned long long)n > (unsigned long long)INT_MAX) return -1;
@@ -431,8 +454,9 @@ print_usage(FILE *out)
 {
     fprintf(out,
         "usage: unixnu-shd [--port N] [--bind IP] [--token TOKEN | --token-file PATH]\n"
-        "                  [--shell PATH] [--max-clients N] [--version] [--help]\n"
-        "defaults: bind=127.0.0.1 port=2223 max-clients=8 auth=disabled\n");
+        "                  [--shell PATH] [--max-clients N] [--session-timeout SEC]\n"
+        "                  [--version] [--help]\n"
+        "defaults: bind=127.0.0.1 port=2223 max-clients=8 auth=disabled session-timeout=0\n");
 }
 
 static int
@@ -462,6 +486,7 @@ load_config(int argc, char **argv)
     if (!copy_str(g_cfg.bind_addr, sizeof g_cfg.bind_addr, NUWA_SH_DEFAULT_BIND)) return false;
     g_cfg.port = NUWA_SH_DEFAULT_PORT;
     g_cfg.max_clients = NUWA_SH_DEFAULT_MAX_CLIENTS;
+    g_cfg.session_timeout_sec = NUWA_SH_DEFAULT_SESSION_TIMEOUT_SEC;
 
     const char *env = getenv("UNIXNU_SHELL_PORT");
     if (env == NULL) env = getenv("NUWA_SHELL_PORT");
@@ -498,6 +523,17 @@ load_config(int argc, char **argv)
     if (env != NULL && env[0] != '\0' && !copy_str(g_cfg.shell_path, sizeof g_cfg.shell_path, env)) {
         sh_log("shell path from environment is too long");
         return false;
+    }
+
+    env = getenv("UNIXNU_SHELL_SESSION_TIMEOUT");
+    if (env == NULL) env = getenv("NUWA_SHELL_SESSION_TIMEOUT");
+    if (env != NULL && env[0] != '\0') {
+        uint64_t v = 0u;
+        if (nuwa_sh_parse_u64_dec(env, &v) && v <= NUWA_SH_MAX_SESSION_TIMEOUT_SEC) {
+            g_cfg.session_timeout_sec = (size_t)v;
+        } else {
+            sh_log("ignoring invalid session timeout in environment");
+        }
     }
 
     bool token_set = false;
@@ -565,6 +601,13 @@ load_config(int argc, char **argv)
                 return false;
             }
             g_cfg.max_clients = (size_t)v;
+        } else if ((m = option_value(argc, argv, &i, "--session-timeout", &val)) != 0) {
+            uint64_t v = 0u;
+            if (m < 0 || !nuwa_sh_parse_u64_dec(val, &v) || v > NUWA_SH_MAX_SESSION_TIMEOUT_SEC) {
+                sh_log("invalid --session-timeout");
+                return false;
+            }
+            g_cfg.session_timeout_sec = (size_t)v;
         } else {
             sh_log("unknown option");
             return false;
@@ -704,7 +747,7 @@ cmd_cat(client_t *c, int argc, char **argv)
     }
     int rc = 0;
     for (int i = 1; i < argc; i++) {
-        int fd = open(argv[i], O_RDONLY);
+        int fd = open(argv[i], O_RDONLY | O_CLOEXEC);
         if (fd < 0) {
             (void)client_send_fmt(c, "ERR cat: %s: %s\n", argv[i], strerror(errno));
             rc = 1;
@@ -910,7 +953,7 @@ cmd_touch(client_t *c, int argc, char **argv)
     }
     int rc = 0;
     for (int i = 1; i < argc; i++) {
-        int fd = open(argv[i], O_WRONLY | O_CREAT, 0644);
+        int fd = open(argv[i], O_WRONLY | O_CREAT | O_CLOEXEC, 0644);
         if (fd < 0) {
             (void)client_send_fmt(c, "ERR touch: %s: %s\n", argv[i], strerror(errno));
             rc = 1;
@@ -951,18 +994,22 @@ cmd_ln(client_t *c, int argc, char **argv)
     bool force = false;
     int i = 1;
     while (i < argc && argv[i][0] == '-' && argv[i][1] != '\0') {
+        if (strcmp(argv[i], "--") == 0) {
+            i++;
+            break;
+        }
         for (const char *p = argv[i] + 1; *p != '\0'; p++) {
             if (*p == 's') symbolic = true;
             else if (*p == 'f') force = true;
             else {
-                (void)client_send_fmt(c, "ERR usage: ln [-sf] <target> <link> | symlink [-f] <target> <link>\n");
+                (void)client_send_fmt(c, "ERR usage: ln [-sf] [--] <target> <link> | symlink [-f] [--] <target> <link>\n");
                 return 2;
             }
         }
         i++;
     }
     if (argc - i != 2 || argv[i][0] == '\0' || argv[i + 1][0] == '\0') {
-        (void)client_send_fmt(c, "ERR usage: ln [-sf] <target> <link> | symlink [-f] <target> <link>\n");
+        (void)client_send_fmt(c, "ERR usage: ln [-sf] [--] <target> <link> | symlink [-f] [--] <target> <link>\n");
         return 2;
     }
     const char *target = argv[i];
@@ -1065,10 +1112,20 @@ cmd_put(client_t *c, int argc, char **argv, bool *close_after)
                               (unsigned long long)NUWA_SH_MAX_PUT_BYTES);
         return 2;
     }
-    int fd = open(argv[1], O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    int fd = open(argv[1], O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0644);
     int saved_err = fd < 0 ? errno : 0;
     bool write_failed = fd < 0;
     bool read_failed = false;
+    bool non_regular = false;
+    if (fd >= 0) {
+        struct stat st;
+        int fr = fstat(fd, &st);
+        if (fr != 0 || !S_ISREG(st.st_mode)) {
+            saved_err = fr == 0 ? EINVAL : errno;
+            write_failed = true;
+            non_regular = true;
+        }
+    }
     unsigned char *buf = malloc(8192u);
     if (buf == NULL) {
         if (fd >= 0) close(fd);
@@ -1114,7 +1171,8 @@ cmd_put(client_t *c, int argc, char **argv, bool *close_after)
         return 1;
     }
     if (write_failed) {
-        (void)client_send_fmt(c, "ERR put: %s: %s\n", argv[1], strerror(saved_err));
+        (void)client_send_fmt(c, "ERR put: %s: %s\n", argv[1],
+                              non_regular ? "not a regular file" : strerror(saved_err));
         return 1;
     }
     if (!client_send_fmt(c, "OK put %s %llu\n", argv[1], (unsigned long long)total)) return 1;
@@ -1195,7 +1253,11 @@ cmd_cd(client_t *c, int argc, char **argv)
     }
     char *buf = malloc(PATH_MAX);
     if (buf != NULL) {
-        if (getcwd(buf, PATH_MAX) != NULL) (void)setenv("PWD", buf, 1);
+        if (getcwd(buf, PATH_MAX) != NULL) {
+            (void)pthread_mutex_lock(&g_env_lock);
+            (void)setenv("PWD", buf, 1);
+            (void)pthread_mutex_unlock(&g_env_lock);
+        }
         free(buf);
     }
     return 0;
@@ -1275,24 +1337,51 @@ resolve_program_path(const char *prog)
     return dup_str(prog);
 }
 
+static void
+track_exec_pid(pid_t pid)
+{
+    (void)pthread_mutex_lock(&g_exec_lock);
+    for (size_t i = 0u; i < NUWA_SH_MAX_CLIENTS_LIMIT; i++) {
+        if (g_exec_pids[i] <= 0) {
+            g_exec_pids[i] = pid;
+            break;
+        }
+    }
+    (void)pthread_mutex_unlock(&g_exec_lock);
+}
+
+static void
+untrack_exec_pid(pid_t pid)
+{
+    (void)pthread_mutex_lock(&g_exec_lock);
+    for (size_t i = 0u; i < NUWA_SH_MAX_CLIENTS_LIMIT; i++) {
+        if (g_exec_pids[i] == pid) g_exec_pids[i] = 0;
+    }
+    (void)pthread_mutex_unlock(&g_exec_lock);
+}
+
 static int
 run_external(client_t *c, int argc, char **argv)
 {
     if (argc <= 0 || argv == NULL || argv[0] == NULL) return 0;
     extern char **environ;
+    (void)pthread_mutex_lock(&g_env_lock);
     char *program = resolve_program_path(argv[0]);
     if (program == NULL) {
+        (void)pthread_mutex_unlock(&g_env_lock);
         (void)client_send_fmt(c, "ERR exec: out of memory\n");
         return 126;
     }
     posix_spawn_file_actions_t actions;
     posix_spawnattr_t attr;
     if (posix_spawn_file_actions_init(&actions) != 0) {
+        (void)pthread_mutex_unlock(&g_env_lock);
         free(program);
         (void)client_send_fmt(c, "ERR exec: spawn init failed\n");
         return 126;
     }
     if (posix_spawnattr_init(&attr) != 0) {
+        (void)pthread_mutex_unlock(&g_env_lock);
         posix_spawn_file_actions_destroy(&actions);
         free(program);
         (void)client_send_fmt(c, "ERR exec: spawn attr init failed\n");
@@ -1319,6 +1408,7 @@ run_external(client_t *c, int argc, char **argv)
 
     pid_t pid = 0;
     int sr = posix_spawn(&pid, program, &actions, &attr, argv, environ);
+    (void)pthread_mutex_unlock(&g_env_lock);
     posix_spawnattr_destroy(&attr);
     posix_spawn_file_actions_destroy(&actions);
     if (sr != 0) {
@@ -1327,28 +1417,19 @@ run_external(client_t *c, int argc, char **argv)
         return sr == ENOENT ? 127 : 126;
     }
     free(program);
-    (void)pthread_mutex_lock(&g_exec_lock);
-    for (size_t i = 0u; i < NUWA_SH_MAX_CLIENTS_LIMIT; i++) {
-        if (g_exec_pids[i] <= 0) {
-            g_exec_pids[i] = pid;
-            break;
-        }
-    }
-    (void)pthread_mutex_unlock(&g_exec_lock);
+    track_exec_pid(pid);
 
     int status = 0;
+    bool wait_failed = false;
     for (;;) {
         pid_t w = waitpid(pid, &status, 0);
         if (w == pid) break;
         if (w < 0 && errno == EINTR) continue;
-        if (w < 0) status = 0;
+        wait_failed = true;
         break;
     }
-    (void)pthread_mutex_lock(&g_exec_lock);
-    for (size_t i = 0u; i < NUWA_SH_MAX_CLIENTS_LIMIT; i++) {
-        if (g_exec_pids[i] == pid) g_exec_pids[i] = 0;
-    }
-    (void)pthread_mutex_unlock(&g_exec_lock);
+    untrack_exec_pid(pid);
+    if (wait_failed) return 126;
     if (WIFEXITED(status)) return WEXITSTATUS(status);
     if (WIFSIGNALED(status)) return 128 + WTERMSIG(status);
     return 1;
@@ -1479,11 +1560,13 @@ run_pty_shell(client_t *c, int argc, char **argv)
     (void)posix_spawn_file_actions_adddup2(&actions, 0, 2);
     if (master > 2) (void)posix_spawn_file_actions_addclose(&actions, master);
     if (c->fd > 2) (void)posix_spawn_file_actions_addclose(&actions, c->fd);
+    (void)pthread_mutex_lock(&g_env_lock);
     (void)setenv("TERM", "xterm-256color", 1);
     (void)setenv("SHELL", shell, 1);
 
     pid_t pid = 0;
     int sr = posix_spawn(&pid, shell, &actions, &attr, exec_argv, environ);
+    (void)pthread_mutex_unlock(&g_env_lock);
     posix_spawnattr_destroy(&attr);
     posix_spawn_file_actions_destroy(&actions);
     if (sr != 0) {
@@ -1491,6 +1574,7 @@ run_pty_shell(client_t *c, int argc, char **argv)
         close(master);
         return sr == ENOENT ? 127 : 126;
     }
+    track_exec_pid(pid);
 
     (void)set_nonblock(master, true);
     int old_cfd_flags = fcntl(c->fd, F_GETFL, 0);
@@ -1500,6 +1584,7 @@ run_pty_shell(client_t *c, int argc, char **argv)
         close(master);
         (void)kill(pid, SIGTERM);
         (void)waitpid(pid, NULL, 0);
+        untrack_exec_pid(pid);
         if (old_cfd_flags >= 0) (void)fcntl(c->fd, F_SETFL, old_cfd_flags);
         (void)client_send_str(c, "ERR pty: out of memory\n");
         return 1;
@@ -1627,6 +1712,7 @@ run_pty_shell(client_t *c, int argc, char **argv)
         (void)kill(pid, SIGKILL);
         (void)waitpid(pid, &status, 0);
     }
+    untrack_exec_pid(pid);
     if (c->io_error || cfd_eof) return -1;
     if (WIFEXITED(status)) return WEXITSTATUS(status);
     if (WIFSIGNALED(status)) return 128 + WTERMSIG(status);

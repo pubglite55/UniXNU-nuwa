@@ -435,7 +435,7 @@ def plan_groups(entries: list, device_root: str) -> dict:
 def describe(args, entries: list, groups: dict) -> None:
     files_bytes = sum(e.size for e in groups['files'])
     print(f'DRY-RUN: device_root={args.device_root} jb_link={args.jb_link or "(disabled)"} '
-          f'host={args.host}:{args.local_port} device_port={args.port} force={args.force}')
+          f'host={args.host}:{args.local_port} device_port={args.port}')
     if args.jb_link and not args.no_jb_link:
         print(f'jb_link: preflight symlink {args.jb_link} -> {posixpath.relpath(args.device_root, posixpath.dirname(args.jb_link))}')
     print(f'entries={len(entries)} dirs={len(groups["dirs"])} files={len(groups["files"])} '
@@ -472,10 +472,12 @@ def ensure_jb_link(args, client: ShellClient) -> None:
         mode_field = next((tok.split('=', 1)[1] for tok in output[0].split() if tok.startswith('mode=')), '')
         if not mode_field.startswith('l'):
             raise DeployError(f'refusing to replace non-symlink {link} (mode={mode_field or "?"}); migrate it first')
+        # Never call symlink -f on a path whose existing symlink could not be read back.
         print(f'jb_link: existing symlink {link} -> updating to {target}')
+        client.run_cmd('rm', '-f', link)
     else:
         print(f'jb_link: creating symlink {link} -> {target}')
-    client.run_cmd('symlink', '-f', target, link)
+    client.run_cmd('symlink', target, link)
 
 
 def deploy(args, entries: list, groups: dict, client: ShellClient) -> None:
@@ -529,10 +531,11 @@ def deploy(args, entries: list, groups: dict, client: ShellClient) -> None:
     print(f'files: {len(files)} uploaded')
 
     # 3. Symlinks: target comes verbatim from FILELIST (absolute /var/jb or relative).
-    link_args = ['symlink'] + (['-f'] if args.force else [])
+    # Never pass -f here: if a destination already exists as a real directory, symlink
+    # must fail instead of replacing anything inside the deployed tree.
     for entry in symlinks:
         remote = posixpath.join(args.device_root, entry.path)
-        client.run_cmd(*(link_args + [entry.target, remote]))
+        client.run_cmd('symlink', entry.target, remote)
     print(f'symlinks: {len(symlinks)} created')
 
     # 4. Owner assignments (root-created entries default 0:0; only non-root need calls).
@@ -571,7 +574,8 @@ def build_parser():
     parser.add_argument('--token', default=None)
     parser.add_argument('--token-file', default=None)
     parser.add_argument('--single', default=None, help='deploy one FILELIST entry (plus ancestor dirs), e.g. usr/bin/dash')
-    parser.add_argument('--force', action='store_true', help='unlink existing symlink targets before symlink')
+    parser.add_argument('--force', action='store_true',
+                        help='deprecated no-op: symlinks never overwrite existing entries; remove targets explicitly first')
     parser.add_argument('--no-verify-host', action='store_true', help='skip local size/sha256/symlink verification')
     parser.add_argument('--verbose', action='store_true')
     mode_group = parser.add_mutually_exclusive_group()
