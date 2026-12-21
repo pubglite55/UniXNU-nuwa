@@ -240,6 +240,7 @@ void cleanupFailedStart(void)
     gServiceUp = 0;
     gSeenGeneration = 0;
     gSeenUp = 0;
+    __atomic_store_n(&gWakePending, 0u, __ATOMIC_RELEASE);
     memset(&gRing, 0, sizeof gRing);
     native_sensors_stats[5] = 0;
     gStarted = 0;

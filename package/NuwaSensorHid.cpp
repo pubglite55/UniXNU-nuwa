@@ -27,6 +27,7 @@ volatile uint32_t native_sensor_hid[5][5];
 namespace {
 IOWorkLoop *gLoop;
 volatile uint32_t gUnboundMask;
+volatile uint32_t gLiveDevices;
 volatile int gOrientPending;
 }
 
@@ -36,6 +37,7 @@ class NuwaSensorHid : public IOHIDDevice {
     OSDeclareDefaultStructors(NuwaSensorHid)
     unsigned kind = NSH_KIND_COUNT;
     bool sensorOnly = false;
+    bool counted = false;
     bool eventDriverFound = false;
     int lastOrient = -1;
     bool hasOrient = false;
@@ -179,6 +181,7 @@ public:
 
     void setKind(unsigned k) {kind = k;}
     void setSensorOnly(bool only) {sensorOnly = only;}
+    void markLive() {counted = true;}
 
     IOWorkLoop *getWorkLoop() const override {return gLoop;}
     OSString *newTransportString() const override
@@ -220,12 +223,17 @@ public:
     }
     void free() override
     {
+        const bool wasCounted = counted;
         if (kind < NSH_KIND_COUNT) {
             if (gDevice[kind] == this) gDevice[kind] = nullptr;
             __atomic_fetch_and(&gUnboundMask, ~(1u << kind), __ATOMIC_ACQ_REL);
         }
-        maybeReleaseLoop();
+        counted = false;
+        if (wasCounted) __atomic_fetch_sub(&gLiveDevices, 1u, __ATOMIC_ACQ_REL);
+        /* Complete base IOHIDDevice teardown while gLoop is still valid; the shared work loop is released only
+         * after the last live sensor device has finished free(). */
         IOHIDDevice::free();
+        maybeReleaseLoop();
     }
 
     static void feedSample(unsigned motion_kind, int32_t x, int32_t y, int32_t z)
@@ -258,6 +266,7 @@ NuwaSensorHid *NuwaSensorHid::gDevice[NSH_KIND_COUNT];
 void maybeReleaseLoop()
 {
     if (!gLoop) return;
+    if (__atomic_load_n(&gLiveDevices, __ATOMIC_ACQUIRE)) return;
     for (unsigned k = 0; k < NSH_KIND_COUNT; ++k) if (NuwaSensorHid::gDevice[k]) return;
     gLoop->release();
     gLoop = nullptr;
@@ -284,6 +293,8 @@ extern "C" int nuwa_sensor_hid_publish(void *provider, unsigned kind, unsigned f
         return -4;
     }
     NuwaSensorHid::gDevice[kind] = device;
+    device->markLive();
+    __atomic_fetch_add(&gLiveDevices, 1u, __ATOMIC_ACQ_REL);
     __atomic_fetch_or(&gUnboundMask, 1u << kind, __ATOMIC_ACQ_REL);
     return 0;
 }

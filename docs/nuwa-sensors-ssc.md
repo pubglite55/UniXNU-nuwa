@@ -137,13 +137,16 @@ recorded in commit `8099577` and the hardening follow-up.
 * **Service snapshot:** `sensorService` and the sensor thread snapshot node/port/instance/up/generation under
   `gRingLock`, preventing mixed-generation reads across a down→up transition.
 * **Failure cleanup:** `nuwa_sensors_probe_start` calls `cleanupFailedStart()` on HID publish, ring-lock or thread-start
-  failure: unbinds the QRTR sensor client, unpublishes HID devices (`nuwa_sensor_hid_unpublish`), frees `gRingLock`,
-  clears service/ring state and resets `gStarted` for retry. `NuwaSensorHid::stop/free` clear `gDevice[kind]` and the
-  unbound mask; the shared `gLoop` is released when the last device is gone.
+  failure: unbinds the QRTR sensor client, waits out in-flight callbacks, unpublishes HID devices
+  (`nuwa_sensor_hid_unpublish`), frees `gRingLock`, clears service/ring/`gWakePending`/`stats[5]` state and resets
+  `gStarted` for retry. `NuwaSensorHid::stop/free` clear `gDevice[kind]` and the unbound mask; the shared `gLoop` is
+  released only after the last live device completes `IOHIDDevice::free()` (the exact teardown order is
+  host-syntax-checked only and needs ARM CI/device validation).
 * **Bind publication:** `ShengQrtr.c` uses two static sensor slots (write inactive slot, then release-publish pointer) and
   documents the immediate-replay thread contract; unbind stops delivery.
 * **Bounds/policy:** reports without a SUID are dropped and counted `unexpected` (never routed to the first sensor);
-  `lookup_tries` is per kind; `nspk_open` validates count/names/total before indexing; `nspr_metadata_size` saturates at
+  `lookup_tries` is per kind (`lookup_retry_at` remains the single global discovery backoff timestamp for the one
+  in-flight lookup); `nspk_open` validates count/names/total before indexing; `nspr_metadata_size` saturates at
   `UINT32_MAX`; `qcom_qrtr_add_client` rejects port 0 in addition to the control port.
 
 ## Exact device-only / vendor dependencies (not in the repo)

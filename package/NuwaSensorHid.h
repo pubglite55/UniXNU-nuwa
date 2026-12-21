@@ -14,8 +14,9 @@ void nuwa_sensor_hid_static_init(void) __asm__("__GLOBAL__sub_I_NuwaSensorHid.cp
 /* Allocates, attaches and starts one sensor device on the IOHIDResource provider. flags bit 0: sensor-only descriptor.
  * Returns 0, or a negative error. */
 int nuwa_sensor_hid_publish(void *provider, unsigned kind, unsigned flags);
-/* Stops, detaches and releases every published sensor device, clears the pending masks and releases the shared work loop.
- * Used on probe failure cleanup; publish can be called again afterwards. */
+/* Stops, detaches and releases every published sensor device, clears the pending masks and releases the shared work loop
+ * after the last live device has completed IOHIDDevice::free(). Used on probe failure cleanup; publish can be called again
+ * afterwards. The exact IOHIDDevice stop/detach/free order is host-syntax-checked only and needs ARM CI/device validation. */
 void nuwa_sensor_hid_unpublish(void);
 /* Feed one converted sample from the sensor thread (accelerometer/gyroscope: 16.16 g / rad/s). */
 void nuwa_sensor_hid_dispatch_sample(unsigned kind, int32_t x, int32_t y, int32_t z);
