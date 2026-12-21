@@ -97,10 +97,10 @@ index c3d74ec..bf8fce4 100644
                      if request.get('boot_shims'):
 diff --git a/scripts/build-native-metal-plugin.py b/scripts/build-native-metal-plugin.py
 new file mode 100644
-index 0000000..056c1e9
+index 0000000..10b9651
 --- /dev/null
 +++ b/scripts/build-native-metal-plugin.py
-@@ -0,0 +1,1284 @@
+@@ -0,0 +1,1292 @@
 +#!/usr/bin/env python3
 +"""Build & validate the standalone arm64e NativeAdrenoMetal.bundle from UniXNU/NativeMetal (zero m2v / zero Turnip).
 +
@@ -432,9 +432,17 @@ index 0000000..056c1e9
 +
 +
 +def pack_air_mtlb(bitcode: bytes, kernel_names: tuple[str, ...]) -> bytes:
-+    """Pack one LLVM AIR bitcode module with compute kernels into a valid MTLB container."""
-+    require(len(bitcode) >= 4 and bitcode[:4] == b'BC\xc0\xde',
-+            'pack_air_mtlb expects raw LLVM bitcode starting with BC\\xc0\\xde')
++    """Pack one LLVM AIR bitcode module (raw BC\xc0\xde or 0x0b17c0de Darwin wrapper) into an MTLB container."""
++    require(len(bitcode) >= 4, 'pack_air_mtlb received truncated bitcode')
++    if bitcode[:4] == b'\xde\xc0\x17\x0b':
++        require(len(bitcode) >= 20, 'pack_air_mtlb received truncated LLVM bitcode wrapper')
++        bc_off, bc_len = struct.unpack_from('<II', bitcode, 8)
++        require(bc_off >= 20 and bc_len >= 4 and bc_off + bc_len <= len(bitcode)
++                and bitcode[bc_off:bc_off + 4] == b'BC\xc0\xde',
++                f'pack_air_mtlb invalid Darwin bitcode wrapper (off={bc_off}, len={bc_len}, total={len(bitcode)})')
++    else:
++        require(bitcode[:4] == b'BC\xc0\xde',
++                f'pack_air_mtlb expects BC\\xc0\\xde or 0x0b17c0de wrapper, got {bitcode[:4].hex()}')
 +    digest = hashlib.sha256(bitcode).digest()
 +    records = bytearray()
 +    for name in kernel_names:
