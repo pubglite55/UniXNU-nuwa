@@ -514,6 +514,10 @@ def check_host_tests():
                                  '--cc', cc, '--cxx', cxx])
             for line in audio_dsp.strip().splitlines():
                 print(f'  {line}')
+            audio_gaps = run_cmd([sys.executable, str(DEVICE / 'scripts/check-nuwa-audio-gaps-host.py'),
+                                  '--cc', cc, '--cxx', cxx])
+            for line in audio_gaps.strip().splitlines():
+                print(f'  {line}')
     batt_cmd = [sys.executable, str(DEVICE / 'scripts/check-battery-host.py'), '--cc', cc]
     if not san:
         batt_cmd.append('--no-sanitize')
