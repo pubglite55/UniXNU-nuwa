@@ -128,6 +128,26 @@ def main():
         raise SystemExit(f'FAIL: kernel_args too long: {len(cmdline)}')
     checks += 2
 
+    # Weak_import symbols referenced by the ArmCpu patch must have linked weak defaults in
+    # CpuFreqProbe.cpp (sheng_bright_save, sheng_sched_has_active_gpu_render) or ThermalLevel.cpp
+    # (sheng_system_sleeping); otherwise the static kernel link fails on undefined weak imports.
+    cpu = (DEVICE / 'package/CpuFreqProbe.cpp').read_text(encoding='utf-8')
+    thermal = (DEVICE / 'package/ThermalLevel.cpp').read_text(encoding='utf-8')
+    for needle in (
+        'volatile uint32_t sheng_bright_save __attribute__((weak)) = 1u;',
+        '__attribute__((weak)) bool sheng_sched_has_active_gpu_render(void) { return false; }',
+    ):
+        if needle not in cpu:
+            raise SystemExit(f'FAIL: CpuFreqProbe.cpp missing weak default {needle!r}')
+        checks += 1
+    if 'volatile uint32_t sheng_system_sleeping __attribute__((weak)) = 0;' not in thermal:
+        raise SystemExit('FAIL: ThermalLevel.cpp missing weak sheng_system_sleeping default')
+    checks += 1
+    for sym in ('sheng_system_sleeping', 'native_legacy_panel_off', 'sheng_sched_has_active_gpu_render'):
+        if sym not in patch_text:
+            raise SystemExit(f'FAIL: ArmCpu patch no longer references {sym!r}')
+        checks += 1
+
     # RELEASE reference-kernel weak stub coverage (unixnu-patches/0004): the phase-1 XNU hooks
     # and nuwa_psci_early_gate are compiled out under RELEASE, so ArmCpu/GpuPowerProbe weak imports
     # must be covered by the build-fileset-release-reference.py stub_names regex.
