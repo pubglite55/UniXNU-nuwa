@@ -893,7 +893,8 @@ sources = [ROOT / 'drivers/GopFramebuffer/NativeLegacyDisplay.cpp', ROOT / 'driv
            ROOT / 'drivers/GopFramebuffer/NativeHalfCodes.h',
            ROOT / 'drivers/GopFramebuffer/NativeLatchSchedule.h', ROOT / 'drivers/GopFramebuffer/NativeScanReturn.h',
            ROOT / 'drivers/GopFramebuffer/NativeSnapshotPin.h', ROOT / 'drivers/GopFramebuffer/NativeTimedPresent.h',
-           ROOT / 'drivers/GopFramebuffer/NativeDpuBackend.h', source,
+           ROOT / 'drivers/GopFramebuffer/NativeDpuBackend.h',
+           ROOT / 'drivers/GopFramebuffer/NativeDpuGeometry.h', source,
            ROOT / 'scripts' / ABI_PATH.name, keystore_source, ROOT / 'drivers/AppleKeyStoreState/NativeKeyStoreEvents.cpp',
            ROOT / f'scripts/hid-device-{BUILD}.json', hid_probe]
 sources += [KITS / name for name in ('BluetoothProbe.cpp', 'BluetoothFirmware.h', 'BluetoothHciTrace.h', 'WcnPower.h')]
