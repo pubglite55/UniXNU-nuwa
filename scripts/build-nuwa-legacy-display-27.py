@@ -922,6 +922,8 @@ sources = [
     KITS / 'MhiBoot.c',
     KITS / 'MhiBoot.h',
     KITS / 'AudioProbe.cpp',
+    KITS / 'NuwaAudioDsp.h',
+    KITS / 'NuwaCs35l41.h',
     KITS / 'AudioI2cDiag.h',
     KITS / 'NuwaAudioI2cClock.h',
     KITS / 'NuwaAudioRetry.h',

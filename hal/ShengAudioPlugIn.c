@@ -905,6 +905,10 @@ static OSStatus DoIOOperation(AudioServerPlugInDriverRef d, AudioObjectID o, Aud
         const Float32 *src = main;
         uint64_t t = (uint64_t)info->mOutputTime.mSampleTime;
         const Float32 g = gain();
+        if (gControl) {
+            const Float32 clamped = g < 0.0f ? 0.0f : g > 1.0f ? 1.0f : g;
+            gControl->volume_gain_q24 = (UInt32)(clamped * (Float32)(1u << 24));
+        }
         const UInt32 p = noteMix(src, frames, stream, client, diag->writes - 1u);
         if (p > diag->mix_peak) diag->mix_peak = p;
         if (diag->last_host) {

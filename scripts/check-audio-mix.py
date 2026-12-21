@@ -65,11 +65,14 @@ int main(void){
     assert(!writeBlock(NULL,0,kOutStream,0));
     assert(writeBlock(NULL,1,kOutStream,0)==kAudioHardwareIllegalOperationError && !diag->writes);
     assert(!writeBlock(zero,1,kOutStream,0) && r->silent_writes==1);
+    assert(gControl->volume_gain_q24 == (1u << 24));
     assert(!writeBlock(tiny,1,kOutStream,1) && r->tiny_writes==1 && r->peak_bits==1);
     assert(!writeBlock(invalid,1,kOutStream,2) && r->invalid_writes==1 && !gOut[4] && !gOut[5]);
     assert(!diag->mix_peak && r->last_client==42 && r->last_stream==kOutStream);
     gVolume=0; assert(!writeBlock(block,2,kOutStream,3) && diag->mix_peak==32767 && !gOut[6] && !gOut[9]);
+    assert(gControl->volume_gain_q24 == 0);
     gVolume=1; assert(!writeBlock(block,2,kOutStream,SHENG_AUDIO_RING_FRAMES-1));
+    assert(gControl->volume_gain_q24 == (1u << 24));
     assert(gOut[SHENG_AUDIO_RING_FRAMES*2-2]==16383 && gOut[SHENG_AUDIO_RING_FRAMES*2-1]==-16383);
     assert(gOut[0]==32767 && gOut[1]==-32767 && gControl->out_written==SHENG_AUDIO_RING_FRAMES+1);
     for(unsigned i=0;i<8;i++) assert(!writeBlock(zero,1,kOutStream,100+i));
@@ -119,6 +122,15 @@ def main():
     subprocess.run([args.cc, '-std=c11', '-O1', '-Wall', '-Wextra', '-Werror', *flags,
                     '-I', str(ROOT/'package'), str(source), '-o', str(binary), '-lm'], check=True)
     subprocess.run([str(binary.resolve())], check=True)
+    dsp = ROOT / 'scripts/check-audio-dsp-host.py'
+    if dsp.is_file():
+        cc_name = Path(args.cc).name.lower()
+        cxx = 'g++' if cc_name.startswith('gcc') else 'clang++' if cc_name.startswith('clang') else 'c++'
+        subprocess.run([sys.executable, str(dsp), '--cc', args.cc, '--cxx', cxx], check=True)
+    for name in ('check-audioreach-host.py', 'check-cs35l43-host.py'):
+        script = ROOT / 'scripts' / name
+        if script.is_file():
+            subprocess.run([sys.executable, str(script), '--cc', args.cc], check=True)
 
 
 if __name__ == '__main__':
