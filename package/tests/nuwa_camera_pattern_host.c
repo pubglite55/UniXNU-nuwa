@@ -920,6 +920,56 @@ static void test_live_validation_and_flash(void) {
     CHECK(NUWA_LIVE_PROBE_MAX_ATTEMPTS == 16u);
 }
 
+static void test_live_torch_state_and_unmap(void) {
+    NuwaLiveTorchSnapshot s;
+    memset(&s, 0, sizeof(s));
+    s.generation = 1u;
+    NuwaLiveTorchPlan p = nuwa_live_torch_plan(&s);
+    CHECK(p.target_milli == 0u && p.needs_apply == 0 && p.generation == 1u && p.was_invalidated == 0);
+
+    s.desired_milli = 600u;
+    p = nuwa_live_torch_plan(&s);
+    CHECK(p.target_milli == 600u && p.needs_apply == 1);
+    CHECK(!nuwa_live_torch_superseded(&s, &p));
+    NuwaLiveTorchSnapshot now = s;
+    now.generation = 2u;
+    CHECK(nuwa_live_torch_superseded(&now, &p));
+    NuwaLiveTorchSnapshot retarget = s;
+    retarget.desired_milli = 250u;
+    CHECK(nuwa_live_torch_superseded(&retarget, &p));
+
+    /* Failed apply keeps retryable state; successful commit advances applied. */
+    NuwaLiveTorchSnapshot commit = s;
+    CHECK(nuwa_live_torch_commit(&commit, 600u, 0) == 0u && commit.applied_milli == 0u);
+    CHECK(nuwa_live_torch_plan(&commit).needs_apply == 1);
+    CHECK(nuwa_live_torch_commit(&commit, 600u, 1) == 600u && commit.applied_milli == 600u);
+    CHECK(nuwa_live_torch_plan(&commit).needs_apply == 0);
+
+    /* Invalidation forces target 0 even with a stale desired level. */
+    NuwaLiveTorchSnapshot inv = commit;
+    inv.invalidated = 1;
+    inv.generation = 3u;
+    p = nuwa_live_torch_plan(&inv);
+    CHECK(p.target_milli == 0u && p.needs_apply == 1 && p.was_invalidated == 1);
+    CHECK(!nuwa_live_torch_superseded(&inv, &p));
+    NuwaLiveTorchSnapshot uninv = inv;
+    uninv.invalidated = 0;
+    CHECK(nuwa_live_torch_superseded(&uninv, &p));
+
+    /* Over-range desired is clamped to 1000. */
+    NuwaLiveTorchSnapshot hi = s;
+    hi.desired_milli = 5000u;
+    p = nuwa_live_torch_plan(&hi);
+    CHECK(p.target_milli == 1000u && p.needs_apply == 1);
+
+    /* MapMemory64 partial mapping must be unmapped before closing. */
+    CHECK(nuwa_live_map_result_needs_unmap(0, 0x1000u, 4096u, 65536u) == 1);
+    CHECK(nuwa_live_map_result_needs_unmap(0, 0x1000u, 65536u, 65536u) == 0);
+    CHECK(nuwa_live_map_result_needs_unmap(0, 0x1000u, 131072u, 65536u) == 0);
+    CHECK(nuwa_live_map_result_needs_unmap(1, 0x1000u, 4096u, 65536u) == 0);
+    CHECK(nuwa_live_map_result_needs_unmap(0, 0u, 0u, 65536u) == 0);
+}
+
 static void raw10_put4(uint8_t *row, uint32_t x, uint16_t p0, uint16_t p1, uint16_t p2, uint16_t p3) {
     uint8_t *g = row + (size_t)(x / 4u) * 5u;
     g[0] = (uint8_t)(p0 >> 2);
@@ -1090,6 +1140,26 @@ static void test_live_raw10_convert(void) {
             CHECK(p[0] == 255u && p[1] == 255u && p[2] == 255u && p[3] == 255u);
         }
         for (size_t c = (size_t)dw * 4u; c < bg_s; ++c) CHECK(ybuf[(size_t)dy * bg_s + c] == 0x5Au);
+    }
+
+    /* Colored YUY2: red/blue pair averages U/V across both pixels (video range). */
+    for (uint32_t y = 0; y < h; ++y) {
+        uint8_t *row = raw + (size_t)y * stride;
+        const int yodd = (int)(y & 1u);
+        for (uint32_t x = 0; x < w; x += 4u) {
+            if (!yodd) raw10_put4(row, x, 0u, 0u, 1023u, 0u);
+            else raw10_put4(row, x, 0u, 1023u, 0u, 0u);
+        }
+    }
+    memset(ybuf, 0x5A, sizeof(ybuf));
+    CHECK(nuwa_live_convert_raw10(&desc, raw, stride * h, NUWA_LIVE_PIXFMT_YUY2, dw, dh,
+                                  ybuf, yuy_s, NULL, 0u));
+    for (uint32_t dy = 0; dy < dh; ++dy) {
+        for (uint32_t dx = 0; dx < dw; dx += 2u) {
+            const uint8_t *p = ybuf + (size_t)dy * yuy_s + dx * 2u;
+            CHECK(p[0] == 82u && p[1] == 165u && p[2] == 41u && p[3] == 175u);
+        }
+        for (size_t c = (size_t)dw * 2u; c < yuy_s; ++c) CHECK(ybuf[(size_t)dy * yuy_s + c] == 0x5Au);
     }
 
     /* Black and red give expected full-range/video-range YCbCr. */
@@ -1360,6 +1430,7 @@ int main(void) {
     test_metadata_and_lenses();
     test_live_sensor_mapping();
     test_live_validation_and_flash();
+    test_live_torch_state_and_unmap();
     test_live_raw10_convert();
     test_live_client_fake_ops();
     printf("nuwa_camera_pattern_host: PASS (%d checks)\n", g_checks);
