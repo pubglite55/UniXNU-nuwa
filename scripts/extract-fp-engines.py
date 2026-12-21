@@ -16,6 +16,15 @@ REQUIRED = ('libCoreFP.so', 'libstoreapi.so')
 WANTED = set(REQUIRED)
 
 
+def is_aarch64_elf(data: bytes) -> bool:
+    return (len(data) >= 64 and data[:4] == b'\x7fELF' and data[4] == 2 and
+            data[5] == 1 and struct.unpack_from('<H', data, 18)[0] == 183)
+
+
+def candidate_rank(name: str, data: bytes) -> tuple[int, int]:
+    return (1 if is_aarch64_elf(data) else 0, 1 if 'arm64-v8a' in name else 0)
+
+
 def verify_aarch64_elf(name: str, data: bytes) -> None:
     if len(data) < 64 or data[:4] != b'\x7fELF':
         raise SystemExit(f'{name}: not an ELF binary')
@@ -46,10 +55,15 @@ def collect_from_zip_bytes(raw: bytes, found: dict[str, bytes], depth: int = 0) 
 def collect_from_archive(src: Path) -> dict[str, bytes]:
     found: dict[str, bytes] = {}
     if src.is_dir():
+        best: dict[str, tuple[tuple[int, int], bytes]] = {}
         for p in sorted(src.rglob('*.so')):
-            if p.name in WANTED:
-                found[p.name] = p.read_bytes()
-        return found
+            if p.name not in WANTED:
+                continue
+            data = p.read_bytes()
+            rank = candidate_rank(p.relative_to(src).as_posix(), data)
+            if p.name not in best or rank > best[p.name][0]:
+                best[p.name] = (rank, data)
+        return {name: blob for name, (_, blob) in best.items()}
 
     raw = src.read_bytes()
     if raw[:4] == b'PK\x03\x04':
@@ -57,6 +71,7 @@ def collect_from_archive(src: Path) -> dict[str, bytes]:
         return found
 
     try:
+        best: dict[str, tuple[tuple[int, int], bytes]] = {}
         with tarfile.open(fileobj=io.BytesIO(raw), mode='r:*') as tf:
             for member in tf.getmembers():
                 if not member.isfile():
@@ -65,7 +80,11 @@ def collect_from_archive(src: Path) -> dict[str, bytes]:
                 if base in WANTED:
                     f = tf.extractfile(member)
                     if f is not None:
-                        found[base] = f.read()
+                        data = f.read()
+                        rank = candidate_rank(member.name, data)
+                        if base not in best or rank > best[base][0]:
+                            best[base] = (rank, data)
+        found.update({name: blob for name, (_, blob) in best.items()})
     except tarfile.TarError as exc:
         raise SystemExit(f'Unsupported fp-engines archive format ({src}): {exc}') from exc
     return found

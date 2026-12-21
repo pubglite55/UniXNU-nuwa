@@ -6,7 +6,7 @@ diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
 index e5a9563..a1d2c90 100644
 --- a/bsd/kern/kern_exec.c
 +++ b/bsd/kern/kern_exec.c
-@@ -1333,6 +1333,76 @@ grade:
+@@ -1333,6 +1333,72 @@ grade:
  	}
  #endif
  
@@ -30,17 +30,16 @@ index e5a9563..a1d2c90 100644
 +						"/usr/libexec/mobileactivationd",
 +						"/System/Library/PrivateFrameworks/AuthKit.framework/akd",
 +						"/System/Library/Frameworks/Accounts.framework/accountsd",
-+						"/System/Library/PrivateFrameworks/AppleAccount.framework/Support/appleaccountd",
 +						"/System/Library/PrivateFrameworks/AppStoreDaemon.framework/Support/appstored",
 +						"/System/Library/PrivateFrameworks/iTunesStore.framework/Support/itunesstored",
 +						"/System/Library/PrivateFrameworks/AppleMediaServices.framework/amsaccountsd",
-+						"/System/Library/PrivateFrameworks/JetPack.framework/Support/jetpackassetd",
 +						"/Applications/Preferences.app/Preferences",
-+						"/System/Applications/Preferences.app/Preferences",
 +						"/Applications/AppStore.app/AppStore",
-+						"/System/Applications/AppStore.app/AppStore",
 +						"/usr/libexec/videocodecd",
 +						"/usr/libexec/appleaccountd",
++						"/System/Library/PrivateFrameworks/AppleMediaServicesUI.framework/amsengagementd",
++						"/System/Library/Frameworks/StoreKit.framework/Support/storekitd",
++						"/System/Library/PrivateFrameworks/iTunesCloud.framework/Support/itunescloudd",
 +					};
 +					for (size_t i = 0; i < sizeof(fuxi_appleid_targets) / sizeof(fuxi_appleid_targets[0]); ++i) {
 +						if (strcmp(fpath, fuxi_appleid_targets[i]) == 0) {
@@ -54,15 +53,12 @@ index e5a9563..a1d2c90 100644
 +							"/Preferences.app/Preferences",
 +							"/MobileStore.app/MobileStore",
 +							"/Podcasts.app/Podcasts",
-+							"/jetpackassetd",
++							"/Music.app/Music",
 +							"/appleaccountd",
 +							"/ind",
 +							"/familycircled",
 +							"/cloudd",
 +							"/cdpd",
-+							"/Family.app/Family",
-+							"/Setup.app/Setup",
-+							"/SpringBoard.app/SpringBoard",
 +						};
 +						size_t nlen = strlen(fpath);
 +						for (size_t i = 0; i < sizeof(fuxi_appleid_suffixes) / sizeof(fuxi_appleid_suffixes[0]); ++i) {

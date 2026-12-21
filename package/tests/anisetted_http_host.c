@@ -31,7 +31,17 @@ int main(void) {
     assert(!fuxi_ani_parse_content_length(req_dup, hdr_end, &cl, &err));
     assert(err == 400);
 
-    const char *req_big = "POST /store/start HTTP/1.1\r\nContent-Length: 99999\r\n\r\n";
+    const char *req_99999 = "POST /store/start HTTP/1.1\r\nContent-Length: 99999\r\n\r\n";
+    assert(fuxi_ani_find_hdr_end(req_99999, strlen(req_99999), &hdr_end));
+    assert(fuxi_ani_parse_content_length(req_99999, hdr_end, &cl, &err));
+    assert(cl == 99999u && err == 200);
+
+    const char *req_256k = "POST /store/start HTTP/1.1\r\nContent-Length: 262144\r\n\r\n";
+    assert(fuxi_ani_find_hdr_end(req_256k, strlen(req_256k), &hdr_end));
+    assert(fuxi_ani_parse_content_length(req_256k, hdr_end, &cl, &err));
+    assert(cl == 262144u && err == 200);
+
+    const char *req_big = "POST /store/start HTTP/1.1\r\nContent-Length: 262145\r\n\r\n";
     assert(fuxi_ani_find_hdr_end(req_big, strlen(req_big), &hdr_end));
     assert(!fuxi_ani_parse_content_length(req_big, hdr_end, &cl, &err));
     assert(err == 413);
