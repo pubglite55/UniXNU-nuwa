@@ -1,0 +1,32 @@
+/* SPDX-License-Identifier: BSD-2-Clause-Patent */
+/* Kernel glue declarations for the nuwa SSC sensor IOHIDDevice (NuwaSensorHid.cpp). The class is compiled against the pinned
+ * IOHIDFamily headers with the source API; HidInputProbe registers it before postModLoad and the sensor thread publishes and
+ * feeds it. */
+#ifndef NUWA_SENSOR_HID_H
+#define NUWA_SENSOR_HID_H
+#include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* The compiler-generated static initializer of NuwaSensorHid.cpp, globalised by the build script. */
+void nuwa_sensor_hid_static_init(void) __asm__("__GLOBAL__sub_I_NuwaSensorHid.cpp");
+/* Allocates, attaches and starts one sensor device on the IOHIDResource provider. flags bit 0: sensor-only descriptor.
+ * Returns 0, or a negative error. */
+int nuwa_sensor_hid_publish(void *provider, unsigned kind, unsigned flags);
+/* Feed one converted sample from the sensor thread (accelerometer/gyroscope: 16.16 g / rad/s). */
+void nuwa_sensor_hid_dispatch_sample(unsigned kind, int32_t x, int32_t y, int32_t z);
+/* Feed one device-orientation state change (1..6, UIDeviceOrientation order). */
+void nuwa_sensor_hid_dispatch_orientation(int state);
+/* Stamp event drivers that attached and replay a pending orientation state; called from the sensor thread. */
+void nuwa_sensor_hid_poll(void);
+/* 1 while a published device has no event driver yet or an orientation state has not been delivered. */
+int nuwa_sensor_hid_poll_pending(void);
+
+/* [kind][0] status (1 started, 2 refused, 3 bound), [1] reports accepted, [2] refused, [3] dropped (no driver), [4] last result. */
+extern volatile uint32_t native_sensor_hid[5][5];
+
+#ifdef __cplusplus
+}
+#endif
+#endif

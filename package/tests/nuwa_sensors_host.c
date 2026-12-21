@@ -1,0 +1,1853 @@
+/* SPDX-License-Identifier: BSD-2-Clause-Patent */
+/* Host tests for the nuwa SSC sensor stack: QMI/SSC protobuf codec, integer float conversions, axis maps, orientation,
+ * manager state machine against a simulated hub, HID policy/descriptors, SSCPACK1 pack parser, FastRPC metadata/policy and
+ * the QRTR/ShengQrtr sensor service discovery and client port. No hardware and no vendor data. */
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include "NuwaSensorsProto.h"
+#include "NuwaSensorsCore.h"
+#include "NuwaSensorsHid.h"
+#include "NuwaSensorsPack.h"
+#include "NuwaSensorsRpc.h"
+#include "ShengAdsp.h"
+#include "ShengQrtr.h"
+
+static int g_checks, g_failures;
+#define CHECK(c) do { g_checks++; if (!(c)) {printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); g_failures++;} } while (0)
+#define CHECK_EQ(a, b) do { const long long _a = (long long)(a), _b = (long long)(b); g_checks++; \
+    if (_a != _b) {printf("FAIL %s:%d: %s=%lld != %s=%lld\n", __FILE__, __LINE__, #a, _a, #b, _b); g_failures++;} } while (0)
+
+static uint32_t fb(float f)
+{
+    union {float f; uint32_t u;} u;
+    u.f = f;
+    return u.u;
+}
+
+static void put16t(uint8_t *p, uint32_t v) {p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8);}
+static void put32t(uint8_t *p, uint32_t v) {put16t(p, v); put16t(p + 2, v >> 16);}
+static void put64t(uint8_t *p, uint64_t v) {put32t(p, (uint32_t)v); put32t(p + 4, (uint32_t)(v >> 32));}
+static uint32_t get32t(const uint8_t *p) {return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;}
+static uint64_t get64t(const uint8_t *p) {return (uint64_t)get32t(p) | (uint64_t)get32t(p + 4) << 32;}
+
+typedef struct {
+    uint32_t msg;
+    uint64_t timestamp;
+    uint8_t payload[192];
+    uint32_t length;
+} TestEvent;
+
+static uint32_t build_events_message(uint8_t *out, uint32_t cap, const NspSuid *suid, const TestEvent *events, unsigned count)
+{
+    NspOut o;
+    nsp_out_init(&o, out, cap);
+    if (suid) {
+        const uint32_t mark = nsp_out_begin(&o, 1);
+        nsp_put_fixed64(&o, 1, suid->low);
+        nsp_put_fixed64(&o, 2, suid->high);
+        nsp_out_end(&o, mark);
+    }
+    for (unsigned i = 0; i < count; ++i) {
+        const uint32_t mark = nsp_out_begin(&o, 2);
+        nsp_put_fixed32(&o, 1, events[i].msg);
+        if (events[i].timestamp) nsp_put_fixed64(&o, 2, events[i].timestamp);
+        if (events[i].length) nsp_put_bytes(&o, 3, events[i].payload, events[i].length);
+        nsp_out_end(&o, mark);
+    }
+    return nsp_out_len(&o);
+}
+
+static uint32_t build_report_qmi(uint8_t *out, uint32_t cap, uint32_t qmi_message, const uint8_t *message, uint32_t length)
+{
+    const uint32_t total = 7 + 3 + 8 + 3 + 2 + length;
+    if (!out || total > cap) return 0;
+    out[0] = 4;
+    put16t(out + 1, 1);
+    put16t(out + 3, qmi_message);
+    put16t(out + 5, total - 7);
+    out[7] = 0x01; put16t(out + 8, 8); for (unsigned i = 0; i < 8; ++i) out[10 + i] = (uint8_t)(i + 1);
+    out[18] = 0x02; put16t(out + 19, 2 + length); put16t(out + 21, length);
+    for (uint32_t i = 0; i < length; ++i) out[23 + i] = message[i];
+    return total;
+}
+
+static uint32_t build_response_qmi(uint8_t *out, uint32_t cap, uint16_t txn, uint16_t result, uint16_t error, uint32_t status)
+{
+    const uint32_t total = 7 + 3 + 4 + 3 + 4;
+    if (!out || total > cap) return 0;
+    out[0] = 2;
+    put16t(out + 1, txn);
+    put16t(out + 3, NSP_QMI_REQ);
+    put16t(out + 5, total - 7);
+    out[7] = 0x02; put16t(out + 8, 4); put16t(out + 10, result); put16t(out + 12, error);
+    out[14] = 0x11; put16t(out + 15, 4); put32t(out + 17, status);
+    return total;
+}
+
+typedef struct {
+    int has_suid;
+    NspSuid suid;
+    uint32_t msg_id, delivery;
+    uint8_t payload[256];
+    uint32_t payload_length;
+} DecodedRequest;
+
+static int decode_request(const uint8_t *qmi, uint32_t length, uint16_t *txn, DecodedRequest *r)
+{
+    NspQmi m;
+    memset(r, 0, sizeof *r);
+    if (nsp_qmi_parse(qmi, length, &m) || m.type != NSP_QMI_REQUEST || m.message != NSP_QMI_REQ || !txn) return -1;
+    *txn = m.transaction;
+    uint32_t size = 0;
+    const uint8_t *tlv = nsp_qmi_tlv(&m, 0x01, &size);
+    if (!tlv || size < 2) return -1;
+    const uint32_t inner = (uint32_t)tlv[0] | (uint32_t)tlv[1] << 8;
+    if (inner + 2u > size) return -1;
+    NspIn in;
+    nsp_in_init(&in, tlv + 2, inner);
+    uint32_t field = 0, wire = 0;
+    int rc;
+    while ((rc = nsp_next(&in, &field, &wire)) == 1) {
+        const uint8_t *bytes = 0;
+        uint32_t n = 0;
+        if (field == 1 && wire == NSP_LEN) {
+            if (nsp_bytes_value(&in, wire, &bytes, &n)) return -1;
+            NspIn si;
+            nsp_in_init(&si, bytes, n);
+            uint32_t f = 0, w = 0;
+            int src;
+            while ((src = nsp_next(&si, &f, &w)) == 1) {
+                if (f == 1 && w == NSP_I64) {if (nsp_fixed64_value(&si, w, &r->suid.low)) return -1;}
+                else if (f == 2 && w == NSP_I64) {if (nsp_fixed64_value(&si, w, &r->suid.high)) return -1;}
+                else if (nsp_skip(&si, w)) return -1;
+            }
+            if (src < 0) return -1;
+            r->has_suid = 1;
+        } else if (field == 2 && wire == NSP_I32) {
+            if (nsp_fixed32_value(&in, wire, &r->msg_id)) return -1;
+        } else if (field == 3 && wire == NSP_LEN) {
+            if (nsp_bytes_value(&in, wire, &bytes, &n)) return -1;
+            NspIn si;
+            nsp_in_init(&si, bytes, n);
+            uint32_t f = 0, w = 0;
+            int src;
+            while ((src = nsp_next(&si, &f, &w)) == 1) {
+                uint64_t v = 0;
+                if (f == 2 && w == NSP_VARINT) {if (nsp_varint_value(&si, w, &v)) return -1; r->delivery = (uint32_t)v;}
+                else if (nsp_skip(&si, w)) return -1;
+            }
+            if (src < 0) return -1;
+        } else if (field == 4 && wire == NSP_LEN) {
+            if (nsp_bytes_value(&in, wire, &bytes, &n)) return -1;
+            NspIn si;
+            nsp_in_init(&si, bytes, n);
+            uint32_t f = 0, w = 0;
+            int src;
+            while ((src = nsp_next(&si, &f, &w)) == 1) {
+                const uint8_t *pb = 0;
+                uint32_t pn = 0;
+                if (f == 2 && w == NSP_LEN) {
+                    if (nsp_bytes_value(&si, w, &pb, &pn) || pn > sizeof r->payload) return -1;
+                    for (uint32_t i = 0; i < pn; ++i) r->payload[i] = pb[i];
+                    r->payload_length = pn;
+                } else if (nsp_skip(&si, w)) return -1;
+            }
+            if (src < 0) return -1;
+        } else if (nsp_skip(&in, wire)) return -1;
+    }
+    return rc < 0 ? -1 : 0;
+}
+
+static void attr_add_str(NspOut *ev, uint32_t id, const char *text)
+{
+    const uint32_t attr = nsp_out_begin(ev, 1);
+    nsp_put_varint(ev, 1, id);
+    const uint32_t val = nsp_out_begin(ev, 2);
+    const uint32_t data = nsp_out_begin(ev, 1);
+    nsp_put_string(ev, 2, text);
+    nsp_out_end(ev, data);
+    nsp_out_end(ev, val);
+    nsp_out_end(ev, attr);
+}
+
+static void attr_add_bool(NspOut *ev, uint32_t id, int value)
+{
+    const uint32_t attr = nsp_out_begin(ev, 1);
+    nsp_put_varint(ev, 1, id);
+    const uint32_t val = nsp_out_begin(ev, 2);
+    const uint32_t data = nsp_out_begin(ev, 1);
+    nsp_put_varint(ev, 5, value ? 1u : 0u);
+    nsp_out_end(ev, data);
+    nsp_out_end(ev, val);
+    nsp_out_end(ev, attr);
+}
+
+static void attr_add_sint(NspOut *ev, uint32_t id, int64_t value)
+{
+    const uint32_t attr = nsp_out_begin(ev, 1);
+    nsp_put_varint(ev, 1, id);
+    const uint32_t val = nsp_out_begin(ev, 2);
+    const uint32_t data = nsp_out_begin(ev, 1);
+    nsp_put_fixed64(ev, 4, (uint64_t)value);
+    nsp_out_end(ev, data);
+    nsp_out_end(ev, val);
+    nsp_out_end(ev, attr);
+}
+
+static void attr_add_rates(NspOut *ev, uint32_t id, const uint32_t *rates, unsigned count)
+{
+    const uint32_t attr = nsp_out_begin(ev, 1);
+    nsp_put_varint(ev, 1, id);
+    const uint32_t val = nsp_out_begin(ev, 2);
+    for (unsigned i = 0; i < count; ++i) {
+        const uint32_t data = nsp_out_begin(ev, 1);
+        nsp_put_fixed32(ev, 3, rates[i]);
+        nsp_out_end(ev, data);
+    }
+    nsp_out_end(ev, val);
+    nsp_out_end(ev, attr);
+}
+
+static uint32_t build_suid_payload(uint8_t *out, uint32_t cap, const char *type, const NspSuid *suids, unsigned count)
+{
+    NspOut o;
+    nsp_out_init(&o, out, cap);
+    nsp_put_string(&o, 1, type);
+    for (unsigned i = 0; i < count; ++i) {
+        const uint32_t mark = nsp_out_begin(&o, 2);
+        nsp_put_fixed64(&o, 1, suids[i].low);
+        nsp_put_fixed64(&o, 2, suids[i].high);
+        nsp_out_end(&o, mark);
+    }
+    return nsp_out_len(&o);
+}
+
+static uint32_t build_sensor_payload(uint8_t *out, uint32_t cap, const uint32_t *values, unsigned count, int status, int packed)
+{
+    NspOut o;
+    nsp_out_init(&o, out, cap);
+    if (packed) {
+        uint8_t bytes[64];
+        for (unsigned i = 0; i < count && i * 4 + 4 <= sizeof bytes; ++i) put32t(bytes + i * 4, values[i]);
+        nsp_put_bytes(&o, 1, bytes, count * 4);
+    } else {
+        for (unsigned i = 0; i < count; ++i) nsp_put_fixed32(&o, 1, values[i]);
+    }
+    if (status >= 0) nsp_put_varint(&o, 2, (uint64_t)status);
+    return nsp_out_len(&o);
+}
+
+static uint32_t build_prox_payload(uint8_t *out, uint32_t cap, int64_t type, uint64_t raw, int64_t status)
+{
+    NspOut o;
+    nsp_out_init(&o, out, cap);
+    nsp_put_varint(&o, 1, (uint64_t)type);
+    nsp_put_varint(&o, 2, raw);
+    if (status >= 0) nsp_put_varint(&o, 3, (uint64_t)status);
+    return nsp_out_len(&o);
+}
+
+/* ---- simulated hub ---- */
+typedef struct {
+    NuwaSnsCore core;
+    NuwaSnsOps ops;
+    uint64_t now;
+    int send_rc;
+    uint8_t tx[16][256];
+    uint32_t tx_length[16];
+    int tx_count;
+    NuwaSnsSample samples[32];
+    int sample_count;
+    int orientations[8];
+    int orientation_count;
+    int found[NSK_COUNT];
+    char lines[32][192];
+    int line_count;
+} Hub;
+
+static uint64_t hub_now(void *ctx) {return ((Hub *)ctx)->now;}
+static int hub_send(void *ctx, const uint8_t *data, uint32_t length)
+{
+    Hub *h = (Hub *)ctx;
+    if (h->send_rc) return -1;
+    if (h->tx_count < 16 && length <= sizeof h->tx[0]) {
+        for (uint32_t i = 0; i < length; ++i) h->tx[h->tx_count][i] = data[i];
+        h->tx_length[h->tx_count] = length;
+        h->tx_count++;
+    }
+    return 0;
+}
+static void hub_trace(void *ctx, const char *line)
+{
+    Hub *h = (Hub *)ctx;
+    if (h->line_count < 32) {
+        uint32_t i = 0;
+        for (; line && line[i] && i + 1 < sizeof h->lines[0]; ++i) h->lines[h->line_count][i] = line[i];
+        h->lines[h->line_count][i] = 0;
+        h->line_count++;
+    }
+}
+static void hub_sample(void *ctx, const NuwaSnsSample *s)
+{
+    Hub *h = (Hub *)ctx;
+    if (h->sample_count < 32) h->samples[h->sample_count++] = *s;
+}
+static void hub_found(void *ctx, unsigned kind)
+{
+    Hub *h = (Hub *)ctx;
+    if (kind < NSK_COUNT) h->found[kind] = 1;
+}
+static void hub_orientation(void *ctx, int state)
+{
+    Hub *h = (Hub *)ctx;
+    if (h->orientation_count < 8) h->orientations[h->orientation_count++] = state;
+}
+
+static void hub_init(Hub *h, const NuwaSnsConfig *cfg)
+{
+    memset(h, 0, sizeof *h);
+    h->ops.context = h;
+    h->ops.now_ms = hub_now;
+    h->ops.send = hub_send;
+    h->ops.trace = hub_trace;
+    h->ops.sample = hub_sample;
+    h->ops.found = hub_found;
+    h->ops.orientation = hub_orientation;
+    h->now = 1000;
+    nuwa_sns_core_init(&h->core, &h->ops, cfg);
+}
+
+static int hub_sent(Hub *h, uint16_t *txn, DecodedRequest *r)
+{
+    if (h->tx_count <= 0) return -1;
+    return decode_request(h->tx[h->tx_count - 1], h->tx_length[h->tx_count - 1], txn, r);
+}
+
+static void hub_reply(Hub *h, uint16_t txn, uint16_t result, uint16_t error)
+{
+    uint8_t buf[32];
+    const uint32_t n = build_response_qmi(buf, sizeof buf, txn, result, error, 0);
+    nuwa_sns_core_receive(&h->core, buf, n);
+}
+
+static void hub_report(Hub *h, const NspSuid *suid, const TestEvent *events, unsigned count)
+{
+    uint8_t message[1024], qmi[1200];
+    const uint32_t n = build_events_message(message, sizeof message, suid, events, count);
+    const uint32_t q = build_report_qmi(qmi, sizeof qmi, NSP_QMI_REPORT, message, n);
+    nuwa_sns_core_receive(&h->core, qmi, q);
+}
+
+static void hub_send_event(Hub *h, const NspSuid *suid, uint32_t msg, const uint8_t *payload, uint32_t length)
+{
+    TestEvent ev;
+    memset(&ev, 0, sizeof ev);
+    ev.msg = msg;
+    ev.timestamp = 12345;
+    if (length > sizeof ev.payload) length = sizeof ev.payload;
+    for (uint32_t i = 0; i < length; ++i) ev.payload[i] = payload[i];
+    ev.length = length;
+    hub_report(h, suid, &ev, 1);
+}
+
+static void hub_suid_event(Hub *h, const char *type, const NspSuid *suid)
+{
+    uint8_t payload[96];
+    const uint32_t n = build_suid_payload(payload, sizeof payload, type, suid, 1);
+    TestEvent ev;
+    memset(&ev, 0, sizeof ev);
+    ev.msg = NSP_MSG_SUID_EVENT;
+    for (uint32_t i = 0; i < n; ++i) ev.payload[i] = payload[i];
+    ev.length = n;
+    hub_report(h, &nsp_suid_lookup, &ev, 1);
+}
+
+static void hub_sensor_event(Hub *h, const NspSuid *suid, const uint32_t *values, unsigned count, int status, int packed)
+{
+    uint8_t payload[128];
+    const uint32_t n = build_sensor_payload(payload, sizeof payload, values, count, status, packed);
+    hub_send_event(h, suid, NSP_MSG_SENSOR_EVENT, payload, n);
+}
+
+static uint32_t build_attrs(uint8_t *out, uint32_t cap, const char *name, const char *vendor, int available, int stream_type,
+                            const uint32_t *rates, unsigned rate_count)
+{
+    NspOut o;
+    nsp_out_init(&o, out, cap);
+    if (name) attr_add_str(&o, NSP_ATTR_NAME, name);
+    if (vendor) attr_add_str(&o, NSP_ATTR_VENDOR, vendor);
+    attr_add_bool(&o, NSP_ATTR_AVAILABLE, available);
+    attr_add_bool(&o, NSP_ATTR_PHYSICAL_SENSOR, 1);
+    attr_add_sint(&o, NSP_ATTR_STREAM_TYPE, stream_type);
+    attr_add_sint(&o, NSP_ATTR_VERSION, 7);
+    if (rates && rate_count) attr_add_rates(&o, NSP_ATTR_RATES, rates, rate_count);
+    return nsp_out_len(&o);
+}
+
+/* ============================== protocol tests ============================== */
+static void test_proto(void)
+{
+    uint8_t buf[256], out[512];
+    NspOut o;
+
+    const uint32_t suid_len = nsp_build_suid_req(buf, sizeof buf, "accel", 1, 1);
+    const uint8_t expect_suid[] = {0x0a, 5, 'a', 'c', 'c', 'e', 'l', 0x10, 1, 0x18, 1};
+    CHECK_EQ(suid_len, sizeof expect_suid);
+    CHECK(memcmp(buf, expect_suid, sizeof expect_suid) == 0);
+    CHECK_EQ(nsp_build_suid_req(buf, 4, "accel", 1, 1), 0);
+    CHECK_EQ(nsp_build_suid_req(buf, sizeof buf, "", 1, 0), 6);   /* empty required string + flags */
+
+    const uint32_t rate = fb(25.0f);
+    CHECK_EQ(rate, 0x41c80000u);
+    const uint32_t cfg_len = nsp_build_sensor_config(buf, sizeof buf, rate);
+    const uint8_t expect_cfg[] = {0x0d, 0x00, 0x00, 0xc8, 0x41};
+    CHECK_EQ(cfg_len, sizeof expect_cfg);
+    CHECK(memcmp(buf, expect_cfg, sizeof expect_cfg) == 0);
+
+    const NspSuid suid = {0x1122334455667788ull, 0x99aabbccddeeff00ull};
+    const uint8_t payload[] = {0x0d, 1, 2, 3, 4};
+    const uint32_t req_len = nsp_build_client_request(buf, sizeof buf, &suid, 513, NSP_DELIVERY_WAKEUP, payload, sizeof payload, -1);
+    CHECK(req_len > 20);
+    NspIn in;
+    nsp_in_init(&in, buf, req_len);
+    uint32_t field = 0, wire = 0;
+    int seen_suid = 0, seen_msg = 0, seen_susp = 0, seen_req = 0;
+    int rc;
+    while ((rc = nsp_next(&in, &field, &wire)) == 1) {
+        if (field == 1 && wire == NSP_LEN) {
+            const uint8_t *b = 0;
+            uint32_t n = 0;
+            if (nsp_bytes_value(&in, wire, &b, &n)) break;
+            NspIn si;
+            nsp_in_init(&si, b, n);
+            uint32_t f = 0, w = 0;
+            while (nsp_next(&si, &f, &w) == 1) {
+                uint64_t v = 0;
+                if (f == 1 && w == NSP_I64) {nsp_fixed64_value(&si, w, &v); seen_suid |= v == suid.low ? 1 : 0;}
+                else if (f == 2 && w == NSP_I64) {nsp_fixed64_value(&si, w, &v); seen_suid |= v == suid.high ? 2 : 0;}
+                else nsp_skip(&si, w);
+            }
+        } else if (field == 2 && wire == NSP_I32) {
+            uint32_t v = 0;
+            nsp_fixed32_value(&in, wire, &v);
+            seen_msg = v == 513;
+        } else if (field == 3 && wire == NSP_LEN) {
+            seen_susp = 1;
+            nsp_skip(&in, wire);
+        } else if (field == 4 && wire == NSP_LEN) {
+            seen_req = 1;
+            nsp_skip(&in, wire);
+        } else {
+            nsp_skip(&in, wire);
+        }
+    }
+    CHECK_EQ(rc, 0);
+    CHECK_EQ(seen_suid, 3);
+    CHECK(seen_msg);
+    CHECK(seen_susp);
+    CHECK(seen_req);
+
+    /* empty request body still writes the required field 4 */
+    const uint32_t empty_len = nsp_build_client_request(buf, sizeof buf, &suid, 1, 0, 0, 0, -1);
+    CHECK(empty_len > 0);
+    CHECK(out[0] == 0);
+    nsp_in_init(&in, buf, empty_len);
+    int saw_empty_req = 0;
+    while ((rc = nsp_next(&in, &field, &wire)) == 1) {
+        if (field == 4 && wire == NSP_LEN) {
+            const uint8_t *b = 0;
+            uint32_t n = 99;
+            nsp_bytes_value(&in, wire, &b, &n);
+            saw_empty_req = (n == 0);
+        } else {
+            nsp_skip(&in, wire);
+        }
+    }
+    CHECK(saw_empty_req);
+    CHECK_EQ(nsp_build_client_request(buf, sizeof buf, 0, 1, 0, 0, 0, -1), 0);
+
+    /* multi-byte nested length rollover */
+    uint8_t big[300];
+    for (unsigned i = 0; i < sizeof big; ++i) big[i] = (uint8_t)i;
+    nsp_out_init(&o, out, sizeof out);
+    const uint32_t mark = nsp_out_begin(&o, 7);
+    nsp_put_bytes(&o, 2, big, sizeof big);
+    nsp_out_end(&o, mark);
+    const uint32_t nested_len = nsp_out_len(&o);
+    CHECK(nested_len > 300);
+    nsp_in_init(&in, out, nested_len);
+    CHECK_EQ(nsp_next(&in, &field, &wire), 1);
+    CHECK_EQ(field, 7);
+    CHECK_EQ(wire, NSP_LEN);
+    {
+        const uint8_t *b = 0;
+        uint32_t n = 0;
+        CHECK_EQ(nsp_bytes_value(&in, wire, &b, &n), 0);
+        CHECK_EQ(n, sizeof big + 3);
+    }
+    /* overflow is reported as zero length */
+    nsp_out_init(&o, out, 8);
+    nsp_put_bytes(&o, 1, big, 64);
+    CHECK_EQ(nsp_out_len(&o), 0);
+    CHECK(o.overflow);
+
+    /* malformed wire */
+    const uint8_t bad_varint[] = {0x08, 0x80};
+    nsp_in_init(&in, bad_varint, sizeof bad_varint);
+    CHECK_EQ(nsp_next(&in, &field, &wire), 1);
+    uint64_t v = 0;
+    CHECK_EQ(nsp_varint_value(&in, wire, &v), -1);
+    const uint8_t zero_tag[] = {0x00};
+    nsp_in_init(&in, zero_tag, sizeof zero_tag);
+    CHECK(nsp_next(&in, &field, &wire) < 0);
+    const uint8_t group_wire[] = {0x0b};
+    nsp_in_init(&in, group_wire, sizeof group_wire);
+    CHECK_EQ(nsp_next(&in, &field, &wire), 1);
+    CHECK(nsp_skip(&in, wire) < 0);
+    const uint8_t overlong[] = {0x08, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x02};
+    nsp_in_init(&in, overlong, sizeof overlong);
+    CHECK_EQ(nsp_next(&in, &field, &wire), 1);
+    CHECK(nsp_varint_value(&in, wire, &v) < 0);
+    const uint8_t trunc_len[] = {0x0a, 0x05, 'a', 'b'};
+    nsp_in_init(&in, trunc_len, sizeof trunc_len);
+    CHECK_EQ(nsp_next(&in, &field, &wire), 1);
+    {
+        const uint8_t *b = 0;
+        uint32_t n = 0;
+        CHECK(nsp_bytes_value(&in, wire, &b, &n) < 0);
+    }
+
+    /* QMI request frame */
+    const uint8_t inner[] = {1, 2, 3, 4, 5};
+    const uint32_t q = nsp_build_qmi_request(buf, sizeof buf, 0x1234, inner, sizeof inner, 0);
+    CHECK_EQ(q, 7 + 3 + 2 + 5 + 4);
+    CHECK_EQ(buf[0], NSP_QMI_REQUEST);
+    CHECK_EQ(buf[1] | buf[2] << 8, 0x1234);
+    CHECK_EQ(buf[3] | buf[4] << 8, NSP_QMI_REQ);
+    CHECK_EQ(buf[5] | buf[6] << 8, 3 + 2 + 5 + 4);
+    CHECK_EQ(buf[7], 0x01);
+    CHECK_EQ(buf[8] | buf[9] << 8, 7);
+    CHECK_EQ(buf[10] | buf[11] << 8, 5);
+    CHECK(memcmp(buf + 12, inner, sizeof inner) == 0);
+    CHECK_EQ(buf[17], 0x10);
+    CHECK_EQ(buf[18] | buf[19] << 8, 1);
+    CHECK_EQ(buf[20], 0);
+    CHECK_EQ(nsp_build_qmi_request(buf, sizeof buf, 1, inner, 0, 0), 0);
+    CHECK_EQ(nsp_build_qmi_request(buf, 10, 1, inner, sizeof inner, 0), 0);
+
+    /* QMI parse and TLVs */
+    NspQmi m;
+    CHECK(nsp_qmi_parse(buf, q, &m) == 0);
+    CHECK(nsp_qmi_parse(buf, 6, &m) < 0);
+    uint32_t tlv_size = 0;
+    CHECK(nsp_qmi_tlv(&m, 0x01, &tlv_size) != 0);
+    CHECK_EQ(tlv_size, 7);
+    CHECK(nsp_qmi_tlv(&m, 0x77, &tlv_size) == 0);
+    CHECK(nsp_qmi_response(&m, 0) < 0);
+
+    /* response + status */
+    const uint32_t rn = build_response_qmi(out, sizeof out, 0x4242, 0, 0, 0);
+    CHECK_EQ(rn, 21);
+    CHECK(nsp_qmi_parse(out, rn, &m) == 0);
+    NspQmiResponse resp;
+    CHECK(nsp_qmi_response(&m, &resp) == 0);
+    CHECK_EQ(resp.result, 0);
+    CHECK_EQ(resp.error, 0);
+    CHECK_EQ(resp.has_status, 1);
+    CHECK(nsp_response_ok(&resp));
+    resp.has_status = 1; resp.status = 5;
+    CHECK(!nsp_response_ok(&resp));
+    resp.status = 0; resp.error = 2;
+    CHECK(!nsp_response_ok(&resp));
+    CHECK(nsp_qmi_response(&m, 0) < 0);
+    const uint8_t short_result[] = {2, 1, 0, 0x20, 0, 5, 0, 0x02, 2, 0, 0, 0};
+    CHECK(nsp_qmi_parse(short_result, sizeof short_result, &m) == 0);
+    CHECK(nsp_qmi_response(&m, &resp) < 0);
+
+    /* events message out-of-order suid, multiple events */
+    TestEvent evs[3];
+    memset(evs, 0, sizeof evs);
+    evs[0].msg = NSP_MSG_SUID_DONE_EVENT;
+    evs[0].timestamp = 0x0102030405060708ull;
+    evs[1].msg = NSP_MSG_ERROR_EVENT;
+    evs[1].payload[0] = 0x08; evs[1].payload[1] = 0x2a; evs[1].length = 2;
+    evs[2].msg = NSP_MSG_SUID_DONE_EVENT;
+    const uint32_t em = build_events_message(out, sizeof out, &suid, evs, 3);
+    CHECK(em > 0);
+    NspEvents events;
+    CHECK(nsp_events_open(&events, out, em) == 0);
+    CHECK(events.has_suid && nsp_suid_equal(&events.suid, &suid));
+    NspEvent ev;
+    CHECK_EQ(nsp_events_next(&events, &ev), 1);
+    CHECK_EQ(ev.msg_id, NSP_MSG_SUID_DONE_EVENT);
+    CHECK_EQ(ev.timestamp, 0x0102030405060708ull);
+    CHECK_EQ(nsp_events_next(&events, &ev), 1);
+    CHECK_EQ(ev.msg_id, NSP_MSG_ERROR_EVENT);
+    CHECK_EQ(ev.length, 2);
+    CHECK_EQ(nsp_events_next(&events, &ev), 1);
+    CHECK_EQ(ev.msg_id, NSP_MSG_SUID_DONE_EVENT);
+    CHECK_EQ(nsp_events_next(&events, &ev), 0);
+    /* malformed event message */
+    const uint8_t bad_events[] = {0x12, 0x02, 0x08, 0x80};
+    CHECK(nsp_events_open(&events, bad_events, sizeof bad_events) == 0);
+    CHECK(nsp_events_next(&events, &ev) < 0);
+    /* report header */
+    uint8_t report_buf[256], message_buf[128];
+    const uint32_t msg_len = build_events_message(message_buf, sizeof message_buf, &suid, evs, 1);
+    const uint32_t rep_len = build_report_qmi(report_buf, sizeof report_buf, NSP_QMI_REPORT, message_buf, msg_len);
+    CHECK(nsp_qmi_parse(report_buf, rep_len, &m) == 0);
+    int has_client = 0;
+    uint64_t client = 0;
+    const uint8_t *msg = 0;
+    uint32_t msg_size = 0;
+    CHECK(nsp_qmi_report(&m, &has_client, &client, &msg, &msg_size) == 0);
+    CHECK_EQ(has_client, 1);
+    CHECK_EQ(client, 0x0807060504030201ull);
+    CHECK_EQ(msg_size, msg_len);
+    CHECK(memcmp(msg, message_buf, msg_len) == 0);
+    /* count larger than TLV */
+    const uint8_t bad_count[] = {4, 1, 0, 0x21, 0, 5, 0, 0x02, 3, 0, 5, 0, 0};
+    CHECK(nsp_qmi_parse(bad_count, sizeof bad_count, &m) == 0);
+    CHECK(nsp_qmi_report(&m, &has_client, &client, &msg, &msg_size) < 0);
+
+    /* sensor event: unpacked, packed, status, >8 values */
+    const uint32_t vals[] = {fb(1.5f), fb(-2.25f), fb(0.0f), fb(9.80665f)};
+    uint32_t pn = build_sensor_payload(buf, sizeof buf, vals, 4, 3, 0);
+    NspSensorEvent se;
+    CHECK(nsp_parse_sensor_event(buf, pn, &se) == 0);
+    CHECK_EQ(se.count, 4);
+    CHECK_EQ(se.data[1], fb(-2.25f));
+    CHECK_EQ(se.status, 3);
+    pn = build_sensor_payload(buf, sizeof buf, vals, 4, -1, 1);
+    CHECK(nsp_parse_sensor_event(buf, pn, &se) == 0);
+    CHECK_EQ(se.count, 4);
+    CHECK_EQ(se.data[3], fb(9.80665f));
+    CHECK_EQ(se.status, -1);
+    uint32_t many[10];
+    for (unsigned i = 0; i < 10; ++i) many[i] = fb((float)i);
+    pn = build_sensor_payload(buf, sizeof buf, many, 10, 0, 1);
+    CHECK(nsp_parse_sensor_event(buf, pn, &se) == 0);
+    CHECK_EQ(se.count, 8);
+    CHECK_EQ(se.more, 2);
+    const uint8_t bad_packed[] = {0x0a, 0x03, 1, 2, 3};
+    CHECK(nsp_parse_sensor_event(bad_packed, sizeof bad_packed, &se) < 0);
+    const uint8_t bad_wire[] = {0x0b};
+    CHECK(nsp_parse_sensor_event(bad_wire, sizeof bad_wire, &se) < 0);
+
+    /* proximity, error, suid payloads */
+    NspProximityEvent pe;
+    pn = build_prox_payload(buf, sizeof buf, NSP_PROXIMITY_NEAR, 0x123456789ull, 2);
+    CHECK(nsp_parse_proximity_event(buf, pn, &pe) == 0);
+    CHECK_EQ(pe.type, NSP_PROXIMITY_NEAR);
+    CHECK_EQ(pe.raw_adc, 0x123456789ull);
+    CHECK_EQ(pe.status, 2);
+    const uint8_t prox_missing[] = {0x10, 0x05};
+    CHECK(nsp_parse_proximity_event(prox_missing, sizeof prox_missing, &pe) < 0);
+    const uint8_t err_payload[] = {0x08, 0x7f};
+    int64_t errv = 0;
+    CHECK(nsp_parse_error_event(err_payload, sizeof err_payload, &errv) == 0);
+    CHECK_EQ(errv, 127);
+    NspSuid two[2] = {{1, 2}, {3, 4}};
+    pn = build_suid_payload(buf, sizeof buf, "accel", two, 2);
+    NspSuidEvent su;
+    CHECK(nsp_parse_suid_event(buf, pn, &su) == 0);
+    CHECK(strcmp(su.data_type, "accel") == 0);
+    CHECK_EQ(su.count, 2);
+    CHECK_EQ(su.suid[1].high, 4);
+    const uint8_t bad_suid[] = {0x12, 0x02, 0x08, 0x80};
+    CHECK(nsp_parse_suid_event(bad_suid, sizeof bad_suid, &su) < 0);
+
+    /* attributes */
+    const uint32_t rates[] = {fb(12.5f), fb(25.0f), fb(50.0f)};
+    NspOut attr_out;
+    nsp_out_init(&attr_out, buf, sizeof buf);
+    attr_add_str(&attr_out, NSP_ATTR_NAME, "lsm6dso_accel");
+    attr_add_str(&attr_out, NSP_ATTR_VENDOR, "STMicro");
+    attr_add_bool(&attr_out, NSP_ATTR_AVAILABLE, 1);
+    attr_add_bool(&attr_out, NSP_ATTR_PHYSICAL_SENSOR, 1);
+    attr_add_bool(&attr_out, NSP_ATTR_DRI, 0);
+    attr_add_sint(&attr_out, NSP_ATTR_STREAM_TYPE, NSP_STREAM_STREAMING);
+    attr_add_sint(&attr_out, NSP_ATTR_FIFO_SIZE, 1024);
+    attr_add_sint(&attr_out, NSP_ATTR_HW_ID, 3);
+    attr_add_sint(&attr_out, 99, 7);   /* unknown */
+    attr_add_rates(&attr_out, NSP_ATTR_RATES, rates, 3);
+    const uint32_t an = nsp_out_len(&attr_out);
+    NspAttrs attrs;
+    nsp_attrs_clear(&attrs);
+    CHECK(nsp_parse_attr_event(buf, an, &attrs) == 0);
+    CHECK(strcmp(attrs.name, "lsm6dso_accel") == 0);
+    CHECK(strcmp(attrs.vendor, "STMicro") == 0);
+    CHECK_EQ(attrs.available, 1);
+    CHECK_EQ(attrs.physical, 1);
+    CHECK_EQ(attrs.dri, 0);
+    CHECK_EQ(attrs.stream_type, NSP_STREAM_STREAMING);
+    CHECK_EQ(attrs.fifo_size, 1024);
+    CHECK_EQ(attrs.hw_id, 3);
+    CHECK_EQ(attrs.rate_count, 3);
+    CHECK_EQ(attrs.rates[0], fb(12.5f));
+    CHECK_EQ(attrs.rates[2], fb(50.0f));
+    const uint8_t bad_attr[] = {0x0a, 0x02, 0x08, 0x80};
+    CHECK(nsp_parse_attr_event(bad_attr, sizeof bad_attr, &attrs) < 0);
+
+    /* integer-only float conversions */
+    CHECK_EQ(nsp_f32_from_ratio(25, 1), fb(25.0f));
+    CHECK_EQ(nsp_f32_from_ratio(25000, 1), fb(25000.0f));
+    CHECK_EQ(nsp_f32_from_ratio(1000000000ull / 40000, 1000), fb(25.0f));
+    CHECK_EQ(nsp_f32_from_ratio(0, 1), 0);
+    CHECK_EQ(nsp_f32_from_ratio(1, 0), 0);
+    CHECK_EQ(nsp_f32_from_ratio(1ull << 40, 1), 0);
+    CHECK_EQ(nsp_f32_milli(fb(1.5f)), 1500);
+    CHECK_EQ(nsp_f32_milli(fb(-2.25f)), -2250);
+    CHECK_EQ(nsp_f32_milli(0x7f800000u), 0x7fffffff);
+    CHECK_EQ(nsp_f32_milli(0xff800000u), (int32_t)0x80000000u);
+    CHECK(nsp_f32_milli(0x7fc00000u) == 0);
+    CHECK_EQ(nsp_f32_fixed(fb(1.0f)), 65536);
+    CHECK_EQ(nsp_f32_fixed(fb(-0.5f)), -32768);
+    const int32_t g1 = nsp_f32_accel_g(fb(9.80665f));
+    CHECK(g1 <= -65532 && g1 >= -65540);
+    const int32_t p1 = nsp_f32_pressure_kpa(fb(1013.25f));
+    CHECK(p1 > 6630000 && p1 < 6650000);
+    CHECK_EQ(nsp_f32_lux(fb(123.5f), 1000), 124);
+    CHECK_EQ(nsp_f32_lux(fb(123.5f), 500), 62);
+    CHECK_EQ(nsp_f32_lux(fb(-4.0f), 1000), 0);
+    CHECK(nsp_f32_positive(fb(0.5f)));
+    CHECK(!nsp_f32_positive(0));
+    CHECK(!nsp_f32_positive(fb(-1.0f)));
+    CHECK(!nsp_f32_positive(0x7f800000u));
+    CHECK(!nsp_f32_positive(0x7fc00000u));
+
+    /* axes */
+    NspAxes accel, gyro, mag;
+    nsp_axes_identity(&accel);
+    nsp_axes_identity(&gyro);
+    nsp_axes_identity(&mag);
+    CHECK(nsp_axes_valid(&accel));
+    CHECK_EQ(nsp_axes_parse("", &accel, &gyro, &mag), -1);
+    CHECK_EQ(nsp_axes_parse("a+x+y+z", &accel, &gyro, &mag), 0);
+    CHECK(memcmp(&accel, &(NspAxes){{0, 1, 2}, {0, 0, 0}}, sizeof accel) == 0);
+    CHECK_EQ(nsp_axes_parse("a-y+x+z", &accel, &gyro, &mag), 0);
+    CHECK_EQ(nsp_axes_parse("g+y-z+x,m-x+y+z", &accel, &gyro, &mag), 0);
+    const int32_t axes_in[3] = {65536, 131072, 196608};
+    int32_t mapped[3];
+    nsp_axes_apply(&accel, axes_in, mapped);
+    CHECK_EQ(mapped[0], -131072);
+    CHECK_EQ(mapped[1], 65536);
+    CHECK_EQ(mapped[2], 196608);
+    const NspAxes bad_maps[] = {
+        {{0, 0, 0}, {0, 0, 0}},   /* duplicate axis */
+        {{0, 1, 3}, {0, 0, 0}},   /* out of range */
+        {{0, 1, 2}, {0, 2, 0}},   /* bad neg */
+    };
+    for (unsigned i = 0; i < 1; ++i) CHECK(!nsp_axes_valid(&bad_maps[i]));
+    CHECK(!nsp_axes_valid(0));
+    CHECK_EQ(nsp_axes_parse("ax+y+z", &accel, &gyro, &mag), -1);
+    CHECK_EQ(nsp_axes_parse("a+x+x+y", &accel, &gyro, &mag), -1);
+    CHECK_EQ(nsp_axes_parse("a+x+y+z,a+x+y+z", &accel, &gyro, &mag), -1);
+    CHECK_EQ(nsp_axes_parse("a+x+y+z,", &accel, &gyro, &mag), -1);
+    const int32_t extreme[3] = {(int32_t)0x80000000u, 0, 0};
+    int32_t extreme_out[3];
+    NspAxes flip;
+    nsp_axes_identity(&flip);
+    flip.src[0] = 0; flip.neg[0] = 1;
+    nsp_axes_apply(&flip, extreme, extreme_out);
+    CHECK_EQ(extreme_out[0], 0x7fffffff);
+    nsp_suid_equal(0, &suid);
+}
+
+/* ============================== HID policy tests ============================== */
+static void test_hid(void)
+{
+    const NuwaHidKind *accel = nsh_kind(NSH_KIND_ACCEL);
+    const NuwaHidKind *gyro = nsh_kind(NSH_KIND_GYRO);
+    const NuwaHidKind *orient = nsh_kind(NSH_KIND_ORIENT);
+    const NuwaHidKind *light = nsh_kind(NSH_KIND_LIGHT);
+    const NuwaHidKind *prox = nsh_kind(NSH_KIND_PROX);
+    CHECK(accel && gyro && orient && light && prox);
+    CHECK(nsh_kind(NSH_KIND_COUNT) == 0);
+    CHECK_EQ(accel->page, 0xff00); CHECK_EQ(accel->usage, 3);
+    CHECK_EQ(gyro->page, 0xff00); CHECK_EQ(gyro->usage, 9);
+    CHECK_EQ(orient->page, 0x20); CHECK_EQ(orient->usage, 0x8a);
+    CHECK_EQ(light->page, 0xff00); CHECK_EQ(light->usage, 4);
+    CHECK_EQ(prox->page, 0xff00); CHECK_EQ(prox->usage, 8);
+    CHECK_EQ(prox->placement, 1);
+    CHECK(strcmp(accel->transport, "ADSP") == 0);
+
+    uint32_t klen = 0, alen = 0, glen = 0, olen = 0, llen = 0, plen = 0;
+    const uint8_t *kbd = nsh_keyboard_descriptor(&klen);
+    const uint8_t *ad = nsh_kind_descriptor(NSH_KIND_ACCEL, &alen);
+    const uint8_t *gd = nsh_kind_descriptor(NSH_KIND_GYRO, &glen);
+    const uint8_t *od = nsh_kind_descriptor(NSH_KIND_ORIENT, &olen);
+    const uint8_t *ld = nsh_kind_descriptor(NSH_KIND_LIGHT, &llen);
+    const uint8_t *pd = nsh_kind_descriptor(NSH_KIND_PROX, &plen);
+    CHECK(kbd && ad && gd && od && ld && pd);
+    CHECK_EQ(klen, 73);
+    CHECK_EQ(kbd[0], 0x05); CHECK_EQ(kbd[1], 0x01); CHECK_EQ(kbd[2], 0x09); CHECK_EQ(kbd[3], 0x06);
+    CHECK_EQ(kbd[klen - 1], 0xc0);
+    CHECK_EQ(alen, 38); CHECK_EQ(ad[0], 0x05); CHECK_EQ(ad[1], 0x20); CHECK_EQ(ad[2], 0x09); CHECK_EQ(ad[3], 0x73);
+    CHECK_EQ(ad[7], 0x04); CHECK_EQ(ad[alen - 1], 0xc0);
+    CHECK_EQ(glen, 38); CHECK_EQ(gd[3], 0x7a); CHECK_EQ(gd[7], 0x06);
+    CHECK_EQ(olen, 56); CHECK_EQ(od[3], 0x8a); CHECK_EQ(od[7], 0x05);
+    CHECK_EQ(od[olen - 1], 0xc0);
+    int saw_ts_page = 0;
+    for (uint32_t i = 0; i + 3 < olen; ++i) if (od[i] == 0x06 && od[i + 1] == 0x15 && od[i + 2] == 0xff && od[i + 3] == 0x09) saw_ts_page = 1;
+    CHECK(saw_ts_page);
+    CHECK_EQ(llen, 33); CHECK_EQ(ld[4], 0x04);
+    CHECK_EQ(plen, 33); CHECK_EQ(pd[4], 0x08);
+    uint32_t bad_len = 123;
+    CHECK(nsh_kind_descriptor(NSH_KIND_COUNT, &bad_len) == 0);
+    CHECK_EQ(bad_len, 0);
+
+    uint8_t comb[256];
+    uint32_t clen = 0;
+    CHECK_EQ(nsh_combined_descriptor(NSH_KIND_ACCEL, 0, comb, sizeof comb, &clen), 0);
+    CHECK_EQ(clen, klen + alen);
+    CHECK(memcmp(comb, kbd, klen) == 0);
+    CHECK(memcmp(comb + klen, ad, alen) == 0);
+    CHECK_EQ(nsh_combined_descriptor(NSH_KIND_ORIENT, 1, comb, sizeof comb, &clen), 0);
+    CHECK_EQ(clen, olen);
+    CHECK(memcmp(comb, od, olen) == 0);
+    CHECK_EQ(nsh_combined_descriptor(NSH_KIND_ACCEL, 0, comb, 10, &clen), -1);
+    CHECK_EQ(nsh_combined_descriptor(NSH_KIND_COUNT, 0, comb, sizeof comb, &clen), -1);
+    CHECK_EQ(nsh_combined_descriptor(NSH_KIND_PROX, 0, comb, sizeof comb, &clen), 0);
+
+    uint16_t pairs[2][2];
+    CHECK_EQ(nsh_stamp_pairs(NSH_KIND_ACCEL, pairs), 2);
+    CHECK_EQ(pairs[0][0], 0xff00); CHECK_EQ(pairs[0][1], 3);
+    CHECK_EQ(pairs[1][0], 0x20); CHECK_EQ(pairs[1][1], 0x73);
+    CHECK_EQ(nsh_stamp_pairs(NSH_KIND_GYRO, pairs), 2);
+    CHECK_EQ(pairs[0][1], 9); CHECK_EQ(pairs[1][1], 0x7a);
+    CHECK_EQ(nsh_stamp_pairs(NSH_KIND_ORIENT, pairs), 0);
+    CHECK_EQ(nsh_stamp_pairs(NSH_KIND_LIGHT, pairs), 0);
+    CHECK_EQ(nsh_stamp_pairs(NSH_KIND_LIGHT, 0), 0);
+
+    CHECK_EQ(nsh_fixed16_milli(65536), 1000);
+    CHECK_EQ(nsh_fixed16_milli(-65536), -1000);
+    CHECK_EQ(nsh_fixed16_milli(32768), 500);
+    CHECK_EQ(nsh_fixed16_milli(0), 0);
+    CHECK_EQ(nsh_fixed16_milli(33), 1);
+    CHECK_EQ(nsh_fixed16_milli(100000000), 32767);
+    CHECK_EQ(nsh_fixed16_milli(-100000000), -32768);
+
+    uint8_t report[10];
+    memset(report, 0, sizeof report);
+    CHECK_EQ(nsh_pack_motion_report(NSH_KIND_ACCEL, 65536, -65536, 32768, report), 7);
+    const uint8_t expect_accel[] = {4, 0xe8, 0x03, 0x18, 0xfc, 0xf4, 0x01};
+    CHECK(memcmp(report, expect_accel, sizeof expect_accel) == 0);
+    CHECK_EQ(nsh_pack_motion_report(NSH_KIND_GYRO, -65536, 0, 65536, report), 7);
+    CHECK_EQ(report[0], 6);
+    CHECK_EQ(report[1], 0x18); CHECK_EQ(report[2], 0xfc);
+    CHECK_EQ(report[5], 0xe8); CHECK_EQ(report[6], 0x03);
+    CHECK_EQ(nsh_pack_motion_report(NSH_KIND_ORIENT, 0, 0, 0, report), 0);
+    CHECK_EQ(nsh_pack_motion_report(NSH_KIND_ACCEL, 1, 2, 3, 0), 0);
+
+    CHECK_EQ(nsh_orient_report(1, 0x0102030405060708ull, report), 10);
+    CHECK_EQ(report[0], 5);
+    CHECK_EQ(report[1], 2);
+    CHECK_EQ(report[2], 0x08); CHECK_EQ(report[9], 0x01);
+    CHECK_EQ(nsh_orient_report(6, 0, report), 10);
+    CHECK_EQ(report[1], 0x40);
+    CHECK_EQ(nsh_orient_report(7, 0, report), 0);
+    CHECK_EQ(nsh_orient_report(-1, 0, report), 0);
+    CHECK_EQ(nsh_orient_report(1, 0, 0), 0);
+
+    CHECK_EQ(nsh_light_lux(123), 123);
+    CHECK_EQ(nsh_light_lux(-1), 0);
+    CHECK_EQ(nsh_prox_mask(1), 0x40);
+    CHECK_EQ(nsh_prox_mask(0), 0);
+    CHECK_EQ(nsh_prox_level(500), 500);
+    CHECK_EQ(nsh_prox_level(-5), 0);
+
+    uint32_t demand = 0;
+    CHECK(nsh_demand(NSH_KIND_ACCEL, NSH_KEY_REPORT_INTERVAL, 40000, &demand) && demand == 40000);
+    CHECK(nsh_demand(NSH_KIND_GYRO, NSH_KEY_REPORT_INTERVAL, 0x100000000ull, &demand) && demand == 0xffffffffu);
+    CHECK(!nsh_demand(NSH_KIND_ACCEL, NSH_KEY_DETECTION_MODE, 1, &demand));
+    CHECK(nsh_demand(NSH_KIND_PROX, NSH_KEY_DETECTION_MODE, 5, &demand) && demand == 1);
+    CHECK(nsh_demand(NSH_KIND_PROX, NSH_KEY_DETECTION_MODE, 0, &demand) && demand == 0);
+    CHECK(!nsh_demand(NSH_KIND_PROX, NSH_KEY_REPORT_INTERVAL, 1, &demand));
+    CHECK(!nsh_demand(NSH_KIND_LIGHT, NSH_KEY_REPORT_INTERVAL, 1000, &demand));
+    CHECK(!nsh_demand(NSH_KIND_ORIENT, NSH_KEY_REPORT_INTERVAL, 1000, &demand));
+    CHECK(!nsh_demand(NSH_KIND_ACCEL, NSH_KEY_REPORT_INTERVAL, 1, 0));
+}
+
+/* ============================== pack + FastRPC tests ============================== */
+typedef struct {
+    const char *name;
+    int directory;
+    const char *data;
+} PackFile;
+
+static uint32_t build_pack(uint8_t *out, uint32_t cap, const PackFile *files, unsigned count)
+{
+    uint32_t names = 0, data_bytes = 0;
+    for (unsigned i = 0; i < count; ++i) {
+        names += (uint32_t)strlen(files[i].name) + 1;
+        if (!files[i].directory) data_bytes += (uint32_t)strlen(files[i].data);
+    }
+    const uint32_t table = count * NSPK_ENTRY + names;
+    const uint64_t total = (uint64_t)NSPK_HEADER + table + data_bytes;
+    if (total > cap) return 0;
+    memset(out, 0, NSPK_HEADER + table);
+    memcpy(out, "SSCPACK1", 8);
+    put32t(out + 8, count);
+    put32t(out + 12, names);
+    put64t(out + 16, total);
+    uint32_t name_at = 0, data_at = (uint32_t)(NSPK_HEADER + table);
+    for (unsigned i = 0; i < count; ++i) {
+        uint8_t *e = out + NSPK_HEADER + i * NSPK_ENTRY;
+        const uint32_t nlen = (uint32_t)strlen(files[i].name) + 1;
+        if (files[i].directory) {
+            put64t(e, 0);
+            put64t(e + 8, 0);
+        } else {
+            const uint32_t dlen = (uint32_t)strlen(files[i].data);
+            put64t(e, data_at);
+            put64t(e + 8, dlen);
+            memcpy(out + data_at, files[i].data, dlen);
+            data_at += dlen;
+        }
+        put32t(e + 16, name_at);
+        put32t(e + 20, files[i].directory ? NSPK_DIRECTORY : 0);
+        memcpy(out + NSPK_HEADER + count * NSPK_ENTRY + name_at, files[i].name, nlen);
+        name_at += nlen;
+    }
+    uint32_t sum = 0;
+    for (uint32_t i = 0; i < table; ++i) sum += out[NSPK_HEADER + i];
+    put32t(out + 24, sum);
+    put32t(out + 28, 0);
+    return (uint32_t)total;
+}
+
+static void test_pack_rpc(void)
+{
+    static const PackFile files[] = {
+        {"/", 1, 0},
+        {"/mnt", 1, 0},
+        {"/mnt/vendor", 1, 0},
+        {"/mnt/vendor/persist", 1, 0},
+        {"/mnt/vendor/persist/sensors", 1, 0},
+        {"/mnt/vendor/persist/sensors/registry", 0, "registry-bytes"},
+        {"/odm", 1, 0},
+        {"/odm/etc", 1, 0},
+        {"/odm/etc/sensors", 1, 0},
+        {"/odm/etc/sensors/config", 1, 0},
+        {"/odm/etc/sensors/config/nuwa.json", 0, "[{\"sensor\":1}]"},
+        {"/sys", 1, 0},
+        {"/sys/devices", 1, 0},
+        {"/sys/devices/soc0", 1, 0},
+        {"/sys/devices/soc0/soc_id", 0, "415"},
+        {"/vendor", 1, 0},
+        {"/vendor/etc", 1, 0},
+        {"/vendor/etc/sensors", 1, 0},
+        {"/vendor/etc/sensors/sns_reg_config", 0, "reg=1"},
+    };
+    static uint8_t pack[4096];
+    const unsigned nfiles = (unsigned)(sizeof files / sizeof files[0]);
+    const uint32_t pack_len = build_pack(pack, sizeof pack, files, nfiles);
+    CHECK(pack_len > 0);
+    NspkHeader h;
+    CHECK(nspk_header(pack, pack_len, &h) == 0);
+    CHECK_EQ(h.count, nfiles);
+    CHECK_EQ(h.total, pack_len);
+    CHECK_EQ(nspk_table_bytes(&h), nfiles * NSPK_ENTRY + h.names);
+    NspkPack p;
+    CHECK(nspk_open(&p, &h, pack + NSPK_HEADER) == 0);
+    const int idx = nspk_find(&p, "/odm/etc/sensors/config/nuwa.json");
+    CHECK(idx >= 0);
+    NspkEntry e;
+    nspk_entry(&p, (uint32_t)idx, &e);
+    CHECK_EQ(e.size, strlen("[{\"sensor\":1}]"));
+    CHECK_EQ(e.flags, 0);
+    CHECK(memcmp(pack + e.offset, "[{\"sensor\":1}]", e.size) == 0);
+    CHECK_EQ(nspk_find(&p, "/vendor/etc/sensors/sns_reg_config") >= 0, 1);
+    CHECK_EQ(nspk_find(&p, "/odm/etc/sensors/config/missing.json"), -1);
+    CHECK_EQ(nspk_find(&p, 0), -1);
+
+    char path[NSPK_PATH];
+    {
+        const char *clean = "/vendor//etc/sensors/./sns_reg_config";
+        CHECK(nspk_path(clean, (uint32_t)strlen(clean), path, sizeof path) > 0);
+        CHECK(strcmp(path, "/vendor/etc/sensors/sns_reg_config") == 0);
+    }
+    {
+        const char *alias = "/system/vendor/etc/sensors/sns_reg_config";
+        CHECK(nspk_path(alias, (uint32_t)strlen(alias), path, sizeof path) > 0);
+        CHECK(strcmp(path, "/vendor/etc/sensors/sns_reg_config") == 0);
+    }
+    {
+        const char *persist = "/persist/sensors/registry";
+        CHECK(nspk_path(persist, (uint32_t)strlen(persist), path, sizeof path) > 0);
+        CHECK(strcmp(path, "/mnt/vendor/persist/sensors/registry") == 0);
+    }
+    CHECK(nspk_path("/", 1, path, sizeof path) == 1 && strcmp(path, "/") == 0);
+    {
+        const char *trail = "/vendor/etc/sensors/";
+        CHECK(nspk_path(trail, (uint32_t)strlen(trail), path, sizeof path) > 0);
+        CHECK(strcmp(path, "/vendor/etc/sensors") == 0);
+    }
+    CHECK(nspk_path("relative/path", 13, path, sizeof path) == -1);
+    CHECK(nspk_path("/vendor/../etc", 14, path, sizeof path) == -1);
+    CHECK(nspk_path("/vendor/./etc", 13, path, sizeof path) > 0 && strcmp(path, "/vendor/etc") == 0);
+    CHECK(nspk_path("/vendor/etc", 11, path, 4) == -1);
+    CHECK(nspk_path(0, 1, path, sizeof path) == -1);
+    CHECK(nspk_path("/", 1, 0, sizeof path) == -1);
+
+    /* directory iteration */
+    int root = nspk_find(&p, "/");
+    CHECK(root >= 0);
+    uint32_t cursor = 0;
+    NspkEntry child;
+    const char *leaf = 0;
+    char seen[128] = "";
+    int child_count = 0;
+    while (nspk_child(&p, (uint32_t)root, &cursor, &child, &leaf)) {
+        if (child_count) strcat(seen, ",");
+        strcat(seen, leaf);
+        child_count++;
+    }
+    CHECK_EQ(child_count, 4);
+    CHECK(strcmp(seen, "mnt,odm,sys,vendor") == 0);
+    int sensors_dir = nspk_find(&p, "/odm/etc/sensors");
+    CHECK(sensors_dir > 0);
+    cursor = 0;
+    CHECK_EQ(nspk_child(&p, (uint32_t)sensors_dir, &cursor, &child, &leaf), 1);
+    CHECK(strcmp(leaf, "config") == 0);
+    CHECK_EQ(nspk_child(&p, (uint32_t)sensors_dir, &cursor, &child, &leaf), 0);
+    CHECK_EQ(nspk_child(&p, 9999, &cursor, &child, &leaf), 0);
+
+    /* corrupt packs */
+    static uint8_t broken[4096];
+    memcpy(broken, pack, pack_len);
+    broken[0] = 'X';
+    CHECK(nspk_header(broken, pack_len, &h) < 0);
+    memcpy(broken, pack, pack_len);
+    broken[24] ^= 1;
+    CHECK(nspk_header(broken, pack_len, &h) == 0);
+    CHECK(nspk_open(&p, &h, broken + NSPK_HEADER) < 0);
+    memcpy(broken, pack, pack_len);
+    /* unsorted: swap first two entries */
+    uint8_t tmp[24];
+    memcpy(tmp, broken + NSPK_HEADER, 24);
+    memcpy(broken + NSPK_HEADER, broken + NSPK_HEADER + 24, 24);
+    memcpy(broken + NSPK_HEADER + 24, tmp, 24);
+    CHECK(nspk_header(broken, pack_len, &h) == 0);
+    CHECK(nspk_open(&p, &h, broken + NSPK_HEADER) < 0);
+    memcpy(broken, pack, pack_len);
+    put64t(broken + NSPK_HEADER + 8, pack_len + 10);   /* file size past total */
+    CHECK(nspk_header(broken, pack_len, &h) == 0);
+    CHECK(nspk_open(&p, &h, broken + NSPK_HEADER) < 0);
+    /* bad header fields */
+    memcpy(broken, pack, pack_len);
+    put32t(broken + 8, 0);
+    CHECK(nspk_header(broken, pack_len, &h) < 0);
+    memcpy(broken, pack, pack_len);
+    put32t(broken + 28, 1);
+    CHECK(nspk_header(broken, pack_len, &h) < 0);
+    /* empty pack: all lookups miss */
+    NspkPack empty;
+    memset(&empty, 0, sizeof empty);
+    CHECK_EQ(nspk_find(&empty, "/vendor/etc/sensors/sns_reg_config"), -1);
+
+    /* FastRPC */
+    CHECK_EQ(nspr_context(5, NSPR_PD_SENSORS), 0x502);
+    CHECK_EQ(nspr_sc(3, 1, 2), 0x03010200);
+    CHECK_EQ(nspr_attach_sc(), 0x00010000);
+    uint8_t msg[NSPR_MESSAGE];
+    nspr_build_invoke(msg, 1, 0x11223344, 0x55667788, nspr_context(5, 2), 1, nspr_attach_sc(), 0x0000000400100000ull, 0x1000);
+    CHECK_EQ(get32t(msg), 0);   /* kernel: pid 0 */
+    CHECK_EQ(get32t(msg + 4), 0x55667788u);
+    CHECK_EQ(get64t(msg + 8), 0x502);
+    CHECK_EQ(get32t(msg + 16), 1);
+    CHECK_EQ(get32t(msg + 20), 0x00010000u);
+    CHECK_EQ(get64t(msg + 24), 0x0000000400100000ull);
+    CHECK_EQ(get64t(msg + 32), 0x1000);
+    nspr_build_invoke(msg, 0, 0x11223344, 0x55667788, 0x502, 3, 0x04030200, 0, 0);
+    CHECK_EQ(get32t(msg), 0x11223344u);
+    CHECK_EQ(get32t(msg + 4), 0x55667788u);
+    nspr_build_invoke(0, 0, 0, 0, 0, 0, 0, 0, 0);
+
+    uint8_t reply[20];
+    memset(reply, 0, sizeof reply);
+    put64t(reply, 0x1122334455667788ull);
+    put32t(reply + 8, (uint32_t)-5);
+    uint64_t rctx = 0;
+    int32_t rval = 0;
+    CHECK(nspr_parse_reply(reply, sizeof reply, &rctx, &rval) == 0);
+    CHECK_EQ(rctx, 0x1122334455667788ull);
+    CHECK_EQ(rval, -5);
+    CHECK(nspr_parse_reply(reply, sizeof reply, 0, 0) == 0);
+    CHECK(nspr_parse_reply(reply, 11, &rctx, &rval) < 0);
+    CHECK(nspr_parse_reply(0, 12, &rctx, &rval) < 0);
+
+    CHECK_EQ(nspr_metadata_size(1), 424);
+    CHECK_EQ(nspr_metadata_size(2), 464);
+    uint8_t meta[1024];
+    const NsprArg args[2] = {{0x1000, 0x100}, {0, 0}};
+    uint32_t used = 0;
+    CHECK(nspr_build_metadata(meta, sizeof meta, args, 2, 4, 0x40000000ull, &used) == 0);
+    CHECK_EQ(used, 464);
+    CHECK_EQ(meta[0], 0x00); CHECK_EQ(meta[1], 0x10); CHECK_EQ(meta[2], 0x00); CHECK_EQ(meta[3], 0x40);
+    CHECK_EQ(meta[8], 0x00); CHECK_EQ(meta[9], 0x01);   /* length 0x100 */
+    uint32_t at = 32;   /* list array: 2 entries of {num, pgidx} */
+    CHECK_EQ(meta[at], 1); CHECK_EQ(meta[at + 4], 0);
+    CHECK_EQ(meta[at + 8], 0); CHECK_EQ(meta[at + 12], 1);   /* num=0, pgidx=1 for the empty arg */
+    uint32_t pages = 48;
+    CHECK_EQ(meta[pages], 0x00); CHECK_EQ(meta[pages + 1], 0x10); CHECK_EQ(meta[pages + 2], 0x00);
+    CHECK_EQ(meta[pages + 3], 0x40); CHECK_EQ(meta[pages + 4], 4);   /* bank 4 << 32 */
+    CHECK_EQ(meta[pages + 8], 0x00); CHECK_EQ(meta[pages + 9], 0x10);   /* size 0x1000 */
+    for (uint32_t i = 0; i < 128 + 256; ++i) CHECK_EQ(meta[pages + 32 + i], 0);
+    /* multi-page */
+    const NsprArg wide[1] = {{0x1800, 0x2000}};
+    CHECK(nspr_build_metadata(meta, sizeof meta, wide, 1, 4, 0x40000000ull, &used) == 0);
+    CHECK_EQ(used, 424);
+    uint32_t p1 = 24;
+    CHECK_EQ(meta[p1 + 0], 0x00); CHECK_EQ(meta[p1 + 1], 0x10); CHECK_EQ(meta[p1 + 2], 0x00); CHECK_EQ(meta[p1 + 3], 0x40);
+    CHECK_EQ(meta[p1 + 4], 4);
+    CHECK_EQ(meta[p1 + 8], 0x00); CHECK_EQ(meta[p1 + 9], 0x30);   /* 0x3000 bytes */
+    CHECK(nspr_build_metadata(meta, 100, args, 2, 4, 0, &used) < 0);
+    CHECK(nspr_build_metadata(meta, sizeof meta, args, 0, 4, 0, &used) < 0);
+    CHECK(nspr_build_metadata(0, sizeof meta, args, 2, 4, 0, &used) < 0);
+    CHECK(nspr_build_metadata(meta, sizeof meta, 0, 2, 4, 0, &used) < 0);
+
+    CHECK(nspr_path_allowed("/odm/etc/sensors/config/nuwa.json"));
+    CHECK(nspr_path_allowed("/vendor/etc/sensors/sns_reg_config"));
+    CHECK(nspr_path_allowed("/vendor/etc/sensors"));
+    CHECK(nspr_path_allowed("/mnt/vendor/persist/sensors/registry"));
+    CHECK(nspr_path_allowed("/sys/devices/soc0/soc_id"));
+    CHECK(nspr_path_allowed("/vendor/lib/rfsa/adsp/libsns.so"));
+    CHECK(!nspr_path_allowed("/vendor/etc/sensors_evil/x"));
+    CHECK(!nspr_path_allowed("/mnt/vendor/persist/sensors/../secret"));
+    CHECK(!nspr_path_allowed("/system/vendor/etc/sensors/x"));
+    CHECK(!nspr_path_allowed("/data/local/tmp/x"));
+    CHECK(!nspr_path_allowed("vendor/etc/sensors/x"));
+    CHECK(!nspr_path_allowed(0));
+}
+
+/* ============================== orientation tests ============================== */
+static void test_orientation(void)
+{
+    int state = 0, candidate = 0;
+    uint64_t since = 0;
+    nuwa_sns_orient_init(&state, &candidate, &since);
+    CHECK_EQ(state, NSO_UNKNOWN);
+    int r = nuwa_sns_orient_update(&state, &candidate, &since, 0, 0, -65536, 100);
+    CHECK_EQ(r, -1);
+    r = nuwa_sns_orient_update(&state, &candidate, &since, 0, 0, -65536, 349);
+    CHECK_EQ(r, -1);
+    r = nuwa_sns_orient_update(&state, &candidate, &since, 0, 0, -65536, 350);
+    CHECK_EQ(r, NSO_FACE_UP);
+    CHECK_EQ(state, NSO_FACE_UP);
+    /* face down after hold */
+    CHECK_EQ(nuwa_sns_orient_update(&state, &candidate, &since, 0, 0, 65536, 400), -1);
+    CHECK_EQ(nuwa_sns_orient_update(&state, &candidate, &since, 0, 0, 65536, 650), NSO_FACE_DOWN);
+    CHECK_EQ(nuwa_sns_orient_update(&state, &candidate, &since, 0, 0, 65536, 700), -1);   /* same state */
+    /* portrait: y < 0 */
+    CHECK_EQ(nuwa_sns_orient_update(&state, &candidate, &since, 0, -65536, 0, 800), -1);
+    CHECK_EQ(nuwa_sns_orient_update(&state, &candidate, &since, 0, -65536, 0, 1050), NSO_PORTRAIT);
+    /* upside down */
+    CHECK_EQ(nuwa_sns_orient_update(&state, &candidate, &since, 0, 65536, 0, 1100), -1);
+    CHECK_EQ(nuwa_sns_orient_update(&state, &candidate, &since, 0, 65536, 0, 1350), NSO_UPSIDE_DOWN);
+    /* landscape: x < 0 left, x > 0 right */
+    CHECK_EQ(nuwa_sns_orient_update(&state, &candidate, &since, -65536, 0, 0, 1400), -1);
+    CHECK_EQ(nuwa_sns_orient_update(&state, &candidate, &since, -65536, 0, 0, 1650), NSO_LANDSCAPE_LEFT);
+    CHECK_EQ(nuwa_sns_orient_update(&state, &candidate, &since, 65536, 0, 0, 1700), -1);
+    CHECK_EQ(nuwa_sns_orient_update(&state, &candidate, &since, 65536, 0, 0, 1950), NSO_LANDSCAPE_RIGHT);
+    /* shake/out of range keeps state */
+    CHECK_EQ(nuwa_sns_orient_update(&state, &candidate, &since, 0, 0, 9 * 65536, 2000), -1);
+    CHECK_EQ(nuwa_sns_orient_update(&state, &candidate, &since, 40000, 0, 0, 2500), -1);   /* length is ~0.37 g: out of range */
+    CHECK_EQ(state, NSO_LANDSCAPE_RIGHT);
+    /* dead zone: diagonal 1:1 keeps state */
+    CHECK_EQ(nuwa_sns_orient_update(&state, &candidate, &since, 46341, 46341, 0, 3000), -1);
+    CHECK_EQ(nuwa_sns_orient_update(&state, &candidate, &since, 46341, 46341, 0, 4000), -1);
+    CHECK_EQ(state, NSO_LANDSCAPE_RIGHT);
+    /* margin: 2:1 changes after hold */
+    CHECK_EQ(nuwa_sns_orient_update(&state, &candidate, &since, 20000, 60000, 0, 5000), -1);
+    CHECK_EQ(nuwa_sns_orient_update(&state, &candidate, &since, 20000, 60000, 0, 5250), NSO_UPSIDE_DOWN);
+    /* candidate change resets the timer */
+    CHECK_EQ(nuwa_sns_orient_update(&state, &candidate, &since, 60000, 20000, 0, 5500), -1);
+    CHECK_EQ(nuwa_sns_orient_update(&state, &candidate, &since, 60000, 20000, 0, 5700), -1);
+    CHECK_EQ(nuwa_sns_orient_update(&state, &candidate, &since, 60000, 20000, 0, 5900), NSO_LANDSCAPE_RIGHT);
+    CHECK_EQ(nuwa_sns_orient_update(&state, &candidate, &since, 60000, 20000, 0, 5950), -1);
+}
+
+/* ============================== core manager tests ============================== */
+static void complete_lookup(Hub *h, const char *type, const NspSuid *suid)
+{
+    uint16_t txn = 0;
+    DecodedRequest r;
+    CHECK_EQ(hub_sent(h, &txn, &r), 0);
+    CHECK_EQ(r.msg_id, NSP_MSG_SUID_REQ);
+    CHECK(r.has_suid && nsp_suid_equal(&r.suid, &nsp_suid_lookup));
+    uint8_t expect[96];
+    const uint32_t n = nsp_build_suid_req(expect, sizeof expect, type, 1, 1);
+    CHECK_EQ(r.payload_length, n);
+    CHECK(memcmp(r.payload, expect, n) == 0);
+    hub_reply(h, txn, 0, 0);
+    hub_suid_event(h, type, suid);
+}
+
+static uint16_t expect_request(Hub *h, const NspSuid *suid, uint32_t msg_id)
+{
+    uint16_t txn = 0;
+    DecodedRequest r;
+    CHECK_EQ(hub_sent(h, &txn, &r), 0);
+    CHECK_EQ(r.msg_id, msg_id);
+    CHECK(r.has_suid);
+    if (suid) CHECK(nsp_suid_equal(&r.suid, suid));
+    return txn;
+}
+
+static void send_attrs(Hub *h, const NspSuid *suid, uint32_t txn, const char *name, int available, int stream_type,
+                       const uint32_t *rates, unsigned rate_count)
+{
+    hub_reply(h, txn, 0, 0);
+    uint8_t payload[256];
+    const uint32_t n = build_attrs(payload, sizeof payload, name, "STMicro", available, stream_type, rates, rate_count);
+    hub_send_event(h, suid, NSP_MSG_ATTR_EVENT, payload, n);
+}
+
+extern volatile int32_t native_qrtr_stats[16];
+extern char native_qrtr_text[96];
+
+static void reply_lookup(Hub *h, const char *type)
+{
+    uint16_t txn = 0;
+    DecodedRequest r;
+    CHECK_EQ(hub_sent(h, &txn, &r), 0);
+    CHECK_EQ(r.msg_id, NSP_MSG_SUID_REQ);
+    CHECK(r.has_suid && nsp_suid_equal(&r.suid, &nsp_suid_lookup));
+    uint8_t expect[96];
+    const uint32_t n = nsp_build_suid_req(expect, sizeof expect, type, 1, 1);
+    CHECK_EQ(r.payload_length, n);
+    CHECK(memcmp(r.payload, expect, n) == 0);
+    hub_reply(h, txn, 0, 0);
+}
+
+static void accel_only(NuwaSnsConfig *cfg)
+{
+    nuwa_sns_config_defaults(cfg);
+    cfg->mode = NSC_MODE_STREAM;
+    cfg->motion_hz = 25;
+    cfg->log = 0;
+    cfg->hid_mask = NSH_BIT_ACCEL;
+    cfg->type[NSK_GYRO][0] = 0;
+    cfg->type[NSK_LIGHT][0] = 0;
+    cfg->type[NSK_PROX][0] = 0;
+}
+
+static void send_attr_event(Hub *h, const NspSuid *suid, const char *name, int available, int stream_type,
+                            const uint32_t *rates, unsigned rate_count)
+{
+    uint8_t payload[256];
+    const uint32_t n = build_attrs(payload, sizeof payload, name, "STMicro", available, stream_type, rates, rate_count);
+    hub_send_event(h, suid, NSP_MSG_ATTR_EVENT, payload, n);
+}
+
+static void test_core_basic(void)
+{
+    NuwaSnsConfig cfg;
+    nuwa_sns_config_defaults(&cfg);
+    cfg.mode = NSC_MODE_STREAM;
+    cfg.motion_hz = 25;
+    cfg.orient = 1;
+    cfg.log = 0;
+    cfg.hid_mask = NSH_BIT_ACCEL | NSH_BIT_GYRO | NSH_BIT_LIGHT | NSH_BIT_PROX;
+    Hub h;
+    hub_init(&h, &cfg);
+    CHECK_EQ(h.core.up, 0);
+    CHECK_EQ(nuwa_sns_core_idle_ms(&h.core), 60000);
+    const uint8_t junk[] = {1, 2, 3};
+    nuwa_sns_core_receive(&h.core, junk, sizeof junk);
+    CHECK_EQ(h.core.stale, 1);
+    nuwa_sns_core_tick(&h.core);
+    CHECK_EQ(h.tx_count, 0);
+
+    const NspSuid sa = {0x1111111111111111ull, 0xaaaaaaaaaaaaaaaaull};
+    const NspSuid sg = {0x2222222222222222ull, 0xbbbbbbbbbbbbbbbbull};
+    const NspSuid sl = {0x3333333333333333ull, 0xccccccccccccccccull};
+    const NspSuid sp = {0x4444444444444444ull, 0xddddddddddddddddull};
+    nuwa_sns_core_server(&h.core, 1, 7, 0x200, 0x4a, 1);
+    CHECK_EQ(h.core.up, 1);
+    CHECK_EQ(h.core.node, 7);
+    CHECK_EQ(h.core.port, 0x200);
+
+    /* one lookup at a time: each response starts the next lookup; SUID events arrive while it is in flight */
+    reply_lookup(&h, "accel");              /* tx1 -> tx2 gyro lookup */
+    hub_suid_event(&h, "accel", &sa);       /* found accel, pending gyro lookup */
+    CHECK(h.found[NSK_ACCEL]);
+    CHECK_EQ(h.core.sensor[NSK_ACCEL].found, 1);
+    reply_lookup(&h, "gyro");               /* tx2 -> tx3 ambient_light lookup */
+    hub_suid_event(&h, "gyro", &sg);
+    CHECK(h.found[NSK_GYRO]);
+    reply_lookup(&h, "ambient_light");      /* tx3 -> tx4 proximity lookup */
+    hub_suid_event(&h, "ambient_light", &sl);
+    CHECK(h.found[NSK_LIGHT]);
+    reply_lookup(&h, "proximity");          /* tx4 -> all lookups answered; step sends accel ATTR_REQ */
+    hub_suid_event(&h, "proximity", &sp);   /* found prox, pending accel ATTR_REQ */
+    CHECK(h.found[NSK_PROX]);
+
+    /* attribute requests run one at a time; replies and events interleave with the streams the manager starts */
+    uint16_t txn = expect_request(&h, &sa, NSP_MSG_ATTR_REQ);
+    DecodedRequest r;
+    uint16_t dummy_txn = 0;
+    CHECK_EQ(hub_sent(&h, &dummy_txn, &r), 0);
+    CHECK_EQ(r.payload_length, 0);
+    hub_reply(&h, txn, 0, 0);               /* accel attr asked; step sends gyro ATTR_REQ */
+    const uint32_t accel_rates[] = {fb(12.5f), fb(25.0f), fb(50.0f), fb(100.0f)};
+    send_attr_event(&h, &sa, "lsm6dso_accel", 1, NSP_STREAM_STREAMING, accel_rates, 4);
+    CHECK_EQ(h.core.sensor[NSK_ACCEL].attr_state, 2);
+    CHECK_EQ(h.core.sensor[NSK_ACCEL].attrs.rate_count, 4);
+    CHECK_EQ(h.core.sensor[NSK_ACCEL].attrs.available, 1);
+    CHECK(strcmp(h.core.sensor[NSK_ACCEL].attrs.name, "lsm6dso_accel") == 0);
+
+    uint16_t gattr = expect_request(&h, &sg, NSP_MSG_ATTR_REQ);
+    hub_reply(&h, gattr, 0, 0);             /* gyro attr asked; step sends accel SENSOR_CONFIG */
+    const uint32_t gyro_rates[] = {fb(25.0f), fb(50.0f)};
+    send_attr_event(&h, &sg, "lsm6dso_gyro", 1, NSP_STREAM_STREAMING, gyro_rates, 2);
+
+    uint16_t cfg_txn = expect_request(&h, &sa, NSP_MSG_SENSOR_CONFIG);
+    CHECK_EQ(hub_sent(&h, &dummy_txn, &r), 0);
+    CHECK_EQ(r.payload_length, 5);
+    CHECK_EQ(r.payload[0], 0x0d);
+    CHECK_EQ(get32t(r.payload + 1), fb(25.0f));
+    hub_reply(&h, cfg_txn, 0, 0);           /* accel streaming; step sends gyro SENSOR_CONFIG */
+    CHECK_EQ(h.core.sensor[NSK_ACCEL].active, NSC_STREAMING);
+    CHECK_EQ(h.core.sensor[NSK_ACCEL].active_rate, fb(25.0f));
+
+    uint16_t gcfg = expect_request(&h, &sg, NSP_MSG_SENSOR_CONFIG);
+    hub_reply(&h, gcfg, 0, 0);              /* gyro streaming; step sends light ATTR_REQ */
+    CHECK_EQ(h.core.sensor[NSK_GYRO].active, NSC_STREAMING);
+    CHECK_EQ(h.core.sensor[NSK_GYRO].active_rate, fb(25.0f));
+
+    uint16_t latt = expect_request(&h, &sl, NSP_MSG_ATTR_REQ);
+    hub_reply(&h, latt, 0, 0);              /* light attr asked; step sends prox ATTR_REQ */
+    const uint32_t light_rates[] = {fb(5.0f), fb(10.0f)};
+    send_attr_event(&h, &sl, "tcs3720_als", 1, NSP_STREAM_ON_CHANGE, light_rates, 2);
+
+    uint16_t patt = expect_request(&h, &sp, NSP_MSG_ATTR_REQ);
+    hub_reply(&h, patt, 0, 0);              /* prox attr asked; step sends light ON_CHANGE_CONFIG */
+    send_attr_event(&h, &sp, "tcs3720_prox", 1, NSP_STREAM_ON_CHANGE, 0, 0);
+
+    uint16_t lcfg = expect_request(&h, &sl, NSP_MSG_ON_CHANGE_CONFIG);
+    hub_reply(&h, lcfg, 0, 0);              /* prox has no demand: nothing more is sent */
+    CHECK_EQ(h.core.sensor[NSK_LIGHT].active, NSC_ON_CHANGE);
+    CHECK_EQ(h.core.sensor[NSK_PROX].active, NSC_OFF);
+    const int before_demand = h.tx_count;
+    nuwa_sns_core_tick(&h.core);
+    CHECK_EQ(h.tx_count, before_demand);
+
+    /* accelerometer sample: rest face up gives -1 g on z in iOS units; orientation waits 250 ms */
+    h.now += 1000;
+    const uint32_t asample[] = {fb(0.0f), fb(0.0f), fb(9.80665f)};
+    hub_sensor_event(&h, &sa, asample, 3, 3, 0);
+    CHECK_EQ(h.sample_count, 1);
+    if (h.sample_count >= 1) {
+        const NuwaSnsSample *s = &h.samples[0];
+        CHECK_EQ(s->kind, NSK_ACCEL);
+        CHECK_EQ(s->status, 3);
+        CHECK_EQ(s->timestamp, 12345);
+        CHECK(s->value[2] <= -65532 && s->value[2] >= -65540);
+        CHECK(s->milli[2] >= 9806 && s->milli[2] <= 9808);
+    }
+    CHECK_EQ(h.orientation_count, 0);
+    h.now += 250;
+    hub_sensor_event(&h, &sa, asample, 3, 3, 1);   /* packed floats */
+    CHECK_EQ(h.sample_count, 2);
+    CHECK_EQ(h.orientation_count, 1);
+    if (h.orientation_count >= 1) CHECK_EQ(h.orientations[0], NSO_FACE_UP);
+
+    /* gyro sample in 16.16 rad/s */
+    const uint32_t gsample[] = {fb(1.0f), fb(-0.5f), fb(0.25f)};
+    hub_sensor_event(&h, &sg, gsample, 3, 2, 0);
+    CHECK_EQ(h.sample_count, 3);
+    if (h.sample_count >= 3) {
+        const NuwaSnsSample *s = &h.samples[2];
+        CHECK_EQ(s->kind, NSK_GYRO);
+        CHECK_EQ(s->value[0], 65536);
+        CHECK_EQ(s->value[1], -32768);
+        CHECK_EQ(s->value[2], 16384);
+    }
+
+    /* light sample: lux (rounded) and raw count */
+    const uint32_t lsample[] = {fb(123.5f), fb(42.0f)};
+    hub_sensor_event(&h, &sl, lsample, 2, 0, 0);
+    CHECK_EQ(h.sample_count, 4);
+    if (h.sample_count >= 4) {
+        const NuwaSnsSample *s = &h.samples[3];
+        CHECK_EQ(s->kind, NSK_LIGHT);
+        CHECK_EQ(s->value[0], 124);
+        CHECK_EQ(s->value[1], 42);
+    }
+
+    /* proximity: demand brings the stream up, event reports near/raw, repeating the demand replays the state */
+    nuwa_sns_core_demand(&h.core, NSK_PROX, 1);
+    uint16_t pcfg = expect_request(&h, &sp, NSP_MSG_ON_CHANGE_CONFIG);
+    hub_reply(&h, pcfg, 0, 0);
+    CHECK_EQ(h.core.sensor[NSK_PROX].active, NSC_ON_CHANGE);
+    uint8_t ppayload[32];
+    const uint32_t pn = build_prox_payload(ppayload, sizeof ppayload, NSP_PROXIMITY_NEAR, 500, 1);
+    hub_send_event(&h, &sp, NSP_MSG_PROXIMITY_EVENT, ppayload, pn);
+    CHECK_EQ(h.sample_count, 5);
+    if (h.sample_count >= 5) {
+        const NuwaSnsSample *s = &h.samples[4];
+        CHECK_EQ(s->kind, NSK_PROX);
+        CHECK_EQ(s->value[0], 1);
+        CHECK_EQ(s->value[1], 500);
+        CHECK_EQ(s->milli[0], 1000);
+        CHECK_EQ(s->status, 1);
+    }
+    nuwa_sns_core_demand(&h.core, NSK_PROX, 1);
+    CHECK_EQ(h.sample_count, 6);
+    if (h.sample_count >= 6) CHECK_EQ(h.samples[5].value[0], 1);
+    nuwa_sns_core_demand(&h.core, NSK_PROX, 0);
+    uint16_t pdisable = expect_request(&h, &sp, NSP_MSG_DISABLE_REQ);
+    hub_reply(&h, pdisable, 0, 0);
+    CHECK_EQ(h.core.sensor[NSK_PROX].active, NSC_OFF);
+
+    /* a report for an unknown SUID is not delivered */
+    hub_sensor_event(&h, &(NspSuid){0, 0}, asample, 3, 0, 0);
+    CHECK(h.core.unexpected > 0);
+    CHECK_EQ(h.sample_count, 6);
+
+    /* service restart: everything discovered is dropped, demand survives */
+    const uint32_t transitions = h.core.transitions;
+    nuwa_sns_core_server(&h.core, 1, 8, 0x300, 0x4b, 2);
+    CHECK_EQ(h.core.transitions, transitions + 2);
+    CHECK_EQ(h.core.node, 8);
+    CHECK_EQ(h.core.port, 0x300);
+    CHECK_EQ(h.core.sensor[NSK_ACCEL].found, 0);
+    CHECK_EQ(h.core.sensor[NSK_ACCEL].active, NSC_OFF);
+    uint16_t rst = expect_request(&h, &nsp_suid_lookup, NSP_MSG_SUID_REQ);
+    (void)rst;
+    nuwa_sns_core_server(&h.core, 0, 8, 0x300, 0x4b, 3);
+    CHECK_EQ(h.core.up, 0);
+    const uint32_t stale = h.core.stale;
+    nuwa_sns_core_receive(&h.core, junk, sizeof junk);
+    CHECK_EQ(h.core.stale, stale + 1);
+    const int tx_before = h.tx_count;
+    nuwa_sns_core_tick(&h.core);
+    CHECK_EQ(h.tx_count, tx_before);
+    nuwa_sns_core_server(&h.core, 1, 9, 0x400, 0x4c, 4);
+    CHECK_EQ(h.core.up, 1);
+    CHECK_EQ(h.core.node, 9);
+    CHECK_EQ(h.core.generation, 4);
+    nuwa_sns_core_server(&h.core, 1, 9, 0x400, 0x4c, 4);   /* same endpoint: no restart */
+    CHECK_EQ(h.core.transitions, transitions + 4);
+}
+
+static void test_core_modes_and_demands(void)
+{
+    /* mode 1: services only, no DSP traffic */
+    NuwaSnsConfig cfg;
+    nuwa_sns_config_defaults(&cfg);
+    cfg.mode = NSC_MODE_SERVICES;
+    cfg.motion_hz = 25;
+    cfg.log = 0;
+    Hub h;
+    hub_init(&h, &cfg);
+    nuwa_sns_core_server(&h.core, 1, 3, 0x100, 0x11, 1);
+    CHECK_EQ(h.tx_count, 0);
+    nuwa_sns_core_tick(&h.core);
+    CHECK_EQ(h.tx_count, 0);
+
+    /* mode 2: lookup + attributes, never a stream request */
+    accel_only(&cfg);
+    cfg.mode = NSC_MODE_LOOKUP;
+    hub_init(&h, &cfg);
+    nuwa_sns_core_server(&h.core, 1, 3, 0x100, 0x11, 1);
+    const NspSuid sa = {1, 2};
+    complete_lookup(&h, "accel", &sa);
+    uint16_t txn = expect_request(&h, &sa, NSP_MSG_ATTR_REQ);
+    const uint32_t rates[] = {fb(25.0f)};
+    send_attrs(&h, &sa, txn, "accel", 1, NSP_STREAM_STREAMING, rates, 1);
+    const int sent = h.tx_count;
+    nuwa_sns_core_tick(&h.core);
+    nuwa_sns_core_demand(&h.core, NSK_ACCEL, 40000);
+    CHECK_EQ(h.tx_count, sent);
+    CHECK_EQ(h.core.sensor[NSK_ACCEL].active, NSC_OFF);
+
+    /* mode 3 with no fixed motion_hz: demand drives the rate; axis map applies */
+    accel_only(&cfg);
+    cfg.motion_hz = 0;
+    NspAxes accel, gyro, mag;
+    nsp_axes_identity(&accel); nsp_axes_identity(&gyro); nsp_axes_identity(&mag);
+    CHECK_EQ(nsp_axes_parse("a-y+x+z", &accel, &gyro, &mag), 0);
+    cfg.axes[NSK_ACCEL] = accel;
+    hub_init(&h, &cfg);
+    nuwa_sns_core_server(&h.core, 1, 3, 0x100, 0x11, 1);
+    complete_lookup(&h, "accel", &sa);
+    txn = expect_request(&h, &sa, NSP_MSG_ATTR_REQ);
+    const uint32_t rates2[] = {fb(25.0f), fb(50.0f)};
+    send_attrs(&h, &sa, txn, "accel", 1, NSP_STREAM_STREAMING, rates2, 2);
+    CHECK_EQ(h.core.sensor[NSK_ACCEL].active, NSC_OFF);
+    const int sent_before_demand = h.tx_count;
+    nuwa_sns_core_tick(&h.core);
+    CHECK_EQ(h.tx_count, sent_before_demand);
+    nuwa_sns_core_demand(&h.core, NSK_ACCEL, 40000);
+    txn = expect_request(&h, &sa, NSP_MSG_SENSOR_CONFIG);
+    hub_reply(&h, txn, 0, 0);
+    CHECK_EQ(h.core.sensor[NSK_ACCEL].active_rate, fb(25.0f));
+    const uint32_t values[] = {fb(9.80665f), fb(0.0f), fb(9.80665f)};
+    hub_sensor_event(&h, &sa, values, 3, 0, 0);
+    CHECK_EQ(h.sample_count, 1);
+    if (h.sample_count >= 1) {
+        /* a-y+x+z maps gravity on x to -g on y, z stays -g */
+        CHECK_EQ(h.samples[0].value[0], 0);
+        CHECK(h.samples[0].value[1] <= -65532 && h.samples[0].value[1] >= -65540);
+        CHECK(h.samples[0].value[2] <= -65532 && h.samples[0].value[2] >= -65540);
+    }
+    nuwa_sns_core_demand(&h.core, NSK_ACCEL, 20000);
+    txn = expect_request(&h, &sa, NSP_MSG_SENSOR_CONFIG);
+    hub_reply(&h, txn, 0, 0);
+    CHECK_EQ(h.core.sensor[NSK_ACCEL].active_rate, fb(50.0f));
+    nuwa_sns_core_demand(&h.core, NSK_ACCEL, 0);
+    txn = expect_request(&h, &sa, NSP_MSG_DISABLE_REQ);
+    hub_reply(&h, txn, 0, 0);
+    CHECK_EQ(h.core.sensor[NSK_ACCEL].active, NSC_OFF);
+}
+
+static void test_core_errors(void)
+{
+    NuwaSnsConfig cfg;
+    Hub h;
+    const NspSuid sa = {0x123456789abcdef0ull, 0x0fedcba987654321ull};
+
+    /* refused send, unanswered lookup timeout, refused response with backoff */
+    accel_only(&cfg);
+    hub_init(&h, &cfg);
+    h.send_rc = 1;
+    nuwa_sns_core_server(&h.core, 1, 3, 0x100, 0x11, 1);
+    CHECK(h.core.refused > 0);
+    CHECK_EQ(h.tx_count, 0);
+    h.now += 200;
+    h.send_rc = 0;
+    nuwa_sns_core_tick(&h.core);
+    uint16_t txn = expect_request(&h, &nsp_suid_lookup, NSP_MSG_SUID_REQ);
+    h.now += 1999;
+    nuwa_sns_core_tick(&h.core);
+    CHECK_EQ(h.core.timeouts, 0);
+    h.now += 1;
+    nuwa_sns_core_tick(&h.core);
+    CHECK_EQ(h.core.timeouts, 1);
+    CHECK_EQ(h.core.lookup_tries, 1);
+    const int after_timeout = h.tx_count;
+    nuwa_sns_core_tick(&h.core);
+    CHECK_EQ(h.tx_count, after_timeout);   /* 1 s backoff */
+    h.now += 1000;
+    nuwa_sns_core_tick(&h.core);
+    CHECK_EQ(h.tx_count, after_timeout + 1);
+    txn = expect_request(&h, &nsp_suid_lookup, NSP_MSG_SUID_REQ);
+    hub_reply(&h, txn, 1, 0);
+    CHECK(h.core.refused > 0);
+    CHECK_EQ(h.core.lookup_tries, 2);
+    nuwa_sns_core_tick(&h.core);
+    h.now += 2000;
+    nuwa_sns_core_tick(&h.core);
+    CHECK_EQ(h.tx_count, after_timeout + 2);
+    txn = expect_request(&h, &nsp_suid_lookup, NSP_MSG_SUID_REQ);
+    hub_reply(&h, txn, 0, 0);
+
+    /* duplicate SUID lookup keeps the first SUID */
+    hub_suid_event(&h, "accel", &sa);
+    const NspSuid other = {0x9, 0xa};
+    hub_suid_event(&h, "accel", &other);
+    CHECK(h.core.sensor[NSK_ACCEL].found);
+    CHECK(nsp_suid_equal(&h.core.sensor[NSK_ACCEL].suid, &sa));
+
+    /* malformed attribute event falls back to defaults and streams */
+    txn = expect_request(&h, &sa, NSP_MSG_ATTR_REQ);
+    hub_reply(&h, txn, 0, 0);
+    const uint8_t bad_attr[] = {0x0a, 0x02, 0x08, 0x80};
+    hub_send_event(&h, &sa, NSP_MSG_ATTR_EVENT, bad_attr, sizeof bad_attr);
+    CHECK_EQ(h.core.sensor[NSK_ACCEL].attr_state, 3);
+    CHECK(h.core.malformed > 0);
+    txn = expect_request(&h, &sa, NSP_MSG_SENSOR_CONFIG);
+
+    /* stream request refused every time: gives up after 8 tries */
+    for (unsigned i = 0; i < 8; ++i) {
+        hub_reply(&h, txn, 1, 0);
+        h.now += 70000;
+        nuwa_sns_core_tick(&h.core);
+        if (!h.core.sensor[NSK_ACCEL].failed) txn = expect_request(&h, &sa, NSP_MSG_SENSOR_CONFIG);
+    }
+    CHECK(h.core.sensor[NSK_ACCEL].failed);
+    const int failed_at = h.tx_count;
+    h.now += 70000;
+    nuwa_sns_core_tick(&h.core);
+    CHECK_EQ(h.tx_count, failed_at);
+
+    /* an unavailable sensor is dropped */
+    accel_only(&cfg);
+    hub_init(&h, &cfg);
+    nuwa_sns_core_server(&h.core, 1, 3, 0x100, 0x11, 1);
+    complete_lookup(&h, "accel", &sa);
+    txn = expect_request(&h, &sa, NSP_MSG_ATTR_REQ);
+    send_attrs(&h, &sa, txn, "accel", 0, NSP_STREAM_STREAMING, 0, 0);
+    CHECK(h.core.sensor[NSK_ACCEL].failed);
+    CHECK_EQ(h.core.sensor[NSK_ACCEL].active, NSC_OFF);
+    const int unavailable_at = h.tx_count;
+    nuwa_sns_core_tick(&h.core);
+    CHECK_EQ(h.tx_count, unavailable_at);
+
+    /* attribute request unanswered 3 times, then defaults; logs captured */
+    accel_only(&cfg);
+    cfg.log = 1;
+    hub_init(&h, &cfg);
+    nuwa_sns_core_server(&h.core, 1, 3, 0x100, 0x11, 1);
+    txn = expect_request(&h, &nsp_suid_lookup, NSP_MSG_SUID_REQ);
+    CHECK(h.line_count >= 1);
+    hub_reply(&h, txn, 0, 0);
+    hub_suid_event(&h, "accel", &sa);
+    for (unsigned i = 0; i < 3; ++i) {
+        txn = expect_request(&h, &sa, NSP_MSG_ATTR_REQ);
+        hub_reply(&h, txn, 0, 0);
+        h.now += 5000;
+        nuwa_sns_core_tick(&h.core);
+        if (i < 2) {
+            h.now += 1000u * (1u << i);   /* 1 s, then 2 s retry backoff */
+            nuwa_sns_core_tick(&h.core);
+        }
+    }
+    CHECK_EQ(h.core.sensor[NSK_ACCEL].attr_state, 3);
+    const uint8_t err_payload[] = {0x08, 0x07};
+    hub_send_event(&h, &sa, NSP_MSG_ERROR_EVENT, err_payload, sizeof err_payload);
+    CHECK(h.core.sensor[NSK_ACCEL].errors > 0);
+    hub_suid_event(&h, "bogus", &sa);
+    CHECK(h.core.unexpected > 0);
+    CHECK(h.line_count > 0 && strncmp(h.lines[0], "[sensors]", 9) == 0);
+    CHECK(nuwa_sns_core_idle_ms(&h.core) <= 200);
+    CHECK_EQ(nuwa_sns_core_idle_ms(0), 60000);
+    CHECK(strcmp(nuwa_sns_kind_name(NSK_ACCEL), "accel") == 0);
+    CHECK(strcmp(nuwa_sns_kind_name(99), "?") == 0);
+}
+
+/* ============================== QRTR / ShengQrtr sensor client ============================== */
+struct ShengAdspChannel {int unused;};
+static struct ShengAdspChannel gFakeChannel;
+static ShengAdspClient gFakeClient;
+static int gFakeClientSet;
+static uint8_t gFakeTx[32][512];
+static uint32_t gFakeTxLength[32];
+static int gFakeTxCount;
+static int gFakeRefuse;
+
+ShengAdspChannel *sheng_adsp_channel(const char *name, uint32_t intent_size, uint32_t intent_count, int initiator,
+                                     const ShengAdspClient *client, void *context)
+{
+    (void)intent_size; (void)intent_count; (void)initiator; (void)context;
+    if (!name || strcmp(name, "IPCRTR") != 0 || !client) return 0;
+    gFakeClient = *client;
+    gFakeClientSet = 1;
+    return &gFakeChannel;
+}
+
+int sheng_adsp_send(ShengAdspChannel *channel, const void *data, uint32_t length)
+{
+    (void)channel;
+    if (gFakeRefuse || !data || length > 512) return -1;
+    if (gFakeTxCount < 32) {
+        for (uint32_t i = 0; i < length; ++i) gFakeTx[gFakeTxCount][i] = ((const uint8_t *)data)[i];
+        gFakeTxLength[gFakeTxCount] = length;
+        gFakeTxCount++;
+    }
+    return 0;
+}
+
+static uint32_t qrtr_ctrl(uint8_t *out, uint32_t type, uint32_t src_node, uint32_t dst_node, const uint32_t words[4])
+{
+    put32t(out, 1);
+    put32t(out + 4, type);
+    put32t(out + 8, src_node);
+    put32t(out + 12, 0xfffffffeu);
+    put32t(out + 16, 0);
+    put32t(out + 20, 20);
+    put32t(out + 24, dst_node);
+    put32t(out + 28, 0xfffffffeu);
+    put32t(out + 32, type);
+    for (unsigned i = 0; i < 4; ++i) put32t(out + 36 + 4 * i, words ? words[i] : 0);
+    return 52;
+}
+
+static uint32_t qrtr_data(uint8_t *out, uint32_t src_node, uint32_t src_port, uint32_t dst_node, uint32_t dst_port,
+                          const uint8_t *data, uint32_t length)
+{
+    const uint32_t padded = (length + 3u) & ~3u;
+    put32t(out, 1);
+    put32t(out + 4, 1);
+    put32t(out + 8, src_node);
+    put32t(out + 12, src_port);
+    put32t(out + 16, 0);
+    put32t(out + 20, length);
+    put32t(out + 24, dst_node);
+    put32t(out + 28, dst_port);
+    for (uint32_t i = 0; i < padded; ++i) out[32 + i] = i < length ? data[i] : 0;
+    return 32 + padded;
+}
+
+static int gSvcUp, gSvcCalls, gSvcDowns;
+static uint32_t gSvcNode, gSvcPort, gSvcInstance, gSvcGeneration;
+static uint8_t gRxData[64];
+static uint32_t gRxLength;
+static int gRxCalls;
+
+static void test_service(void *context, int up, uint32_t node, uint32_t port, uint32_t instance, uint32_t generation)
+{
+    (void)context;
+    gSvcCalls++;
+    if (up) gSvcUp = 1; else {gSvcUp = 0; gSvcDowns++;}
+    gSvcNode = node; gSvcPort = port; gSvcInstance = instance; gSvcGeneration = generation;
+}
+
+static void test_receive(void *context, const uint8_t *data, uint32_t length)
+{
+    (void)context;
+    gRxCalls++;
+    gRxLength = length < sizeof gRxData ? length : (uint32_t)sizeof gRxData;
+    for (uint32_t i = 0; i < gRxLength; ++i) gRxData[i] = data[i];
+}
+
+static void feed_qrtr(const uint8_t *packet, uint32_t length)
+{
+    CHECK(gFakeClientSet);
+    gFakeClient.receive(0, packet, length);
+}
+
+static void test_qrtr_sensor(void)
+{
+    uint8_t pkt[1024];
+    uint32_t words[4];
+    uint32_t length;
+    uint32_t node = 0, port = 0, instance = 0, generation = 0;
+
+    sheng_qrtr_start();
+    CHECK(gFakeClientSet);
+    CHECK_EQ(native_qrtr_stats[0], 1);
+    CHECK_EQ(sheng_qrtr_sensor_status(&node, &port, &instance, &generation), 0);
+
+    /* link up: our HELLO goes to the broadcast node:control */
+    gFakeClient.state(0, 1);
+    CHECK_EQ(gFakeTxCount, 1);
+    CHECK_EQ(native_qrtr_stats[0], 2);
+    const uint8_t *hello = gFakeTx[0];
+    CHECK_EQ(get32t(hello), 1);
+    CHECK_EQ(get32t(hello + 4), 2);
+    CHECK_EQ(get32t(hello + 8), 1);
+    CHECK_EQ(get32t(hello + 12), 0xfffffffeu);
+    CHECK_EQ(get32t(hello + 24), 0xffffffffu);
+    CHECK_EQ(get32t(hello + 28), 0xfffffffeu);
+
+    /* remote HELLO: only the locator is announced (the sensor port is a client, not a service) */
+    const uint32_t none[4] = {0, 0, 0, 0};
+    length = qrtr_ctrl(pkt, 2, 9, 1, none);
+    feed_qrtr(pkt, length);
+    CHECK_EQ(gFakeTxCount, 2);
+    CHECK_EQ(native_qrtr_stats[0], 3);
+    const uint8_t *announce = gFakeTx[1];
+    CHECK_EQ(get32t(announce + 4), 4);
+    CHECK_EQ(get32t(announce + 8), 1);
+    CHECK_EQ(get32t(announce + 24), 9);
+    CHECK_EQ(get32t(announce + 28), 0xfffffffeu);
+    CHECK_EQ(get32t(announce + 32), 4);
+    CHECK_EQ(get32t(announce + 36), 0x40);   /* QCOM_SERVLOC_SERVICE */
+    CHECK_EQ(get32t(announce + 40), 0x101);
+    CHECK_EQ(get32t(announce + 44), 1);
+    CHECK_EQ(get32t(announce + 48), 1);
+
+    static const ShengQrtrSensor ops = {test_service, test_receive, 0};
+    sheng_qrtr_sensor_bind(&ops);
+    CHECK_EQ(gSvcCalls, 0);
+    CHECK_EQ(sheng_qrtr_sensor_send((const uint8_t *)"abc", 3), -1);
+
+    /* the DSP announces service 0x190 */
+    words[0] = SHENG_QRTR_SENSOR_SERVICE; words[1] = 0x4a; words[2] = 9; words[3] = 0x1234;
+    length = qrtr_ctrl(pkt, 4, 9, 1, words);
+    feed_qrtr(pkt, length);
+    CHECK_EQ(gSvcCalls, 1);
+    CHECK_EQ(gSvcUp, 1);
+    CHECK_EQ(gSvcNode, 9);
+    CHECK_EQ(gSvcPort, 0x1234);
+    CHECK_EQ(gSvcInstance, 0x4a);
+    CHECK_EQ(sheng_qrtr_sensor_status(&node, &port, &instance, &generation), 1);
+    CHECK_EQ(node, 9); CHECK_EQ(port, 0x1234); CHECK_EQ(instance, 0x4a);
+
+    /* client request leaves from local port 2 to the service */
+    const uint8_t request[] = {0x00, 0x01, 0x02, 0x03, 0x04};
+    const int before = gFakeTxCount;
+    CHECK_EQ(sheng_qrtr_sensor_send(request, sizeof request), 0);
+    CHECK_EQ(gFakeTxCount, before + 1);
+    const uint8_t *sent = gFakeTx[before];
+    CHECK_EQ(get32t(sent + 4), 1);
+    CHECK_EQ(get32t(sent + 8), 1);
+    CHECK_EQ(get32t(sent + 12), SHENG_QRTR_SENSOR_PORT);
+    CHECK_EQ(get32t(sent + 20), sizeof request);
+    CHECK_EQ(get32t(sent + 24), 9);
+    CHECK_EQ(get32t(sent + 28), 0x1234);
+    CHECK(memcmp(sent + 32, request, sizeof request) == 0);
+
+    /* responses from the service reach the client; one from another port is dropped */
+    const uint8_t answer[] = {0xaa, 0xbb, 0xcc};
+    length = qrtr_data(pkt, 9, 0x1234, 1, SHENG_QRTR_SENSOR_PORT, answer, sizeof answer);
+    feed_qrtr(pkt, length);
+    CHECK_EQ(gRxCalls, 1);
+    CHECK_EQ(gRxLength, sizeof answer);
+    CHECK(memcmp(gRxData, answer, sizeof answer) == 0);
+    const int rx_before = gRxCalls;
+    length = qrtr_data(pkt, 9, 0x9999, 1, SHENG_QRTR_SENSOR_PORT, answer, sizeof answer);
+    feed_qrtr(pkt, length);
+    CHECK_EQ(gRxCalls, rx_before);
+
+    /* binding while up reports the current service state at once */
+    static const ShengQrtrSensor ops2 = {test_service, test_receive, 0};
+    sheng_qrtr_sensor_bind(&ops2);
+    CHECK_EQ(gSvcCalls, 2);
+    CHECK_EQ(gSvcUp, 1);
+
+    /* DEL_SERVER and re-announcement on another port */
+    length = qrtr_ctrl(pkt, 5, 9, 1, words);
+    feed_qrtr(pkt, length);
+    CHECK_EQ(gSvcUp, 0);
+    CHECK_EQ(gSvcDowns, 1);
+    CHECK_EQ(sheng_qrtr_sensor_status(&node, &port, &instance, &generation), 0);
+    CHECK_EQ(sheng_qrtr_sensor_send(request, sizeof request), -1);
+    const uint32_t old_gen = gSvcGeneration;
+    words[3] = 0x2222;
+    length = qrtr_ctrl(pkt, 4, 9, 1, words);
+    feed_qrtr(pkt, length);
+    CHECK_EQ(gSvcUp, 1);
+    CHECK_EQ(gSvcPort, 0x2222);
+    CHECK(gSvcGeneration > old_gen);
+
+    /* link loss reports the service gone; a fresh link and announcement work again */
+    gFakeClient.state(0, 0);
+    CHECK_EQ(gSvcUp, 0);
+    CHECK_EQ(native_qrtr_stats[0], 1);
+    CHECK_EQ(sheng_qrtr_sensor_status(&node, &port, &instance, &generation), 0);
+    gFakeClient.state(0, 1);
+    length = qrtr_ctrl(pkt, 2, 9, 1, none);
+    feed_qrtr(pkt, length);
+    words[1] = 0x4b; words[3] = 0x3333;
+    length = qrtr_ctrl(pkt, 4, 9, 1, words);
+    feed_qrtr(pkt, length);
+    CHECK_EQ(gSvcUp, 1);
+    CHECK_EQ(gSvcPort, 0x3333);
+    CHECK_EQ(gSvcInstance, 0x4b);
+    CHECK_EQ(sheng_qrtr_sensor_send(request, sizeof request), 0);
+}
+
+int main(void)
+{
+    test_proto();
+    test_hid();
+    test_pack_rpc();
+    test_orientation();
+    test_core_basic();
+    test_core_modes_and_demands();
+    test_core_errors();
+    test_qrtr_sensor();
+    if (g_failures) {
+        printf("FAIL nuwa sensors host: %d of %d checks failed\n", g_failures, g_checks);
+        return 1;
+    }
+    printf("PASS nuwa sensors host: %d checks (protocol, float, axes, hid, pack, rpc, orientation, core, qrtr)\n", g_checks);
+    return 0;
+}

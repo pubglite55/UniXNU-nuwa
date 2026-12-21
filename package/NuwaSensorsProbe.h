@@ -1,0 +1,24 @@
+/* SPDX-License-Identifier: BSD-2-Clause-Patent */
+/* Kernel probe glue for the nuwa SSC sensors (NuwaSensorsProbe.cpp): boots the sensor client thread once HidInputProbe has
+ * loaded IOHIDFamily and the sensor HID class is registered. Default off (boot arg sensors=0/absent). */
+#ifndef NUWA_SENSORS_PROBE_H
+#define NUWA_SENSORS_PROBE_H
+#include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* resource: the IOHIDResource service; mode: the sensors boot argument (low 2 bits: 1 services, 2 lookup, 3 streams;
+ * 0x10 orientation service, 0x20 ambient light, 0x40 proximity, 0x80 sensor-only descriptor). */
+void nuwa_sensors_probe_start(void *resource, unsigned mode);
+
+/* [0] stage (1 HID published, 2 thread running, 3 service up, negative error), [1] service transitions, [2] packets received,
+ * [3] core reports, [4] samples, [5] HID published mask, [6] ring drops, [7] core failures, [8] core malformed, [9] requests
+ * sent, [10] responses, [11] last light lux, [12] proximity near, [13] proximity raw ADC, [14] orientation state, [15] refused. */
+extern volatile int32_t native_sensors_stats[16];
+extern char native_sensors_text[96];
+
+#ifdef __cplusplus
+}
+#endif
+#endif
