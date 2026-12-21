@@ -687,7 +687,7 @@ void native_legacy_display_late_probe(void) {
     sheng_audio_probe();
     nuwa_haptics_probe();
     if (nuwa_flash_probe) nuwa_flash_probe();
-    if (nuwa_camera_probe) nuwa_camera_probe(); /* async kthread: registers AppleH16CamIn without blocking probe */
+    if (nuwa_camera_probe) nuwa_camera_probe();
     sheng_buttons_probe();
     sheng_backlight_probe();
     if (sheng_keyboard_probe) sheng_keyboard_probe();
