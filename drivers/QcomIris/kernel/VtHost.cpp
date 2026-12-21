@@ -2024,16 +2024,37 @@ void encoderWorkerMain(void *argument, wait_result_t) {
     thread_terminate(current_thread());
 }
 
+// IOSurfaceYCbCrMatrix default for the guest pool's YCbCr surfaces: mirror camera/NuwaIspCapture.m, where 8-bit
+// video-range 420v at HD sizes (max dimension >= 960) is ITU_R_709_2 (BT.709). SD 420v, 10-bit x420 (HDR/HLG/PQ,
+// where explicit stream tags choose 709 vs 2020) and non-YCbCr surfaces stay untagged. Explicit
+// kCVImageBufferYCbCrMatrixKey tags from the stream / CoreVideo must keep precedence when CoreVideo mirrors them to
+// IOSurfaceYCbCrMatrix; this only fills an otherwise empty IOSurfaceProperties dictionary for the pool surfaces
+// asked for by Dpba/Epba.
+constexpr uint32_t kHdYcbcrMatrixMinDimension = 960;
+bool defaultHdYcbcrMatrix(const Session *s) {
+    if (!s || s->tenBit) return false;
+    const uint32_t maxDimension = s->width > s->height ? s->width : s->height;
+    return maxDimension >= kHdYcbcrMatrixMinDimension;
+}
+int surfaceProperties(Plist *p, const Session *s) {
+    if (!p) return -1;
+    if (!defaultHdYcbcrMatrix(s)) return p->dict(nullptr, nullptr, 0);
+    const int keys[1] = {p->string("IOSurfaceYCbCrMatrix")};
+    const int values[1] = {p->string("ITU_R_709_2")};
+    return p->dict(keys, values, 1);
+}
+
 // Epba: the pixel buffers the encoder takes (420v of the session's size). Sent, not waited for: this runs on the guest's thread.
 void encoderPixelBufferAttributes(Session *s) {
     Plist *p = new Plist();
     uint8_t buffer[512];
     if (!p) return;
     const int format = p->integer(875704438);   // '420v'
+    const int surface = surfaceProperties(p, s);
     const int keys[6] = {p->string("Width"), p->string("Height"), p->string("PixelFormatType"), p->string("BytesPerRowAlignment"),
                          p->string("PlaneAlignment"), p->string("IOSurfaceProperties")};
     const int values[6] = {p->integer(s->width), p->integer(s->height), p->array(&format, 1), p->integer(64), p->integer(64),
-                           p->dict(nullptr, nullptr, 0)};
+                           surface};
     const int attributes = p->dict(keys, values, 6);
     Writer w(buffer, sizeof buffer);
     w.header(cc("Epba"), FlagHostRequest, s->uuid, __atomic_fetch_add(&s->nextHostRequest, 1, __ATOMIC_RELAXED));
@@ -2382,6 +2403,7 @@ void pixelBufferAttributes(Session *s) {
     // '420v', or 'x420' for a 10-bit stream: the player of a 10-bit (HDR) video takes nothing else and drops 420v frames
     // unseen (the lock screen's aerials stayed black), so the device's 8 bits are widened into it (copyFrame).
     const int format = p->integer(s->tenBit ? int64_t(cc("x420")) : 875704438);
+    const int surface = surfaceProperties(p, s);
     // A 10-bit stream's surfaces as tall as the device's padded rows (P3): the reference decoder's P010 puts the chroma right after a luma
     // plane of the height aligned to 32 (2176 for 2160). The device's own number once its CAPTURE format is known
     // (setUpCapture sends Dpba again if it differs), this guess till then.
@@ -2391,7 +2413,7 @@ void pixelBufferAttributes(Session *s) {
     // only page-aligned guest memory (udmabuf); at 4096 the luma starts at 4096 and the chroma right after its padded rows.
     const int values[7] = {p->integer(s->width), p->integer(s->height), p->array(&format, 1), p->integer(s->tenBit ? 64 : 128),
                            p->integer(directLayout() ? 4096 : 256),
-                           p->dict(nullptr, nullptr, 0), p->integer(s->extendBottom)};
+                           surface, p->integer(s->extendBottom)};
     const int attributes = p->dict(keys, values, s->extendBottom ? 7 : 6);
     Writer w(buffer, sizeof buffer);
     w.header(cc("Dpba"), 0, s->uuid, 0);
