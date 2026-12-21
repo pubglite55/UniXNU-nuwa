@@ -8,6 +8,7 @@ If --armcpu <ArmCpu.cpp> is supplied (or an ArmCpu.cpp with the pinned blob exis
 also verifies git apply --check against the pinned ArmCpu.cpp.
 """
 import argparse
+import ast
 import os
 import re
 import shutil
@@ -22,6 +23,7 @@ PATCH = DEVICE / 'patches/armcpu/0001-nuwa-psci-idle.patch'
 TEST = DEVICE / 'package/tests/armcpu_psci_idle_host.c'
 BOOTPOL = DEVICE / 'package/BootWatchdogPolicy.c'
 BOARD = DEVICE / 'board.toml'
+XNU0004 = DEVICE / 'unixnu-patches/0004-xcode16-unknown-warning-option.patch'
 
 
 def extract_added_file(patch_text, filename):
@@ -125,6 +127,55 @@ def main():
     if len(cmdline) >= 1000:
         raise SystemExit(f'FAIL: kernel_args too long: {len(cmdline)}')
     checks += 2
+
+    # RELEASE reference-kernel weak stub coverage (unixnu-patches/0004): the phase-1 XNU hooks
+    # and nuwa_psci_early_gate are compiled out under RELEASE, so ArmCpu/GpuPowerProbe weak imports
+    # must be covered by the build-fileset-release-reference.py stub_names regex.
+    if not XNU0004.is_file():
+        raise SystemExit(f'FAIL: missing {XNU0004}')
+    p4 = XNU0004.read_text(encoding='utf-8')
+    m = re.search(r'^\+\s*stub_names\s*=\s*.*$', p4, re.M)
+    if not m:
+        raise SystemExit('FAIL: 0004 patch missing added stub_names regex line')
+    stub_line = m.group(0)
+    for token in ('arm64_platform_idle_[a-z0-9_]+', 'nuwa_psci_early_gate',
+                  'native_[a-z0-9_]+', 'sheng_[a-z0-9_]+', 'boot_log_[a-z0-9_]+',
+                  'boot_cache_input_capture'):
+        if token not in stub_line:
+            raise SystemExit(f'FAIL: 0004 stub_names regex missing {token!r}')
+        checks += 1
+    rm = re.search(r"re\.findall\((r'[^']+'),\s*build_log,\s*re\.M\)", stub_line)
+    if not rm:
+        raise SystemExit('FAIL: cannot extract re.findall regex from 0004 stub_names line')
+    pattern = ast.literal_eval(rm.group(1))
+    symbols = [
+        '_arm64_platform_idle_enter_hook',
+        '_arm64_platform_idle_resume_hook',
+        '_nuwa_psci_early_gate',
+        '_sheng_sched_has_active_gpu_render',
+        '_native_legacy_panel_off',
+        '_sheng_system_sleeping',
+        '_boot_log_rounds',
+    ]
+    build_log = '\n'.join(f'  "{s}"' for s in symbols)
+    found = sorted(set(re.findall(pattern, build_log, re.M)))
+    if found != sorted(symbols):
+        raise SystemExit(f'FAIL: 0004 stub regex mismatch: {found!r} != {sorted(symbols)!r}')
+    checks += 1
+    stub_src = ''.join(
+        f'long {name[1:]};\n' if name == '_boot_log_rounds' else f'void {name[1:]}(void) {{}}\n'
+        for name in found
+    )
+    for expect in ('long boot_log_rounds;\n',
+                   'void arm64_platform_idle_enter_hook(void) {}\n',
+                   'void arm64_platform_idle_resume_hook(void) {}\n',
+                   'void nuwa_psci_early_gate(void) {}\n'):
+        if expect not in stub_src:
+            raise SystemExit(f'FAIL: 0004 generated stub missing {expect!r}')
+        checks += 1
+    if 'long arm64_platform_idle' in stub_src or 'long nuwa_psci_early_gate' in stub_src:
+        raise SystemExit('FAIL: 0004 data-symbol classification changed unexpectedly')
+    checks += 1
 
     # Optional pinned-source apply check.
     armcpu_src = args.armcpu
