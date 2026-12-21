@@ -166,6 +166,24 @@ struct GuestEngine {
         heap_blocks.push_back({kHeapBase, (size_t)kHeapSize, false});
     }
 
+    void reset() {
+        if (uc) {
+            uc_close(uc);
+            uc = nullptr;
+        }
+        stub_hook = 0;
+        unmapped_hook = 0;
+        elfs.clear();
+        dl_handles.clear();
+        stub_names.clear();
+        stub_addrs.clear();
+        tls_keys.clear();
+        next_tls_key = 1;
+        next_elf_base = 0x10000000ULL;
+        next_dl_handle = 0x70000001ULL;
+        init_heap();
+    }
+
     uint64_t gmalloc(size_t sz) {
         if (sz == 0) sz = 16;
         sz = (sz + 15ULL) & ~15ULL;
@@ -416,12 +434,18 @@ struct GuestEngine {
         uc_reg_write(uc, UC_ARM64_REG_X6, &a6);
         uc_reg_write(uc, UC_ARM64_REG_X7, &a7);
 
-        uc_err err = uc_emu_start(uc, fn, kRetSentinel, 0, 0);
+        /* Bound guest execution so a runaway/hung FairPlay routine cannot wedge
+         * /health and /sign forever while g_sap.mu is held. */
+        const uint64_t timeout_us = 5ULL * 1000ULL * 1000ULL;
+        const uint64_t max_insns = 200ULL * 1000ULL * 1000ULL;
+        uc_err err = uc_emu_start(uc, fn, kRetSentinel, timeout_us, max_insns);
         if (err != UC_ERR_OK) {
             uint64_t pc = 0;
             uc_reg_read(uc, UC_ARM64_REG_PC, &pc);
-            os_log_error(g_log, "fuxi-sapd: uc_emu_start(0x%llx) error=%{public}s pc=0x%llx",
-                         (unsigned long long)fn, uc_strerror(err), (unsigned long long)pc);
+            os_log_error(g_log, "fuxi-sapd: uc_emu_start(0x%llx) error=%{public}s pc=0x%llx timeout=%llus insns=%llu",
+                         (unsigned long long)fn, uc_strerror(err), (unsigned long long)pc,
+                         (unsigned long long)(timeout_us / 1000000ULL), (unsigned long long)max_insns);
+            return 0xFFFFFFFFULL;
         }
         uint64_t ret = 0;
         uc_reg_read(uc, UC_ARM64_REG_X0, &ret);
@@ -804,29 +828,54 @@ struct SapService {
         }
     }
 
+    void reset_engine_locked() {
+        eng.reset();
+        engine_ready = false;
+        fn_load = 0;
+        fn_init = 0;
+        fn_exch = 0;
+        fn_sign = 0;
+        fn_tear = 0;
+        hw_g = 0;
+        sap_ctx = 0;
+        sap_established_ms = 0;
+    }
+
     bool ensure_engine_locked() {
         if (engine_ready) return true;
+        reset_engine_locked();
         uc_err err = uc_open(UC_ARCH_ARM64, UC_MODE_ARM, &eng.uc);
         if (err != UC_ERR_OK) {
             os_log_error(g_log, "fuxi-sapd: uc_open failed: %{public}s", uc_strerror(err));
+            reset_engine_locked();
             return false;
         }
         uint64_t cpacr = (3ULL << 20);
         uc_reg_write(eng.uc, UC_ARM64_REG_CPACR_EL1, &cpacr);
-        uc_mem_map(eng.uc, kHeapBase, kHeapSize, UC_PROT_READ | UC_PROT_WRITE);
-        uc_mem_map(eng.uc, kStackBase, kStackSize, UC_PROT_READ | UC_PROT_WRITE);
-        uc_mem_map(eng.uc, kTlsBase, kTlsSize, UC_PROT_READ | UC_PROT_WRITE);
-        uc_mem_map(eng.uc, kStubBase, kStubSize, UC_PROT_READ | UC_PROT_EXEC);
+        if (uc_mem_map(eng.uc, kHeapBase, kHeapSize, UC_PROT_READ | UC_PROT_WRITE) != UC_ERR_OK ||
+            uc_mem_map(eng.uc, kStackBase, kStackSize, UC_PROT_READ | UC_PROT_WRITE) != UC_ERR_OK ||
+            uc_mem_map(eng.uc, kTlsBase, kTlsSize, UC_PROT_READ | UC_PROT_WRITE) != UC_ERR_OK ||
+            uc_mem_map(eng.uc, kStubBase, kStubSize, UC_PROT_READ | UC_PROT_EXEC) != UC_ERR_OK) {
+            os_log_error(g_log, "fuxi-sapd: uc_mem_map init failed");
+            reset_engine_locked();
+            return false;
+        }
         uint64_t tpidr = kTlsBase + 0x100;
         uc_reg_write(eng.uc, UC_ARM64_REG_TPIDR_EL0, &tpidr);
         uint32_t ret_insn = 0xd65f03c0U;
         uc_mem_write(eng.uc, kRetSentinel, &ret_insn, 4);
-        uc_hook_add(eng.uc, &eng.stub_hook, UC_HOOK_CODE, (void *)stub_dispatcher, &eng, kStubBase, kStubBase + kStubSize - 1);
-        uc_hook_add(eng.uc, &eng.unmapped_hook, UC_HOOK_MEM_UNMAPPED, (void *)unmapped_mem_hook, &eng, 1, 0);
+        if (uc_hook_add(eng.uc, &eng.stub_hook, UC_HOOK_CODE, (void *)stub_dispatcher, &eng, kStubBase, kStubBase + kStubSize - 1) != UC_ERR_OK ||
+            uc_hook_add(eng.uc, &eng.unmapped_hook, UC_HOOK_MEM_UNMAPPED, (void *)unmapped_mem_hook, &eng, 1, 0) != UC_ERR_OK) {
+            os_log_error(g_log, "fuxi-sapd: uc_hook_add failed");
+            reset_engine_locked();
+            return false;
+        }
         eng.init_heap();
 
         LoadedElf *corefp = nullptr, *storeapi = nullptr;
-        if (!eng.load_elf("libCoreFP.so", &corefp) || !eng.load_elf("libstoreapi.so", &storeapi)) {
+        if (!eng.load_elf("libCoreFP.so", &corefp) || !eng.load_elf("libstoreapi.so", &storeapi) ||
+            !corefp || !storeapi) {
+            reset_engine_locked();
             return false;
         }
         for (uint64_t fn : corefp->init_funcs) eng.call(fn);
@@ -839,21 +888,32 @@ struct SapService {
         fn_tear = storeapi->exports["IPaI1oem5iL"];
         if (!fn_load || !fn_init || !fn_exch || !fn_sign) {
             os_log_error(g_log, "fuxi-sapd: missing libstoreapi.so SAP exports");
+            reset_engine_locked();
             return false;
         }
 
         uint64_t dir_g = eng.alloc_cstr(eng.lib_dir);
+        if (!dir_g) {
+            os_log_error(g_log, "fuxi-sapd: SAP guest alloc failed (lib_dir)");
+            reset_engine_locked();
+            return false;
+        }
         int32_t lrc = (int32_t)eng.call(fn_load, dir_g);
         eng.gfree(dir_g);
         if (lrc != 0) {
             os_log_error(g_log, "fuxi-sapd: FairPlayLoadLibraryWithPath failed rc=%d", lrc);
+            reset_engine_locked();
             return false;
         }
 
         FairPlayHWInfo hw;
         load_or_create_hwid(hw);
         hw_g = eng.gmalloc(sizeof(hw));
-        if (!hw_g) return false;
+        if (!hw_g) {
+            os_log_error(g_log, "fuxi-sapd: SAP guest alloc failed (hw)");
+            reset_engine_locked();
+            return false;
+        }
         uc_mem_write(eng.uc, hw_g, &hw, sizeof(hw));
 
         engine_ready = true;
@@ -934,8 +994,12 @@ struct SapService {
             cached_cert.assign((const uint8_t *)certData.bytes, (const uint8_t *)certData.bytes + certData.length);
         }
 
-        uint64_t ctx_ptr = eng.gmalloc(8);
         uint64_t zero = 0;
+        uint64_t ctx_ptr = eng.gmalloc(8);
+        if (!ctx_ptr) {
+            os_log_error(g_log, "fuxi-sapd: SAP guest alloc failed (ctx)");
+            return false;
+        }
         uc_mem_write(eng.uc, ctx_ptr, &zero, 8);
         int32_t rc = (int32_t)eng.call(fn_init, ctx_ptr, hw_g);
         uint64_t ctx = 0;
@@ -950,6 +1014,17 @@ struct SapService {
         uint64_t out_ptr_g = eng.gmalloc(8);
         uint64_t out_len_g = eng.gmalloc(4);
         uint64_t ret_val_g = eng.gmalloc(4);
+        if (!cert_g || !out_ptr_g || !out_len_g || !ret_val_g) {
+            os_log_error(g_log, "fuxi-sapd: SAP guest alloc failed (step1=%llu/%llu/%llu/%llu)",
+                         (unsigned long long)cert_g, (unsigned long long)out_ptr_g,
+                         (unsigned long long)out_len_g, (unsigned long long)ret_val_g);
+            if (cert_g) eng.gfree(cert_g);
+            if (out_ptr_g) eng.gfree(out_ptr_g);
+            if (out_len_g) eng.gfree(out_len_g);
+            if (ret_val_g) eng.gfree(ret_val_g);
+            if (fn_tear) eng.call(fn_tear, ctx);
+            return false;
+        }
         uc_mem_write(eng.uc, cert_g, cached_cert.data(), cached_cert.size());
         uc_mem_write(eng.uc, out_ptr_g, &zero, 8);
         uc_mem_write(eng.uc, out_len_g, &zero, 4);
@@ -1002,6 +1077,14 @@ struct SapService {
         }
 
         uint64_t serv_g = eng.gmalloc(servBuf.length);
+        if (!serv_g) {
+            os_log_error(g_log, "fuxi-sapd: SAP guest alloc failed (server buffer %lu B)", (unsigned long)servBuf.length);
+            eng.gfree(out_ptr_g);
+            eng.gfree(out_len_g);
+            eng.gfree(ret_val_g);
+            if (fn_tear) eng.call(fn_tear, ctx);
+            return false;
+        }
         uc_mem_write(eng.uc, serv_g, servBuf.bytes, servBuf.length);
         uc_mem_write(eng.uc, out_ptr_g, &zero, 8);
         uc_mem_write(eng.uc, out_len_g, &zero, 4);
@@ -1040,11 +1123,24 @@ struct SapService {
         for (int attempt = 0; attempt < 2 && !ok; ++attempt) {
             if (!ensure_sap_session_locked()) break;
             uint64_t msg_g = eng.gmalloc(len ? len : 1);
-            if (len > 0 && msg_g) {
+            if (!msg_g) {
+                os_log_error(g_log, "fuxi-sapd: sign guest alloc failed (msg %zu B)", len);
+                teardown_sap_locked();
+                continue;
+            }
+            if (len > 0) {
                 uc_mem_write(eng.uc, msg_g, data, len);
             }
             uint64_t out_ptr_g = eng.gmalloc(8);
             uint64_t out_len_g = eng.gmalloc(4);
+            if (!out_ptr_g || !out_len_g) {
+                os_log_error(g_log, "fuxi-sapd: sign guest alloc failed (out)");
+                eng.gfree(msg_g);
+                if (out_ptr_g) eng.gfree(out_ptr_g);
+                if (out_len_g) eng.gfree(out_len_g);
+                teardown_sap_locked();
+                continue;
+            }
             uint64_t zero = 0;
             uc_mem_write(eng.uc, out_ptr_g, &zero, 8);
             uc_mem_write(eng.uc, out_len_g, &zero, 4);

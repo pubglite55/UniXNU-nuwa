@@ -15,7 +15,7 @@ extern "C" {
 
 #define FUXI_ANI_DEFAULT_PORT        6969u
 #define FUXI_ANI_MAX_HDR_BYTES       4096u
-#define FUXI_ANI_MAX_BODY_BYTES      16384u
+#define FUXI_ANI_MAX_BODY_BYTES      262144u
 #define FUXI_ANI_MAX_PROV_SESSIONS   16u
 #define FUXI_ANI_PROV_SESSION_TTL_S  120LL
 #define FUXI_ANI_MAX_MD_CACHE        16u

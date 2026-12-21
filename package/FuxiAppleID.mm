@@ -593,6 +593,8 @@ static void fuxi_log_absinthe_result(const char *route, NSData *input, NSData *s
 }
 
 static void fuxi_aa_signer_sig_for_data(id self, SEL _cmd, NSData *data, void (^completion)(NSData *sig, NSError *err)) {
+    (void)self;
+    (void)_cmd;
     NSData *copy = [data copy];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         BOOL relay = fuxi_absinthe_relay_reachable();
@@ -602,18 +604,9 @@ static void fuxi_aa_signer_sig_for_data(id self, SEL _cmd, NSData *data, void (^
             if (completion) completion(sig, nil);
             return;
         }
-        /* No configured relay (or relay failure): use Apple's own on-device
-         * AAAbsintheSigner implementation instead of returning nil and forcing
-         * the caller to omit the attestation header. */
-        if (gOrigAaSigner) {
-            os_log_error(gLog, "FuxiAppleID: AAAbsintheSigner NATIVE fallback (relay=%d)", relay ? 1 : 0);
-            ((void (*)(id, SEL, NSData *, void (^)(NSData *, NSError *)))gOrigAaSigner)(
-                self, _cmd, copy, ^(NSData *nativeSig, NSError *nativeErr) {
-                    fuxi_log_absinthe_result("NATIVE", copy, nativeSig, nativeErr);
-                    if (completion) completion(nativeSig, nativeErr);
-                });
-            return;
-        }
+        /* Never fall back to Apple's on-device AAAbsintheSigner: without SEP it
+         * returns poison -4403 / AAAbsintheError=-42184 (sigLen=0). Return nil
+         * cleanly (relay unavailable/failed) so callers omit X-MMe-Nas-E. */
         fuxi_log_absinthe_result(relay ? "RELAY" : "UNAVAILABLE", copy, sig, nil);
         if (completion) completion(sig, nil);
     });
@@ -705,8 +698,7 @@ static void fuxi_strip_baa_keys(NSMutableDictionary *dict) {
     for (id k in [dict.allKeys copy]) {
         if (![k isKindOfClass:NSString.class]) continue;
         NSString *lk = [(NSString *)k lowercaseString];
-        if ([lk hasPrefix:@"x-apple-baa"] || [lk isEqualToString:@"x-apple-i-device-type"] ||
-            [lk isEqualToString:@"x-mme-nas-e"]) {
+        if ([lk hasPrefix:@"x-apple-baa"] || [lk isEqualToString:@"x-apple-i-device-type"]) {
             [dict removeObjectForKey:k];
         }
     }
@@ -3061,13 +3053,16 @@ __attribute__((constructor)) static void fuxi_appleid_init(void) {
     } else if (!strcmp(prog, "appstored") || !strcmp(prog, "itunesstored") ||
                !strcmp(prog, "amsaccountsd") || !strcmp(prog, "AppStore") ||
                !strcmp(prog, "jetpackassetd") || !strcmp(prog, "MobileStore") ||
-               !strcmp(prog, "Podcasts")) {
+               !strcmp(prog, "Podcasts") || !strcmp(prog, "Music") ||
+               !strcmp(prog, "amsengagementd") || !strcmp(prog, "storekitd") ||
+               !strcmp(prog, "itunescloudd")) {
         gRoles = kRoleKeychain | kRoleBagShim | kRoleFairPlayUA | kRoleAnisette | kRoleMescal | kRoleStoreCatalog;
     } else if (!strcmp(prog, "appleaccountd")) {
         gRoles = kRoleKeychain | kRoleAbsinthe | kRoleAnisette;
     } else if (!strcmp(prog, "Preferences")) {
         gRoles = kRoleKeychain | kRoleAbsinthe | kRoleFairPlayUA | kRoleAnisette | kRoleMescal;
-    } else if (!strcmp(prog, "ind") || !strcmp(prog, "familycircled") || !strcmp(prog, "cloudd")) {
+    } else if (!strcmp(prog, "ind") || !strcmp(prog, "familycircled") || !strcmp(prog, "cloudd") ||
+               !strcmp(prog, "cdpd")) {
         gRoles = kRoleKeychain | kRoleAbsinthe | kRoleAnisette;
     }
     if (gRoles != kRoleNone) {

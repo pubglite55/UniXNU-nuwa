@@ -1712,6 +1712,7 @@ http_forward_to_host(const char *host, uint16_t port,
     std::vector<uint8_t> raw;
     raw.reserve(2048u);
     uint8_t chunk[2048];
+    bool overflow = false;
     for (;;) {
         ssize_t n = recv(fd, chunk, sizeof(chunk), 0);
         if (n < 0 && errno == EINTR) continue;
@@ -1719,10 +1720,17 @@ http_forward_to_host(const char *host, uint16_t port,
             if (n < 0 && raw.empty()) err = errno;
             break;
         }
-        if (raw.size() + (size_t)n > 262144u) break;
+        if (raw.size() + (size_t)n > 262144u) {
+            overflow = true;
+            break;
+        }
         raw.insert(raw.end(), chunk, chunk + n);
     }
     close(fd);
+    if (overflow) {
+        if (err_out) *err_out = EMSGSIZE;
+        return false;
+    }
 
     size_t hdr_end = 0u;
     if (!fuxi_ani_find_hdr_end((const char *)raw.data(), raw.size(), &hdr_end)) {
@@ -1775,6 +1783,7 @@ absinthe_forward_http(const char *method, const char *req_path,
     std::vector<uint8_t> raw;
     raw.reserve(2048u);
     uint8_t chunk[2048];
+    bool overflow = false;
     for (;;) {
         ssize_t n = recv(fd, chunk, sizeof(chunk), 0);
         if (n < 0 && errno == EINTR) continue;
@@ -1782,10 +1791,17 @@ absinthe_forward_http(const char *method, const char *req_path,
             if (n < 0 && raw.empty()) err = errno;
             break;
         }
-        if (raw.size() + (size_t)n > 262144u) break;
+        if (raw.size() + (size_t)n > 262144u) {
+            overflow = true;
+            break;
+        }
         raw.insert(raw.end(), chunk, chunk + n);
     }
     close(fd);
+    if (overflow) {
+        if (err_out) *err_out = EMSGSIZE;
+        return false;
+    }
 
     size_t hdr_end = 0u;
     if (!fuxi_ani_find_hdr_end((const char *)raw.data(), raw.size(), &hdr_end)) {
@@ -1969,7 +1985,7 @@ handle_client(int cfd)
                                          500, 25, false, sig, &err)) {
                     src = "sapd";
                 } else {
-                    __atomic_store_n(&g_local_sapd_dead_until_ms, now_ms + 5000LL, __ATOMIC_RELAXED);
+                    __atomic_store_n(&g_local_sapd_dead_until_ms, fuxi_monotonic_ms() + 5000LL, __ATOMIC_RELAXED);
                 }
             }
             if (sig.empty()) {

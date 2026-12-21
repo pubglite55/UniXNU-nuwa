@@ -46,13 +46,13 @@ index 9212e5a..d721d2a 100644
 +            relay = os.environ.get('NUWA_ABSINTHE_RELAY', '').strip()
 +            if relay:
 +                appleid_cmd += ['--absinthe-relay', relay]
-+            run(*appleid_cmd)
 +            sapd_bin = os.environ.get('NUWA_SAPD_BIN', '').strip()
 +            if sapd_bin:
 +                appleid_cmd += ['--sapd-bin', sapd_bin]
 +            fp_engines_dir = os.environ.get('NUWA_FP_ENGINES_DIR', '').strip()
 +            if fp_engines_dir:
 +                appleid_cmd += ['--fp-engines-dir', fp_engines_dir]
++            run(*appleid_cmd)
 +            appleid_report = json.loads((appleid / 'report.json').read_text())
 +            appleid_dirs = []
 +            for prefix, relative in appleid_report.get('directories', {}).items():
