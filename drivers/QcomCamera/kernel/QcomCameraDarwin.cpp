@@ -246,42 +246,78 @@ void freeSharedDma(DmaBuf &d)
     d.bytes = 0u;
 }
 
+/* Ensure both ping-pong DMA buffers exist. Only missing slots are allocated (an
+ * already-valid peer is never overwritten/leaked). If any allocation fails, the
+ * whole pool is rolled back via freeSharedDma() so callers can retry cleanly. */
+bool ensureSharedDma(size_t bytes)
+{
+    if (bytes == 0u) return false;
+    for (uint32_t i = 0u; i < 2u; i++) {
+        if (gCam.sharedDma[i].va) continue;
+        if (!allocSharedDma(gCam.sharedDma[i], bytes)) {
+            freeSharedDma(gCam.sharedDma[0]);
+            freeSharedDma(gCam.sharedDma[1]);
+            return false;
+        }
+    }
+    return true;
+}
+
+inline int32_t statLoad32(volatile const uint32_t *p)
+{
+    return static_cast<int32_t>(__atomic_load_n(p, __ATOMIC_RELAXED));
+}
+
+inline int32_t statLoadI32(volatile const int32_t *p)
+{
+    return __atomic_load_n(p, __ATOMIC_RELAXED);
+}
+
+inline void statStore(uint32_t idx, int32_t val)
+{
+    __atomic_store_n(&native_camera_stats[idx], val, __ATOMIC_RELAXED);
+}
+
 void syncStats()
 {
-    native_camera_stats[1]  = static_cast<int32_t>(gCam.pipe.bringup.rpmh_mask);
-    native_camera_stats[2]  = static_cast<int32_t>(gCam.pipe.streams[0].probed);
-    native_camera_stats[3]  = static_cast<int32_t>(gCam.pipe.streams[0].chip_id);
-    native_camera_stats[4]  = static_cast<int32_t>(gCam.pipe.streams[0].probe_err);
-    native_camera_stats[5]  = static_cast<int32_t>(gCam.pipe.streams[1].probed);
-    native_camera_stats[6]  = static_cast<int32_t>(gCam.pipe.streams[1].chip_id);
-    native_camera_stats[7]  = static_cast<int32_t>(gCam.pipe.streams[1].probe_err);
+    statStore(1, static_cast<int32_t>(gCam.pipe.bringup.rpmh_mask));
+    statStore(2, static_cast<int32_t>(gCam.pipe.streams[0].probed));
+    statStore(3, static_cast<int32_t>(gCam.pipe.streams[0].chip_id));
+    statStore(4, static_cast<int32_t>(gCam.pipe.streams[0].probe_err));
+    statStore(5, static_cast<int32_t>(gCam.pipe.streams[1].probed));
+    statStore(6, static_cast<int32_t>(gCam.pipe.streams[1].chip_id));
+    statStore(7, static_cast<int32_t>(gCam.pipe.streams[1].probe_err));
     if (qcom_cam_board_is(QCOM_CAM_BOARD_NUWA)) {
-        native_camera_stats[8]  = static_cast<int32_t>(gCam.pipe.streams[2].probed);
-        native_camera_stats[9]  = static_cast<int32_t>(gCam.pipe.streams[2].chip_id);
-        native_camera_stats[16] = static_cast<int32_t>(gCam.pipe.streams[2].probe_err);
-        native_camera_stats[17] = static_cast<int32_t>(gCam.pipe.streams[2].hw_frames);
-        native_camera_stats[18] = static_cast<int32_t>(gCam.pipe.streams[2].isr_count);
-        native_camera_stats[19] = static_cast<int32_t>(gCam.pipe.streams[3].probed);
-        native_camera_stats[20] = static_cast<int32_t>(gCam.pipe.streams[3].chip_id);
-        native_camera_stats[21] = static_cast<int32_t>(gCam.pipe.streams[3].probe_err);
-        native_camera_stats[22] = static_cast<int32_t>(gCam.pipe.streams[3].hw_frames);
-        native_camera_stats[23] = static_cast<int32_t>(gCam.pipe.streams[3].isr_count);
+        statStore(8, static_cast<int32_t>(gCam.pipe.streams[2].probed));
+        statStore(9, static_cast<int32_t>(gCam.pipe.streams[2].chip_id));
+        statStore(16, static_cast<int32_t>(gCam.pipe.streams[2].probe_err));
+        statStore(17, statLoad32(&gCam.pipe.streams[2].hw_frames));
+        statStore(18, statLoad32(&gCam.pipe.streams[2].isr_count));
+        statStore(19, static_cast<int32_t>(gCam.pipe.streams[3].probed));
+        statStore(20, static_cast<int32_t>(gCam.pipe.streams[3].chip_id));
+        statStore(21, static_cast<int32_t>(gCam.pipe.streams[3].probe_err));
+        statStore(22, statLoad32(&gCam.pipe.streams[3].hw_frames));
+        statStore(23, statLoad32(&gCam.pipe.streams[3].isr_count));
     } else {
-        native_camera_stats[8]  = static_cast<int32_t>(gCam.pipe.depth_probed);
-        native_camera_stats[9]  = static_cast<int32_t>(gCam.pipe.depth_chip_id);
-        for (uint32_t i = 16U; i < QCOM_CAMERA_STATS_COUNT; i++) native_camera_stats[i] = 0;
+        statStore(8, static_cast<int32_t>(gCam.pipe.depth_probed));
+        statStore(9, static_cast<int32_t>(gCam.pipe.depth_chip_id));
+        for (uint32_t i = 16U; i < QCOM_CAMERA_STATS_COUNT; i++) statStore(i, 0);
     }
-    native_camera_stats[10] = static_cast<int32_t>(gCam.pipe.streams[0].hw_frames);
-    native_camera_stats[11] = static_cast<int32_t>(gCam.pipe.streams[1].hw_frames);
-    native_camera_stats[12] = static_cast<int32_t>(gCam.pipe.streams[0].isr_count);
-    native_camera_stats[13] = static_cast<int32_t>(gCam.pipe.streams[1].isr_count);
-    native_camera_stats[14] = static_cast<int32_t>(gCam.pipe.smmu_cb);
-    native_camera_stats[15] = static_cast<int32_t>(gCam.pipe.cci0_ver);
+    statStore(10, statLoad32(&gCam.pipe.streams[0].hw_frames));
+    statStore(11, statLoad32(&gCam.pipe.streams[1].hw_frames));
+    statStore(12, statLoad32(&gCam.pipe.streams[0].isr_count));
+    statStore(13, statLoad32(&gCam.pipe.streams[1].isr_count));
+    statStore(14, static_cast<int32_t>(gCam.pipe.smmu_cb));
+    statStore(15, static_cast<int32_t>(gCam.pipe.cci0_ver));
 }
 
 void csidIrqDispatch(uint32_t lite_idx)
 {
     const uint32_t region = lite_idx ? QCOM_CAM_REG_CSID_LITE1 : QCOM_CAM_REG_CSID_LITE0;
+    /* The shared ping-pong DMA pool allows only one stream to hold DMA at a time,
+     * and wide+tele share CSID_LITE0 while front+ultra share CSID_LITE1, so at most
+     * one streaming stream matches a region (non-streaming matches return early
+     * without consuming hardware status). */
     for (uint32_t i = 0U; i < gCam.pipe.active_streams; i++) {
         const QcomCamSensorDesc *d = qcom_cam_sensor_desc(gCam.pipe.streams[i].sensor_id);
         if (!d || d->csid_region != region) continue;
@@ -386,10 +422,12 @@ extern "C" int qcom_camera_probe(void)
     }
     native_camera_stats[0] = 1;
 
-    /* Pre-allocate shared 40-bit ping-pong DMA pool (immune to runtime fragmentation) */
+    /* Pre-allocate shared 40-bit ping-pong DMA pool (immune to runtime fragmentation).
+     * Explicit non-fatal failure handling: ensureSharedDma() rolls back any partial
+     * allocation (no leak) and leaves both slots empty; stage 3 records that the
+     * pool is missing and qcom_camera_start() retries lazily (-2 if still failing). */
     const size_t dmaBytes = static_cast<size_t>(qcom_cam_sensor_dma_bytes());
-    (void)allocSharedDma(gCam.sharedDma[0], dmaBytes);
-    (void)allocSharedDma(gCam.sharedDma[1], dmaBytes);
+    const bool dmaPreallocated = ensureSharedDma(dmaBytes);
 
     /* Attach hardware CSID_LITE interrupts (GIC INTID = SPI + 32, edge-rising per sm8550.dtsi). */
     if (&armcpu_spi_attach) {
@@ -407,7 +445,7 @@ extern "C" int qcom_camera_probe(void)
     /* Park both sensors safely in low-power reset with MCLK2/MCLK4 gated until streaming starts */
     qcom_cam_pipeline_idle(&gCam.pipe);
     gCam.initialized = true;
-    native_camera_stats[0] = 2;
+    statStore(0, dmaPreallocated ? 2 : 3);
     syncStats();
     return 0;
 }
@@ -435,13 +473,11 @@ extern "C" int qcom_camera_start(uint32_t idx)
     if (!gCam.initialized || idx >= gCam.pipe.active_streams) return -1;
     const size_t dmaBytes = static_cast<size_t>(qcom_cam_sensor_dma_bytes());
     IOLockLock(gCam.lock);
-    if (!gCam.sharedDma[0].va || !gCam.sharedDma[1].va) {
-        if (!allocSharedDma(gCam.sharedDma[0], dmaBytes) ||
-            !allocSharedDma(gCam.sharedDma[1], dmaBytes)) {
-            IOLockUnlock(gCam.lock);
-            return -2;
-        }
+    if (!ensureSharedDma(dmaBytes)) {
+        IOLockUnlock(gCam.lock);
+        return -2;
     }
+    if (statLoadI32(&native_camera_stats[0]) == 3) statStore(0, 2); /* lazy DMA retry succeeded */
     const int arc = qcom_cam_pipeline_attach_dma(
         &gCam.pipe, idx,
         gCam.sharedDma[0].va, gCam.sharedDma[0].pa,
@@ -483,13 +519,23 @@ extern "C" int qcom_camera_copy_nv12(uint32_t idx, uint8_t *nv12_dst, uint32_t d
 {
     if (!gCam.initialized || idx >= gCam.pipe.active_streams || !nv12_dst) return -1;
     IOLockLock(gCam.lock);
+    uint32_t bufIdx = 0u;
+    const int snap = qcom_cam_pipeline_ready_buf(&gCam.pipe, idx, &bufIdx);
+    if (snap != 0) {
+        IOLockUnlock(gCam.lock);
+        return snap;
+    }
     const QcomCamStreamState &s = gCam.pipe.streams[idx];
-    if (s.hw_frames == 0u || !s.dma_va[s.ready_buf & 1u]) {
+    uint8_t *const src = s.dma_va[bufIdx & 1u];
+    if (!src) {
         IOLockUnlock(gCam.lock);
         return -2;
     }
-    dcacheInval(s.dma_va[s.ready_buf & 1u], frameInvalBytes(s));
-    const int rc = qcom_cam_pipeline_copy_nv12(&gCam.pipe, idx, nv12_dst, dst_w, dst_h);
+    /* Invalidate/copy the same snapshotted buffer index; the ISR may still publish
+     * a newer ready frame concurrently (atomics guarantee a coherent index pair;
+     * a two-buffer overwrite during a long copy remains a documented limitation). */
+    dcacheInval(src, frameInvalBytes(s));
+    const int rc = qcom_cam_pipeline_copy_nv12_idx(&gCam.pipe, idx, bufIdx, nv12_dst, dst_w, dst_h);
     IOLockUnlock(gCam.lock);
     return rc;
 }
@@ -498,13 +544,20 @@ extern "C" int qcom_camera_copy_yuy2(uint32_t idx, uint8_t *yuy2_dst, uint32_t d
 {
     if (!gCam.initialized || idx >= gCam.pipe.active_streams || !yuy2_dst) return -1;
     IOLockLock(gCam.lock);
+    uint32_t bufIdx = 0u;
+    const int snap = qcom_cam_pipeline_ready_buf(&gCam.pipe, idx, &bufIdx);
+    if (snap != 0) {
+        IOLockUnlock(gCam.lock);
+        return snap;
+    }
     const QcomCamStreamState &s = gCam.pipe.streams[idx];
-    if (s.hw_frames == 0u || !s.dma_va[s.ready_buf & 1u]) {
+    uint8_t *const src = s.dma_va[bufIdx & 1u];
+    if (!src) {
         IOLockUnlock(gCam.lock);
         return -2;
     }
-    dcacheInval(s.dma_va[s.ready_buf & 1u], frameInvalBytes(s));
-    const int rc = qcom_cam_pipeline_copy_yuy2(&gCam.pipe, idx, yuy2_dst, dst_w, dst_h);
+    dcacheInval(src, frameInvalBytes(s));
+    const int rc = qcom_cam_pipeline_copy_yuy2_idx(&gCam.pipe, idx, bufIdx, yuy2_dst, dst_w, dst_h);
     IOLockUnlock(gCam.lock);
     return rc;
 }
@@ -569,27 +622,27 @@ extern "C" void qcom_camera_get_info(QcomCameraInfo *out)
     out->front_probe_err = gCam.pipe.streams[1].probe_err;
     out->depth_probed    = gCam.pipe.depth_probed;
     out->depth_chip_id   = gCam.pipe.depth_chip_id;
-    out->rear_frames     = gCam.pipe.streams[0].hw_frames;
-    out->front_frames    = gCam.pipe.streams[1].hw_frames;
-    out->rear_isr_count  = gCam.pipe.streams[0].isr_count;
-    out->front_isr_count = gCam.pipe.streams[1].isr_count;
-    out->rear_streaming  = static_cast<uint32_t>(gCam.pipe.streams[0].streaming);
-    out->front_streaming = static_cast<uint32_t>(gCam.pipe.streams[1].streaming);
+    out->rear_frames     = static_cast<uint32_t>(statLoad32(&gCam.pipe.streams[0].hw_frames));
+    out->front_frames    = static_cast<uint32_t>(statLoad32(&gCam.pipe.streams[1].hw_frames));
+    out->rear_isr_count  = static_cast<uint32_t>(statLoad32(&gCam.pipe.streams[0].isr_count));
+    out->front_isr_count = static_cast<uint32_t>(statLoad32(&gCam.pipe.streams[1].isr_count));
+    out->rear_streaming  = static_cast<uint32_t>(statLoadI32(&gCam.pipe.streams[0].streaming));
+    out->front_streaming = static_cast<uint32_t>(statLoadI32(&gCam.pipe.streams[1].streaming));
     out->bringup_error   = gCam.pipe.bringup.error;
     out->board_id        = static_cast<uint32_t>(qcom_cam_board_current());
     out->active_streams  = gCam.pipe.active_streams;
     out->tele_probed     = gCam.pipe.streams[2].probed;
     out->tele_chip_id    = gCam.pipe.streams[2].chip_id;
     out->tele_probe_err  = gCam.pipe.streams[2].probe_err;
-    out->tele_frames     = gCam.pipe.streams[2].hw_frames;
-    out->tele_isr_count  = gCam.pipe.streams[2].isr_count;
-    out->tele_streaming  = static_cast<uint32_t>(gCam.pipe.streams[2].streaming);
+    out->tele_frames     = static_cast<uint32_t>(statLoad32(&gCam.pipe.streams[2].hw_frames));
+    out->tele_isr_count  = static_cast<uint32_t>(statLoad32(&gCam.pipe.streams[2].isr_count));
+    out->tele_streaming  = static_cast<uint32_t>(statLoadI32(&gCam.pipe.streams[2].streaming));
     out->ultra_probed    = gCam.pipe.streams[3].probed;
     out->ultra_chip_id   = gCam.pipe.streams[3].chip_id;
     out->ultra_probe_err = gCam.pipe.streams[3].probe_err;
-    out->ultra_frames    = gCam.pipe.streams[3].hw_frames;
-    out->ultra_isr_count = gCam.pipe.streams[3].isr_count;
-    out->ultra_streaming = static_cast<uint32_t>(gCam.pipe.streams[3].streaming);
+    out->ultra_frames    = static_cast<uint32_t>(statLoad32(&gCam.pipe.streams[3].hw_frames));
+    out->ultra_isr_count = static_cast<uint32_t>(statLoad32(&gCam.pipe.streams[3].isr_count));
+    out->ultra_streaming = static_cast<uint32_t>(statLoadI32(&gCam.pipe.streams[3].streaming));
     for (uint32_t i = 0U; i < gCam.pipe.active_streams && i < QCOM_CAM_MAX_STREAMS; i++) {
         const QcomCamSensorDesc *d = qcom_cam_sensor_desc(gCam.pipe.streams[i].sensor_id);
         if (!d) continue;

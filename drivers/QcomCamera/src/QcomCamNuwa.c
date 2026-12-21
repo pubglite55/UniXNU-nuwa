@@ -15,9 +15,16 @@
  *   - D64 IDs 0x0703/0x0514/0x0713/0x0772 are logical stream port IDs, not hardware chip IDs.
  *   - IMX989 I2C address 0x1A, chip-ID 0x0989 @ 0x0016, raw mode/bayer/link freq.
  *   - OV32C chip-ID 0x563243 @ 0x300A, raw mode/bayer/link freq.
+ *   - IMX989/OV32C use link_freq_hz=0 (qcom_cam_csiphy_settle_cnt() -> 0) as a
+ *     provisional placeholder. Start aborts with -6 (TABLE_MISSING) right after
+ *     CSIPHY/CSID/VFE setup and cleans up, so settle=0 never reaches real streaming;
+ *     set verified link frequencies together with clean tables before enabling.
  *   - S5KJN1 tele/ultra reuse the license-clean upstream S5KJN1 tables; hardware
  *     chip-ID probe values still need device verification (wh1stl3 raw probe logs
- *     tele=0x5b38 / ultra=0x3d7b38 vs sheng S5KJN1 0x38E1 @ 0x0000).
+ *     tele=0x5b38 / ultra=0x3d7b38 vs sheng S5KJN1 0x38E1 @ 0x0000). Probe never
+ *     fakes a match: mismatches record probed=0 / probe_err=0xDEAD1000 with the
+ *     actual chip_id in pipeline stats, while qcom_cam_pipeline_start() is still
+ *     allowed so table-based bring-up can be tested on device.
  */
 #include "QcomCamSensor.h"
 #include "QcomCamBoard.h"

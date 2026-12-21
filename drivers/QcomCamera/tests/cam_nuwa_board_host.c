@@ -33,11 +33,17 @@ typedef struct {
     uint32_t csid_rdi_st[2];
     uint32_t vfe_addr[2];
     uint32_t vfe_updates[2];
+    uint32_t vfe_cfg[2];
     uint32_t csiphy_ctrl5[QCOM_CAM_REG_COUNT];
     uint32_t csiphy_ctrl6[QCOM_CAM_REG_COUNT];
     uint32_t sleep_us;
     uint32_t mclk_cbcr_last[5];
     uint8_t  bad_id;
+    uint32_t cci_id_override[2][2]; /* [cci][master] nonzero -> raw CCI2_READ_DATA word */
+    uint32_t cci_nack_countdown;    /* 0=off; decremented per write queue start; 0 -> one NACK */
+    uint32_t cci_nack_done;
+    uint32_t cci_reset_timeout;     /* 1 -> CCI2_RESET_CMD never acks RST_DONE */
+    uint32_t csid_reset_timeout;    /* 1 -> CSID780_RST_CMD never sets RESET_DONE */
 } FakeNuwa;
 
 static uint32_t gSmmu[0x100000U / 4U];
@@ -87,6 +93,7 @@ static uint32_t nv_rd(void *ctx, uint32_t region, uint32_t off)
             if (off == CCI2_READ_DATA(m)) {
                 h->cci_rx_lvl[i] = 0U;
                 if (h->bad_id) return 0U;
+                if (h->cci_id_override[i][m & 1U] != 0U) return h->cci_id_override[i][m & 1U];
                 if (i == 0U) {
                     /* CCI0 M1 = wide IMX989 (0x0989), M0 = tele S5KJN1 (0x38E1) */
                     return (h->cci_last_master[i] == 1U) ? 0x00890900U : 0x00E13800U;
@@ -160,8 +167,8 @@ static void nv_wr(void *ctx, uint32_t region, uint32_t off, uint32_t val)
     if (region == QCOM_CAM_REG_CCI0 || region == QCOM_CAM_REG_CCI1) {
         const uint32_t i = (region == QCOM_CAM_REG_CCI1) ? 1U : 0U;
         if (off == CCI2_RESET_CMD) {
-            h->cci_st[i] = CCI2_IRQ_RST_DONE_ACK;
             memset(h->cci_q_cnt[i], 0, sizeof(h->cci_q_cnt[i]));
+            h->cci_st[i] = h->cci_reset_timeout ? 0U : CCI2_IRQ_RST_DONE_ACK;
         } else if (off == CCI2_IRQ_CLEAR_0) {
             h->cci_st[i] &= ~val;
         } else if (off == CCI2_HALT_REQ) {
@@ -170,8 +177,18 @@ static void nv_wr(void *ctx, uint32_t region, uint32_t off, uint32_t val)
             for (uint32_t m = 0U; m < 2U; m++) {
                 if (val & (1U << (m * 2U))) {
                     h->cci_q_cnt[i][m][0] = 0U;
-                    h->cci_st[i] = (m == 0U) ? CCI2_IRQ_M0_Q0_REPORT : CCI2_IRQ_M1_Q0_REPORT;
                     h->cci_wr_cnt[i]++;
+                    if (h->cci_nack_countdown > 0U && !h->cci_nack_done) {
+                        h->cci_nack_countdown--;
+                        if (h->cci_nack_countdown == 0U) {
+                            h->cci_nack_done = 1U;
+                            h->cci_st[i] = (m == 0U) ? CCI2_IRQ_M0_Q0_NACK_ERR : CCI2_IRQ_M1_Q0_NACK_ERR;
+                        } else {
+                            h->cci_st[i] = (m == 0U) ? CCI2_IRQ_M0_Q0_REPORT : CCI2_IRQ_M1_Q0_REPORT;
+                        }
+                    } else {
+                        h->cci_st[i] = (m == 0U) ? CCI2_IRQ_M0_Q0_REPORT : CCI2_IRQ_M1_Q0_REPORT;
+                    }
                 }
                 if (val & (1U << (m * 2U + 1U))) {
                     h->cci_q_cnt[i][m][1] = 0U;
@@ -196,7 +213,7 @@ static void nv_wr(void *ctx, uint32_t region, uint32_t off, uint32_t val)
     }
     if (region == QCOM_CAM_REG_CSID_LITE0 || region == QCOM_CAM_REG_CSID_LITE1) {
         const uint32_t i = (region == QCOM_CAM_REG_CSID_LITE1) ? 1U : 0U;
-        if (off == CSID780_RST_CMD) h->csid_top_st[i] = CSID780_TOP_IRQ_RESET_DONE;
+        if (off == CSID780_RST_CMD && !h->csid_reset_timeout) h->csid_top_st[i] = CSID780_TOP_IRQ_RESET_DONE;
         if (off == CSID780_TOP_IRQ_CLEAR) h->csid_top_st[i] &= ~val;
         if (off == CSID780_BUF_DONE_IRQ_CLEAR) h->csid_bd_st[i] &= ~val;
         if (off == CSID780_RDI_IRQ_CLEAR(0U)) h->csid_rdi_st[i] &= ~val;
@@ -208,6 +225,7 @@ static void nv_wr(void *ctx, uint32_t region, uint32_t off, uint32_t val)
             h->vfe_addr[i] = val;
             h->vfe_updates[i]++;
         }
+        if (off == VFE780_BUS_WM_CFG(0U)) h->vfe_cfg[i] = val;
         return;
     }
     if (is_csiphy_region(region)) {
@@ -481,6 +499,7 @@ int main(void)
     hw.bad_id = 1U;
     uint32_t bad = 0U;
     assert(qcom_cam_sensor_probe(&ops, QCOM_CAM_REAR_MAIN, &bad) == 0xDEAD1000U);
+    assert(bad == 0U);
     hw.bad_id = 0U;
 
     /* 4. Pipeline bring-up probes all 4 sensors and leaves them parked */
@@ -515,6 +534,32 @@ int main(void)
         assert(hw.tlmm_io[ldos[i]] == 0U);
     }
     for (uint32_t m = 1U; m <= 4U; m++) assert(hw.mclk_cbcr_last[m] == 0U);
+
+    /* 4b. wh1stl3 raw ID mismatch semantics: tele raw 0x5b38; ultra wh1stl3 log
+     * 0x3d7b38 decodes as (hit_i2c_addr 0x3D << 16) | raw_id 0x7b38
+     * (.tmp/wh1stl3-nuwa/NuwaCamera.cpp:481), not a 24-bit chip ID. Neither may
+     * be coerced to 0x38E1: probe returns 0xDEAD1000 with the raw 16-bit value in
+     * out_id, and pipeline bringup records probed=0/probe_err/chip_id. */
+    hw.cci_id_override[0][0] = 0x00385B00U; /* CCI0 M0 2-byte BE 0x5b,0x38 -> 0x5B38 */
+    hw.cci_id_override[1][0] = 0x3D387B00U; /* CCI1 M0 bytes 7b,38 (+hitAddr 3d) -> 0x7B38 */
+    const uint8_t wh_ultra_raw[3] = { 0x3DU, 0x7BU, 0x38U };
+    assert(qcom_cam_parse_be_id(wh_ultra_raw, 3U) == 0x3D7B38U);
+    uint32_t direct_id = 0U;
+    assert(qcom_cam_sensor_probe(&ops, QCOM_CAM_REAR_TELE, &direct_id) == 0xDEAD1000U &&
+           direct_id == 0x5B38U);
+    assert(qcom_cam_sensor_probe(&ops, QCOM_CAM_REAR_ULTRA, &direct_id) == 0xDEAD1000U &&
+           direct_id == 0x7B38U);
+    QcomCamPipeline probe_pipe;
+    qcom_cam_pipeline_init(&probe_pipe, &ops);
+    assert(qcom_cam_pipeline_bringup(&probe_pipe, db, sizeof(db), 2U) == 0);
+    assert(probe_pipe.streams[0].probed == 1U && probe_pipe.streams[0].chip_id == 0x0989U);
+    assert(probe_pipe.streams[1].probed == 1U && probe_pipe.streams[1].chip_id == 0x563243U);
+    assert(probe_pipe.streams[2].probed == 0U && probe_pipe.streams[2].probe_err == 0xDEAD1000U &&
+           probe_pipe.streams[2].chip_id == 0x5B38U);
+    assert(probe_pipe.streams[3].probed == 0U && probe_pipe.streams[3].probe_err == 0xDEAD1000U &&
+           probe_pipe.streams[3].chip_id == 0x7B38U);
+    hw.cci_id_override[0][0] = 0U;
+    hw.cci_id_override[1][0] = 0U;
 
     /* 5. Tele S5KJN1 (idx=2) streaming: power, SMMU 0x800/0x820, tables, IRQ, debayer */
     const uint32_t dma_sz = qcom_cam_sensor_dma_bytes();
@@ -579,6 +624,79 @@ int main(void)
     assert(pipe.streams[3].hw_frames == 1U && hw.vfe_addr[1] == (uint32_t)(pa1 >> 8));
     qcom_cam_pipeline_stop(&pipe, 3U);
     assert(pipe.shared_dma_owner == 0U && pipe.sensors_awake == 0U);
+
+    /* 6a. CSID_LITE reset timeout (-1) aborts start with -7 before VFE/stream config,
+     * rolling back CSIPHY/sensor power/MCLK/shared DMA. */
+    assert(qcom_cam_pipeline_attach_dma(&pipe, 2U, buf0, pa0, buf1, pa1, dma_sz, 1) == 0);
+    hw.csid_reset_timeout = 1U;
+    const uint32_t vfe_before_csid_fail = hw.vfe_updates[0];
+    assert(QCOM_CAM_START_ERR_CSID_RESET == -7);
+    assert(qcom_cam_pipeline_start(&pipe, 2U) == QCOM_CAM_START_ERR_CSID_RESET);
+    assert(pipe.streams[2].streaming == 0 && pipe.shared_dma_owner == 0U && pipe.sensors_awake == 0U);
+    assert(pipe.streams[2].csid_ver == 0x07080000U);
+    assert(hw.vfe_updates[0] == vfe_before_csid_fail); /* VFE never started */
+    assert(hw.tlmm_io[NUWA_CAM_GPIO_RST_TELE] == 0U && hw.tlmm_io[NUWA_CAM_GPIO_AVDD_TELE] == 0U);
+    assert((hw.mclk_cbcr_last[3] & 1U) == 0U);
+    assert(hw.csiphy_ctrl6[QCOM_CAM_REG_CSIPHY3] == 0U);
+    hw.csid_reset_timeout = 0U;
+
+    /* 6b. CCI NACK during S5KJN1 table writes: write_table retries once (all 314
+     * writes succeed), but nonzero sensor_wr_err/s_err must not leave fake
+     * streaming=1; start returns -6 after full cleanup. */
+    assert(qcom_cam_pipeline_attach_dma(&pipe, 2U, buf0, pa0, buf1, pa1, dma_sz, 1) == 0);
+    hw.cci_nack_countdown = 4U; /* 3 setup writes ok, 4th = first init-table write */
+    hw.cci_nack_done = 0U;
+    assert(QCOM_CAM_START_ERR_SENSOR == -6);
+    assert(qcom_cam_pipeline_start(&pipe, 2U) == QCOM_CAM_START_ERR_SENSOR);
+    assert(pipe.streams[2].streaming == 0 && pipe.shared_dma_owner == 0U && pipe.sensors_awake == 0U);
+    assert(pipe.streams[2].sensor_wr_err == CCI2_IRQ_M0_Q0_NACK_ERR);
+    assert(pipe.streams[2].sensor_wr_ok == 314U);
+    assert(hw.vfe_cfg[0] == 0U); /* VFE WM stopped */
+    assert(hw.tlmm_io[NUWA_CAM_GPIO_RST_TELE] == 0U && hw.tlmm_io[NUWA_CAM_GPIO_AVDD_TELE] == 0U);
+    assert((hw.mclk_cbcr_last[3] & 1U) == 0U);
+    assert(hw.csiphy_ctrl6[QCOM_CAM_REG_CSIPHY3] == 0U);
+
+    /* 6c. Early S5KJN1 setup write NACK (not retried by write_table) must also fold
+     * into s_err and fail the start. */
+    assert(qcom_cam_pipeline_attach_dma(&pipe, 2U, buf0, pa0, buf1, pa1, dma_sz, 1) == 0);
+    hw.cci_nack_countdown = 1U; /* first 0x6028 write NACKs */
+    hw.cci_nack_done = 0U;
+    assert(qcom_cam_pipeline_start(&pipe, 2U) == QCOM_CAM_START_ERR_SENSOR);
+    assert(pipe.streams[2].streaming == 0 && pipe.shared_dma_owner == 0U && pipe.sensors_awake == 0U);
+    assert(pipe.streams[2].sensor_wr_err == CCI2_IRQ_M0_Q0_NACK_ERR);
+    assert(pipe.streams[2].sensor_wr_ok == 314U);
+    assert(hw.vfe_cfg[0] == 0U);
+    assert(hw.tlmm_io[NUWA_CAM_GPIO_RST_TELE] == 0U && (hw.mclk_cbcr_last[3] & 1U) == 0U);
+    assert(hw.csiphy_ctrl6[QCOM_CAM_REG_CSIPHY3] == 0U);
+
+    /* 6d. CCI reset_init ack timeout is also a hard failure (-6) with full cleanup. */
+    assert(qcom_cam_pipeline_attach_dma(&pipe, 2U, buf0, pa0, buf1, pa1, dma_sz, 1) == 0);
+    hw.cci_reset_timeout = 1U;
+    assert(qcom_cam_pipeline_start(&pipe, 2U) == QCOM_CAM_START_ERR_SENSOR);
+    assert(pipe.streams[2].streaming == 0 && pipe.shared_dma_owner == 0U && pipe.sensors_awake == 0U);
+    assert(pipe.streams[2].sensor_wr_err == CCI2_ERR_TIMEOUT && pipe.streams[2].sensor_wr_ok == 0U);
+    assert(hw.vfe_cfg[0] == 0U);
+    assert(hw.tlmm_io[NUWA_CAM_GPIO_RST_TELE] == 0U && (hw.mclk_cbcr_last[3] & 1U) == 0U);
+    assert(hw.csiphy_ctrl6[QCOM_CAM_REG_CSIPHY3] == 0U);
+    hw.cci_reset_timeout = 0U;
+
+    /* 6e. Retry after all failure cleanups must succeed normally. */
+    assert(qcom_cam_pipeline_attach_dma(&pipe, 2U, buf0, pa0, buf1, pa1, dma_sz, 1) == 0);
+    assert(qcom_cam_pipeline_start(&pipe, 2U) == 0);
+    assert(pipe.streams[2].streaming == 1 && pipe.streams[2].sensor_wr_err == 0U &&
+           pipe.streams[2].sensor_wr_ok == 314U && hw.vfe_cfg[0] != 0U);
+    qcom_cam_pipeline_stop(&pipe, 2U);
+    assert(pipe.streams[2].streaming == 0 && pipe.shared_dma_owner == 0U && pipe.sensors_awake == 0U);
+
+    /* 6f. Probe mismatch (probed=0) must not block start; actual chip_id stays recorded. */
+    assert(qcom_cam_pipeline_attach_dma(&probe_pipe, 2U, buf0, pa0, buf1, pa1, dma_sz, 1) == 0);
+    assert(qcom_cam_pipeline_start(&probe_pipe, 2U) == 0);
+    assert(probe_pipe.streams[2].streaming == 1 && probe_pipe.streams[2].sensor_wr_ok == 314U);
+    assert(probe_pipe.streams[2].probed == 0U && probe_pipe.streams[2].probe_err == 0xDEAD1000U &&
+           probe_pipe.streams[2].chip_id == 0x5B38U);
+    qcom_cam_pipeline_stop(&probe_pipe, 2U);
+    assert(probe_pipe.streams[2].streaming == 0 && probe_pipe.shared_dma_owner == 0U &&
+           probe_pipe.sensors_awake == 0U);
 
     /* 7. Wide IMX989 (idx=0) and Front OV32C (idx=1): NO_TABLE -> -6 with full cleanup */
     assert(qcom_cam_pipeline_attach_dma(&pipe, 0U, buf0, pa0, buf1, pa1, dma_sz, 1) == 0);

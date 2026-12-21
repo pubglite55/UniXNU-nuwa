@@ -63,7 +63,7 @@ typedef struct QcomCamSensorDesc {
     uint8_t         cci_region;        /* QCOM_CAM_REG_CCI0 / CCI1 */
     uint8_t         cci_master;        /* 0 or 1 */
     uint8_t         i2c_addr7;
-    uint8_t         csiphy_id;         /* 1, 3, or 4 */
+    uint8_t         csiphy_id;         /* CSIPHY instance (nuwa: 2/3/4/5; sheng: 1/3/4) */
     uint8_t         csiphy_region;
     uint8_t         csid_region;
     uint8_t         vfe_region;
@@ -72,7 +72,7 @@ typedef struct QcomCamSensorDesc {
     uint16_t        lane_assign;       /* default 0x3210 */
     uint16_t        reset_gpio;
     uint32_t        mclk_hz;
-    uint64_t        link_freq_hz;
+    uint64_t        link_freq_hz;      /* D-PHY lane rate; 0 = unverified (CSIPHY settle count 0) */
     uint32_t        raw_width;
     uint32_t        raw_height;
     uint32_t        raw_stride;
@@ -114,7 +114,10 @@ typedef struct QcomCamSensorDesc {
 /* nuwa provisional geometries (UNVERIFIED: upstream vendor sensor .so wrappers
  * are stripped and contain no readable mode/ID tables; device probe required).
  * S5KJN1 tele/ultra reuse the upstream S5KJN1 tables; hardware chip-ID values
- * remain flagged QCOM_CAM_SENSOR_FLAG_ID_UNVERIFIED until device verification. */
+ * remain flagged QCOM_CAM_SENSOR_FLAG_ID_UNVERIFIED until device verification.
+ * IMX989/OV32C also have link_freq_hz=0 (CSIPHY settle=0): they return -6
+ * (TABLE_MISSING) before streaming, so a verified link frequency is required
+ * together with clean register tables before they can be enabled. */
 #define IMX989_RAW_WIDTH      4096U
 #define IMX989_RAW_HEIGHT     2304U
 #define IMX989_RAW_STRIDE     5120U /* ALIGN(4096 * 10 / 8 = 5120, 16) */
@@ -135,6 +138,12 @@ const QcomCamSensorDesc *qcom_cam_sensor_desc(QcomCamSensorId id);
 const QcomCamSensorDesc *qcom_cam_nuwa_sensor_desc(QcomCamSensorId id);
 uint32_t qcom_cam_parse_be_id(const uint8_t *bytes, uint8_t count);
 int      qcom_cam_sensor_validate_id(QcomCamSensorId id, const uint8_t *raw_id, uint8_t len);
+/* Probe the sensor chip-ID register over CCI.
+ * Returns 0 on exact match with expected_chip_id; 0xDEAD1000U on mismatch with
+ * *out_id set to the raw big-endian readback (never coerced to a fake match,
+ * including QCOM_CAM_SENSOR_FLAG_ID_UNVERIFIED sensors); or the CCI error code on
+ * transfer failure (*out_id = 0). Pipeline bringup records probed=0/probe_err/
+ * chip_id on mismatch and does not block qcom_cam_pipeline_start(). */
 uint32_t qcom_cam_sensor_probe(const QcomCamOps *ops, QcomCamSensorId id, uint32_t *out_id);
 uint32_t qcom_cam_sensor_write_table(const QcomCamOps *ops, const QcomCamSensorDesc *d,
                                      const QcomCamSensorReg *tbl, uint32_t count, uint32_t *out_ok);

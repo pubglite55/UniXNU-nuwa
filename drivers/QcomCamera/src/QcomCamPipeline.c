@@ -112,21 +112,43 @@ static void release_shared_dma(QcomCamPipeline *p, uint32_t idx)
     if (p->shared_dma_owner == idx + 1U) p->shared_dma_owner = 0U;
 }
 
-int qcom_cam_pipeline_start(QcomCamPipeline *p, uint32_t idx)
+/* Unified rollback for every qcom_cam_pipeline_start() failure path.
+ * csiphy_on means CSIPHY was enabled (and CSID may have been touched/reset);
+ * vfe_on means VFE_LITE WM0 was started.  Stops only blocks that were started,
+ * then powers the nuwa sensor off, releases shared DMA and clears streaming so
+ * the next start/stream can proceed without a stale owner. */
+static void start_fail_cleanup(QcomCamPipeline *p, uint32_t idx, int is_nuwa,
+                               int csiphy_on, int vfe_on)
 {
-    if (!p || idx >= p->active_streams || !p->powered_up) return -1;
     QcomCamStreamState *s = &p->streams[idx];
     const QcomCamSensorDesc *d = qcom_cam_sensor_desc(s->sensor_id);
-    if (!d) return -2;
-    if (!s->dma_pa[0] || !s->dma_pa[1] || s->dma_bytes < d->raw_bytes) return -3;
+    if (vfe_on && d) qcom_cam_vfe_wm_stop(&p->ops, d->vfe_region, 0U);
+    if (csiphy_on && d) {
+        qcom_cam_csid_stop(&p->ops, d->csid_region, 0U);
+        qcom_cam_csiphy_disable(&p->ops, d->csiphy_region);
+    }
+    if (is_nuwa) {
+        (void)qcom_cam_sensor_power(&p->ops, s->sensor_id, 0);
+        p->sensors_awake = 0U;
+    }
+    release_shared_dma(p, idx);
+    __atomic_store_n(&s->streaming, 0, __ATOMIC_RELEASE);
+}
+
+int qcom_cam_pipeline_start(QcomCamPipeline *p, uint32_t idx)
+{
+    if (!p || idx >= p->active_streams || !p->powered_up) return QCOM_CAM_START_ERR_ARGS;
+    QcomCamStreamState *s = &p->streams[idx];
+    const QcomCamSensorDesc *d = qcom_cam_sensor_desc(s->sensor_id);
+    if (!d) return QCOM_CAM_START_ERR_NO_DESC;
+    if (!s->dma_pa[0] || !s->dma_pa[1] || s->dma_bytes < d->raw_bytes) return QCOM_CAM_START_ERR_DMA;
     if (__atomic_exchange_n(&s->streaming, 1, __ATOMIC_ACQ_REL) != 0) return 0;
 
     const int is_nuwa = qcom_cam_board_is(QCOM_CAM_BOARD_NUWA);
     if (is_nuwa) {
         if (qcom_cam_sensor_power(&p->ops, s->sensor_id, 1) != 0U) {
-            release_shared_dma(p, idx);
-            __atomic_store_n(&s->streaming, 0, __ATOMIC_RELEASE);
-            return -6;
+            start_fail_cleanup(p, idx, is_nuwa, 0, 0);
+            return QCOM_CAM_START_ERR_SENSOR;
         }
         p->sensors_awake = 1U;
     } else if (!p->sensors_awake) {
@@ -137,21 +159,16 @@ int qcom_cam_pipeline_start(QcomCamPipeline *p, uint32_t idx)
         uint32_t cb = 0xFFFFFFFFU;
         if (qcom_cam_smmu_ensure_bypass_range(&p->ops, s->dma_pa[0], s->dma_bytes, &cb) != 0 ||
             qcom_cam_smmu_ensure_bypass_range(&p->ops, s->dma_pa[1], s->dma_bytes, NULL) != 0) {
-            if (is_nuwa) {
-                (void)qcom_cam_sensor_power(&p->ops, s->sensor_id, 0);
-                p->sensors_awake = 0U;
-            }
-            release_shared_dma(p, idx);
-            __atomic_store_n(&s->streaming, 0, __ATOMIC_RELEASE);
-            return -4;
+            start_fail_cleanup(p, idx, is_nuwa, 0, 0);
+            return QCOM_CAM_START_ERR_SMMU;
         }
         p->smmu_cb = cb;
         p->bringup.smmu_cb = cb;
     }
 
-    s->active_buf    = 0U;
-    s->ready_buf     = 0U;
-    s->hw_frames     = 0U;
+    __atomic_store_n(&s->active_buf, 0U, __ATOMIC_RELAXED);
+    __atomic_store_n(&s->ready_buf, 0U, __ATOMIC_RELEASE);
+    __atomic_store_n(&s->hw_frames, 0U, __ATOMIC_RELEASE);
     s->sensor_wr_ok  = 0U;
     s->sensor_wr_err = 0U;
     __atomic_store_n(&s->rst_done, 0, __ATOMIC_RELEASE);
@@ -160,8 +177,12 @@ int qcom_cam_pipeline_start(QcomCamPipeline *p, uint32_t idx)
     qcom_cam_csiphy_enable(&p->ops, d->csiphy_region, d->csi_lanes, d->lane_pos,
                            d->link_freq_hz, CSIPHY_SM8550_DEFAULT_TIMER);
 
-    /* 2. CSID_LITE reset + RDI0/RX config */
-    (void)qcom_cam_csid_reset(&p->ops, d->csid_region, 0U, &s->rst_done, &s->csid_ver);
+    /* 2. CSID_LITE reset must acknowledge before stream configuration; a timeout
+     * (-1) aborts and rolls back instead of programming a dead CSID. */
+    if (qcom_cam_csid_reset(&p->ops, d->csid_region, 0U, &s->rst_done, &s->csid_ver) != 0) {
+        start_fail_cleanup(p, idx, is_nuwa, 1, 0);
+        return QCOM_CAM_START_ERR_CSID_RESET;
+    }
     const QcomCamCsidConfig ccfg = {
         .csiphy_id   = d->csiphy_id,
         .lane_cnt    = d->csi_lanes,
@@ -175,33 +196,28 @@ int qcom_cam_pipeline_start(QcomCamPipeline *p, uint32_t idx)
     /* 3. VFE_LITE RDI0 WM0 DMA start & latch buffer 0 */
     if (qcom_cam_vfe_wm_start(&p->ops, d->vfe_region, 0U, s->dma_pa[0],
                               d->raw_stride, d->raw_height) != 0) {
-        qcom_cam_csid_stop(&p->ops, d->csid_region, 0U);
-        qcom_cam_csiphy_disable(&p->ops, d->csiphy_region);
-        if (is_nuwa) {
-            (void)qcom_cam_sensor_power(&p->ops, s->sensor_id, 0);
-            p->sensors_awake = 0U;
-        }
-        release_shared_dma(p, idx);
-        __atomic_store_n(&s->streaming, 0, __ATOMIC_RELEASE);
-        return -5;
+        start_fail_cleanup(p, idx, is_nuwa, 1, 0);
+        return QCOM_CAM_START_ERR_VFE;
     }
     qcom_cam_csid_rup_aup(&p->ops, d->csid_region, 0U);
 
-    /* 4. Re-init CCI master & program sensor init/mode/exposure/gain/stream-on */
-    (void)qcom_cam_cci_reset_init(&p->ops, d->cci_region, (int)p->bringup.cci_clk_37m5, QCOM_CAM_CCI_FAST);
-    const uint32_t s_err = qcom_cam_sensor_start_stream(&p->ops, s->sensor_id,
-                                                        &s->sensor_wr_ok, &s->sensor_wr_err);
-    if (s_err == CCI2_ERR_NO_TABLE) {
-        qcom_cam_vfe_wm_stop(&p->ops, d->vfe_region, 0U);
-        qcom_cam_csid_stop(&p->ops, d->csid_region, 0U);
-        qcom_cam_csiphy_disable(&p->ops, d->csiphy_region);
-        if (is_nuwa) {
-            (void)qcom_cam_sensor_power(&p->ops, s->sensor_id, 0);
-            p->sensors_awake = 0U;
-        }
-        release_shared_dma(p, idx);
-        __atomic_store_n(&s->streaming, 0, __ATOMIC_RELEASE);
-        return -6;
+    /* 4. Re-init CCI master & program sensor init/mode/exposure/gain/stream-on.
+     * Any nonzero CCI/sensor error (reset ack timeout, NACK, transfer timeout,
+     * missing table) is a hard start failure: clean up and return an error rather
+     * than leaving streaming=1 with no sensor frames ("fake streaming"). */
+    const int cci_ok = qcom_cam_cci_reset_init(&p->ops, d->cci_region,
+                                               (int)p->bringup.cci_clk_37m5, QCOM_CAM_CCI_FAST);
+    uint32_t s_err = 0U;
+    if (!cci_ok) {
+        s_err = CCI2_ERR_TIMEOUT; /* CCI reset wasn't acknowledged */
+        s->sensor_wr_err = s_err;
+    } else {
+        s_err = qcom_cam_sensor_start_stream(&p->ops, s->sensor_id,
+                                             &s->sensor_wr_ok, &s->sensor_wr_err);
+    }
+    if (s_err != 0U) {
+        start_fail_cleanup(p, idx, is_nuwa, 1, 1);
+        return QCOM_CAM_START_ERR_SENSOR;
     }
     return 0;
 }
@@ -255,48 +271,83 @@ int qcom_cam_pipeline_isr(QcomCamPipeline *p, uint32_t idx, int *out_frame_ready
     QcomCamCsidIrqEvent ev;
     if (!qcom_cam_csid_handle_irq(&p->ops, d->csid_region, 0U, &ev)) return 0;
 
-    s->isr_count++;
-    if (ev.rx_status)  s->rx_irq_last  = ev.rx_status;
-    if (ev.rdi_status) s->rdi_irq_last = ev.rdi_status;
+    __atomic_add_fetch(&s->isr_count, 1U, __ATOMIC_RELAXED);
+    if (ev.rx_status)  __atomic_store_n(&s->rx_irq_last, ev.rx_status, __ATOMIC_RELAXED);
+    if (ev.rdi_status) __atomic_store_n(&s->rdi_irq_last, ev.rdi_status, __ATOMIC_RELAXED);
     if (ev.reset_done) __atomic_store_n(&s->rst_done, 1, __ATOMIC_RELEASE);
 
     if (ev.buf_done) {
-        const uint32_t done_idx = s->active_buf & 1U;
+        const uint32_t done_idx = __atomic_load_n(&s->active_buf, __ATOMIC_RELAXED) & 1U;
         const uint32_t next_idx = done_idx ^ 1U;
-        s->ready_buf  = done_idx;
-        s->active_buf = next_idx;
+        __atomic_store_n(&s->active_buf, next_idx, __ATOMIC_RELAXED);
         if (s->dma_pa[next_idx]) {
             (void)qcom_cam_vfe_wm_update(&p->ops, d->vfe_region, 0U, s->dma_pa[next_idx]);
             qcom_cam_csid_rup_aup(&p->ops, d->csid_region, 0U);
         }
-        s->hw_frames++;
+        /* Publish done_idx only after VFE/CSID have been retargeted to next_idx.
+         * Release ready_buf store + release hw_frames RMW pair with acquire loads in
+         * qcom_cam_pipeline_ready_buf(); this ISR path stays lock-free (no sleeping
+         * lock in interrupt context). */
+        __atomic_store_n(&s->ready_buf, done_idx, __ATOMIC_RELEASE);
+        __atomic_add_fetch(&s->hw_frames, 1U, __ATOMIC_RELEASE);
         if (out_frame_ready) *out_frame_ready = 1;
     }
     return 1;
+}
+
+int qcom_cam_pipeline_ready_buf(const QcomCamPipeline *p, uint32_t idx, uint32_t *out_buf_idx)
+{
+    if (!p || idx >= p->active_streams || !out_buf_idx) return -1;
+    const QcomCamStreamState *s = &p->streams[idx];
+    const QcomCamSensorDesc *d  = qcom_cam_sensor_desc(s->sensor_id);
+    if (!d) return -2;
+    if (__atomic_load_n(&s->hw_frames, __ATOMIC_ACQUIRE) == 0U) return -2;
+    *out_buf_idx = __atomic_load_n(&s->ready_buf, __ATOMIC_ACQUIRE) & 1U;
+    return 0;
+}
+
+int qcom_cam_pipeline_copy_nv12_idx(const QcomCamPipeline *p, uint32_t idx, uint32_t buf_idx,
+                                    uint8_t *nv12_dst, uint32_t dst_w, uint32_t dst_h)
+{
+    if (!p || idx >= p->active_streams || !nv12_dst || buf_idx > 1U) return -1;
+    const QcomCamStreamState *s = &p->streams[idx];
+    const QcomCamSensorDesc *d  = qcom_cam_sensor_desc(s->sensor_id);
+    if (!d) return -2;
+    const uint8_t *raw = s->dma_va[buf_idx];
+    if (!raw || s->dma_bytes < d->raw_bytes) return -3;
+    return qcom_cam_debayer_raw10_to_nv12(raw, d->raw_width, d->raw_height, d->raw_stride,
+                                          d->bayer_fmt, nv12_dst, dst_w, dst_h);
 }
 
 int qcom_cam_pipeline_copy_nv12(const QcomCamPipeline *p, uint32_t idx,
                                 uint8_t *nv12_dst, uint32_t dst_w, uint32_t dst_h)
 {
     if (!p || idx >= p->active_streams || !nv12_dst) return -1;
+    uint32_t buf_idx = 0U;
+    const int rc = qcom_cam_pipeline_ready_buf(p, idx, &buf_idx);
+    if (rc != 0) return rc;
+    return qcom_cam_pipeline_copy_nv12_idx(p, idx, buf_idx, nv12_dst, dst_w, dst_h);
+}
+
+int qcom_cam_pipeline_copy_yuy2_idx(const QcomCamPipeline *p, uint32_t idx, uint32_t buf_idx,
+                                    uint8_t *yuy2_dst, uint32_t dst_w, uint32_t dst_h)
+{
+    if (!p || idx >= p->active_streams || !yuy2_dst || buf_idx > 1U) return -1;
     const QcomCamStreamState *s = &p->streams[idx];
     const QcomCamSensorDesc *d  = qcom_cam_sensor_desc(s->sensor_id);
-    if (!d || s->hw_frames == 0U) return -2;
-    const uint8_t *raw = s->dma_va[s->ready_buf & 1U];
+    if (!d) return -2;
+    const uint8_t *raw = s->dma_va[buf_idx];
     if (!raw || s->dma_bytes < d->raw_bytes) return -3;
-    return qcom_cam_debayer_raw10_to_nv12(raw, d->raw_width, d->raw_height, d->raw_stride,
-                                          d->bayer_fmt, nv12_dst, dst_w, dst_h);
+    return qcom_cam_debayer_raw10_to_yuy2(raw, d->raw_width, d->raw_height, d->raw_stride,
+                                          d->bayer_fmt, yuy2_dst, dst_w, dst_h);
 }
 
 int qcom_cam_pipeline_copy_yuy2(const QcomCamPipeline *p, uint32_t idx,
                                 uint8_t *yuy2_dst, uint32_t dst_w, uint32_t dst_h)
 {
     if (!p || idx >= p->active_streams || !yuy2_dst) return -1;
-    const QcomCamStreamState *s = &p->streams[idx];
-    const QcomCamSensorDesc *d  = qcom_cam_sensor_desc(s->sensor_id);
-    if (!d || s->hw_frames == 0U) return -2;
-    const uint8_t *raw = s->dma_va[s->ready_buf & 1U];
-    if (!raw || s->dma_bytes < d->raw_bytes) return -3;
-    return qcom_cam_debayer_raw10_to_yuy2(raw, d->raw_width, d->raw_height, d->raw_stride,
-                                          d->bayer_fmt, yuy2_dst, dst_w, dst_h);
+    uint32_t buf_idx = 0U;
+    const int rc = qcom_cam_pipeline_ready_buf(p, idx, &buf_idx);
+    if (rc != 0) return rc;
+    return qcom_cam_pipeline_copy_yuy2_idx(p, idx, buf_idx, yuy2_dst, dst_w, dst_h);
 }

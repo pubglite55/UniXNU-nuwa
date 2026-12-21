@@ -58,7 +58,8 @@ typedef struct QcomCameraInfo {
 } QcomCameraInfo;
 
 /* Boot telemetry snapshot exported for kernel log/sysctl readers:
- *   [0] stage (0=idle, 1=powered, 2=probed, <0=err)
+ *   [0] stage (0=idle, 1=powered, 2=probed+DMA ready, 3=probed but DMA prealloc
+ *       failed (no leak; qcom_camera_start retries lazily), <0=err)
  *   [1] bringup rpmh_mask, [2] stream0 probed, [3] stream0 chip_id, [4] stream0 probe_err,
  *   [5] stream1 probed, [6] stream1 chip_id, [7] stream1 probe_err,
  *   [8] depth (sheng) / tele (nuwa) probed, [9] depth/tele chip_id,

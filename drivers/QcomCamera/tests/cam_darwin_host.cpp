@@ -34,6 +34,8 @@ static int gSmmuUnlockCnt = 0;
 static int gWakeups = 0;
 static int gDmaAllocs = 0;
 static int gDmaFrees = 0;
+static int gDmaAllocAttempts = 0;
+static int gFailDmaAllocOn = -1; /* 1-based allocation attempt to fail; -1 = never */
 static int gMapFrees = 0;
 
 static void (*gIrqHandlers[1024])(void *);
@@ -255,6 +257,8 @@ IOBufferMemoryDescriptor *IOBufferMemoryDescriptor::inTaskWithPhysicalMask(
     /* Verify caller requested 40-bit 256B-aligned mask */
     assert(physicalMask == 0x000000FFFFFFFF00ull);
     assert((capacity & 16383u) == 0u);
+    gDmaAllocAttempts++;
+    if (gFailDmaAllocOn > 0 && gDmaAllocAttempts == gFailDmaAllocOn) return nullptr;
     static uint64_t nextPa = 0x0000000240000000ull; /* > 4 GiB, <= 1 TiB */
     const uint64_t pa = nextPa;
     nextPa += 0x02000000ull;
@@ -298,9 +302,27 @@ int main(int argc, char **argv)
     initHardwareMocks();
 
     if (gBoard == QCOM_CAM_BOARD_NUWA) {
+        /* DMA pre-alloc failure on the second slot: ensureSharedDma rolls back
+         * the first slot (no leak), probe still succeeds with stage 3, and start
+         * retries allocation lazily. */
+        gFailDmaAllocOn = 2;
         assert(qcom_camera_probe() == 0);
-        assert(native_camera_stats[0] == 2);
+        assert(native_camera_stats[0] == 3);
         assert(gIrqAttachedCnt == 2);
+        assert(gDmaAllocAttempts == 2);
+        assert(gDmaAllocs == 1 && gDmaFrees == 1);
+
+        /* Lazy retry in start: slot 0 succeeds (attempt 3), slot 1 fails (attempt 4)
+         * -> rollback both and return -2 without touching streaming/sensor state. */
+        gFailDmaAllocOn = 4;
+        assert(qcom_camera_start(2u) == -2);
+        assert(gDmaAllocAttempts == 4);
+        assert(gDmaAllocs == 2 && gDmaFrees == 2);
+        QcomCameraInfo preInfo{};
+        qcom_camera_get_info(&preInfo);
+        assert(preInfo.tele_streaming == 0u && preInfo.sensors_awake == 0u);
+        gFailDmaAllocOn = -1;
+
         const uint32_t intid0 = 32u + SM8550_CAM_SPI_CSID_LITE0;
         const uint32_t intid1 = 32u + SM8550_CAM_SPI_CSID_LITE1;
         assert(intid0 == 637u && intid1 == 408u);
@@ -342,7 +364,9 @@ int main(int argc, char **argv)
         const int preLocks = gSmmuLockCnt;
         assert(preLocks == gSmmuUnlockCnt && preLocks > 0);
         assert(qcom_camera_start(2u) == 0);
+        assert(native_camera_stats[0] == 2); /* lazy DMA retry succeeded */
         assert(gSmmuLockCnt == preLocks + 2 && gSmmuUnlockCnt == preLocks + 2);
+        assert(gDmaAllocAttempts == 6 && gDmaAllocs == 4 && gDmaFrees == 2);
         assert(*regWord(SM8550_CAM_PA_APPS_SMMU, 0x0800u + 4u * 102u) == 0x80000800u);
         assert(*regWord(SM8550_CAM_PA_APPS_SMMU, 0x0800u + 4u * 101u) == 0x80000820u);
         assert(*regWord(SM8550_CAM_PA_APPS_SMMU, 0x0800u + 4u * 9u) == 0u);
@@ -413,7 +437,7 @@ int main(int argc, char **argv)
         qcom_camera_shutdown();
         assert(native_camera_stats[0] == 0);
         assert(gLockAllocs == gLockFrees);
-        assert(gDmaAllocs == 2 && gDmaFrees == 2);
+        assert(gDmaAllocs == 4 && gDmaFrees == 4);
         for (int i = 0; i < gRegionCnt; i++) free(gRegions[i].buf);
         printf("PASS cam_darwin_host (nuwa)\n");
         return 0;

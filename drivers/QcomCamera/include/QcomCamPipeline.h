@@ -35,12 +35,14 @@ typedef struct QcomCamStreamState {
 
     volatile int32_t streaming;
     volatile int32_t rst_done;
-    uint32_t         active_buf;
-    uint32_t         ready_buf;
-    uint32_t         hw_frames;
-    uint32_t         isr_count;
-    uint32_t         rx_irq_last;
-    uint32_t         rdi_irq_last;
+    /* ISR-shared state: written by qcom_cam_pipeline_isr() (interrupt context) and
+     * read by copy/stats paths using __atomic_{load,store}_n(..., ACQUIRE/RELEASE). */
+    volatile uint32_t active_buf;
+    volatile uint32_t ready_buf;
+    volatile uint32_t hw_frames;
+    volatile uint32_t isr_count;
+    volatile uint32_t rx_irq_last;
+    volatile uint32_t rdi_irq_last;
     uint32_t         csid_ver;
     uint32_t         sensor_wr_ok;
     uint32_t         sensor_wr_err;
@@ -63,13 +65,24 @@ typedef struct QcomCamPipeline {
     uint32_t            depth_probed;
     uint32_t            depth_chip_id;
     uint32_t            depth_err;
-    uint32_t            shared_dma_owner; /* 0 = free, 1 = rear, 2 = front */
+    uint32_t            shared_dma_owner; /* 0 = free, else stream index + 1 (single shared pool across all streams) */
     QcomCamStreamState  streams[QCOM_CAM_ACTIVE_STREAMS];
 } QcomCamPipeline;
 
+/* qcom_cam_pipeline_start() return codes (negative = error, all failures clean up) */
+#define QCOM_CAM_START_ERR_ARGS       (-1) /* invalid pipeline/stream/power state */
+#define QCOM_CAM_START_ERR_NO_DESC    (-2) /* unknown sensor descriptor */
+#define QCOM_CAM_START_ERR_DMA        (-3) /* ping-pong DMA not attached/too small */
+#define QCOM_CAM_START_ERR_SMMU       (-4) /* APPS SMMU bypass range setup failed */
+#define QCOM_CAM_START_ERR_VFE        (-5) /* VFE_LITE WM start failed */
+#define QCOM_CAM_START_ERR_SENSOR     (-6) /* sensor power, CCI reset, CCI write/timeout, or missing table */
+#define QCOM_CAM_START_ERR_CSID_RESET (-7) /* CSID_LITE reset ack timeout */
+
 void qcom_cam_pipeline_init(QcomCamPipeline *p, const QcomCamOps *ops);
 
-/* Power up RPMh/GCC/CAMCC/PLL0/PLL2/TLMM and probe rear S5KJN1, front OV32D40, and optional depth OV02B1B */
+/* Power up RPMh/GCC/CAMCC/PLL0/PLL2/TLMM and probe active-board sensors:
+ * nuwa: wide IMX989, front OV32C, tele S5KJN1, ultra S5KJN1 (one at a time);
+ * sheng: rear S5KJN1, front OV32D40, optional depth OV02B1B. */
 int  qcom_cam_pipeline_bringup(QcomCamPipeline *p, const uint8_t *cmd_db, uint32_t db_sz, uint32_t tcs_idx);
 
 /* Attach ping-pong DMA buffers (256B-aligned, <=40-bit PA) for stream idx
@@ -79,25 +92,43 @@ int  qcom_cam_pipeline_attach_dma(QcomCamPipeline *p, uint32_t idx,
                                   uint8_t *va1, uint64_t pa1,
                                   uint32_t bytes, int shared);
 
-/* Start/stop hardware capture on stream idx (see stream mapping above). */
+/* Start/stop hardware capture on stream idx (see stream mapping above).
+ * Any failure stops VFE/CSID, disables CSIPHY, powers the nuwa sensor off,
+ * releases the shared DMA owner and clears streaming before returning. */
 int  qcom_cam_pipeline_start(QcomCamPipeline *p, uint32_t idx);
 void qcom_cam_pipeline_stop(QcomCamPipeline *p, uint32_t idx);
 
-/* Safe idle power-down (RESET_N low + MCLK2/4 gated only) & wake before next stream */
+/* Safe idle power-down (all board sensor RESET_N/LDO GPIOs low and MCLK1..4
+ * branches gated) & wake before the next stream. */
 void qcom_cam_pipeline_idle(QcomCamPipeline *p);
 void qcom_cam_pipeline_wake(QcomCamPipeline *p);
 
-/* Interrupt service routine called by GIC SPI 605 (idx=0) or SPI 376 (idx=1).
+/* Interrupt service routine called by CSID_LITE0 (SPI 605 -> INTID 637, idx=0)
+ * and CSID_LITE1 (SPI 376 -> INTID 408, idx=1). May run in interrupt context:
+ * uses lock-free acquire/release atomics (never a sleeping lock).
  * Returns 1 if a new frame completed (buf_done), 0 if other/spurious. */
 int  qcom_cam_pipeline_isr(QcomCamPipeline *p, uint32_t idx, int *out_frame_ready);
 
-/* Debayer the last completed RAW10 frame into caller-provided NV12 buffer */
+/* Snapshot the currently published ready ping-pong buffer index (0/1).
+ * Returns 0 and sets *out_buf_idx when at least one frame is ready, -2 if none.
+ * Acquire-loads hw_frames then ready_buf so the pair is coherent with the ISR. */
+int  qcom_cam_pipeline_ready_buf(const QcomCamPipeline *p, uint32_t idx, uint32_t *out_buf_idx);
+
+/* Debayer the last completed RAW10 frame into caller-provided NV12 buffer.
+ * Note: the ISR and copy never share a sleeping lock; state variables are atomic,
+ * but a two-buffer ping-pong can still be overwritten by a subsequent frame while
+ * a long copy is in progress (torn frame, not memory corruption). A triple buffer
+ * or consumer-busy/VFE-framedrop handshake is a follow-up. */
 int  qcom_cam_pipeline_copy_nv12(const QcomCamPipeline *p, uint32_t idx,
                                  uint8_t *nv12_dst, uint32_t dst_w, uint32_t dst_h);
+int  qcom_cam_pipeline_copy_nv12_idx(const QcomCamPipeline *p, uint32_t idx, uint32_t buf_idx,
+                                     uint8_t *nv12_dst, uint32_t dst_w, uint32_t dst_h);
 
 /* Debayer the last completed RAW10 frame directly into caller-provided YUY2 buffer */
 int  qcom_cam_pipeline_copy_yuy2(const QcomCamPipeline *p, uint32_t idx,
                                  uint8_t *yuy2_dst, uint32_t dst_w, uint32_t dst_h);
+int  qcom_cam_pipeline_copy_yuy2_idx(const QcomCamPipeline *p, uint32_t idx, uint32_t buf_idx,
+                                     uint8_t *yuy2_dst, uint32_t dst_w, uint32_t dst_h);
 
 #ifdef __cplusplus
 }

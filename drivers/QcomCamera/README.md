@@ -53,7 +53,17 @@ nuwa DTBO / LineageOS camera DTSI (see `.tmp/camera-evidence/nuwa-camera-evidenc
   `CSID_LITE1/VFE_LITE1`; the shared ping-pong DMA pool permits one streaming sensor at a time.
   `csidIrqDispatch` scans active streams for the matching CSID region; `CSID_LITE0/1` attach at INTID 637/408 with `edge=true`.
 - Safe idle power-down asserts all sensor resets LOW, gates `MCLK1..4`, and drives the five LDO GPIOs LOW; wake reverses it.
-- The nuwa pipeline powers one sensor at a time and parks it on stop/failure (including `NO_TABLE`, `-6`), releasing the shared DMA owner.
+- The nuwa pipeline powers one sensor at a time and parks it on stop/failure, releasing the shared DMA owner.
+  `qcom_cam_pipeline_start()` returns `-6` (`QCOM_CAM_START_ERR_SENSOR`) on any sensor/CCI reset/write/timeout/missing-table
+  error and `-7` (`QCOM_CAM_START_ERR_CSID_RESET`) on a CSID_LITE reset ack timeout; both paths stop VFE/CSID, disable
+  CSIPHY, power the nuwa sensor off, release shared DMA and clear `streaming` before returning.
+- Probe mismatch semantics: `qcom_cam_sensor_probe()` returns `0xDEAD1000` with the raw big-endian readback in `*out_id`
+  (never coerced for `ID_UNVERIFIED`), and pipeline bringup records `probed=0` plus `probe_err`/`chip_id` without blocking
+  `qcom_cam_pipeline_start()`.
+- Kernel bridge DMA pool: `ensureSharedDma()` allocates only missing slots and rolls back both on failure (no leak);
+  probe records stage `3` if pre-allocation fails and `qcom_camera_start()` retries lazily (`-2` on repeated failure).
+- ISR/copy synchronization: `QcomCamPipeline.isr()` never takes the sleeping `IOLock`; it publishes `active_buf`/`ready_buf`/
+  `hw_frames`/counters with acquire/release atomics and copy paths snapshot `hw_frames` + `ready_buf` atomically.
 
 ## Known Gaps / Vendor Dependencies
 
@@ -61,9 +71,15 @@ nuwa DTBO / LineageOS camera DTSI (see `.tmp/camera-evidence/nuwa-camera-evidenc
   `GetSensorLibraryAPIs`; no readable init/mode register tables were extracted. Both descriptors carry provisional geometry/ID/LDO
   fields and `QCOM_CAM_SENSOR_FLAG_TABLE_MISSING`; `qcom_cam_sensor_start_stream()` returns `CCI2_ERR_NO_TABLE` (`0xDEAD0005`) and
   `qcom_cam_pipeline_start()` returns `-6` after powering down. Streaming them requires clean tables extracted/verified on device.
+  Their `link_freq_hz` is still `0`, which makes `qcom_cam_csiphy_settle_cnt()` return `0` (CSIPHY settle count 0) during the
+  setup that precedes the `-6` abort/cleanup; a verified link frequency must be filled in together with clean tables.
 - **S5KJN1 tele/ultra** reuse the upstream S5KJN1 tables (4080x2296 RAW10 GRBG), but nuwa hardware chip-ID values are unverified:
   an early stage-1 probe logged raw values `0x5b38` (tele) / `0x3d7b38` (ultra) instead of sheng's `0x38E1`; descriptor flag
-  `QCOM_CAM_SENSOR_FLAG_ID_UNVERIFIED` records this until device readback confirms the register/value.
+  `QCOM_CAM_SENSOR_FLAG_ID_UNVERIFIED` records this until device readback confirms the register/value. Host tests cover these raw
+  mismatch values: probe returns `0xDEAD1000` and records the actual `chip_id`/`probe_err` in stats while start remains allowed.
+- **ISR vs copy double-buffer limitation**: state publication is lock-free/atomic, but with only two ping-pong DMA buffers a new
+  frame completing during a long debayer copy can retarget VFE DMA into the buffer being read (torn frame, not memory corruption).
+  Eliminating it needs a third DMA buffer or a consumer-busy handshake that makes the ISR drop frames (VFE FRAMEDROP); deferred.
 - **CSIPHY timer 400 MHz** sourcing for CSI2/CSI5 (and CSI3) follows mainline `camcc-sm8550.c` freq tables; the downstream
   `camcc-kalama.c` snapshot only lists 19.2 MHz for some timers while the base DTB requests 400/480 MHz. Verify clock rates on device.
 - **Companion hardware not yet in the kernel driver**: EEPROM0..3, actuator0/2/3, OIS0/3 (CCI I2C devices), and PM8550

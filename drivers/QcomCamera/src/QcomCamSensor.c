@@ -201,8 +201,19 @@ int qcom_cam_sensor_validate_id(QcomCamSensorId id, const uint8_t *raw_id, uint8
     return (qcom_cam_parse_be_id(raw_id, len) == d->expected_chip_id) ? 0 : -2;
 }
 
+/* Probe the sensor chip-ID register over CCI.
+ * Semantics:
+ *   - exact match with desc->expected_chip_id -> return 0, *out_id = readback.
+ *   - mismatch -> return 0xDEAD1000U, *out_id = raw big-endian readback (never
+ *     coerced to a fake match, including QCOM_CAM_SENSOR_FLAG_ID_UNVERIFIED
+ *     sensors such as nuwa tele/ultra S5KJN1 with wh1stl3 raw logs 0x5b38 /
+ *     0x3d7b38 vs sheng 0x38E1).
+ *   - CCI read/transfer failure -> return the CCI error code, *out_id = 0.
+ * Pipeline bringup records probed=0 / probe_err / actual chip_id for mismatch
+ * and does not gate qcom_cam_pipeline_start() on probe success. */
 uint32_t qcom_cam_sensor_probe(const QcomCamOps *ops, QcomCamSensorId id, uint32_t *out_id)
 {
+    if (out_id) *out_id = 0U;
     const QcomCamSensorDesc *d = qcom_cam_sensor_desc(id);
     if (!ops || !d) return CCI2_ERR_BAD_ARG;
 
@@ -288,6 +299,11 @@ static void sensor_msleep(const QcomCamOps *ops, uint32_t ms)
     else if (ops->udelay) ops->udelay(ops->ctx, ms * 1000U);
 }
 
+static uint32_t note_err(uint32_t first, uint32_t err)
+{
+    return (first != 0U) ? first : err;
+}
+
 uint32_t qcom_cam_sensor_start_stream(const QcomCamOps *ops, QcomCamSensorId id,
                                       uint32_t *out_ok, uint32_t *out_first_err)
 {
@@ -305,42 +321,38 @@ uint32_t qcom_cam_sensor_start_stream(const QcomCamOps *ops, QcomCamSensorId id,
     uint32_t first_err = 0U;
     if (d->table_kind == QCOM_CAM_TABLE_S5KJN1) {
         /* S5KJN1 stream-on sequence */
-        (void)qcom_cam_cci_write_reg(ops, d->cci_region, d->cci_master, d->i2c_addr7, 0x6028U, 0x4000U, 2U);
-        (void)qcom_cam_cci_write_reg(ops, d->cci_region, d->cci_master, d->i2c_addr7, 0x6010U, 0x0001U, 2U);
+        first_err = note_err(first_err, qcom_cam_cci_write_reg(ops, d->cci_region, d->cci_master, d->i2c_addr7, 0x6028U, 0x4000U, 2U));
+        first_err = note_err(first_err, qcom_cam_cci_write_reg(ops, d->cci_region, d->cci_master, d->i2c_addr7, 0x6010U, 0x0001U, 2U));
         sensor_msleep(ops, 6U);
-        (void)qcom_cam_cci_write_reg(ops, d->cci_region, d->cci_master, d->i2c_addr7, 0x6226U, 0x0001U, 2U);
+        first_err = note_err(first_err, qcom_cam_cci_write_reg(ops, d->cci_region, d->cci_master, d->i2c_addr7, 0x6226U, 0x0001U, 2U));
         sensor_msleep(ops, 11U);
 
-        first_err = qcom_cam_sensor_write_table(ops, d, kS5kjn1InitRegs,
-                        (uint32_t)(sizeof(kS5kjn1InitRegs) / sizeof(kS5kjn1InitRegs[0])), out_ok);
-        const uint32_t e2 = qcom_cam_sensor_write_table(ops, d, kS5kjn1Mode4080x2296Regs,
-                        (uint32_t)(sizeof(kS5kjn1Mode4080x2296Regs) / sizeof(kS5kjn1Mode4080x2296Regs[0])), out_ok);
-        if (first_err == 0U) first_err = e2;
+        first_err = note_err(first_err, qcom_cam_sensor_write_table(ops, d, kS5kjn1InitRegs,
+                        (uint32_t)(sizeof(kS5kjn1InitRegs) / sizeof(kS5kjn1InitRegs[0])), out_ok));
+        first_err = note_err(first_err, qcom_cam_sensor_write_table(ops, d, kS5kjn1Mode4080x2296Regs,
+                        (uint32_t)(sizeof(kS5kjn1Mode4080x2296Regs) / sizeof(kS5kjn1Mode4080x2296Regs[0])), out_ok));
 
-        (void)qcom_cam_sensor_set_exposure(ops, id, 1024U);
-        (void)qcom_cam_sensor_set_gain(ops, id, 1024U);
-        const uint32_t es = qcom_cam_cci_write_reg(ops, d->cci_region, d->cci_master, d->i2c_addr7,
-                                                   0x0100U, 0x0001U, 1U);
-        if (first_err == 0U) first_err = es;
+        first_err = note_err(first_err, qcom_cam_sensor_set_exposure(ops, id, 1024U));
+        first_err = note_err(first_err, qcom_cam_sensor_set_gain(ops, id, 1024U));
+        first_err = note_err(first_err, qcom_cam_cci_write_reg(ops, d->cci_region, d->cci_master, d->i2c_addr7,
+                                                   0x0100U, 0x0001U, 1U));
     } else if (d->table_kind == QCOM_CAM_TABLE_OV32D40) {
         /* OV32D40 stream-on sequence */
-        (void)qcom_cam_cci_write_reg(ops, d->cci_region, d->cci_master, d->i2c_addr7, 0x1001U, 0x0004U, 1U);
+        first_err = note_err(first_err, qcom_cam_cci_write_reg(ops, d->cci_region, d->cci_master, d->i2c_addr7, 0x1001U, 0x0004U, 1U));
         sensor_msleep(ops, 2U);
 
-        first_err = qcom_cam_sensor_write_table(ops, d, kOv32d40InitRegs,
-                        (uint32_t)(sizeof(kOv32d40InitRegs) / sizeof(kOv32d40InitRegs[0])), out_ok);
-        const uint32_t e2 = qcom_cam_sensor_write_table(ops, d, kOv32d40Mode3264x1836Regs,
-                        (uint32_t)(sizeof(kOv32d40Mode3264x1836Regs) / sizeof(kOv32d40Mode3264x1836Regs[0])), out_ok);
-        if (first_err == 0U) first_err = e2;
+        first_err = note_err(first_err, qcom_cam_sensor_write_table(ops, d, kOv32d40InitRegs,
+                        (uint32_t)(sizeof(kOv32d40InitRegs) / sizeof(kOv32d40InitRegs[0])), out_ok));
+        first_err = note_err(first_err, qcom_cam_sensor_write_table(ops, d, kOv32d40Mode3264x1836Regs,
+                        (uint32_t)(sizeof(kOv32d40Mode3264x1836Regs) / sizeof(kOv32d40Mode3264x1836Regs[0])), out_ok));
 
-        (void)qcom_cam_sensor_set_exposure(ops, id, 1024U);
-        (void)qcom_cam_sensor_set_gain(ops, id, 7936U);
-        (void)qcom_cam_cci_write_reg(ops, d->cci_region, d->cci_master, d->i2c_addr7, 0x3716U, 0x0000U, 1U);
-        (void)qcom_cam_cci_write_reg(ops, d->cci_region, d->cci_master, d->i2c_addr7, 0x3717U, 0x0000U, 1U);
-        (void)qcom_cam_cci_write_reg(ops, d->cci_region, d->cci_master, d->i2c_addr7, 0x3729U, 0x007CU, 1U);
-        const uint32_t es = qcom_cam_cci_write_reg(ops, d->cci_region, d->cci_master, d->i2c_addr7,
-                                                   0x0100U, 0x0001U, 1U);
-        if (first_err == 0U) first_err = es;
+        first_err = note_err(first_err, qcom_cam_sensor_set_exposure(ops, id, 1024U));
+        first_err = note_err(first_err, qcom_cam_sensor_set_gain(ops, id, 7936U));
+        first_err = note_err(first_err, qcom_cam_cci_write_reg(ops, d->cci_region, d->cci_master, d->i2c_addr7, 0x3716U, 0x0000U, 1U));
+        first_err = note_err(first_err, qcom_cam_cci_write_reg(ops, d->cci_region, d->cci_master, d->i2c_addr7, 0x3717U, 0x0000U, 1U));
+        first_err = note_err(first_err, qcom_cam_cci_write_reg(ops, d->cci_region, d->cci_master, d->i2c_addr7, 0x3729U, 0x007CU, 1U));
+        first_err = note_err(first_err, qcom_cam_cci_write_reg(ops, d->cci_region, d->cci_master, d->i2c_addr7,
+                                                   0x0100U, 0x0001U, 1U));
     } else {
         return CCI2_ERR_BAD_ARG;
     }

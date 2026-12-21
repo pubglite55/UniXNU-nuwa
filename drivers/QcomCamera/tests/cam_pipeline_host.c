@@ -228,6 +228,9 @@ int main(void)
 
     /* Copy before any frame ready must fail */
     uint8_t nv12[64U * 48U * 3U / 2U];
+    uint8_t yuy2[64U * 48U * 2U];
+    uint32_t rb = 0xFFFFFFFFU;
+    assert(qcom_cam_pipeline_ready_buf(&pipe, 0U, &rb) == -2);
     assert(qcom_cam_pipeline_copy_nv12(&pipe, 0U, nv12, 64U, 48U) == -2);
 
     /* Fire 2 frame-done IRQs on CSID_LITE0 -> ping-pong swaps pa0 -> pa1 -> pa0 */
@@ -236,11 +239,13 @@ int main(void)
     assert(qcom_cam_pipeline_isr(&pipe, 0U, &ready) == 1 && ready == 1);
     assert(pipe.streams[0].hw_frames == 1U && pipe.streams[0].ready_buf == 0U && pipe.streams[0].active_buf == 1U);
     assert(plat.vfe_addr[0] == (uint32_t)(pa1 >> 8));
+    assert(qcom_cam_pipeline_ready_buf(&pipe, 0U, &rb) == 0 && rb == 0U);
 
     plat.csid_bd_st[0] = CSID780_LITE_BUF_DONE_RDI(0U);
     assert(qcom_cam_pipeline_isr(&pipe, 0U, &ready) == 1 && ready == 1);
     assert(pipe.streams[0].hw_frames == 2U && pipe.streams[0].ready_buf == 1U && pipe.streams[0].active_buf == 0U);
     assert(plat.vfe_addr[0] == (uint32_t)(pa0 >> 8));
+    assert(qcom_cam_pipeline_ready_buf(&pipe, 0U, &rb) == 0 && rb == 1U);
 
     /* Spurious IRQ ignored */
     assert(qcom_cam_pipeline_isr(&pipe, 0U, &ready) == 0 && ready == 0);
@@ -254,6 +259,10 @@ int main(void)
     }
     assert(qcom_cam_pipeline_copy_nv12(&pipe, 0U, nv12, 64U, 48U) == 0);
     assert(nv12[64U * 48U] >= 126U && nv12[64U * 48U] <= 130U);
+    /* Explicit snapshotted-buffer variant matches the ready buffer and rejects idx>1 */
+    assert(qcom_cam_pipeline_copy_nv12_idx(&pipe, 0U, 1U, nv12, 64U, 48U) == 0);
+    assert(qcom_cam_pipeline_copy_nv12_idx(&pipe, 0U, 2U, nv12, 64U, 48U) == -1);
+    assert(qcom_cam_pipeline_copy_yuy2_idx(&pipe, 0U, 1U, yuy2, 64U, 48U) == 0);
 
     /* Stop rear releases shared DMA so front can acquire it */
     qcom_cam_pipeline_stop(&pipe, 0U);
