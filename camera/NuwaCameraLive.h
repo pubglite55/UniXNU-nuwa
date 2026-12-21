@@ -445,12 +445,12 @@ static inline int nuwa_live_convert_raw10(const NuwaLiveFrameDesc *desc, const u
                 nuwa_live_pixel_rgb8(desc, src, cx, dy, dst_w, dst_h, &r1, &g1, &b1);
                 nuwa_live_rgb8_to_ycc(r0, g0, b0, 0, &y0, &u0, &v0);
                 nuwa_live_rgb8_to_ycc(r1, g1, b1, 0, &y1, &u1, &v1);
-                (void)u0;
-                (void)v1;
+                const uint8_t u_avg = (uint8_t)(((uint32_t)u0 + (uint32_t)u1 + 1u) >> 1);
+                const uint8_t v_avg = (uint8_t)(((uint32_t)v0 + (uint32_t)v1 + 1u) >> 1);
                 out[(size_t)dx * 2u + 0u] = y0;
-                out[(size_t)dx * 2u + 1u] = u1;
+                out[(size_t)dx * 2u + 1u] = u_avg;
                 out[(size_t)dx * 2u + 2u] = y1;
-                out[(size_t)dx * 2u + 3u] = v1;
+                out[(size_t)dx * 2u + 3u] = v_avg;
             }
         }
         return 1;
@@ -576,6 +576,53 @@ static inline NuwaLiveFlashDecision nuwa_live_flash_decide(const char *flash_mod
         d.level_milli = 0u;
     }
     return d;
+}
+
+typedef struct {
+    uint32_t desired_milli;
+    uint32_t applied_milli;
+    uint32_t generation;
+    int invalidated;
+} NuwaLiveTorchSnapshot;
+
+typedef struct {
+    uint32_t target_milli;
+    uint32_t generation;
+    int was_invalidated;
+    int needs_apply;
+} NuwaLiveTorchPlan;
+
+static inline NuwaLiveTorchPlan nuwa_live_torch_plan(const NuwaLiveTorchSnapshot *s) {
+    NuwaLiveTorchPlan p;
+    memset(&p, 0, sizeof(p));
+    if (!s) return p;
+    p.generation = s->generation;
+    p.was_invalidated = s->invalidated ? 1 : 0;
+    p.target_milli = p.was_invalidated ? 0u : s->desired_milli;
+    if (p.target_milli > 1000u) p.target_milli = 1000u;
+    p.needs_apply = (p.target_milli != s->applied_milli) ? 1 : 0;
+    return p;
+}
+
+static inline int nuwa_live_torch_superseded(const NuwaLiveTorchSnapshot *now, const NuwaLiveTorchPlan *plan) {
+    if (!now || !plan) return 0;
+    if (now->generation != plan->generation ||
+        (now->invalidated ? 1 : 0) != plan->was_invalidated) return 1;
+    const NuwaLiveTorchPlan fresh = nuwa_live_torch_plan(now);
+    return (fresh.target_milli != plan->target_milli) ? 1 : 0;
+}
+
+static inline uint32_t nuwa_live_torch_commit(NuwaLiveTorchSnapshot *s, uint32_t applied_milli, int hw_ok) {
+    if (!s) return 0u;
+    if (hw_ok) s->applied_milli = applied_milli;
+    return s->applied_milli;
+}
+
+/* True when IOConnectMapMemory64 succeeded but returned a smaller ring than
+ * requested, so the mapping must be unmapped before closing the connection. */
+static inline int nuwa_live_map_result_needs_unmap(int kr, uint64_t addr,
+                                                   uint64_t got_size, uint32_t needed_size) {
+    return (kr == 0 && addr != 0u && got_size < (uint64_t)needed_size) ? 1 : 0;
 }
 
 static inline void nuwa_live_sensor_dims(int role, uint32_t *width, uint32_t *height) {

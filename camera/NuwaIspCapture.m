@@ -238,7 +238,9 @@ typedef struct {
     uint32_t liveStreamId;
     bool liveStreamStarted;
     uint32_t torchLevelMilli;
+    uint32_t torchDesiredMilli;
     uint32_t torchAppliedMilli;
+    uint32_t torchGeneration;
     NuwaFilledSurfaceEntry filledCache[NUWA_FILLED_CACHE_CAP];
     uint32_t filledCacheCount;
     uint32_t filledCacheCursor;
@@ -757,6 +759,7 @@ static NuwaIORegistryEntrySetCFPropertiesFn sTorchSetCFProperties;
 static NuwaIOObjectReleaseFn sTorchObjectRelease;
 static void *sTorchIOKitHandle;
 static os_unfair_lock sTorchLock = OS_UNFAIR_LOCK_INIT;
+static os_unfair_lock sTorchApplyLock = OS_UNFAIR_LOCK_INIT;
 static uint32_t sTorchService;
 static int sTorchFailLogged;
 
@@ -814,7 +817,7 @@ static bool nuwa_torch_write_hw(uint32_t level_milli) {
     return ok;
 }
 
-static void nuwa_torch_apply(uint32_t level_milli, const char *reason) {
+static bool nuwa_torch_apply(uint32_t level_milli, const char *reason) {
     if (level_milli > 1000u) level_milli = 1000u;
     const bool ok = nuwa_torch_write_hw(level_milli);
     if (!ok) {
@@ -822,9 +825,10 @@ static void nuwa_torch_apply(uint32_t level_milli, const char *reason) {
             __atomic_exchange_n(&sTorchFailLogged, 1, __ATOMIC_RELAXED) == 0) {
             nuwa_cam_log("flash/torch level=%u via fuxi-torch-level failed; synthetic pattern unaffected", level_milli);
         }
-        return;
+        return false;
     }
     nuwa_cam_log("flash/torch level=%u applied via fuxi-torch-level (%s)", level_milli, reason ? reason : "?");
+    return true;
 }
 
 static uint32_t nuwa_stream_torch_level_locked(const NuwaStreamStorage *st) {
@@ -869,6 +873,49 @@ static uint32_t sLiveProbeFailures = 0u;
 static uint64_t sLiveNextProbeNs = 0u;
 static bool sLiveProbeExhausted = false;
 static int sLiveProbeExhaustedLogged = 0;
+
+/* Serialize hardware/live torch applies and only commit torchAppliedMilli
+ * after a successful apply. A failed apply keeps desired!=applied so the next
+ * reconcile retries; a concurrent generation/invalidation change forces a
+ * fresh plan after the in-flight apply completes. */
+static uint32_t nuwa_torch_reconcile(NuwaStreamStorage *st, const char *reason) {
+    if (!st) return 0u;
+    uint32_t applied = 0u;
+    os_unfair_lock_lock(&sTorchApplyLock);
+    for (int attempt = 0; attempt < 4; ++attempt) {
+        NuwaLiveTorchSnapshot snap;
+        os_unfair_lock_lock(&st->lock);
+        snap.desired_milli = st->torchDesiredMilli;
+        snap.applied_milli = st->torchAppliedMilli;
+        snap.generation = st->torchGeneration;
+        snap.invalidated = st->invalidated ? 1 : 0;
+        os_unfair_lock_unlock(&st->lock);
+        const NuwaLiveTorchPlan plan = nuwa_live_torch_plan(&snap);
+        applied = snap.applied_milli;
+        if (!plan.needs_apply) break;
+        const bool hw_ok = nuwa_torch_apply(plan.target_milli, reason);
+        os_unfair_lock_lock(&sLiveLock);
+        if (sLiveClient.available) {
+            (void)nuwa_live_client_set_torch(&sLiveClient, plan.target_milli);
+        }
+        os_unfair_lock_unlock(&sLiveLock);
+        NuwaLiveTorchSnapshot fresh;
+        os_unfair_lock_lock(&st->lock);
+        fresh.desired_milli = st->torchDesiredMilli;
+        fresh.applied_milli = st->torchAppliedMilli;
+        fresh.generation = st->torchGeneration;
+        fresh.invalidated = st->invalidated ? 1 : 0;
+        if (hw_ok) {
+            st->torchAppliedMilli = nuwa_live_torch_commit(&fresh, plan.target_milli, 1);
+        }
+        fresh.applied_milli = st->torchAppliedMilli;
+        applied = st->torchAppliedMilli;
+        os_unfair_lock_unlock(&st->lock);
+        if (!nuwa_live_torch_superseded(&fresh, &plan)) break;
+    }
+    os_unfair_lock_unlock(&sTorchApplyLock);
+    return applied;
+}
 
 static uint64_t nuwa_live_monotonic_ns(void) {
     struct timespec ts;
@@ -928,6 +975,9 @@ static int nuwa_live_hw_get_info(void *ctx, NuwaLiveInfo *out) {
     uint64_t size = (uint64_t)out->ring_bytes;
     kr = hw->mapMemory64(conn, 0u, (uint32_t)mach_task_self(), &addr, &size, 0x1u /* kIOMapAnywhere */);
     if (kr != 0 || addr == 0u || size < (uint64_t)out->ring_bytes) {
+        if (nuwa_live_map_result_needs_unmap(kr, addr, size, out->ring_bytes) && hw->unmapMemory64) {
+            (void)hw->unmapMemory64(conn, 0u, (uint32_t)mach_task_self(), addr);
+        }
         hw->serviceClose(conn); hw->conn = 0u;
         hw->objectRelease(hw->service); hw->service = 0u;
         return -1;
@@ -986,8 +1036,7 @@ static int nuwa_live_hw_release_frame(void *ctx, uint32_t stream_id, uint64_t se
     memset(&req, 0, sizeof(req));
     req.stream_id = stream_id;
     req.seq = seq;
-    size_t outSize = 0u;
-    return hw->callStruct(hw->conn, NUWA_LIVE_SEL_RELEASE_FRAME, &req, sizeof(req), NULL, &outSize);
+    return hw->callStruct(hw->conn, NUWA_LIVE_SEL_RELEASE_FRAME, &req, sizeof(req), NULL, NULL);
 }
 
 static int nuwa_live_hw_set_torch(void *ctx, uint32_t level_milli) {
@@ -1604,7 +1653,8 @@ static void nuwa_stream_retimer_locked(NuwaStreamStorage *st, const char *reason
                  fps, (unsigned long long)intervalNs, reason ? reason : "?");
 }
 
-static void nuwa_stream_release_live_and_torch(NuwaStreamStorage *st, bool had_torch, const char *reason) {
+static void nuwa_stream_release_live_stream(NuwaStreamStorage *st) {
+    if (!st) return;
     uint32_t sid = 0u;
     os_unfair_lock_lock(&sLiveLock);
     if (st->liveStreamStarted) {
@@ -1613,9 +1663,8 @@ static void nuwa_stream_release_live_and_torch(NuwaStreamStorage *st, bool had_t
         st->liveStreamId = 0u;
     }
     if (sid) (void)nuwa_live_client_stop(&sLiveClient, sid);
-    if (had_torch) (void)nuwa_live_client_set_torch(&sLiveClient, 0u);
+    if (sLiveClient.available) (void)nuwa_live_client_set_torch(&sLiveClient, 0u);
     os_unfair_lock_unlock(&sLiveLock);
-    if (had_torch) nuwa_torch_apply(0u, reason);
 }
 
 static void nuwa_stream_invalidate(NuwaBaseObjectRef obj) {
@@ -1624,10 +1673,15 @@ static void nuwa_stream_invalidate(NuwaBaseObjectRef obj) {
     os_unfair_lock_lock(&st->lock);
     st->invalidated = true;
     nuwa_stream_stop_timer_locked(st);
-    const bool hadTorch = st->torchAppliedMilli > 0u;
-    st->torchAppliedMilli = 0u;
+    st->torchLevelMilli = 0u;
+    st->torchDesiredMilli = 0u;
+    st->torchGeneration++;
+    if (st->extraProps) {
+        CFDictionaryRemoveValue((CFMutableDictionaryRef)st->extraProps, CFSTR("TorchLevel"));
+    }
     os_unfair_lock_unlock(&st->lock);
-    nuwa_stream_release_live_and_torch(st, hadTorch, "stream-invalidate");
+    nuwa_stream_release_live_stream(st);
+    (void)nuwa_torch_reconcile(st, "stream-invalidate");
 }
 
 static void nuwa_stream_finalize(NuwaBaseObjectRef obj) {
@@ -2352,8 +2406,6 @@ static OSStatus nuwa_stream_set_property(NuwaBaseObjectRef obj, CFStringRef key,
     NSDictionary *stillOpts = nil;
     CFTypeRef oldPropToRelease = NULL;
     bool torchDirty = false;
-    bool torchChanged = false;
-    uint32_t torchTarget = 0;
 
     os_unfair_lock_lock(&st->lock);
     if (st->invalidated) {
@@ -2558,20 +2610,13 @@ static OSStatus nuwa_stream_set_property(NuwaBaseObjectRef obj, CFStringRef key,
         nuwa_log_unknown_prop(st->isFront ? "StreamFront" : "StreamBack", "setProp", key);
     }
     if (torchDirty) {
-        const uint32_t target = nuwa_stream_torch_level_locked(st);
-        if (target != st->torchAppliedMilli) {
-            st->torchAppliedMilli = target;
-            torchTarget = target;
-            torchChanged = true;
-        }
+        st->torchDesiredMilli = nuwa_stream_torch_level_locked(st);
+        st->torchGeneration++;
     }
     os_unfair_lock_unlock(&st->lock);
 
-    if (torchChanged) {
-        nuwa_torch_apply(torchTarget, "FlashMode/TorchLevel");
-        os_unfair_lock_lock(&sLiveLock);
-        (void)nuwa_live_client_set_torch(&sLiveClient, torchTarget);
-        os_unfair_lock_unlock(&sLiveLock);
+    if (torchDirty) {
+        (void)nuwa_torch_reconcile(st, "FlashMode/TorchLevel");
     }
 
     if (oldPropToRelease) {
@@ -2626,6 +2671,7 @@ static OSStatus nuwa_stream_start(NuwaBaseObjectRef obj) {
     CFTypeRef poolsSnap = st->bufferPools ? CFRetain(st->bufferPools) : NULL;
     const int32_t startFmtIdx = st->formatIndex;
     os_unfair_lock_unlock(&st->lock);
+    (void)nuwa_torch_reconcile(st, "stream-start");
 
     @autoreleasepool {
         NSString *enDesc = nuwa_format_enabled_dict(enabledSnap, false);
@@ -2678,19 +2724,23 @@ static OSStatus nuwa_stream_stop(NuwaBaseObjectRef obj) {
     NSDictionary *configsSnap = nil;
     NSDictionary *poolsSnap = nil;
     dispatch_queue_t qSnap = nil;
-    bool hadTorch = false;
     os_unfair_lock_lock(&st->lock);
     bool wasRunning = st->running;
     nuwa_stream_stop_timer_locked(st);
-    hadTorch = st->torchAppliedMilli > 0u;
-    st->torchAppliedMilli = 0u;
+    st->torchLevelMilli = 0u;
+    st->torchDesiredMilli = 0u;
+    st->torchGeneration++;
+    if (st->extraProps) {
+        CFDictionaryRemoveValue((CFMutableDictionaryRef)st->extraProps, CFSTR("TorchLevel"));
+    }
     st->filledCacheCount = 0u;
     st->filledCacheCursor = 0u;
     configsSnap = st->outputConfigs ? [(__bridge NSDictionary *)st->outputConfigs copy] : nil;
     poolsSnap = st->bufferPools ? [(__bridge NSDictionary *)st->bufferPools copy] : nil;
     qSnap = st->queue ? (__bridge dispatch_queue_t)st->queue : nil;
     os_unfair_lock_unlock(&st->lock);
-    nuwa_stream_release_live_and_torch(st, hadTorch, "stream-stop");
+    nuwa_stream_release_live_stream(st);
+    (void)nuwa_torch_reconcile(st, "stream-stop");
 
     if (wasRunning) {
         nuwa_flush_dict_pools(configsSnap, poolsSnap);
