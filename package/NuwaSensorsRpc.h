@@ -49,7 +49,8 @@ void nspr_build_invoke(uint8_t out[NSPR_MESSAGE], int kernel, uint32_t pid, uint
 int nspr_parse_reply(const uint8_t *data, uint32_t length, uint64_t *context, int32_t *retval);
 
 /* Metadata for n buffers: n {u64 pv,u64 len}, n {u32 num,u32 pgidx}, n {u64 addr,u64 size}, 16 u64 fds, 64 u32 crcs.
- * Each buffer's pages are { pa & ~0xfff, whole 4 KiB pages } with the context bank in bits 39:32 of the page address. */
+ * Each buffer's pages are { pa & ~0xfff, whole 4 KiB pages } with the context bank in bits 39:32 of the page address.
+ * Saturates at UINT32_MAX for counts whose 40*buffers+384 size would overflow. */
 uint32_t nspr_metadata_size(unsigned buffers);
 int nspr_build_metadata(uint8_t *out, uint32_t capacity, const NsprArg *args, unsigned count, uint32_t bank, uint64_t arena_pa,
                         uint32_t *used);

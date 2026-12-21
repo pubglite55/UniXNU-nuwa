@@ -51,15 +51,16 @@ void nspk_entry(const NspkPack *p, uint32_t index, NspkEntry *out)
 int nspk_open(NspkPack *p, const NspkHeader *h, const uint8_t *table)
 {
     uint32_t sum = 0;
-    if (!p || !h || !table) return -1;
+    if (!p || !h || !table || !h->count || h->count > NSPK_MAX_ENTRIES || !h->names || h->names > NSPK_MAX_NAMES) return -1;
     const uint32_t bytes = nspk_table_bytes(h);
     p->table = 0;
     p->count = p->names = 0;
     p->total = 0;
+    if (h->total < (uint64_t)NSPK_HEADER + bytes) return -1;
     for (uint32_t i = 0; i < bytes; ++i) sum += table[i];
     if (sum != h->sum) return -1;
-    const uint8_t *names = table + h->count * NSPK_ENTRY;
-    if (names[h->names - 1]) return -1;   /* every name below ends inside the area */
+    const uint8_t *names = table + (uint64_t)h->count * NSPK_ENTRY;
+    if (names[h->names - 1]) return -1;   /* names and table fit; every name below ends inside the name area */
     const uint64_t data = (uint64_t)NSPK_HEADER + bytes;
     const char *previous = 0;
     for (uint32_t i = 0; i < h->count; ++i) {

@@ -13,6 +13,7 @@
 extern "C" {
 #include "NuwaSensorsCore.h"
 #include "NuwaSensorsHid.h"
+#include "NuwaSensorsRing.h"
 #include "ShengQrtr.h"
 }
 #include "NuwaSensorHid.h"
@@ -25,17 +26,11 @@ char native_sensors_text[96];
 
 namespace {
 
-enum { kRingSlots = 8, kRingPacket = 1056 };
-
-struct RingSlot {
-    uint32_t length;
-    uint8_t data[kRingPacket];
-};
-
-RingSlot gRing[kRingSlots];
+Nsring gRing;
 IOSimpleLock *gRingLock;
-volatile uint32_t gRingHead, gRingCount;
 volatile uint32_t gWakePending;
+volatile int gCallbacksOff;
+volatile uint32_t gCallbacksActive;
 volatile int gServiceUp;
 volatile uint32_t gServiceNode, gServicePort, gServiceInstance, gServiceGeneration;
 volatile uint32_t gSeenGeneration;
@@ -67,34 +62,57 @@ void traceLine(const char *line)
     gTraceLines++;
 }
 
-/* The ADSP thread: copy the packet, wake the owner thread. */
+/* The ADSP thread: copy the packet, wake the owner thread. Oversized packets are rejected before enqueue (never
+ * truncated) and counted as ring drops; stats[2] counts only packets accepted into the ring. The active counter lets
+ * failure cleanup wait out an in-flight callback before freeing gRingLock; callbacks arriving after gCallbacksOff are
+ * set return without touching the lock. */
 void sensorReceive(void *, const uint8_t *data, uint32_t length)
 {
-    if (!gRingLock || !data || !length) return;
-    IOSimpleLockLock(gRingLock);
-    if (gRingCount < kRingSlots) {
-        RingSlot &slot = gRing[(gRingHead + gRingCount) % kRingSlots];
-        slot.length = length < kRingPacket ? length : kRingPacket;
-        for (uint32_t i = 0; i < slot.length; ++i) slot.data[i] = data[i];
-        gRingCount++;
-        native_sensors_stats[2] = native_sensors_stats[2] + 1;
-    } else {
-        native_sensors_stats[6] = native_sensors_stats[6] + 1;
+    __atomic_fetch_add(&gCallbacksActive, 1u, __ATOMIC_ACQ_REL);
+    if (!__atomic_load_n(&gCallbacksOff, __ATOMIC_ACQUIRE) && gRingLock && data && length) {
+        int pushed = 0;
+        IOSimpleLockLock(gRingLock);
+        const int rc = nsring_push(&gRing, data, length);
+        if (rc == NSRING_OK) {
+            native_sensors_stats[2] = native_sensors_stats[2] + 1;
+            pushed = 1;
+        } else {
+            native_sensors_stats[6] = native_sensors_stats[6] + 1;
+        }
+        IOSimpleLockUnlock(gRingLock);
+        if (pushed) {
+            __atomic_fetch_or(&gWakePending, 1u, __ATOMIC_RELEASE);
+            thread_wakeup((event_t)&gWakePending);
+        }
     }
-    IOSimpleLockUnlock(gRingLock);
-    __atomic_fetch_or(&gWakePending, 1u, __ATOMIC_RELEASE);
-    thread_wakeup((event_t)&gWakePending);
+    __atomic_fetch_sub(&gCallbacksActive, 1u, __ATOMIC_ACQ_REL);
 }
 
+/* One atomic snapshot of the service transition: the owner thread never reads generation/up/node/port/instance from
+ * different transitions. */
 void sensorService(void *, int up, uint32_t node, uint32_t port, uint32_t instance, uint32_t generation)
 {
-    __atomic_store_n(&gServiceNode, node, __ATOMIC_RELAXED);
-    __atomic_store_n(&gServicePort, port, __ATOMIC_RELAXED);
-    __atomic_store_n(&gServiceInstance, instance, __ATOMIC_RELAXED);
-    __atomic_store_n(&gServiceUp, up ? 1 : 0, __ATOMIC_RELEASE);
-    __atomic_store_n(&gServiceGeneration, generation, __ATOMIC_RELEASE);
-    __atomic_fetch_or(&gWakePending, 1u, __ATOMIC_RELEASE);
-    thread_wakeup((event_t)&gWakePending);
+    __atomic_fetch_add(&gCallbacksActive, 1u, __ATOMIC_ACQ_REL);
+    if (!__atomic_load_n(&gCallbacksOff, __ATOMIC_ACQUIRE)) {
+        if (gRingLock) {
+            IOSimpleLockLock(gRingLock);
+            gServiceNode = node;
+            gServicePort = port;
+            gServiceInstance = instance;
+            gServiceGeneration = generation;
+            gServiceUp = up ? 1 : 0;
+            IOSimpleLockUnlock(gRingLock);
+        } else {
+            gServiceNode = node;
+            gServicePort = port;
+            gServiceInstance = instance;
+            gServiceGeneration = generation;
+            gServiceUp = up ? 1 : 0;
+        }
+        __atomic_fetch_or(&gWakePending, 1u, __ATOMIC_RELEASE);
+        thread_wakeup((event_t)&gWakePending);
+    }
+    __atomic_fetch_sub(&gCallbacksActive, 1u, __ATOMIC_ACQ_REL);
 }
 
 /* Waits for an event up to ms milliseconds; returns the event bits (0: the deadline passed). Same race-free exchange as
@@ -167,29 +185,27 @@ void sensorThread(void *, wait_result_t)
     thread_set_thread_name(current_thread(), "nuwa-sensors");
     nuwa_sns_core_init(&gCore, &kOps, &gCfg);
     for (;;) {
-        const uint32_t generation = __atomic_load_n(&gServiceGeneration, __ATOMIC_ACQUIRE);
-        const int up = __atomic_load_n(&gServiceUp, __ATOMIC_ACQUIRE);
+        uint32_t generation, node, port, instance;
+        int up;
+        IOSimpleLockLock(gRingLock);
+        generation = gServiceGeneration;
+        up = gServiceUp;
+        node = gServiceNode;
+        port = gServicePort;
+        instance = gServiceInstance;
+        IOSimpleLockUnlock(gRingLock);
         if (generation != gSeenGeneration || up != gSeenUp) {
             gSeenGeneration = generation;
             gSeenUp = up;
-            const uint32_t node = __atomic_load_n(&gServiceNode, __ATOMIC_RELAXED);
-            const uint32_t port = __atomic_load_n(&gServicePort, __ATOMIC_RELAXED);
-            const uint32_t instance = __atomic_load_n(&gServiceInstance, __ATOMIC_RELAXED);
             nuwa_sns_core_server(&gCore, up, node, port, instance, generation);
             native_sensors_stats[1] = native_sensors_stats[1] + 1;
             if (up) native_sensors_stats[0] = 3;
         }
         for (;;) {
-            uint8_t packet[kRingPacket];
+            uint8_t packet[NSRING_PACKET];
             uint32_t length = 0;
             IOSimpleLockLock(gRingLock);
-            if (gRingCount) {
-                RingSlot &slot = gRing[gRingHead % kRingSlots];
-                length = slot.length;
-                for (uint32_t i = 0; i < length; ++i) packet[i] = slot.data[i];
-                gRingHead = (gRingHead + 1) % kRingSlots;
-                gRingCount--;
-            }
+            if (nsring_pop(&gRing, packet, sizeof packet, &length) != NSRING_OK) length = 0;
             IOSimpleLockUnlock(gRingLock);
             if (!length) break;
             native_sensors_stats[3] = native_sensors_stats[3] + 1;
@@ -208,6 +224,26 @@ void sensorThread(void *, wait_result_t)
         if (nuwa_sensor_hid_poll_pending() && ms > 250) ms = 250;
         waitEvents(ms);
     }
+}
+
+void cleanupFailedStart(void)
+{
+    __atomic_store_n(&gCallbacksOff, 1, __ATOMIC_RELEASE);
+    sheng_qrtr_sensor_bind(nullptr);
+    while (__atomic_load_n(&gCallbacksActive, __ATOMIC_ACQUIRE)) {}
+    nuwa_sensor_hid_unpublish();
+    if (gRingLock) {
+        IOSimpleLockFree(gRingLock);
+        gRingLock = nullptr;
+    }
+    gServiceNode = gServicePort = gServiceInstance = gServiceGeneration = 0;
+    gServiceUp = 0;
+    gSeenGeneration = 0;
+    gSeenUp = 0;
+    memset(&gRing, 0, sizeof gRing);
+    native_sensors_stats[5] = 0;
+    gStarted = 0;
+    __atomic_store_n(&gCallbacksOff, 0, __ATOMIC_RELEASE);
 }
 
 }  // namespace
@@ -277,11 +313,13 @@ extern "C" void nuwa_sensors_probe_start(void *resource, unsigned mode)
     native_sensors_stats[5] = (int32_t)published;
     if (!published) {
         native_sensors_stats[0] = -1;
+        cleanupFailedStart();
         return;
     }
     gRingLock = IOSimpleLockAlloc();
     if (!gRingLock) {
         native_sensors_stats[0] = -2;
+        cleanupFailedStart();
         return;
     }
     native_sensors_stats[0] = 1;
@@ -290,6 +328,7 @@ extern "C" void nuwa_sensors_probe_start(void *resource, unsigned mode)
     thread_t thread = nullptr;
     if (kernel_thread_start(sensorThread, nullptr, &thread) != KERN_SUCCESS || !thread) {
         native_sensors_stats[0] = -3;
+        cleanupFailedStart();
         return;
     }
     thread_deallocate(thread);

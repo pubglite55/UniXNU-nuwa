@@ -10,6 +10,8 @@
 #include "NuwaSensorsHid.h"
 #include "NuwaSensorsPack.h"
 #include "NuwaSensorsRpc.h"
+#include "NuwaSensorsRing.h"
+#include "QcomQrtr.h"
 #include "ShengAdsp.h"
 #include "ShengQrtr.h"
 
@@ -1047,6 +1049,24 @@ static void test_pack_rpc(void)
     NspkPack empty;
     memset(&empty, 0, sizeof empty);
     CHECK_EQ(nspk_find(&empty, "/vendor/etc/sensors/sns_reg_config"), -1);
+    /* open validates header bounds directly (names==0 must not underflow) */
+    {
+        NspkHeader bad = h;
+        bad.names = 0;
+        CHECK(nspk_open(&p, &bad, pack + NSPK_HEADER) < 0);
+        bad = h; bad.count = 0;
+        CHECK(nspk_open(&p, &bad, pack + NSPK_HEADER) < 0);
+        bad = h; bad.count = NSPK_MAX_ENTRIES + 1;
+        CHECK(nspk_open(&p, &bad, pack + NSPK_HEADER) < 0);
+        bad = h; bad.names = NSPK_MAX_NAMES + 1;
+        CHECK(nspk_open(&p, &bad, pack + NSPK_HEADER) < 0);
+        bad = h; bad.total = NSPK_HEADER;
+        CHECK(nspk_open(&p, &bad, pack + NSPK_HEADER) < 0);
+        CHECK(nspk_open(&p, &h, 0) < 0);
+        CHECK(nspk_open(0, &h, pack + NSPK_HEADER) < 0);
+        CHECK(nspk_open(&p, 0, pack + NSPK_HEADER) < 0);
+        CHECK_EQ(nspk_open(&p, &h, pack + NSPK_HEADER), 0);
+    }
 
     /* FastRPC */
     CHECK_EQ(nspr_context(5, NSPR_PD_SENSORS), 0x502);
@@ -1081,6 +1101,8 @@ static void test_pack_rpc(void)
 
     CHECK_EQ(nspr_metadata_size(1), 424);
     CHECK_EQ(nspr_metadata_size(2), 464);
+    CHECK_EQ(nspr_metadata_size(8), 704);
+    CHECK_EQ(nspr_metadata_size(0xffffffffu), 0xffffffffu);   /* saturated, not wrapped */
     uint8_t meta[1024];
     const NsprArg args[2] = {{0x1000, 0x100}, {0, 0}};
     uint32_t used = 0;
@@ -1529,7 +1551,7 @@ static void test_core_errors(void)
     h.now += 1;
     nuwa_sns_core_tick(&h.core);
     CHECK_EQ(h.core.timeouts, 1);
-    CHECK_EQ(h.core.lookup_tries, 1);
+    CHECK_EQ(h.core.lookup_tries[NSK_ACCEL], 1);
     const int after_timeout = h.tx_count;
     nuwa_sns_core_tick(&h.core);
     CHECK_EQ(h.tx_count, after_timeout);   /* 1 s backoff */
@@ -1539,7 +1561,7 @@ static void test_core_errors(void)
     txn = expect_request(&h, &nsp_suid_lookup, NSP_MSG_SUID_REQ);
     hub_reply(&h, txn, 1, 0);
     CHECK(h.core.refused > 0);
-    CHECK_EQ(h.core.lookup_tries, 2);
+    CHECK_EQ(h.core.lookup_tries[NSK_ACCEL], 2);
     nuwa_sns_core_tick(&h.core);
     h.now += 2000;
     nuwa_sns_core_tick(&h.core);
@@ -1619,6 +1641,70 @@ static void test_core_errors(void)
     CHECK_EQ(nuwa_sns_core_idle_ms(0), 60000);
     CHECK(strcmp(nuwa_sns_kind_name(NSK_ACCEL), "accel") == 0);
     CHECK(strcmp(nuwa_sns_kind_name(99), "?") == 0);
+}
+
+static void test_report_without_suid(void)
+{
+    NuwaSnsConfig cfg;
+    accel_only(&cfg);
+    Hub h;
+    const NspSuid sa = {0x123456789abcdef0ull, 0x0fedcba987654321ull};
+    hub_init(&h, &cfg);
+    nuwa_sns_core_server(&h.core, 1, 3, 0x100, 0x11, 1);
+    complete_lookup(&h, "accel", &sa);
+    uint16_t txn = expect_request(&h, &sa, NSP_MSG_ATTR_REQ);
+    send_attrs(&h, &sa, txn, "accel", 1, NSP_STREAM_STREAMING, 0, 0);
+    txn = expect_request(&h, &sa, NSP_MSG_SENSOR_CONFIG);
+    hub_reply(&h, txn, 0, 0);
+    CHECK_EQ(h.core.sensor[NSK_ACCEL].active, NSC_STREAMING);
+
+    const uint32_t values[] = {fb(0.0f), fb(0.0f), fb(9.80665f)};
+    uint8_t payload[128];
+    const uint32_t pn = build_sensor_payload(payload, sizeof payload, values, 3, 0, 0);
+    TestEvent ev;
+    memset(&ev, 0, sizeof ev);
+    ev.msg = NSP_MSG_SENSOR_EVENT;
+    ev.timestamp = 23456;
+    for (uint32_t i = 0; i < pn; ++i) ev.payload[i] = payload[i];
+    ev.length = pn;
+    hub_report(&h, 0, &ev, 1);
+    CHECK_EQ(h.sample_count, 0);
+    CHECK_EQ(h.core.unexpected, 1);
+    /* a named report still delivers normally */
+    hub_sensor_event(&h, &sa, values, 3, 0, 0);
+    CHECK_EQ(h.sample_count, 1);
+}
+
+static void test_lookup_per_kind(void)
+{
+    NuwaSnsConfig cfg;
+    nuwa_sns_config_defaults(&cfg);
+    cfg.mode = NSC_MODE_LOOKUP;
+    cfg.motion_hz = 25;
+    cfg.log = 0;
+    cfg.hid_mask = NSH_BIT_ACCEL;
+    cfg.type[NSK_LIGHT][0] = 0;
+    cfg.type[NSK_PROX][0] = 0;
+    Hub h;
+    hub_init(&h, &cfg);
+    const NspSuid sa = {0x1234, 0x5678};
+    nuwa_sns_core_server(&h.core, 1, 3, 0x100, 0x11, 1);
+    expect_request(&h, &nsp_suid_lookup, NSP_MSG_SUID_REQ);
+    h.now += 2000;
+    nuwa_sns_core_tick(&h.core);              /* accel lookup timeout */
+    CHECK_EQ(h.core.lookup_tries[NSK_ACCEL], 1);
+    CHECK_EQ(h.core.lookup_tries[NSK_GYRO], 0);
+    hub_suid_event(&h, "accel", &sa);        /* accel found before retry; next lookup is gyro */
+    CHECK(h.core.sensor[NSK_ACCEL].found);
+    const uint16_t atxn = expect_request(&h, &sa, NSP_MSG_ATTR_REQ);
+    hub_reply(&h, atxn, 0, 0);
+    h.now += 1000;
+    nuwa_sns_core_tick(&h.core);
+    expect_request(&h, &nsp_suid_lookup, NSP_MSG_SUID_REQ);
+    h.now += 2000;
+    nuwa_sns_core_tick(&h.core);              /* gyro lookup timeout */
+    CHECK_EQ(h.core.lookup_tries[NSK_GYRO], 1);   /* not 2 from accel's earlier failure */
+    CHECK_EQ(h.core.lookup_tries[NSK_ACCEL], 1);
 }
 
 /* ============================== QRTR / ShengQrtr sensor client ============================== */
@@ -1712,6 +1798,28 @@ static void feed_qrtr(const uint8_t *packet, uint32_t length)
     gFakeClient.receive(0, packet, length);
 }
 
+static void qrtr_dummy_receive(void *context, QcomQrtr *q, uint32_t port, uint32_t node, uint32_t from,
+                               const uint8_t *data, uint32_t length)
+{
+    (void)context; (void)q; (void)port; (void)node; (void)from; (void)data; (void)length;
+}
+
+static void test_qrtr_client_ports(void)
+{
+    QcomQrtr q;
+    qcom_qrtr_init(&q, 1, 0, 0);
+    CHECK(qcom_qrtr_add_client(&q, 0, qrtr_dummy_receive, 0) < 0);
+    CHECK(qcom_qrtr_add_client(&q, QCOM_QRTR_PORT_CTRL, qrtr_dummy_receive, 0) < 0);
+    CHECK(qcom_qrtr_add_client(0, 2, qrtr_dummy_receive, 0) < 0);
+    CHECK(qcom_qrtr_add_client(&q, 2, 0, 0) < 0);
+    CHECK_EQ(qcom_qrtr_add_client(&q, 2, qrtr_dummy_receive, 0), 0);
+    CHECK(qcom_qrtr_add_client(&q, 2, qrtr_dummy_receive, 0) < 0);
+    CHECK_EQ(q.local_count, 1);
+    CHECK_EQ(q.local[0].port, 2);
+    CHECK_EQ(q.local[0].service, 0);
+    CHECK_EQ(q.local[0].instance, 0);
+}
+
 static void test_qrtr_sensor(void)
 {
     uint8_t pkt[1024];
@@ -1802,6 +1910,18 @@ static void test_qrtr_sensor(void)
     CHECK_EQ(gSvcCalls, 2);
     CHECK_EQ(gSvcUp, 1);
 
+    /* unbind stops delivery; rebinding while up replays the current state again */
+    sheng_qrtr_sensor_bind(0);
+    const int rx_unbound = gRxCalls;
+    length = qrtr_data(pkt, 9, 0x1234, 1, SHENG_QRTR_SENSOR_PORT, answer, sizeof answer);
+    feed_qrtr(pkt, length);
+    CHECK_EQ(gRxCalls, rx_unbound);
+    sheng_qrtr_sensor_bind(&ops2);
+    CHECK_EQ(gSvcCalls, 3);
+    length = qrtr_data(pkt, 9, 0x1234, 1, SHENG_QRTR_SENSOR_PORT, answer, sizeof answer);
+    feed_qrtr(pkt, length);
+    CHECK_EQ(gRxCalls, rx_unbound + 1);
+
     /* DEL_SERVER and re-announcement on another port */
     length = qrtr_ctrl(pkt, 5, 9, 1, words);
     feed_qrtr(pkt, length);
@@ -1834,20 +1954,84 @@ static void test_qrtr_sensor(void)
     CHECK_EQ(sheng_qrtr_sensor_send(request, sizeof request), 0);
 }
 
+static void test_ring(void)
+{
+    Nsring r;
+    memset(&r, 0, sizeof r);
+    uint8_t out[NSRING_PACKET];
+    uint32_t len = 0;
+    static uint8_t big[NSRING_PACKET + 1];
+    for (uint32_t i = 0; i < sizeof big; ++i) big[i] = (uint8_t)(i * 7u + 3u);
+
+    /* exact packet-size boundary: 1056 accepted, 1057 rejected without truncation */
+    CHECK_EQ(nsring_push(&r, big, NSRING_PACKET), NSRING_OK);
+    CHECK_EQ(r.count, 1);
+    CHECK_EQ(nsring_push(&r, big, NSRING_PACKET + 1), NSRING_OVERSIZED);
+    CHECK_EQ(r.count, 1);
+    CHECK_EQ(nsring_pop(&r, out, sizeof out, &len), NSRING_OK);
+    CHECK_EQ(len, NSRING_PACKET);
+    CHECK(memcmp(out, big, NSRING_PACKET) == 0);
+    CHECK_EQ(r.count, 0);
+    CHECK_EQ(nsring_pop(&r, out, sizeof out, &len), NSRING_BAD);
+
+    /* a QMI jumbo payload (NSP_QMI_MAX_JUMBO) is rejected before enqueue, never truncated into malformed */
+    static uint8_t jumbo[NSP_QMI_MAX_JUMBO];
+    memset(jumbo, 0x5a, sizeof jumbo);
+    CHECK_EQ(nsring_push(&r, jumbo, NSP_QMI_MAX_JUMBO), NSRING_OVERSIZED);
+    CHECK_EQ(r.count, 0);
+    CHECK_EQ(nsring_push(&r, 0, 1), NSRING_BAD);
+    CHECK_EQ(nsring_push(&r, big, 0), NSRING_BAD);
+    CHECK_EQ(nsring_push(0, big, 4), NSRING_BAD);
+
+    /* FIFO wrap-around and full rejection */
+    for (uint32_t i = 0; i < NSRING_SLOTS; ++i) {
+        const uint8_t pkt[4] = {(uint8_t)i, 0xaa, 0xbb, 0xcc};
+        CHECK_EQ(nsring_push(&r, pkt, sizeof pkt), NSRING_OK);
+    }
+    CHECK_EQ(r.count, NSRING_SLOTS);
+    CHECK_EQ(nsring_push(&r, big, 4), NSRING_FULL);
+    uint8_t small[4] = {0, 0, 0, 0};
+    CHECK_EQ(nsring_pop(&r, small, sizeof small, &len), NSRING_OK);
+    CHECK_EQ(len, 4); CHECK_EQ(small[0], 0); CHECK_EQ(small[1], 0xaa);
+    const uint8_t extra[4] = {8, 1, 2, 3};
+    CHECK_EQ(nsring_push(&r, extra, sizeof extra), NSRING_OK);
+    for (uint32_t i = 1; i <= NSRING_SLOTS; ++i) {
+        CHECK_EQ(nsring_pop(&r, small, sizeof small, &len), NSRING_OK);
+        CHECK_EQ(len, 4);
+        CHECK_EQ(small[0], i == NSRING_SLOTS ? 8 : (uint32_t)i);
+    }
+    CHECK_EQ(r.count, 0);
+    CHECK_EQ(nsring_pop(&r, small, sizeof small, &len), NSRING_BAD);
+
+    /* too-small output leaves the packet queued; bad arguments do not consume it */
+    CHECK_EQ(nsring_push(&r, big, 8), NSRING_OK);
+    CHECK_EQ(nsring_pop(&r, out, 4, &len), NSRING_BAD);
+    CHECK_EQ(r.count, 1);
+    CHECK_EQ(nsring_pop(&r, 0, sizeof out, &len), NSRING_BAD);
+    CHECK_EQ(nsring_pop(&r, out, sizeof out, 0), NSRING_BAD);
+    CHECK_EQ(nsring_pop(&r, out, sizeof out, &len), NSRING_OK);
+    CHECK_EQ(len, 8);
+    CHECK(memcmp(out, big, 8) == 0);
+}
+
 int main(void)
 {
     test_proto();
     test_hid();
     test_pack_rpc();
+    test_ring();
     test_orientation();
     test_core_basic();
     test_core_modes_and_demands();
     test_core_errors();
+    test_report_without_suid();
+    test_lookup_per_kind();
+    test_qrtr_client_ports();
     test_qrtr_sensor();
     if (g_failures) {
         printf("FAIL nuwa sensors host: %d of %d checks failed\n", g_failures, g_checks);
         return 1;
     }
-    printf("PASS nuwa sensors host: %d checks (protocol, float, axes, hid, pack, rpc, orientation, core, qrtr)\n", g_checks);
+    printf("PASS nuwa sensors host: %d checks (protocol, float, axes, hid, pack, rpc, orientation, core, qrtr, ring)\n", g_checks);
     return 0;
 }

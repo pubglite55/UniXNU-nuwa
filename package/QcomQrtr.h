@@ -47,7 +47,7 @@ void qcom_qrtr_init(QcomQrtr *q, uint32_t local_node, QcomQrtrSend send, void *s
  * once when that has been. Returns 0, or -1 when full. */
 int qcom_qrtr_add_service(QcomQrtr *q, uint32_t service, uint32_t instance, uint32_t port, QcomQrtrReceive receive, void *context);
 /* Adds a local client port (no service, never announced): the remote answers to a packet we send from it. Returns 0, or -1 when
- * full, the port is taken or is the control port. */
+ * full, the port is 0, is the control port, or is already taken. */
 int qcom_qrtr_add_client(QcomQrtr *q, uint32_t port, QcomQrtrReceive receive, void *context);
 /* The link is up: says hello. */
 void qcom_qrtr_start(QcomQrtr *q);

@@ -65,7 +65,8 @@ int nspr_parse_reply(const uint8_t *data, uint32_t length, uint64_t *context, in
 
 uint32_t nspr_metadata_size(unsigned buffers)
 {
-    return buffers * 16u + buffers * 8u + buffers * 16u + NSPR_FD_BYTES + NSPR_CRC_BYTES;
+    const uint64_t total = (uint64_t)buffers * 40u + NSPR_FD_BYTES + NSPR_CRC_BYTES;
+    return total > 0xffffffffull ? 0xffffffffu : (uint32_t)total;
 }
 
 int nspr_build_metadata(uint8_t *out, uint32_t capacity, const NsprArg *args, unsigned count, uint32_t bank, uint64_t arena_pa,

@@ -12,9 +12,10 @@ extern "C" {
  * 0x10 orientation service, 0x20 ambient light, 0x40 proximity, 0x80 sensor-only descriptor). */
 void nuwa_sensors_probe_start(void *resource, unsigned mode);
 
-/* [0] stage (1 HID published, 2 thread running, 3 service up, negative error), [1] service transitions, [2] packets received,
- * [3] core reports, [4] samples, [5] HID published mask, [6] ring drops, [7] core failures, [8] core malformed, [9] requests
- * sent, [10] responses, [11] last light lux, [12] proximity near, [13] proximity raw ADC, [14] orientation state, [15] refused. */
+/* [0] stage (1 HID published, 2 thread running, 3 service up, negative error), [1] service transitions, [2] packets accepted
+ * into the ring, [3] core reports, [4] samples, [5] HID published mask, [6] ring drops (full or oversized >1056, never
+ * truncated), [7] core failures, [8] core malformed, [9] requests sent, [10] responses, [11] last light lux, [12] proximity
+ * near, [13] proximity raw ADC, [14] orientation state, [15] refused. */
 extern volatile int32_t native_sensors_stats[16];
 extern char native_sensors_text[96];
 

@@ -90,7 +90,7 @@ typedef struct {
     uint32_t pending_msg, pending_arg;
     uint64_t sent_ms;
     uint32_t lookup_sent;                 /* bit per kind: SUID request accepted; bit NSK_COUNT: every-type list */
-    unsigned lookup_tries;
+    unsigned lookup_tries[NSK_COUNT + 1]; /* per-kind failed SUID lookups (NSK_COUNT: every-type list) */
     uint64_t lookup_retry_at;
     int discovery_done, discovery_logged;
     uint64_t discovery_started;

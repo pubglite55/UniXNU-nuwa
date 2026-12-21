@@ -878,6 +878,7 @@ sources = [
     KITS / 'NuwaSensorHid.h',
     KITS / 'NuwaSensorsProbe.cpp',
     KITS / 'NuwaSensorsProbe.h',
+    KITS / 'NuwaSensorsRing.h',
     KITS / 'NuwaSensorsProto.c',
     KITS / 'NuwaSensorsProto.h',
     KITS / 'NuwaSensorsCore.c',

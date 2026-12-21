@@ -30,6 +30,8 @@ volatile uint32_t gUnboundMask;
 volatile int gOrientPending;
 }
 
+void maybeReleaseLoop();
+
 class NuwaSensorHid : public IOHIDDevice {
     OSDeclareDefaultStructors(NuwaSensorHid)
     unsigned kind = NSH_KIND_COUNT;
@@ -208,8 +210,23 @@ public:
         if (kind < NSH_KIND_COUNT) native_sensor_hid[kind][0] = 1;
         return true;
     }
-    void stop(IOService *provider) override {IOHIDDevice::stop(provider);}
-    void free() override {IOHIDDevice::free();}
+    void stop(IOService *provider) override
+    {
+        IOHIDDevice::stop(provider);
+        if (kind < NSH_KIND_COUNT) {
+            if (gDevice[kind] == this) gDevice[kind] = nullptr;
+            __atomic_fetch_and(&gUnboundMask, ~(1u << kind), __ATOMIC_ACQ_REL);
+        }
+    }
+    void free() override
+    {
+        if (kind < NSH_KIND_COUNT) {
+            if (gDevice[kind] == this) gDevice[kind] = nullptr;
+            __atomic_fetch_and(&gUnboundMask, ~(1u << kind), __ATOMIC_ACQ_REL);
+        }
+        maybeReleaseLoop();
+        IOHIDDevice::free();
+    }
 
     static void feedSample(unsigned motion_kind, int32_t x, int32_t y, int32_t z)
     {
@@ -238,6 +255,14 @@ public:
 OSDefineMetaClassAndStructors(NuwaSensorHid, IOHIDDevice)
 NuwaSensorHid *NuwaSensorHid::gDevice[NSH_KIND_COUNT];
 
+void maybeReleaseLoop()
+{
+    if (!gLoop) return;
+    for (unsigned k = 0; k < NSH_KIND_COUNT; ++k) if (NuwaSensorHid::gDevice[k]) return;
+    gLoop->release();
+    gLoop = nullptr;
+}
+
 extern "C" int nuwa_sensor_hid_publish(void *provider, unsigned kind, unsigned flags)
 {
     if (kind >= NSH_KIND_COUNT || !provider) return -1;
@@ -245,7 +270,7 @@ extern "C" int nuwa_sensor_hid_publish(void *provider, unsigned kind, unsigned f
     if (!gLoop) return -2;
     if (NuwaSensorHid::gDevice[kind]) return 0;
     NuwaSensorHid *device = new NuwaSensorHid;
-    if (!device) return -3;
+    if (!device) {maybeReleaseLoop(); return -3;}
     device->setKind(kind);
     device->setSensorOnly((flags & 1u) != 0);
     IOService *resource = static_cast<IOService *>(provider);
@@ -255,11 +280,30 @@ extern "C" int nuwa_sensor_hid_publish(void *provider, unsigned kind, unsigned f
         if (attached) device->detach(resource);
         OSSafeReleaseNULL(device);
         native_sensor_hid[kind][0] = 2;
+        maybeReleaseLoop();
         return -4;
     }
     NuwaSensorHid::gDevice[kind] = device;
     __atomic_fetch_or(&gUnboundMask, 1u << kind, __ATOMIC_ACQ_REL);
     return 0;
+}
+
+extern "C" void nuwa_sensor_hid_unpublish(void)
+{
+    for (unsigned k = 0; k < NSH_KIND_COUNT; ++k) {
+        NuwaSensorHid *device = NuwaSensorHid::gDevice[k];
+        if (!device) continue;
+        NuwaSensorHid::gDevice[k] = nullptr;
+        IOService *provider = device->getProvider();
+        if (provider) {
+            device->stop(provider);
+            device->detach(provider);
+        }
+        device->release();
+    }
+    __atomic_store_n(&gUnboundMask, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&gOrientPending, 0, __ATOMIC_RELEASE);
+    maybeReleaseLoop();
 }
 
 extern "C" void nuwa_sensor_hid_dispatch_sample(unsigned kind, int32_t x, int32_t y, int32_t z)

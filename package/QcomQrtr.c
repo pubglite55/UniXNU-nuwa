@@ -64,7 +64,7 @@ int qcom_qrtr_add_service(QcomQrtr *q, uint32_t service, uint32_t instance, uint
 
 int qcom_qrtr_add_client(QcomQrtr *q, uint32_t port, QcomQrtrReceive receive, void *context)
 {
-    if (!q || !receive || port == QCOM_QRTR_PORT_CTRL) return -1;
+    if (!q || !receive || !port || port == QCOM_QRTR_PORT_CTRL) return -1;
     for (uint32_t i = 0; i < q->local_count; ++i) if (q->local[i].port == port) return -1;
     if (q->local_count == QCOM_QRTR_MAX_LOCAL) return -1;
     const unsigned i = q->local_count++;

@@ -22,7 +22,9 @@ typedef struct {
 
 /* Starts the IPCRTR link and the locator service (called by AdspProbe before the DSP can open the channel). */
 void sheng_qrtr_start(void);
-/* Binds (or with null unbinds) the sensor client. A service already up is reported to the new callbacks at once. */
+/* Binds (or with null unbinds) the sensor client. Callbacks normally run on the ADSP thread; when a service is already up,
+ * the initial replay runs synchronously on the binding thread and must still be non-blocking. bind/unbind are single-writer
+ * (serialize calls by the owner). */
 void sheng_qrtr_sensor_bind(const ShengQrtrSensor *sensor);
 /* One QMI request to the sensor service: 0 queued, -1 not up or the router queue refused it. Safe from the client's own thread. */
 int sheng_qrtr_sensor_send(const uint8_t *data, uint32_t length);

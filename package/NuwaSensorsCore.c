@@ -231,7 +231,7 @@ static void restart(NuwaSnsCore *c)
         nsp_attrs_clear(&s->attrs);
     }
     c->lookup_sent = 0;
-    c->lookup_tries = 0;
+    for (unsigned i = 0; i <= NSK_COUNT; ++i) c->lookup_tries[i] = 0;
     c->lookup_retry_at = 0;
     c->discovery_done = c->discovery_logged = 0;
 }
@@ -436,7 +436,14 @@ static void handle_report(NuwaSnsCore *c, const NspQmi *m)
         return;
     }
     c->reports++;
-    if (events.has_suid && nsp_suid_equal(&events.suid, &nsp_suid_lookup)) {
+    if (!events.has_suid) {
+        /* Reports must name their sensor's SUID (lookup SUID or one discovered sensor); never route an unnamed report
+         * to the first discovered sensor. */
+        c->unexpected++;
+        if (c->unexpected <= 4 && ordinary(c)) trace_line(c, "report without suid", NULL, -1, NULL, -1);
+        return;
+    }
+    if (nsp_suid_equal(&events.suid, &nsp_suid_lookup)) {
         int r;
         while ((r = nsp_events_next(&events, &e)) == 1) lookup_event(c, &e);
         if (r < 0) c->malformed++;
@@ -444,7 +451,7 @@ static void handle_report(NuwaSnsCore *c, const NspQmi *m)
     }
     for (unsigned k = 0; k < NSK_COUNT; ++k) {
         NuwaSnsSensor *s = &c->sensor[k];
-        if (!s->found || (events.has_suid && !nsp_suid_equal(&events.suid, &s->suid))) continue;
+        if (!s->found || !nsp_suid_equal(&events.suid, &s->suid)) continue;
         int r;
         while ((r = nsp_events_next(&events, &e)) == 1) sensor_event(c, k, &e);
         if (r < 0) c->malformed++;
@@ -494,12 +501,14 @@ static void handle_response(NuwaSnsCore *c, const NspQmi *m)
     const uint64_t at = now_ms(c);
     if (!ok) c->refused++;
     if (msg == NSP_MSG_SUID_REQ) {
+        const unsigned idx = arg < NSK_COUNT ? arg : NSK_COUNT;
         if (ok) {
-            c->lookup_sent |= 1u << arg;
-            c->lookup_tries = 0;
+            if (arg <= NSK_COUNT) c->lookup_sent |= 1u << arg;
+            c->lookup_tries[idx] = 0;
+            c->lookup_retry_at = 0;
         } else {
-            c->lookup_tries++;
-            c->lookup_retry_at = at + backoff_ms(c->lookup_tries);
+            c->lookup_tries[idx]++;
+            c->lookup_retry_at = at + backoff_ms(c->lookup_tries[idx]);
         }
     } else if (msg == NSP_MSG_ATTR_REQ) {
         if (arg < NSK_COUNT) {
@@ -654,8 +663,9 @@ static void timeouts(NuwaSnsCore *c)
     c->failures++;
     const uint32_t msg = c->pending_msg, arg = c->pending_arg;
     if (msg == NSP_MSG_SUID_REQ) {
-        c->lookup_tries++;
-        c->lookup_retry_at = at + backoff_ms(c->lookup_tries);
+        const unsigned idx = arg < NSK_COUNT ? arg : NSK_COUNT;
+        c->lookup_tries[idx]++;
+        c->lookup_retry_at = at + backoff_ms(c->lookup_tries[idx]);
     } else if (msg == NSP_MSG_ATTR_REQ) {
         if (arg < NSK_COUNT) {
             NuwaSnsSensor *s = &c->sensor[arg];

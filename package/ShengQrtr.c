@@ -30,8 +30,12 @@ static QcomQrtr gQrtr;
 static ShengAdspChannel *gChannel;
 
 /* ---- the sensor client (service 0x190) ---- */
-static ShengQrtrSensor gBoundSensor;
+/* Two slots: bind writes the inactive slot completely before release-publishing it, so a concurrent ADSP callback holding
+ * the previously published pointer never observes a half-updated struct. bind/unbind are single-writer (serialized by the
+ * owner). */
+static ShengQrtrSensor gBoundSensor[2];
 static const ShengQrtrSensor *gSensorOps;
+static unsigned gBoundSlot;
 static int gSensorUp;
 static uint32_t gSensorNode, gSensorPort, gSensorInstance, gSensorGeneration, gSensorGenerations;
 static uint32_t gSensorStale, gSensorEvents;
@@ -194,13 +198,18 @@ void sheng_qrtr_start(void)
 void sheng_qrtr_sensor_bind(const ShengQrtrSensor *sensor)
 {
     if (sensor) {
-        gBoundSensor = *sensor;
-        __atomic_store_n(&gSensorOps, &gBoundSensor, __ATOMIC_RELEASE);
-        if (__atomic_load_n(&gSensorUp, __ATOMIC_ACQUIRE) && sensor->service)
-            sensor->service(sensor->context, 1, __atomic_load_n(&gSensorNode, __ATOMIC_RELAXED),
-                            __atomic_load_n(&gSensorPort, __ATOMIC_RELAXED),
-                            __atomic_load_n(&gSensorInstance, __ATOMIC_RELAXED),
-                            __atomic_load_n(&gSensorGeneration, __ATOMIC_RELAXED));
+        const unsigned slot = gBoundSlot ^ 1u;
+        gBoundSensor[slot] = *sensor;
+        __atomic_store_n(&gSensorOps, &gBoundSensor[slot], __ATOMIC_RELEASE);
+        gBoundSlot = slot;
+        if (__atomic_load_n(&gSensorUp, __ATOMIC_ACQUIRE)) {
+            const ShengQrtrSensor published = gBoundSensor[slot];
+            if (published.service)
+                published.service(published.context, 1, __atomic_load_n(&gSensorNode, __ATOMIC_RELAXED),
+                                  __atomic_load_n(&gSensorPort, __ATOMIC_RELAXED),
+                                  __atomic_load_n(&gSensorInstance, __ATOMIC_RELAXED),
+                                  __atomic_load_n(&gSensorGeneration, __ATOMIC_RELAXED));
+        }
     } else {
         __atomic_store_n(&gSensorOps, (const ShengQrtrSensor *)0, __ATOMIC_RELEASE);
     }
