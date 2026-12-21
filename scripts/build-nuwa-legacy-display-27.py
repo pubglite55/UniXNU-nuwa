@@ -416,6 +416,10 @@ compile_cpp(DEVICE / 'drivers/ShengHidInput/NativeHidInput.cpp', OUT / 'NativeHi
             extra=('-DNATIVE_HID_SOURCE_API=1',),
             includes=('-I', str(hid_inc), '-idirafter', str(mac_kernel_hdrs)))
 compile_cpp(KITS / 'HidInputProbe.cpp', OUT / 'HidInputProbe.o')
+compile_cpp(KITS / 'NuwaSensorHid.cpp', OUT / 'NuwaSensorHid.o',
+            extra=('-DNATIVE_HID_SOURCE_API=1',),
+            includes=('-I', str(hid_inc), '-idirafter', str(mac_kernel_hdrs)))
+compile_cpp(KITS / 'NuwaSensorsProbe.cpp', OUT / 'NuwaSensorsProbe.o', ('-I', str(KITS)))
 compile_cpp(KITS / 'ButtonProbe.cpp', OUT / 'ButtonProbe.o', ('-I', str(KITS)))
 compile_cpp(KITS / 'NuwaFtm5Touch.cpp', OUT / 'NuwaFtm5Touch.o', ('-I', str(KITS)))
 compile_cpp(KITS / 'CpuFreqProbe.cpp', OUT / 'CpuFreqProbe.o', ('-I', str(KITS)))
@@ -464,7 +468,8 @@ def compile_c(src, dst, recipe='osfmk/DEVELOPMENT/startup.o.json', extra=()):
 # ShengChargeAuth the charger handshake. BatteryProbe starts the battery when the DSP runs (adsp=2).
 adsp_cpp = ('AdspProbe', 'BatteryProbe', 'ShengBattery')
 adsp_c = ('AdspFirmware', 'FatVolume', 'QcomMdt', 'QcomQrtr', 'ShengQrtr', 'QcomSmem', 'QcomSmp2p',
-          'QcomGlink', 'QcomQmp', 'QcomRpmh', 'ShengBattmgr', 'ShengChargeAuth')
+          'QcomGlink', 'QcomQmp', 'QcomRpmh', 'ShengBattmgr', 'ShengChargeAuth',
+          'NuwaSensorsProto', 'NuwaSensorsCore', 'NuwaSensorsHid', 'NuwaSensorsPack', 'NuwaSensorsRpc')
 for stem in adsp_cpp:
     compile_cpp(KITS / (stem + '.cpp'), OUT / (stem + '.o'))
 for stem in adsp_c:
@@ -648,6 +653,9 @@ for stem in ('hid-bindings', 'hid-addresses'):
 hid_late = OUT / 'NativeHidInput.late.o'
 run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func', '--globalize-symbol=__GLOBAL__sub_I_NativeHidInput.cpp',
      OUT / 'NativeHidInput.o', hid_late])
+nuwa_sensor_hid_late = OUT / 'NuwaSensorHid.late.o'
+run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func', '--globalize-symbol=__GLOBAL__sub_I_NuwaSensorHid.cpp',
+     OUT / 'NuwaSensorHid.o', nuwa_sensor_hid_late])
 
 # USB device & host mode: native SM8550 subclasses of AppleUSBXDCI & AppleUSBXHCI (USB 2.0 high-speed on nuwa).
 compile_c(ROOT / 'kits/Sm8550Platform/Sm8550Gcc.c', OUT / 'Sm8550Gcc.o',
@@ -841,6 +849,7 @@ run(['xcrun', 'ar', 'rcs', archive, late, OUT / 'original-bindings.o', OUT / 'or
      OUT / 'LegacyDisplayProbe.o', OUT / 'LegacyDisplaySupport27.o', gop_late,
      OUT / 'KeyStoreProbe.o', keyevents_late,
      hid_late, OUT / 'hid-bindings.o', OUT / 'hid-addresses.o', OUT / 'HidInputProbe.o',
+     nuwa_sensor_hid_late, OUT / 'NuwaSensorsProbe.o',
      OUT / 'ButtonProbe.o', OUT / 'NuwaFtm5Touch.o', OUT / 'CpuFreqProbe.o',
      OUT / 'ThermalProbe.o', OUT / 'NuwaPanelProbe.o', OUT / 'NuwaHapticsProbe.o', OUT / 'NuwaFlashProbe.o', *rtc_objects, OUT / 'GpuPowerProbe.o', OUT / 'NuwaStage1Stubs.o', *adsp_objects, *hw_objects, *video_objects, *usb_objects])
 
@@ -874,6 +883,21 @@ sources = [
     abi_fixture('hid-device'),
     DEVICE / 'drivers/ShengHidInput/NativeHidInput.cpp',
     KITS / 'HidInputProbe.cpp',
+    KITS / 'NuwaSensorHid.cpp',
+    KITS / 'NuwaSensorHid.h',
+    KITS / 'NuwaSensorsProbe.cpp',
+    KITS / 'NuwaSensorsProbe.h',
+    KITS / 'NuwaSensorsRing.h',
+    KITS / 'NuwaSensorsProto.c',
+    KITS / 'NuwaSensorsProto.h',
+    KITS / 'NuwaSensorsCore.c',
+    KITS / 'NuwaSensorsCore.h',
+    KITS / 'NuwaSensorsHid.c',
+    KITS / 'NuwaSensorsHid.h',
+    KITS / 'NuwaSensorsPack.c',
+    KITS / 'NuwaSensorsPack.h',
+    KITS / 'NuwaSensorsRpc.c',
+    KITS / 'NuwaSensorsRpc.h',
     KITS / 'ButtonProbe.cpp',
     KITS / 'NuwaFtm5Touch.cpp',
     KITS / 'NuwaFtm5Core.h',
