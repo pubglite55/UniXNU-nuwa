@@ -27,4 +27,15 @@ static inline bool nuwa_vcp_cfg_ready_poll(int *state, NuwaVcpCfgProbeFn probe, 
     return false;
 }
 
+/* sHooksInstalled latch guard: installers must latch only when hooked > 0.
+ * Latching on hooked == 0 (e.g. CFPrefsSource classes not yet loaded) prevented
+ * all later retries from installing the hooks. */
+static inline bool nuwa_vcp_hooks_latch_if_installed(int *installed, unsigned hooked) {
+    if (!installed) return false;
+    if (__atomic_load_n(installed, __ATOMIC_ACQUIRE) > 0) return true;
+    if (hooked == 0u) return false;
+    __atomic_store_n(installed, 1, __ATOMIC_RELEASE);
+    return true;
+}
+
 #endif /* NUWA_VCP_CFG_READY_H */

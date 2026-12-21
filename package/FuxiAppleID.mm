@@ -2902,17 +2902,20 @@ static bool fuxi_prefs_source_is_vcp(id src) {
     return fuxi_is_vcp_domain(domain);
 }
 
+static void fuxi_register_vcphevc_encoder(void);
+static int gFuxiVcpEncoderRegistered = 0;
+static int gFuxiVcpRegisterBusy = 0;
+
+static void fuxi_vcp_maybe_retry_encoder(void) {
+    if (__atomic_load_n(&gFuxiVcpEncoderRegistered, __ATOMIC_ACQUIRE) > 0) return;
+    if (!fuxi_vcp_cfg_ready()) return;
+    fuxi_register_vcphevc_encoder();
+}
+
 static void fuxi_install_vcphevc_config_hooks(void) {
     static int sHooksInstalled = 0;
+    static int sInstallLogged = 0;
     if (__atomic_load_n(&sHooksInstalled, __ATOMIC_ACQUIRE) > 0) return;
-    if (!fuxi_vcp_cfg_ready()) {
-        static int sWarned = 0;
-        if (__atomic_exchange_n(&sWarned, 1, __ATOMIC_RELAXED) == 0) {
-            os_log_error(gLog, "FuxiAppleID: VCPHEVC config absent at %{public}s (will retry on later registration; encoder defaults)",
-                         FUXI_VCP_HEVC_CFG_PATH);
-        }
-        return;
-    }
     unsigned hooked = 0;
     const char *srcClasses[] = { "CFPrefsPlistSource", "CFPrefsSearchListSource" };
     SEL copyDictSel = sel_registerName("alreadylocked_copyDictionary");
@@ -2929,7 +2932,8 @@ static void fuxi_install_vcphevc_config_hooks(void) {
             FuxiCopyDictFn orig = (FuxiCopyDictFn)method_getImplementation(md);
             const char *cname = srcClasses[i];
             IMP repl = imp_implementationWithBlock(^CFDictionaryRef(id obj) {
-                if (fuxi_prefs_source_is_vcp(obj)) {
+                if (fuxi_prefs_source_is_vcp(obj) && fuxi_vcp_cfg_ready()) {
+                    fuxi_vcp_maybe_retry_encoder();
                     CFDictionaryRef d = fuxi_vcp_prefs_dict();
                     if (d) {
                         fuxi_log_vcp_cfg_hit(cname);
@@ -2948,7 +2952,8 @@ static void fuxi_install_vcphevc_config_hooks(void) {
             FuxiCopyKeysFn orig = (FuxiCopyKeysFn)method_getImplementation(mk);
             const char *cname = srcClasses[i];
             IMP repl = imp_implementationWithBlock(^CFArrayRef(id obj) {
-                if (fuxi_prefs_source_is_vcp(obj)) {
+                if (fuxi_prefs_source_is_vcp(obj) && fuxi_vcp_cfg_ready()) {
+                    fuxi_vcp_maybe_retry_encoder();
                     CFArrayRef ks = fuxi_vcp_prefs_keys();
                     if (ks) {
                         fuxi_log_vcp_cfg_hit(cname);
@@ -2967,7 +2972,8 @@ static void fuxi_install_vcphevc_config_hooks(void) {
             FuxiCopyValFn orig = (FuxiCopyValFn)method_getImplementation(mv);
             const char *cname = srcClasses[i];
             IMP repl = imp_implementationWithBlock(^CFTypeRef(id obj, CFStringRef key) {
-                if (fuxi_prefs_source_is_vcp(obj) && fuxi_is_vcp_config_key(key)) {
+                if (fuxi_prefs_source_is_vcp(obj) && fuxi_is_vcp_config_key(key) && fuxi_vcp_cfg_ready()) {
+                    fuxi_vcp_maybe_retry_encoder();
                     fuxi_log_vcp_cfg_hit(cname);
                     return CFRetain(CFSTR(FUXI_VCP_HEVC_CFG_PATH));
                 }
@@ -2987,7 +2993,8 @@ static void fuxi_install_vcphevc_config_hooks(void) {
             FuxiCopyAppValFn orig = (FuxiCopyAppValFn)method_getImplementation(ma);
             IMP repl = imp_implementationWithBlock(^CFTypeRef(id obj, CFStringRef key, CFStringRef ident,
                                                               CFStringRef container, CFURLRef cfgURL) {
-                if (fuxi_is_vcp_domain(ident) && fuxi_is_vcp_config_key(key)) {
+                if (fuxi_is_vcp_domain(ident) && fuxi_is_vcp_config_key(key) && fuxi_vcp_cfg_ready()) {
+                    fuxi_vcp_maybe_retry_encoder();
                     fuxi_log_vcp_cfg_hit("_CFXPreferences.copyAppValue");
                     return CFRetain(CFSTR(FUXI_VCP_HEVC_CFG_PATH));
                 }
@@ -3004,7 +3011,8 @@ static void fuxi_install_vcphevc_config_hooks(void) {
             FuxiCopyValFullFn orig = (FuxiCopyValFullFn)method_getImplementation(mv);
             IMP repl = imp_implementationWithBlock(^CFTypeRef(id obj, CFStringRef key, CFStringRef ident,
                                                               CFStringRef user, CFStringRef host, CFStringRef container) {
-                if (fuxi_is_vcp_domain(ident) && fuxi_is_vcp_config_key(key)) {
+                if (fuxi_is_vcp_domain(ident) && fuxi_is_vcp_config_key(key) && fuxi_vcp_cfg_ready()) {
+                    fuxi_vcp_maybe_retry_encoder();
                     fuxi_log_vcp_cfg_hit("_CFXPreferences.copyValue");
                     return CFRetain(CFSTR(FUXI_VCP_HEVC_CFG_PATH));
                 }
@@ -3014,14 +3022,31 @@ static void fuxi_install_vcphevc_config_hooks(void) {
             hooked++;
         }
     }
-    __atomic_store_n(&sHooksInstalled, 1, __ATOMIC_RELEASE);
-    os_log(gLog, "FuxiAppleID: VCPHEVC preference hooks installed (%u methods, cfg=%{public}s)", hooked, FUXI_VCP_HEVC_CFG_PATH);
+    if (!nuwa_vcp_hooks_latch_if_installed(&sHooksInstalled, hooked)) {
+        static int sZeroWarn = 0;
+        if (hooked == 0u && __atomic_exchange_n(&sZeroWarn, 1, __ATOMIC_RELAXED) == 0) {
+            os_log_error(gLog, "FuxiAppleID: VCPHEVC preference hooks not installed (0 methods yet; will retry)");
+        }
+        return;
+    }
+    if (__atomic_exchange_n(&sInstallLogged, 1, __ATOMIC_RELAXED) == 0) {
+        if (fuxi_vcp_cfg_ready()) {
+            os_log(gLog, "FuxiAppleID: VCPHEVC preference hooks installed (%u methods, cfg=%{public}s)", hooked, FUXI_VCP_HEVC_CFG_PATH);
+        } else {
+            os_log_error(gLog, "FuxiAppleID: VCPHEVC preference hooks installed early (%u methods); %{public}s absent (will serve once present)",
+                         hooked, FUXI_VCP_HEVC_CFG_PATH);
+        }
+    }
 }
 
 static void fuxi_register_vcphevc_encoder(void) {
-    static int sRegistered = 0;
+    if (__atomic_load_n(&gFuxiVcpEncoderRegistered, __ATOMIC_ACQUIRE) > 0) return;
+    if (__atomic_exchange_n(&gFuxiVcpRegisterBusy, 1, __ATOMIC_ACQ_REL) != 0) return;
     fuxi_install_vcphevc_config_hooks();
-    if (__atomic_load_n(&sRegistered, __ATOMIC_ACQUIRE) > 0) return;
+    if (__atomic_load_n(&gFuxiVcpEncoderRegistered, __ATOMIC_ACQUIRE) > 0) {
+        __atomic_store_n(&gFuxiVcpRegisterBusy, 0, __ATOMIC_RELEASE);
+        return;
+    }
     void *codec = dlopen("/System/Library/VideoCodecs/VCPHEVC.videocodec", RTLD_NOW | RTLD_LOCAL);
     void *vt = dlopen("/System/Library/Frameworks/VideoToolbox.framework/VideoToolbox", RTLD_NOW | RTLD_GLOBAL);
     void *create = codec ? dlsym(codec, "HEVCVideoEncoder_CreateInstance") : NULL;
@@ -3031,7 +3056,11 @@ static void fuxi_register_vcphevc_encoder(void) {
     CFStringRef *nameKey = vt ? (CFStringRef *)dlsym(vt, "kVTVideoEncoderList_EncoderName") : NULL;
     CFStringRef *hwKey = vt ? (CFStringRef *)dlsym(vt, "kVTVideoEncoderList_IsHardwareAccelerated") : NULL;
     if (!create || !regFn || !idKey || !nameKey || !hwKey || !*idKey || !*nameKey || !*hwKey) {
-        os_log_error(gLog, "FuxiAppleID: VCPHEVC software HEVC encoder unavailable (codec=%p vt=%p)", codec, vt);
+        static int sUnavailableLogged = 0;
+        if (__atomic_exchange_n(&sUnavailableLogged, 1, __ATOMIC_RELAXED) == 0) {
+            os_log_error(gLog, "FuxiAppleID: VCPHEVC software HEVC encoder unavailable (codec=%p vt=%p)", codec, vt);
+        }
+        __atomic_store_n(&gFuxiVcpRegisterBusy, 0, __ATOMIC_RELEASE);
         return;
     }
     const void *keys[] = { *idKey, *nameKey, *hwKey };
@@ -3043,9 +3072,20 @@ static void fuxi_register_vcphevc_encoder(void) {
     if (info) {
         int st = regFn(0x68766331u /* 'hvc1' */, info, create);
         CFRelease(info);
-        if (st == 0) __atomic_store_n(&sRegistered, 1, __ATOMIC_RELEASE);
+        if (st == 0) __atomic_store_n(&gFuxiVcpEncoderRegistered, 1, __ATOMIC_RELEASE);
         os_log(gLog, "FuxiAppleID: registered VCPHEVC software HEVC encoder ('hvc1' status=%d)", st);
     }
+    __atomic_store_n(&gFuxiVcpRegisterBusy, 0, __ATOMIC_RELEASE);
+}
+
+/* Later no-thread re-entry points for videocodecd when vcp_hevc.cfg appears
+ * after the constructor one-shot registration: dyld image loads and the
+ * CFPrefs VideoProcessing hooks (callbacks gate on fuxi_vcp_cfg_ready()). */
+static void fuxi_vcp_image_added(const struct mach_header *mh, intptr_t slide) {
+    (void)mh;
+    (void)slide;
+    fuxi_install_vcphevc_config_hooks();
+    fuxi_vcp_maybe_retry_encoder();
 }
 
 __attribute__((constructor)) static void fuxi_appleid_init(void) {
@@ -3053,7 +3093,9 @@ __attribute__((constructor)) static void fuxi_appleid_init(void) {
     gLog = os_log_create("org.unixnu.fuxi.appleid", "compat");
     if (!prog) return;
     if (!strcmp(prog, "videocodecd")) {
+        fuxi_vcp_cfg_ready();
         fuxi_register_vcphevc_encoder();
+        _dyld_register_func_for_add_image(fuxi_vcp_image_added);
         return;
     }
     if (!strcmp(prog, "mobileactivationd")) {

@@ -587,6 +587,7 @@ if BUILD == '22G100':
                       ROOT / 'scripts/build-camera-hal.py', ROOT / 'scripts/sanitize-camera-d64.py',
                       DEVICE / 'camera/NuwaIspCapture.m', DEVICE / 'camera/NuwaCameraFill.h',
                       DEVICE / 'camera/NuwaCameraPattern.h', DEVICE / 'camera/NuwaCameraTiming.h',
+                      DEVICE / 'camera/NuwaCameraLive.h',
                       DEVICE / 'package/NuwaVcpCfgReady.h',
                       DEVICE / 'camera/vcp_hevc.cfg']
 

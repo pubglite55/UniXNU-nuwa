@@ -46,6 +46,20 @@ int main(void) {
     assert(!nuwa_vcp_cfg_ready_poll(&state, NULL, "/x"));
     assert(!nuwa_vcp_cfg_ready_poll(&state, fake_probe, NULL));
 
+    /* Hook install latch guard: hooked==0 must not latch so later retries run. */
+    int hooks = 0;
+    assert(!nuwa_vcp_hooks_latch_if_installed(&hooks, 0u));
+    assert(hooks == 0);
+    assert(!nuwa_vcp_hooks_latch_if_installed(&hooks, 0u));
+    assert(hooks == 0);
+    assert(!nuwa_vcp_hooks_latch_if_installed(NULL, 1u));
+    /* First successful install (hooked > 0) latches permanently. */
+    assert(nuwa_vcp_hooks_latch_if_installed(&hooks, 2u));
+    assert(hooks == 1);
+    assert(nuwa_vcp_hooks_latch_if_installed(&hooks, 0u));
+    assert(nuwa_vcp_hooks_latch_if_installed(&hooks, 5u));
+    assert(hooks == 1);
+
     printf("PASS: nuwa_vcp_cfg_host\n");
     return 0;
 }
