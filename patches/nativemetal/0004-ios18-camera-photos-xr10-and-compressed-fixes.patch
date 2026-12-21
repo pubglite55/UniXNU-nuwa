@@ -1,5 +1,5 @@
 diff --git a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
-index 46ac004..c5f09ea 100644
+index 46ac004..ecf24e6 100644
 --- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
 +++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
 @@ -10635,6 +10635,12 @@ static BOOL nm_v2_struct_has_indirect_resource(MTLStructType *st, uint32_t depth
@@ -118,17 +118,22 @@ index 46ac004..c5f09ea 100644
          !nm_v2_has_16bit_tiled63_view_hazard(desc, fmt) &&
          (isBc || isPrivOrMem || isSharedRtUbwc || isSharedSrTiled)) {
          NmA740Tiled63Layout tiled{};
-@@ -40697,7 +40719,8 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
+@@ -40695,9 +40717,13 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
+     const uint64_t rawMtlFmt = (uint64_t)desc.pixelFormat;
+     // Detect explicit bi-planar YCbCr request (invalid/Apple private YCbCr 500..505) vs explicit
      // single-plane R8/RG8 views (which AVFoundation/CoreAnimation also use on '420v' IOSurfaces).
++    // Do not bind Apple private YCbCr formats 500..505 (supportsYCBCRFormats=NO; Adreno
++    // FMT6_R8_G8B8_2PLANE_420_UNORM returns raw Y,Cb,Cr without matrix conversion). Returning
++    // nil makes Tungsten/Photos fall back to 2-plane R8/RG8 (or R16/RG16) YCbCr->RGB shaders.
      const BOOL bindBiPlanarYCbCr =
          (ycbcrFmt != NM_FMT_NONE) &&
 -        (rawMtlFmt == (uint64_t)MTLPixelFormatInvalid || (rawMtlFmt >= 500u && rawMtlFmt <= 505u));
-+        (rawMtlFmt == (uint64_t)MTLPixelFormatInvalid || (rawMtlFmt >= 500u && rawMtlFmt <= 505u) ||
++        (rawMtlFmt == (uint64_t)MTLPixelFormatInvalid ||
 +         (rawMtlFmt >= 540u && rawMtlFmt <= 548u));
  
      // Bracket IOSurface address queries with IOSurfaceLock/Unlock and compute tight per-plane
      // upper bounds (stopping before any higher plane!) before creating views or shadow copies (#179.4, #510).
-@@ -40730,10 +40753,11 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
+@@ -40730,10 +40756,11 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
              planeHeight = sh;
          }
      }
@@ -144,7 +149,7 @@ index 46ac004..c5f09ea 100644
      if (surfFourCC == 0x26424741u /* '&BGA' */ && planeCount <= 1 && plane == 0 &&
          bpr >= 1024u && (bpr % 16u) == 0u &&
          (rawMtlFmt == (uint64_t)MTLPixelFormatBGRA8Unorm ||
-@@ -40741,12 +40765,8 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
+@@ -40741,12 +40768,8 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
          const size_t pw = IOSurfaceGetWidth(iosurface);
          const size_t linear = bpr / 16u;
          const size_t minTileRow = ((pw + 15u) & ~(size_t)15u) * 4u;
@@ -159,7 +164,7 @@ index 46ac004..c5f09ea 100644
          }
      }
      uint64_t nextPlaneRel = (uint64_t)allocSize;
-@@ -40770,6 +40790,10 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
+@@ -40770,6 +40793,10 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
          }
      }
      IOSurfaceUnlock(iosurface, kIOSurfaceLockReadOnly, nullptr);
@@ -170,7 +175,7 @@ index 46ac004..c5f09ea 100644
  
      if (!surfBase || !planeBase || allocSize == 0 || bpr == 0 || planeHeight == 0) {
          nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "iosurface_empty_geom", desc, 0, 0);
-@@ -42235,7 +42259,20 @@ static NSData *nm_v2_extract_air_mtlb_data(const uint8_t *bytes, size_t len, NSD
+@@ -42235,7 +42262,20 @@ static NSData *nm_v2_extract_air_mtlb_data(const uint8_t *bytes, size_t len, NSD
  #endif
  }
  
@@ -191,7 +196,7 @@ index 46ac004..c5f09ea 100644
      if (!data) {
          if (error) *error = nm_make_error(NM_V2_ERR_INVALID_ARG, @"dispatch_data_t is nil");
          return nil;
-@@ -42302,6 +42339,11 @@ static NSData *nm_v2_mmap_read_file(const char *path) {
+@@ -42302,6 +42342,11 @@ static NSData *nm_v2_mmap_read_file(const char *path) {
  }
  
  - (id<MTLLibrary>)newLibraryWithURL:(NSURL *)url error:(NSError **)error {
@@ -203,7 +208,7 @@ index 46ac004..c5f09ea 100644
      if (!url) {
          if (error) *error = nm_make_error(NM_V2_ERR_INVALID_ARG, @"metallib URL is nil");
          return nil;
-@@ -42319,6 +42361,11 @@ static NSData *nm_v2_mmap_read_file(const char *path) {
+@@ -42319,6 +42364,11 @@ static NSData *nm_v2_mmap_read_file(const char *path) {
  }
  
  - (id<MTLLibrary>)newLibraryWithFile:(NSString *)filepath error:(NSError **)error {
@@ -215,7 +220,7 @@ index 46ac004..c5f09ea 100644
      if (!filepath || filepath.length == 0) {
          if (error) *error = nm_make_error(NM_V2_ERR_INVALID_ARG, @"metallib filepath is empty");
          return nil;
-@@ -46596,8 +46643,40 @@ static NMV2Function *nm_v2_make_empty_depth_only_fs(id<MTLDevice> device) {
+@@ -46596,8 +46646,40 @@ static NMV2Function *nm_v2_make_empty_depth_only_fs(id<MTLDevice> device) {
  
  - (id<MTLBinaryArchive>)newBinaryArchiveWithDescriptor:(MTLBinaryArchiveDescriptor *)descriptor
                                                   error:(NSError **)error {

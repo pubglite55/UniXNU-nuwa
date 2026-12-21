@@ -1,5 +1,17 @@
 # NOTES — nuwa ios 工作笔记
 
+> **2026-12-21 21:00 UTC+8 · Batch13：相册缩略图 raw-YCbCr 偏色根因定位修复（移除 `bindBiPlanarYCbCr` `500..505`）+ `air_imageblock.inc` 2D Array 支持**
+> - **Batch12 (`1267699`, ARM CI `50793181727`) 真机验证结果（设备 `3705933`, run `.tmp/auto-iter/runs/20261221-203710-batch12-1267699`）**：
+>   - `backboardd` `mtlFmt=550` / `Pb3a8Xm` 崩溃循环已修复：`newRenderPSO -> nil: 0`、`mtlFmt=550: 0`、`mtlFmt=543: 0`、`status=0x6: 0`、`unixnu-exit: 0`、`panic_hits=0`、`backboardd cpu=1.41%`、`air_cache_entries=1122`。
+>   - 用户确认 **相机正常**；抖音启动稳定但 `douyin_vt_decode_stats` 在 loading spinner 期间尚未启动解码（待复测）。
+>   - **相册（`MobileSlideShow`）问题**：UI 色彩完全正常，仅照片缩略图（网格与「最近的日子」卡片均相同）锐利无错块但严重偏色（白→桃色 `228,186,167`、黑→青色 `40,204,236`、蓝→荧光绿 `125,247,158`、绿→橙褐、粉橙→洋红）。
+>   - **根因（22G100 DSC 实证）**：`NativeAdrenoMetalV2` 声明 `supportsYCBCRFormats=NO` 且 `air-to-nir` 无 YCbCr→RGB 矩阵降维（`FMT6_R8_G8B8_2PLANE_420_UNORM` 直接返回原始 `(Y, Cb, Cr, 1.0)`）。QuartzCore 检查 `supportsYCBCRFormats` 后改用 `R8+RG8`；而 `Tungsten.framework`（`0x25efbf2e0`/`0x25efc8610` → `0x25efbf7fc` → `0x25efbf898`）未检查直接请求 `MTLPixelFormat 500/505`。此前 `bindBiPlanarYCbCr` 包含 `500..505` 导致成功返回 raw-`(Y,Cb,Cr)` 单纹理并被普通 RGB 着色器采样。
+> - **Batch13 改动（仅修改 `patches/nativemetal/0003,0004`；`0002` 已回退未提交的 `nuwaPatchIOSurfaceAccelerator` 草稿）**：
+>   1. `0004` `NativeAdrenoMetalV2.mm`：从 `bindBiPlanarYCbCr` 移除 `500..505`（保留 `MTLPixelFormatInvalid` 和 `540..548` 及 `lib.rs` `540..548`/`550`/`551`），让 `Tungsten` 立即回退 `0x25efbf488`/`0x25efc86b8` 双平面 `R8Unorm+RG8Unorm`（或 `R16Unorm+RG16Unorm`）YCbCr→RGB 着色器。
+>   2. `0003` `cpp/air-to-nir/src/air_imageblock.inc`：新增 `air.write_imageblock_slice_to_texture_2d_array.`（10 参数，`layer` 在 arg 6、`lod` 在 arg 7、`zero` 在 arg 8、`tex_array==is_2d_array`、`image_array=is_2d_array`），并在 `rfind('.')` 前守卫前缀、为整型 texel 使用 `nir_i2i32`/`nir_u2u32` 与匹配 `nir_type_int32`/`nir_type_uint32`，修复 `STF.bundle` `stfLtmLtcLinsysPolyExpandInput` 编译失败。
+> - **涉及文件**：`patches/nativemetal/0003-air-to-nir-legacy-store-old-and-inline-inttoptr-sampler.patch`、`patches/nativemetal/0004-ios18-camera-photos-xr10-and-compressed-fixes.patch`、`scripts/check-nativemetal-migration.py`、`porting.toml`、`workspace/status/NOTES.md`。
+> - **当前状态**：宿主门禁待跑 → 提交 `[skip ci]` 推送 → 单次 ARM CI → 下载离线核验 `prepare-usb-flash.py` → 设备 `3705933` USB 重连后刷机验相册/相机。
+
 > **2026-12-21 19:45 UTC+8 · Batch12：`bbc7b21` 真机 `backboardd` 崩溃循环已根因定位并修复，待提交推送 + ARM CI 构建刷机**
 > - **实机结果（`bbc7b21`，设备 `3705933`，run `.tmp/auto-iter/runs/20261221-192139-batch11-bbc7b21`）**：
 >   - iOS 已启动，`shd_gpu_build.json` 确认 `air_cache_entries=1122`、`driver_rev=24d15979...`、`m2m/turnip=false`、`objc_sync_imports=0`；`cameracaptured` 无崩溃、`mtlFmt=543` `newRenderPSO` nil 计数 0（Batch11 的 `543` 修复生效）、`apple_bga_tiled_compressed=0`、`ImageIO metal=0`；`cameracaptured` `nmv2-air-cache` seed 命中增长到 456，`backboardd` `q=32 writable=31 seed=1 cold=0`。

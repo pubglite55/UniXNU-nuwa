@@ -99,6 +99,8 @@ def main():
         'alloc_inline_sampler_ptr',
         '__air_legacy_sampler_inttoptr',
         'PtrKind::InlineSampler',
+        'air.write_imageblock_slice_to_texture_2d_array.',
+        'write.image_array=is_2d_array;',
     ):
         require(needle in t3, f'0003 missing expected token: {needle}')
 
@@ -111,8 +113,15 @@ def main():
         'nm_v2_is_bc_format(fmt) != 0u',
         '543 => PixelFormat::Rgba16Float as u16',
         'rawMtlFmt >= 540u && rawMtlFmt <= 548u',
+        '+        (rawMtlFmt == (uint64_t)MTLPixelFormatInvalid ||',
     ):
         require(needle in t4, f'0004 missing expected token: {needle}')
+    t4_added = '\n'.join(
+        ln for ln in t4.splitlines()
+        if ln.startswith('+') and not ln.startswith('+++')
+    )
+    require('500u && rawMtlFmt <= 505u' not in t4_added,
+            '0004 must not add 500..505 back into bindBiPlanarYCbCr')
 
     board = tomllib.loads((ROOT / 'board.toml').read_text(encoding='utf-8'))
     require(board['payload']['runtime'].get('gpu_backend') == 'native',
