@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
-/* Host ASan+UBSan unit test for camera/NuwaCameraPattern.h and
- * camera/NuwaCameraTiming.h (Phase 2A mock test pattern engine, scaler/mirror,
- * pixel formats/strides/odd dimensions, Bayer raw caps, timing and metadata). */
+/* Host ASan+UBSan unit test for camera/NuwaCameraPattern.h,
+ * camera/NuwaCameraTiming.h and camera/NuwaCameraLive.h (Phase 2A mock test
+ * pattern engine, scaler/mirror, pixel formats/strides/odd dimensions, Bayer
+ * raw caps, timing/metadata, live RAW10 conversion and 4-sensor mapping). */
 #include <assert.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -12,6 +13,7 @@
 
 #include "NuwaCameraPattern.h"
 #include "NuwaCameraTiming.h"
+#include "NuwaCameraLive.h"
 
 static int g_checks = 0;
 
@@ -781,6 +783,571 @@ static void test_metadata_and_lenses(void) {
     CHECK(nuwa_lens_fov_degrees(NUWA_LENS_BACK_TELE) < nuwa_lens_fov_degrees(NUWA_LENS_BACK_WIDE));
 }
 
+static void test_live_sensor_mapping(void) {
+    const uint32_t expect_ids[4] = { 0x0703u, 0x0514u, 0x0713u, 0x0772u };
+    const uint32_t expect_core[4] = { 0u, 1u, 0u, 1u };
+    const uint32_t expect_bus[4] = { 1u, 1u, 0u, 0u };
+    const uint32_t expect_mclk[4] = { 102u, 104u, 103u, 101u };
+    const uint32_t expect_rst[4] = { 118u, 120u, 119u, 117u };
+    const uint32_t expect_csi[4] = { 2u, 4u, 3u, 5u };
+    for (int r = 0; r < 4; ++r) {
+        const NuwaLiveSensorDesc *d = nuwa_live_sensor_for_role(r);
+        CHECK(d != NULL && d->role == r);
+        CHECK(d->sensor_id == expect_ids[r]);
+        CHECK(d->sensor_model != NULL && d->sensor_model[0] != '\0');
+        CHECK(d->mclk_hz == 19200000u);
+        CHECK(d->cci_core == expect_core[r]);
+        CHECK(d->cci_bus == expect_bus[r]);
+        CHECK(d->mclk_gpio == expect_mclk[r]);
+        CHECK(d->reset_gpio == expect_rst[r]);
+        CHECK(d->csiphy == expect_csi[r]);
+        CHECK(nuwa_live_sensor_for_id(d->sensor_id) == d);
+        CHECK(nuwa_live_sensor_for_port_type(d->port_type) == d);
+        CHECK(nuwa_live_role_is_valid(r));
+    }
+    CHECK(!nuwa_live_role_is_valid(-1) && !nuwa_live_role_is_valid(4));
+    CHECK(nuwa_live_sensor_for_role(4) == NULL);
+    CHECK(strcmp(nuwa_live_sensor_for_role(NUWA_LENS_BACK_WIDE)->sensor_model, "IMX989") == 0);
+    CHECK(strcmp(nuwa_live_sensor_for_role(NUWA_LENS_FRONT)->sensor_model, "OV32C") == 0);
+    CHECK(strcmp(nuwa_live_sensor_for_role(NUWA_LENS_BACK_TELE)->sensor_model, "S5KJN1") == 0);
+    CHECK(strcmp(nuwa_live_sensor_for_role(NUWA_LENS_BACK_ULTRA)->sensor_model, "S5KJN1") == 0);
+    CHECK(nuwa_live_sensor_for_id(0x1234u) == NULL);
+    CHECK(nuwa_live_sensor_for_port_type("PortTypeUnknown") == NULL);
+    CHECK(nuwa_live_sensor_for_port_type(NULL) == NULL);
+    CHECK(nuwa_live_stream_id(NUWA_LENS_BACK_TELE, 0u) !=
+          nuwa_live_stream_id(NUWA_LENS_BACK_ULTRA, 0u));
+    CHECK(nuwa_live_ring_slot(5u, 4u) == 1u);
+    CHECK(nuwa_live_ring_slot(5u, 0u) == 0u);
+    CHECK(nuwa_live_role_for_stream(1) == NUWA_LENS_FRONT);
+    CHECK(nuwa_live_role_for_stream(0) == NUWA_LENS_BACK_WIDE);
+    uint32_t sw = 0, sh = 0;
+    nuwa_live_sensor_dims(NUWA_LENS_FRONT, &sw, &sh);
+    CHECK(sw == 4032u && sh == 3024u);
+    nuwa_live_sensor_dims(NUWA_LENS_BACK_WIDE, &sw, &sh);
+    CHECK(sw == 4224u && sh == 3024u);
+}
+
+static void test_live_validation_and_flash(void) {
+    NuwaLiveInfo info;
+    memset(&info, 0, sizeof(info));
+    info.abi_version = NUWA_LIVE_ABI_VERSION;
+    info.sensor_count = 4u;
+    for (int r = 0; r < 4; ++r) info.sensor_ids[r] = nuwa_live_sensor_for_role(r)->sensor_id;
+    info.max_width = 4224u;
+    info.max_height = 3024u;
+    info.max_fps = 120u;
+    info.ring_bytes = 65536u;
+    CHECK(nuwa_live_info_valid(&info));
+    info.abi_version = 2u;
+    CHECK(!nuwa_live_info_valid(&info));
+    info.abi_version = 1u;
+    info.sensor_count = 0u;
+    CHECK(!nuwa_live_info_valid(&info));
+    info.sensor_count = 5u;
+    CHECK(!nuwa_live_info_valid(&info));
+    info.sensor_count = 4u;
+    info.sensor_ids[3] = info.sensor_ids[0];
+    CHECK(!nuwa_live_info_valid(&info));
+    info.sensor_ids[3] = 0x0772u;
+    info.sensor_ids[2] = 0u;
+    CHECK(!nuwa_live_info_valid(&info));
+    info.sensor_ids[2] = 0x0713u;
+    info.max_width = 8u; CHECK(!nuwa_live_info_valid(&info)); info.max_width = 4224u;
+    info.max_width = 9000u; CHECK(!nuwa_live_info_valid(&info)); info.max_width = 4224u;
+    info.max_height = 9000u; CHECK(!nuwa_live_info_valid(&info)); info.max_height = 3024u;
+    info.max_fps = 0u; CHECK(!nuwa_live_info_valid(&info)); info.max_fps = 241u;
+    CHECK(!nuwa_live_info_valid(&info)); info.max_fps = 120u;
+    info.ring_bytes = 512u; CHECK(!nuwa_live_info_valid(&info)); info.ring_bytes = 65536u;
+    CHECK(!nuwa_live_info_valid(NULL));
+
+    NuwaLiveStreamReq req;
+    memset(&req, 0, sizeof(req));
+    req.role = NUWA_LENS_BACK_WIDE;
+    req.sensor_id = 0x0703u;
+    req.stream_id = nuwa_live_stream_id(NUWA_LENS_BACK_WIDE, 0u);
+    req.width = 4224u;
+    req.height = 3024u;
+    req.pixel_format = NUWA_LIVE_FMT_RAW10;
+    req.fps = 60u;
+    CHECK(nuwa_live_stream_req_valid(&req));
+    req.sensor_id = 0x0514u; CHECK(!nuwa_live_stream_req_valid(&req)); req.sensor_id = 0x0703u;
+    req.stream_id = 0u; CHECK(!nuwa_live_stream_req_valid(&req));
+    req.stream_id = nuwa_live_stream_id(NUWA_LENS_BACK_WIDE, 0u);
+    req.width = 4225u; CHECK(!nuwa_live_stream_req_valid(&req)); req.width = 16u;
+    CHECK(!nuwa_live_stream_req_valid(&req)); req.width = 4224u;
+    req.height = 3023u; CHECK(!nuwa_live_stream_req_valid(&req)); req.height = 3024u;
+    req.fps = 0u; CHECK(!nuwa_live_stream_req_valid(&req)); req.fps = 300u;
+    CHECK(!nuwa_live_stream_req_valid(&req)); req.fps = 60u;
+    req.pixel_format = 0x12345678u; CHECK(!nuwa_live_stream_req_valid(&req));
+    req.pixel_format = NUWA_LIVE_FMT_RAW10;
+    req.role = 4u; CHECK(!nuwa_live_stream_req_valid(&req));
+    CHECK(!nuwa_live_stream_req_valid(NULL));
+
+    NuwaLiveFlashDecision d = nuwa_live_flash_decide("ForceFlashOff", 900u, 0, 1);
+    CHECK(d.force_off == 1 && d.level_milli == 0u && d.torch_requested == 0);
+    d = nuwa_live_flash_decide("Off", 0u, 0, 1);
+    CHECK(d.force_off == 0 && d.flash_on == 0 && d.level_milli == 0u);
+    d = nuwa_live_flash_decide("On", 0u, 0, 1);
+    CHECK(d.flash_on == 1 && d.level_milli == 0u && d.torch_requested == 0);
+    d = nuwa_live_flash_decide("Auto", 0u, 0, 1);
+    CHECK(d.flash_on == 1 && d.level_milli == 0u && d.torch_requested == 0);
+    d = nuwa_live_flash_decide("off", 0u, 0, 1);
+    CHECK(d.level_milli == 0u);
+    d = nuwa_live_flash_decide("On", 400u, 0, 1);
+    CHECK(d.torch_requested == 1 && d.level_milli == 400u && d.flash_on == 0);
+    d = nuwa_live_flash_decide("On", 2500u, 0, 1);
+    CHECK(d.level_milli == 1000u);
+    d = nuwa_live_flash_decide("On", 800u, 1, 1);
+    CHECK(d.force_off == 1 && d.level_milli == 0u);
+    d = nuwa_live_flash_decide("On", 0u, 0, 0);
+    CHECK(d.force_off == 1 && d.level_milli == 0u);
+    d = nuwa_live_flash_decide(NULL, 0u, 0, 1);
+    CHECK(d.level_milli == 0u && d.force_off == 0 && d.flash_on == 0);
+    CHECK(nuwa_live_torch_milli_from_fraction(0.0) == 0u);
+    CHECK(nuwa_live_torch_milli_from_fraction(0.001) == 1u);
+    CHECK(nuwa_live_torch_milli_from_fraction(0.5) == 500u);
+    CHECK(nuwa_live_torch_milli_from_fraction(1.0) == 1000u);
+    CHECK(nuwa_live_torch_milli_from_fraction(1.5) == 1000u);
+    CHECK(nuwa_live_torch_milli_from_fraction(-0.5) == 0u);
+    CHECK(nuwa_live_reprobe_delay_ms(0u) == 250u);
+    CHECK(nuwa_live_reprobe_delay_ms(1u) == 250u);
+    CHECK(nuwa_live_reprobe_delay_ms(2u) == 500u);
+    CHECK(nuwa_live_reprobe_delay_ms(3u) == 1000u);
+    CHECK(nuwa_live_reprobe_delay_ms(4u) == 2000u);
+    CHECK(nuwa_live_reprobe_delay_ms(5u) == 4000u);
+    CHECK(nuwa_live_reprobe_delay_ms(6u) == 8000u);
+    CHECK(nuwa_live_reprobe_delay_ms(20u) == 8000u);
+    CHECK(NUWA_LIVE_PROBE_MAX_ATTEMPTS == 16u);
+}
+
+static void raw10_put4(uint8_t *row, uint32_t x, uint16_t p0, uint16_t p1, uint16_t p2, uint16_t p3) {
+    uint8_t *g = row + (size_t)(x / 4u) * 5u;
+    g[0] = (uint8_t)(p0 >> 2);
+    g[1] = (uint8_t)(p1 >> 2);
+    g[2] = (uint8_t)(p2 >> 2);
+    g[3] = (uint8_t)(p3 >> 2);
+    g[4] = (uint8_t)(((p0 & 3u) << 0) | ((p1 & 3u) << 2) | ((p2 & 3u) << 4) | ((p3 & 3u) << 6));
+}
+
+static void fill_raw10_bayer(uint8_t *buf, size_t stride, uint32_t w, uint32_t h,
+                             uint16_t r, uint16_t g, uint16_t b) {
+    for (uint32_t y = 0; y < h; ++y) {
+        uint8_t *row = buf + (size_t)y * stride;
+        const int yodd = (int)(y & 1u);
+        for (uint32_t x = 0; x < w; x += 4u) {
+            uint16_t p[4];
+            for (uint32_t i = 0; i < 4u; ++i) {
+                const uint32_t px = (x + i) & 1u;
+                if (!yodd) p[i] = (px == 0u) ? b : g;
+                else p[i] = (px == 0u) ? g : r;
+            }
+            raw10_put4(row, x, p[0], p[1], p[2], p[3]);
+        }
+    }
+}
+
+static void test_live_raw10_convert(void) {
+    const uint32_t w = 16u, h = 16u;
+    const size_t stride = 24u;
+    uint8_t *raw = (uint8_t *)calloc((size_t)h, stride);
+    CHECK(raw != NULL);
+    NuwaLiveFrameDesc desc;
+    memset(&desc, 0, sizeof(desc));
+    desc.magic = NUWA_LIVE_FRAME_MAGIC;
+    desc.abi_version = NUWA_LIVE_ABI_VERSION;
+    desc.role = NUWA_LENS_BACK_WIDE;
+    desc.sensor_id = 0x0703u;
+    desc.stream_id = nuwa_live_stream_id(NUWA_LENS_BACK_WIDE, 0u);
+    desc.width = w;
+    desc.height = h;
+    desc.stride = (uint32_t)stride;
+    desc.dma_offset = 0u;
+    desc.size = (uint64_t)stride * h;
+    desc.seq = 1u;
+    desc.pts_ns = 123456789LL;
+    desc.pixel_format = NUWA_LIVE_FMT_RAW10;
+    desc.bayer_phase = NUWA_BAYER_BGGR;
+    CHECK(nuwa_live_frame_desc_valid(&desc, stride * h));
+    CHECK(nuwa_live_frame_payload_valid(&desc, stride * h));
+    CHECK(!nuwa_live_frame_payload_valid(&desc, stride * h - 1u));
+    {
+        NuwaLiveFrameDesc bad = desc; bad.magic = 0u;
+        CHECK(!nuwa_live_frame_desc_valid(&bad, stride * h));
+        bad = desc; bad.sensor_id = 0x0514u;
+        CHECK(!nuwa_live_frame_desc_valid(&bad, stride * h));
+        bad = desc; bad.width = 15u;
+        CHECK(!nuwa_live_frame_desc_valid(&bad, stride * h));
+        bad = desc; bad.stride = 19u;
+        CHECK(!nuwa_live_frame_desc_valid(&bad, stride * h));
+        bad = desc; bad.bayer_phase = 4u;
+        CHECK(!nuwa_live_frame_desc_valid(&bad, stride * h));
+        bad = desc; bad.stream_id = 0u;
+        CHECK(!nuwa_live_frame_desc_valid(&bad, stride * h));
+        bad = desc; bad.dma_offset = 1u;
+        CHECK(!nuwa_live_frame_desc_valid(&bad, stride * h));
+        CHECK(!nuwa_live_frame_desc_valid(&desc, stride * h - 1u));
+    }
+    CHECK(nuwa_live_raw10_row_bytes(w) == 20u);
+    CHECK(nuwa_live_format_supported(NUWA_PIXFMT_420F));
+    CHECK(nuwa_live_format_supported(NUWA_PIXFMT_420V));
+    CHECK(nuwa_live_format_supported(NUWA_LIVE_PIXFMT_YUY2));
+    CHECK(nuwa_live_format_supported(NUWA_PIXFMT_X420));
+    CHECK(nuwa_live_format_supported(NUWA_PIXFMT_XF20));
+    CHECK(nuwa_live_format_supported(NUWA_PIXFMT_X422));
+    CHECK(nuwa_live_format_supported(NUWA_PIXFMT_BGRA));
+    CHECK(!nuwa_live_format_supported(NUWA_PIXFMT_L008));
+
+    const uint32_t dw = 8u, dh = 8u;
+    const size_t ys = (size_t)dw + 5u;
+    const size_t uvs = (size_t)dw + 7u;
+    uint8_t ybuf[512], uvbuf[512];
+
+    /* White: 420F full-range 255/128, 420V video-range 235/128. */
+    fill_raw10_bayer(raw, stride, w, h, 1023u, 1023u, 1023u);
+    memset(ybuf, 0x5A, sizeof(ybuf));
+    memset(uvbuf, 0x5A, sizeof(uvbuf));
+    CHECK(nuwa_live_convert_raw10(&desc, raw, stride * h, NUWA_PIXFMT_420F, dw, dh,
+                                  ybuf, ys, uvbuf, uvs));
+    for (uint32_t dy = 0; dy < dh; ++dy) {
+        for (uint32_t dx = 0; dx < dw; ++dx) CHECK(ybuf[(size_t)dy * ys + dx] == 255u);
+        for (size_t c = dw; c < ys; ++c) CHECK(ybuf[(size_t)dy * ys + c] == 0x5Au);
+    }
+    for (uint32_t ur = 0; ur < dh / 2u; ++ur) {
+        for (uint32_t dx = 0; dx < dw; dx += 2u) {
+            CHECK(uvbuf[(size_t)ur * uvs + dx] == 128u);
+            CHECK(uvbuf[(size_t)ur * uvs + dx + 1u] == 128u);
+        }
+        for (size_t c = dw; c < uvs; ++c) CHECK(uvbuf[(size_t)ur * uvs + c] == 0x5Au);
+    }
+
+    memset(ybuf, 0x5A, sizeof(ybuf));
+    memset(uvbuf, 0x5A, sizeof(uvbuf));
+    CHECK(nuwa_live_convert_raw10(&desc, raw, stride * h, NUWA_PIXFMT_420V, dw, dh,
+                                  ybuf, ys, uvbuf, uvs));
+    for (uint32_t dy = 0; dy < dh; ++dy) {
+        for (uint32_t dx = 0; dx < dw; ++dx) CHECK(ybuf[(size_t)dy * ys + dx] == 235u);
+    }
+    for (uint32_t ur = 0; ur < dh / 2u; ++ur) {
+        for (uint32_t dx = 0; dx < dw; dx += 2u) {
+            CHECK(uvbuf[(size_t)ur * uvs + dx] == 128u);
+            CHECK(uvbuf[(size_t)ur * uvs + dx + 1u] == 128u);
+        }
+    }
+
+    /* 10-bit biplanar formats: MSB-aligned, white video 940 / full 1023. */
+    const size_t ys16 = (size_t)dw * 2u + 6u;
+    const size_t uvs16 = (size_t)dw * 2u + 8u;
+    uint8_t y16[512], uv16[512];
+    struct { uint32_t fmt; uint16_t exp_y; } ten[] = {
+        { NUWA_PIXFMT_X420, 0xEB00u },
+        { NUWA_PIXFMT_XF20, 0xFFC0u },
+        { NUWA_PIXFMT_X422, 0xEB00u },
+    };
+    for (size_t ti = 0; ti < sizeof(ten) / sizeof(ten[0]); ++ti) {
+        memset(y16, 0x5A, sizeof(y16));
+        memset(uv16, 0x5A, sizeof(uv16));
+        CHECK(nuwa_live_convert_raw10(&desc, raw, stride * h, ten[ti].fmt, dw, dh,
+                                      y16, ys16, uv16, uvs16));
+        const uint32_t uv_rows = (ten[ti].fmt == NUWA_PIXFMT_X422) ? dh : (dh / 2u);
+        for (uint32_t dy = 0; dy < dh; ++dy) {
+            const uint16_t *row = (const uint16_t *)(y16 + (size_t)dy * ys16);
+            for (uint32_t dx = 0; dx < dw; ++dx) {
+                CHECK(row[dx] == ten[ti].exp_y);
+                CHECK((row[dx] & 0x003Fu) == 0u);
+            }
+            for (size_t b = (size_t)dw * 2u; b < ys16; ++b) CHECK(y16[(size_t)dy * ys16 + b] == 0x5Au);
+        }
+        for (uint32_t ur = 0; ur < uv_rows; ++ur) {
+            const uint16_t *row = (const uint16_t *)(uv16 + (size_t)ur * uvs16);
+            for (uint32_t dx = 0; dx < dw; dx += 2u) {
+                CHECK(row[dx] == 0x8000u && row[dx + 1u] == 0x8000u);
+            }
+            for (size_t b = (size_t)dw * 2u; b < uvs16; ++b) CHECK(uv16[(size_t)ur * uvs16 + b] == 0x5Au);
+        }
+    }
+
+    /* YUY2 packed video-range: Y0 U Y1 V per 2 pixels. */
+    const size_t yuy_s = (size_t)dw * 2u + 4u;
+    memset(ybuf, 0x5A, sizeof(ybuf));
+    CHECK(nuwa_live_convert_raw10(&desc, raw, stride * h, NUWA_LIVE_PIXFMT_YUY2, dw, dh,
+                                  ybuf, yuy_s, NULL, 0u));
+    for (uint32_t dy = 0; dy < dh; ++dy) {
+        for (uint32_t dx = 0; dx < dw; dx += 2u) {
+            const uint8_t *p = ybuf + (size_t)dy * yuy_s + dx * 2u;
+            CHECK(p[0] == 235u && p[1] == 128u && p[2] == 235u && p[3] == 128u);
+        }
+        for (size_t c = (size_t)dw * 2u; c < yuy_s; ++c) CHECK(ybuf[(size_t)dy * yuy_s + c] == 0x5Au);
+    }
+
+    /* BGRA packed: B,G,R,A = 255,255,255,255. */
+    const size_t bg_s = (size_t)dw * 4u + 4u;
+    memset(ybuf, 0x5A, sizeof(ybuf));
+    CHECK(nuwa_live_convert_raw10(&desc, raw, stride * h, NUWA_PIXFMT_BGRA, dw, dh,
+                                  ybuf, bg_s, NULL, 0u));
+    for (uint32_t dy = 0; dy < dh; ++dy) {
+        for (uint32_t dx = 0; dx < dw; ++dx) {
+            const uint8_t *p = ybuf + (size_t)dy * bg_s + dx * 4u;
+            CHECK(p[0] == 255u && p[1] == 255u && p[2] == 255u && p[3] == 255u);
+        }
+        for (size_t c = (size_t)dw * 4u; c < bg_s; ++c) CHECK(ybuf[(size_t)dy * bg_s + c] == 0x5Au);
+    }
+
+    /* Black and red give expected full-range/video-range YCbCr. */
+    fill_raw10_bayer(raw, stride, w, h, 0u, 0u, 0u);
+    CHECK(nuwa_live_convert_raw10(&desc, raw, stride * h, NUWA_PIXFMT_420F, dw, dh,
+                                  ybuf, ys, uvbuf, uvs));
+    CHECK(ybuf[0] == 0u && uvbuf[0] == 128u && uvbuf[1] == 128u);
+    CHECK(nuwa_live_convert_raw10(&desc, raw, stride * h, NUWA_PIXFMT_420V, dw, dh,
+                                  ybuf, ys, uvbuf, uvs));
+    CHECK(ybuf[0] == 16u);
+    fill_raw10_bayer(raw, stride, w, h, 1023u, 0u, 0u);
+    CHECK(nuwa_live_convert_raw10(&desc, raw, stride * h, NUWA_PIXFMT_420F, dw, dh,
+                                  ybuf, ys, uvbuf, uvs));
+    CHECK(ybuf[0] == 77u && uvbuf[0] == 85u && uvbuf[1] == 255u);
+
+    /* Odd destination dimensions stay padded/in-bounds. */
+    const uint32_t odw = 7u, odh = 5u;
+    const size_t oys = (size_t)odw + 2u;
+    const size_t ouvs = (size_t)((odw + 1u) & ~1u) + 2u;
+    memset(ybuf, 0x5A, sizeof(ybuf));
+    memset(uvbuf, 0x5A, sizeof(uvbuf));
+    CHECK(nuwa_live_convert_raw10(&desc, raw, stride * h, NUWA_PIXFMT_420V, odw, odh,
+                                  ybuf, oys, uvbuf, ouvs));
+    for (uint32_t dy = 0; dy < odh; ++dy) {
+        for (size_t c = odw; c < oys; ++c) CHECK(ybuf[(size_t)dy * oys + c] == 0x5Au);
+    }
+    for (uint32_t ur = 0; ur < (odh + 1u) / 2u; ++ur) {
+        for (size_t c = (odw + 1u) & ~1u; c < ouvs; ++c) {
+            CHECK(uvbuf[(size_t)ur * ouvs + c] == 0x5Au);
+        }
+    }
+
+    /* Unsupported format / too-small stride leave output untouched. */
+    memset(ybuf, 0x66, sizeof(ybuf));
+    memset(uvbuf, 0x66, sizeof(uvbuf));
+    CHECK(!nuwa_live_convert_raw10(&desc, raw, stride * h, NUWA_PIXFMT_L008, dw, dh,
+                                   ybuf, ys, uvbuf, uvs));
+    CHECK(!nuwa_live_convert_raw10(&desc, raw, stride * h, NUWA_PIXFMT_420F, dw, dh,
+                                   ybuf, dw - 1u, uvbuf, uvs));
+    CHECK(!nuwa_live_convert_raw10(&desc, NULL, stride * h, NUWA_PIXFMT_420F, dw, dh,
+                                   ybuf, ys, uvbuf, uvs));
+    for (size_t i = 0; i < sizeof(ybuf); ++i) CHECK(ybuf[i] == 0x66u);
+    for (size_t i = 0; i < sizeof(uvbuf); ++i) CHECK(uvbuf[i] == 0x66u);
+    free(raw);
+}
+
+typedef struct {
+    NuwaLiveInfo info;
+    int info_rc;
+    int fail_start;
+    int fail_grab;
+    int bad_start_reply;
+    int start_calls;
+    int stop_calls;
+    int grab_calls;
+    int release_calls;
+    int power_state[4];
+    uint32_t torch_last;
+    uint8_t dma[4096];
+    NuwaLiveFrameDesc frame_desc;
+} FakeLiveCtx;
+
+static int fake_get_info(void *ctx, NuwaLiveInfo *out) {
+    FakeLiveCtx *c = (FakeLiveCtx *)ctx;
+    if (!c || !out) return -1;
+    if (c->info_rc != 0) return c->info_rc;
+    *out = c->info;
+    return 0;
+}
+
+static int fake_set_power(void *ctx, uint32_t role, int on) {
+    FakeLiveCtx *c = (FakeLiveCtx *)ctx;
+    if (!c || role >= 4u) return -1;
+    c->power_state[role] = on ? 1 : 0;
+    return 0;
+}
+
+static int fake_start_stream(void *ctx, NuwaLiveStreamReq *req) {
+    FakeLiveCtx *c = (FakeLiveCtx *)ctx;
+    if (!c || !req) return -1;
+    c->start_calls++;
+    if (c->fail_start) return -1;
+    if (c->bad_start_reply) req->stream_id = 0xdead0001u;
+    else if (req->stream_id == 0u) req->stream_id = nuwa_live_stream_id(req->role, 0u);
+    return 0;
+}
+
+static int fake_stop_stream(void *ctx, uint32_t stream_id) {
+    FakeLiveCtx *c = (FakeLiveCtx *)ctx;
+    if (!c || stream_id == 0u) return -1;
+    c->stop_calls++;
+    return 0;
+}
+
+static int fake_grab_frame(void *ctx, uint32_t stream_id, NuwaLiveFrameDesc *desc_out,
+                           const uint8_t **data_out, size_t *bytes_out) {
+    FakeLiveCtx *c = (FakeLiveCtx *)ctx;
+    if (!c || !desc_out || !data_out || !bytes_out) return -1;
+    (void)stream_id;
+    c->grab_calls++;
+    if (c->fail_grab) return -1;
+    *desc_out = c->frame_desc;
+    *data_out = c->dma;
+    *bytes_out = sizeof(c->dma);
+    return 0;
+}
+
+static int fake_release_frame(void *ctx, uint32_t stream_id, uint64_t seq) {
+    FakeLiveCtx *c = (FakeLiveCtx *)ctx;
+    if (!c) return -1;
+    (void)stream_id;
+    (void)seq;
+    c->release_calls++;
+    return 0;
+}
+
+static int fake_set_torch(void *ctx, uint32_t level_milli) {
+    FakeLiveCtx *c = (FakeLiveCtx *)ctx;
+    if (!c) return -1;
+    c->torch_last = level_milli;
+    return 0;
+}
+
+static const NuwaLiveClientOps kFakeLiveOps = {
+    .ctx = NULL,
+    .get_info = fake_get_info,
+    .set_power = fake_set_power,
+    .start_stream = fake_start_stream,
+    .stop_stream = fake_stop_stream,
+    .grab_frame = fake_grab_frame,
+    .release_frame = fake_release_frame,
+    .set_torch = fake_set_torch,
+};
+
+static void test_live_client_fake_ops(void) {
+    FakeLiveCtx c;
+    memset(&c, 0, sizeof(c));
+    c.info.abi_version = NUWA_LIVE_ABI_VERSION;
+    c.info.sensor_count = 4u;
+    for (int r = 0; r < 4; ++r) c.info.sensor_ids[r] = nuwa_live_sensor_for_role(r)->sensor_id;
+    c.info.max_width = 4224u;
+    c.info.max_height = 3024u;
+    c.info.max_fps = 120u;
+    c.info.ring_bytes = (uint32_t)sizeof(c.dma);
+    NuwaLiveClientOps ops = kFakeLiveOps;
+    ops.ctx = &c;
+    NuwaLiveClientState st;
+
+    c.info_rc = -1;
+    CHECK(!nuwa_live_client_init(&st, &ops));
+    CHECK(st.initialized == 1 && st.available == 0);
+    CHECK(!nuwa_live_client_start(&st, NUWA_LENS_BACK_TELE, 64u, 64u, 30u, 0u, NULL));
+    CHECK(c.start_calls == 0);
+    c.info_rc = 0;
+    c.info.abi_version = 99u;
+    CHECK(!nuwa_live_client_init(&st, &ops));
+    CHECK(st.available == 0);
+    c.info.abi_version = NUWA_LIVE_ABI_VERSION;
+    CHECK(!nuwa_live_client_init(&st, NULL));
+    CHECK(st.initialized == 1 && st.available == 0);
+    CHECK(nuwa_live_client_init(&st, &ops) == 1);
+    CHECK(st.available == 1);
+
+    /* Nonzero expected stream_id and matching start reply are required. */
+    c.bad_start_reply = 1;
+    uint32_t sid_bad = 0u;
+    CHECK(!nuwa_live_client_start(&st, NUWA_LENS_BACK_WIDE, 64u, 64u, 30u, 0u, &sid_bad));
+    CHECK(sid_bad == 0u && c.power_state[NUWA_LENS_BACK_WIDE] == 0);
+    CHECK(!st.streams[0].active && !st.streams[1].active && !st.streams[2].active && !st.streams[3].active);
+    c.bad_start_reply = 0;
+    c.start_calls = 0;
+
+    /* Optional Tele + Ultra concurrent streams. */
+    uint32_t sid_t = 0u, sid_u = 0u;
+    CHECK(nuwa_live_client_start(&st, NUWA_LENS_BACK_TELE, 64u, 64u, 60u, 0u, &sid_t));
+    CHECK(nuwa_live_client_start(&st, NUWA_LENS_BACK_ULTRA, 64u, 64u, 60u, 0u, &sid_u));
+    CHECK(sid_t != 0u && sid_u != 0u && sid_t != sid_u);
+    CHECK(c.start_calls == 2);
+    CHECK(c.power_state[NUWA_LENS_BACK_TELE] == 1);
+    CHECK(c.power_state[NUWA_LENS_BACK_ULTRA] == 1);
+    uint32_t again = 0u;
+    CHECK(nuwa_live_client_start(&st, NUWA_LENS_BACK_TELE, 64u, 64u, 60u, 0u, &again));
+    CHECK(again == sid_t && c.start_calls == 2);
+
+    const uint32_t w = 16u, h = 16u;
+    const size_t stride = 24u;
+    const uint32_t raw_size = (uint32_t)(stride * h);
+    memset(&c.frame_desc, 0, sizeof(c.frame_desc));
+    c.frame_desc.magic = NUWA_LIVE_FRAME_MAGIC;
+    c.frame_desc.abi_version = NUWA_LIVE_ABI_VERSION;
+    c.frame_desc.role = NUWA_LENS_BACK_TELE;
+    c.frame_desc.sensor_id = 0x0713u;
+    c.frame_desc.stream_id = sid_t;
+    c.frame_desc.width = w;
+    c.frame_desc.height = h;
+    c.frame_desc.stride = (uint32_t)stride;
+    c.frame_desc.dma_offset = 0u;
+    c.frame_desc.size = raw_size;
+    c.frame_desc.seq = 7u;
+    c.frame_desc.pts_ns = 987654321LL;
+    c.frame_desc.pixel_format = NUWA_LIVE_FMT_RAW10;
+    c.frame_desc.bayer_phase = NUWA_BAYER_BGGR;
+    fill_raw10_bayer(c.dma, stride, w, h, 1023u, 1023u, 1023u);
+
+    uint8_t y[256], uv[256];
+    memset(y, 0, sizeof(y));
+    memset(uv, 0, sizeof(uv));
+    CHECK(nuwa_live_client_grab_convert(&st, sid_t, NUWA_PIXFMT_420F, 8u, 8u, y, 8u, uv, 8u) == 1);
+    CHECK(c.grab_calls == 1 && c.release_calls == 1);
+    CHECK(y[0] == 255u && uv[0] == 128u && uv[1] == 128u);
+
+    /* Mismatched stream_id falls back and releases the frame. */
+    c.frame_desc.stream_id = sid_u;
+    CHECK(!nuwa_live_client_grab_convert(&st, sid_t, NUWA_PIXFMT_420F, 8u, 8u, y, 8u, uv, 8u));
+    CHECK(c.release_calls == 2);
+    c.frame_desc.stream_id = sid_t;
+
+    /* Corrupt descriptor / grab failure keep synthetic fallback. */
+    c.frame_desc.magic = 0u;
+    CHECK(!nuwa_live_client_grab_convert(&st, sid_t, NUWA_PIXFMT_420F, 8u, 8u, y, 8u, uv, 8u));
+    CHECK(c.release_calls == 3);
+    c.frame_desc.magic = NUWA_LIVE_FRAME_MAGIC;
+    c.fail_grab = 1;
+    CHECK(!nuwa_live_client_grab_convert(&st, sid_t, NUWA_PIXFMT_420F, 8u, 8u, y, 8u, uv, 8u));
+    c.fail_grab = 0;
+
+    /* Red Ultra frame in video-range 420V. */
+    c.frame_desc.role = NUWA_LENS_BACK_ULTRA;
+    c.frame_desc.sensor_id = 0x0772u;
+    c.frame_desc.stream_id = sid_u;
+    fill_raw10_bayer(c.dma, stride, w, h, 1023u, 0u, 0u);
+    memset(y, 0, sizeof(y));
+    memset(uv, 0, sizeof(uv));
+    CHECK(nuwa_live_client_grab_convert(&st, sid_u, NUWA_PIXFMT_420V, 8u, 8u, y, 8u, uv, 8u) == 1);
+    CHECK(y[0] == 82u && uv[0] == 90u && uv[1] == 240u);
+
+    CHECK(nuwa_live_client_set_torch(&st, 750u) == 1);
+    CHECK(c.torch_last == 750u && st.active_torch_milli == 750u);
+    CHECK(nuwa_live_client_set_torch(&st, 5000u) == 1);
+    CHECK(c.torch_last == 1000u && st.active_torch_milli == 1000u);
+
+    CHECK(nuwa_live_client_stop(&st, sid_u) == 1);
+    CHECK(c.stop_calls == 1 && c.power_state[NUWA_LENS_BACK_ULTRA] == 0);
+    CHECK(!nuwa_live_client_grab_convert(&st, sid_u, NUWA_PIXFMT_420V, 8u, 8u, y, 8u, uv, 8u));
+    CHECK(!nuwa_live_client_stop(&st, 0xdeadbeefu));
+
+    uint32_t sid_w = 0u, sid_f = 0u;
+    CHECK(nuwa_live_client_start(&st, NUWA_LENS_BACK_WIDE, 64u, 64u, 30u, 0u, &sid_w));
+    CHECK(nuwa_live_client_start(&st, NUWA_LENS_FRONT, 64u, 64u, 30u, 0u, &sid_f));
+    CHECK(sid_w != 0u && sid_f != 0u);
+    nuwa_live_client_stop_all(&st);
+    CHECK(c.stop_calls == 4);
+    CHECK(c.power_state[NUWA_LENS_BACK_TELE] == 0);
+    CHECK(c.power_state[NUWA_LENS_BACK_WIDE] == 0);
+    CHECK(c.power_state[NUWA_LENS_FRONT] == 0);
+    CHECK(st.active_torch_milli == 0u);
+}
+
 int main(void) {
     test_pattern_eval_and_bars();
     test_bgra_pattern_render();
@@ -791,6 +1358,10 @@ int main(void) {
     test_all_formats_odd_dims_and_stride();
     test_timing_helpers();
     test_metadata_and_lenses();
+    test_live_sensor_mapping();
+    test_live_validation_and_flash();
+    test_live_raw10_convert();
+    test_live_client_fake_ops();
     printf("nuwa_camera_pattern_host: PASS (%d checks)\n", g_checks);
     return 0;
 }

@@ -27,4 +27,20 @@ static inline bool nuwa_vcp_cfg_ready_poll(int *state, NuwaVcpCfgProbeFn probe, 
     return false;
 }
 
+/* sHooksInstalled latch guard: latch only after every expected hook target is
+ * installed (hooked >= expected), otherwise keep installed==0 so later retries
+ * can install the remaining classes/methods without missing any hook. */
+static inline bool nuwa_vcp_hooks_latch_if_complete(int *installed, unsigned hooked, unsigned expected) {
+    if (!installed) return false;
+    if (__atomic_load_n(installed, __ATOMIC_ACQUIRE) > 0) return true;
+    if (expected == 0u || hooked < expected) return false;
+    __atomic_store_n(installed, 1, __ATOMIC_RELEASE);
+    return true;
+}
+
+/* Legacy single-hook helper retained for compatibility. */
+static inline bool nuwa_vcp_hooks_latch_if_installed(int *installed, unsigned hooked) {
+    return nuwa_vcp_hooks_latch_if_complete(installed, hooked, 1u);
+}
+
 #endif /* NUWA_VCP_CFG_READY_H */
