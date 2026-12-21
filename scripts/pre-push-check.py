@@ -6,7 +6,7 @@ Checks:
   2. Patch stack stat & syntax validation (unixnu-patches/*.patch, patches/xnu-11417/*.patch)
   3. Python scripts syntax (`py_compile`) + AST undefined-name & CI-pitfall scanner
   4. Device tree compilation (`dtc` on dts/nuwa.dts, when dtc + sm8550 feed exist)
-  5. Host C/C++ unit tests (thermal, haptics, battery, USB hotplug, anisetted HTTP, wifi_scan, TouchBoard, AudioI2cDiag)
+  5. Host C/C++ unit tests (thermal, haptics, battery, USB hotplug, anisetted HTTP, wifi_scan, TouchBoard, AudioI2cDiag, audio DSP/fault)
   6. Cross-archive symbol hygiene, package/ source references, and XNU printf/IOLog specifier limit (<= 32)
   7. Porting record check (`porting-record.py check`)
 """
@@ -504,6 +504,10 @@ def check_host_tests():
             print(f'  {msg}')
             ycbcr = run_cmd([sys.executable, str(DEVICE / 'scripts/check-ycbcr-matrix.py'), '--cxx', cxx]).strip().splitlines()[-1]
             print(f'  {ycbcr}')
+            audio_dsp = run_cmd([sys.executable, str(DEVICE / 'scripts/check-audio-dsp-host.py'),
+                                 '--cc', cc, '--cxx', cxx])
+            for line in audio_dsp.strip().splitlines():
+                print(f'  {line}')
     batt_cmd = [sys.executable, str(DEVICE / 'scripts/check-battery-host.py'), '--cc', cc]
     if not san:
         batt_cmd.append('--no-sanitize')

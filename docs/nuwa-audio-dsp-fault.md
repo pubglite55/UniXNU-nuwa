@@ -97,12 +97,13 @@ verified), limiter/EQ effect on real speakers, amplifier EINT/thermal behavior
 under load, and long-duration playback / mic capture. Vendor firmware (ADSP,
 WCD9385 SoundWire, CS35L41 init values) is unchanged.
 
-Porting record (not edited here; owner to apply): add the new/changed audio paths
-to the `audio` area (`package/NuwaAudioDsp.h`, `package/NuwaCs35l41.h`,
-`package/ShengAudioReach.c`, `package/ShengAudioReach.h`, `package/ShengCs35l43.h`,
-`package/tests/audio_dsp_host.c`, `package/tests/audioreach_host.c`,
-`scripts/check-audio-dsp-host.py`, `scripts/check-audioreach-host.py`,
-`scripts/check-cs35l43-host.py`) and record the Batch 16 host findings/evidence.
-Optionally add `NuwaAudioDsp.h`, `NuwaCs35l41.h` and the new test/script names to
-`scripts/build-nuwa-legacy-display-27.py` `sources` and wire
-`check-audio-dsp-host.py` into `scripts/pre-push-check.py` step 5.
+Porting record and build wiring (applied): the `audio` area paths and Batch 16
+findings/evidence cover `package/NuwaAudioDsp.h`, `package/NuwaCs35l41.h`,
+`package/ShengAudioReach.c`, `package/tests/audio_dsp_host.c`,
+`package/tests/audioreach_host.c`, `scripts/check-audio-dsp-host.py`,
+`scripts/check-audioreach-host.py`, `scripts/check-cs35l43-host.py` and this
+document; the `diagnostics` area paths/findings cover the new pre-push gate and
+the `packaging` area finding records the build-report source manifest update.
+`scripts/build-nuwa-legacy-display-27.py` now hashes `NuwaAudioDsp.h` and
+`NuwaCs35l41.h`, and `scripts/pre-push-check.py` step 5 runs
+`scripts/check-audio-dsp-host.py`.
