@@ -189,6 +189,7 @@ jobs:
         run: |
           xcrun clang++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -Ipackage package/tests/nuwa_panel_vblank_host.cpp -o "$RUNNER_TEMP/nuwa_panel_vblank_host"
           "$RUNNER_TEMP/nuwa_panel_vblank_host"
+          CXX=clang++ python3 scripts/check-nuwa-dpu9-host.py
       - name: apply device Ath12kWifi patches
         working-directory: device/drivers/Ath12kWifi
         run: |
@@ -257,6 +258,10 @@ jobs:
           for p in ../device/patches/ramblock/*.patch; do
             echo "apply RamBlock $p"
             git -C drivers/RamBlock apply "$PWD/$p"
+          done
+          for p in ../device/patches/armcpu/*.patch; do
+            echo "apply ArmCpu $p"
+            git -C drivers/ArmCpu apply "$PWD/$p"
           done
       - uses: actions/checkout@v4
         with:
