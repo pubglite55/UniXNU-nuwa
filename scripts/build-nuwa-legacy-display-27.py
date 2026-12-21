@@ -503,6 +503,13 @@ for stem, extra in (
 for stem in ('GeniI2c', 'MhiBoot', 'ShengGpr', 'ShengAudioReach', 'NuwaCs35l41'):
     compile_c(KITS / (stem + '.c'), OUT / (stem + '.o'))
     hw_objects.append(OUT / (stem + '.o'))
+# IR blaster: the ported GENI SPI master (drivers/QcomGeniSpi, UniXNU/QcomGeniSpi eac47ba) and the nuwa board probe.
+GENI_SPI = DEVICE / 'drivers/QcomGeniSpi'
+require((GENI_SPI / 'GeniSpi.c').is_file(), 'QcomGeniSpi module directory (drivers/QcomGeniSpi)')
+compile_c(GENI_SPI / 'GeniSpi.c', OUT / 'GeniSpi.o', extra=('-I', str(GENI_SPI)))
+compile_cpp(KITS / 'NuwaIrProbe.cpp', OUT / 'NuwaIrProbe.o',
+            ('-I', str(KITS), '-I', str(GENI_SPI)))
+hw_objects += [OUT / 'GeniSpi.o', OUT / 'NuwaIrProbe.o']
 wifi_objects = [
     Path(line.split(' ', 1)[1])
     for line in run(['python3', ROOT / 'scripts/build-ath12k-wifi.py', WIFI, OUT / 'ath12k-wifi'], text=True).splitlines()
@@ -841,7 +848,7 @@ if BUILD == '22G100':
     for symbol in ('_sheng_bluetooth_probe', '_qbt_boot', '_qbt_transport_init', '_qbt_geni_prepare',
                    '_sm8550_geni_uart14_source', '_sm8550_gcc_update32', '_sm8550_qup_dma_attach',
                    '_sheng_video_probe', '_qcom_iris_video_publish', '_vt_paravirt_attach',
-                   '_nuwa_camera_probe', '_nuwa_camera_service_start', '_nuwa_flash_probe'):
+                   '_nuwa_camera_probe', '_nuwa_camera_service_start', '_nuwa_flash_probe', '_nuwa_ir_probe'):
         require(sum(line.split()[-2:] == ['T', symbol] for line in symbols) == 1,
                 f'missing or duplicate Bluetooth archive definition: {symbol}')
 
@@ -935,6 +942,10 @@ sources = [
     KITS / 'NuwaCs35l41.c',
     KITS / 'GeniI2c.c',
     KITS / 'GeniI2c.h',
+    KITS / 'NuwaIrProbe.cpp',
+    KITS / 'NuwaIrCore.h',
+    DEVICE / 'drivers/QcomGeniSpi/GeniSpi.c',
+    DEVICE / 'drivers/QcomGeniSpi/GeniSpi.h',
     USB / 'QcomDwc3.cpp',
     USB / 'QcomDwc3Pm.h',
     USB / 'QcomEusb2Phy.h',

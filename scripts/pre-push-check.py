@@ -481,6 +481,16 @@ def check_host_tests():
             ([cc, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
               '-I', str(DEVICE / 'package'), str(DEVICE / 'package/AudioI2cDiagTests.c'), str(DEVICE / 'package/GeniI2c.c'), '-o', str(out / ('t_i2c' + suffix))],
              out / ('t_i2c' + suffix)),
+            ([cc, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', *san,
+              '-I', str(DEVICE / 'package'), '-I', str(DEVICE / 'drivers/QcomGeniSpi'),
+              str(DEVICE / 'package/tests/nuwa_ir_host.c'), str(DEVICE / 'drivers/QcomGeniSpi/GeniSpi.c'),
+              '-o', str(out / ('t_ir' + suffix))],
+             out / ('t_ir' + suffix)),
+            ([cc, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', *san,
+              '-I', str(DEVICE / 'drivers/QcomGeniSpi'),
+              str(DEVICE / 'drivers/QcomGeniSpi/Test/geni-spi.c'), str(DEVICE / 'drivers/QcomGeniSpi/GeniSpi.c'),
+              '-o', str(out / ('t_gspi' + suffix))],
+             out / ('t_gspi' + suffix)),
         ]
         soc = DEVICE.parent / 'UniXNU-sm8550-common/kits/Sm8550Platform'
         if (soc / 'Sm8550VideoCc.c').is_file() and (soc / 'Sm8550AppsSmmu.c').is_file():
