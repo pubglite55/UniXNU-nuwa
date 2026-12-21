@@ -1,0 +1,136 @@
+#!/usr/bin/env python3
+"""Static and patch-apply validation for UniXNU/NativeMetal iOS 18.6.2 (22G100) migration."""
+import argparse
+from pathlib import Path
+import subprocess
+import tomllib
+
+ROOT = Path(__file__).resolve().parents[1]
+EXPECTED_NM_REV = '24d15979cf470f90b312c2c5db42f41a80638e0b'
+EXPECTED_PATCHES = (
+    '0001-ios18-publish-marker-sdk-and-runtime-compat.patch',
+    '0002-nuwa-ios18-backboardd-quartzcore-and-backlight.patch',
+    '0003-air-to-nir-legacy-store-old-and-inline-inttoptr-sampler.patch',
+)
+
+
+def require(cond, msg):
+    if not cond:
+        raise SystemExit(f'check-nativemetal-migration: FAILED: {msg}')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--nativemetal', type=Path, default=None,
+                        help='Optional UniXNU/NativeMetal checkout directory to validate')
+    parser.add_argument('--applied', action='store_true',
+                        help='Indicates patches/nativemetal/*.patch are already applied to --nativemetal')
+    args = parser.parse_args()
+
+    nm_dir = ROOT / 'patches/nativemetal'
+    require(nm_dir.is_dir(), 'patches/nativemetal directory missing')
+    found = tuple(p.name for p in sorted(nm_dir.glob('*.patch')))
+    require(found == EXPECTED_PATCHES, f'unexpected patches/nativemetal set: {found} != {EXPECTED_PATCHES}')
+
+    patch_texts = {}
+    for name in EXPECTED_PATCHES:
+        p = nm_dir / name
+        raw = p.read_bytes()
+        require(b'\r\n' not in raw, f'{name} contains CRLF line endings')
+        res = subprocess.run(['git', 'apply', '--stat', str(p)], cwd=ROOT, text=True, capture_output=True)
+        require(res.returncode == 0, f'{name} failed git apply --stat:\n{res.stdout}{res.stderr}')
+        patch_texts[name] = raw.decode('utf-8')
+
+    p0014 = ROOT / 'unixnu-patches/0014-nuwa-ios18-native-metal.patch'
+    require(p0014.is_file(), 'unixnu-patches/0014-nuwa-ios18-native-metal.patch missing')
+    raw14 = p0014.read_bytes()
+    require(b'\r\n' not in raw14, '0014-nuwa-ios18-native-metal.patch contains CRLF')
+    text14 = raw14.decode('utf-8')
+    for needle in ('id = "NativeMetal"', EXPECTED_NM_REV, "'ios18'", 'build-native-metal-plugin.py',
+                   'resolve_gpu_backend', 'build_native_plugin', '/System/Library/Frameworks/IOKit.framework/IOKit'):
+        require(needle in text14, f'0014 missing expected token: {needle}')
+
+    t1 = patch_texts[EXPECTED_PATCHES[0]]
+    for needle in (
+        'nmv2_ios18_sdk_compat.h',
+        'MTLBufferSparseTier',
+        'MTLTextureSparseTier',
+        'MTLFunctionReflection',
+        'iosMarker',
+        'nm_v2_iosurface_is_ycbcr_fourcc',
+        '/RenderBox.framework/',
+        'isRGB10A2GammaSupported',
+        'nuwa_ios18_prepare_backboardd_display',
+        'TARGET_OS_OSX || TARGET_OS_MACCATALYST',
+    ):
+        require(needle in t1, f'0001 missing expected token: {needle}')
+
+    t2 = patch_texts[EXPECTED_PATCHES[1]]
+    added_lines = [ln[1:] for ln in t2.splitlines() if ln.startswith('+') and not ln.startswith('+++')]
+    added_code = '\n'.join(added_lines)
+    added_no_comments = '\n'.join(ln for ln in added_lines if not ln.lstrip().startswith('//'))
+    for forbidden in ('@synchronized', '@try', '@catch', '@throw'):
+        require(forbidden not in added_no_comments, f'0002 NuwaIos18Compat.mm must not contain {forbidden} (release audit)')
+    for needle in (
+        '0xe6, 0x2e, 0x07, 0x9c',
+        '0x18476ea7c',
+        '0x37000848',
+        'CA_DISABLE_FRAMEBUFFER_COMPRESSION',
+        'CA_DISPLAY_EDR_HEADROOM',
+        'fuxi-display-power',
+        'fuxi-slider',
+        'isAODSupported',
+        'nuwa_ios18_prepare_backboardd_display',
+    ):
+        require(needle in added_code, f'0002 missing expected token: {needle}')
+
+    t3 = patch_texts[EXPECTED_PATCHES[2]]
+    for needle in (
+        'FN_INST_STORE_OLD = 24',
+        'case FN_INST_STORE_OLD:',
+        'try_decode_legacy_inline_sampler_const',
+        'alloc_inline_sampler_ptr',
+        '__air_legacy_sampler_inttoptr',
+        'PtrKind::InlineSampler',
+    ):
+        require(needle in t3, f'0003 missing expected token: {needle}')
+
+    board = tomllib.loads((ROOT / 'board.toml').read_text(encoding='utf-8'))
+    require(board['payload']['runtime'].get('gpu_backend') == 'native',
+            'board.toml [payload.runtime].gpu_backend must be "native"')
+    ios18_comps = board['os_overrides']['ios-18.6.2-22G100']['components']['include']
+    require('NativeMetal' in ios18_comps, 'board.toml ios-18.6.2-22G100 components must include NativeMetal')
+    ios27_rt = board['os_overrides']['ios-27.0.1-24A446']['payload']['runtime']
+    require(ios27_rt.get('gpu_backend') == 'native',
+            'board.toml ios-27.0.1-24A446 runtime gpu_backend must be "native"')
+
+    wf = (ROOT / '.github/workflows/package.yml').read_text(encoding='utf-8')
+    require('repository: UniXNU/NativeMetal' in wf and f'ref: {EXPECTED_NM_REV}' in wf,
+            f'package.yml must pin UniXNU/NativeMetal at {EXPECTED_NM_REV}')
+    require('patches/nativemetal/*.patch' in wf, 'package.yml must apply patches/nativemetal/*.patch')
+
+    if args.nativemetal is not None:
+        nm_src = args.nativemetal.resolve()
+        require(nm_src.is_dir(), f'--nativemetal dir not found: {nm_src}')
+        head = subprocess.check_output(['git', '-C', str(nm_src), 'rev-parse', 'HEAD'], text=True).strip()
+        require(head == EXPECTED_NM_REV, f'NativeMetal HEAD {head} != {EXPECTED_NM_REV}')
+        if args.applied:
+            require((nm_src / 'objc/NativeAdrenoMetalV2/NuwaIos18Compat.mm').is_file(),
+                    'NuwaIos18Compat.mm missing in applied NativeMetal checkout')
+            require((nm_src / 'objc/NativeAdrenoMetalV2/nmv2_ios18_sdk_compat.h').is_file(),
+                    'nmv2_ios18_sdk_compat.h missing in applied NativeMetal checkout')
+            mm_src = (nm_src / 'objc/NativeAdrenoMetalV2/NuwaIos18Compat.mm').read_text(encoding='utf-8')
+            mm_no_comments = '\n'.join(ln for ln in mm_src.splitlines() if not ln.lstrip().startswith('//'))
+            for forbidden in ('@synchronized', '@try', '@catch', '@throw'):
+                require(forbidden not in mm_no_comments, f'applied NuwaIos18Compat.mm contains {forbidden}')
+        else:
+            for name in EXPECTED_PATCHES:
+                res = subprocess.run(['git', '-C', str(nm_src), 'apply', '--check', str((nm_dir / name).resolve())],
+                                     text=True, capture_output=True)
+                require(res.returncode == 0, f'{name} failed git apply --check on {nm_src}:\n{res.stdout}{res.stderr}')
+
+    print('PASS: NativeMetal iOS 18 migration checks (3 patches, 0014, board.toml, package.yml, zero @synchronized/@try)')
+
+
+if __name__ == '__main__':
+    main()

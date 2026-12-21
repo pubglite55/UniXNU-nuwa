@@ -1,0 +1,560 @@
+diff --git a/objc/NativeAdrenoMetalV2/NuwaIos18Compat.mm b/objc/NativeAdrenoMetalV2/NuwaIos18Compat.mm
+new file mode 100644
+index 0000000..0e33bb6
+--- /dev/null
++++ b/objc/NativeAdrenoMetalV2/NuwaIos18Compat.mm
+@@ -0,0 +1,554 @@
++// SPDX-License-Identifier: BSD-2-Clause-Patent
++// Xiaomi 13 Pro (nuwa, SM8550) iOS 18.6.2 (22G100) / iOS 27 (24A446) backboardd
++// display compatibility: QuartzCore BGRA/EDR/compression suppression (fb-bgra=1)
++// and CoreBrightness/AOD AppleARMBacklight sender hooks.
++// Strictly zero ObjC lock-sync directives and zero ObjC/C++ exceptions.
++
++#include <TargetConditionals.h>
++#if !TARGET_OS_OSX && !defined(NM_V2_HOST_TEST)
++
++#import <Foundation/Foundation.h>
++#include <CoreFoundation/CoreFoundation.h>
++#include <dlfcn.h>
++#include <libkern/OSCacheControl.h>
++#include <mach/mach.h>
++#include <objc/runtime.h>
++#include <os/log.h>
++#if defined(__arm64e__)
++#include <ptrauth.h>
++#endif
++#include <stdint.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/sysctl.h>
++
++static bool nuwaReadTask(uintptr_t address, void *out, size_t size) {
++    vm_size_t got = 0;
++    return vm_read_overwrite(mach_task_self(), address, size, (vm_address_t)out, &got) == KERN_SUCCESS && got == size;
++}
++
++static bool nuwaWriteTask(uintptr_t address, const void *data, size_t size) {
++    return vm_write(mach_task_self(), address, (vm_offset_t)data, (mach_msg_type_number_t)size) == KERN_SUCCESS;
++}
++
++static const char *nuwaBootArgToken(const char *args, const char *prefix) {
++    const size_t length = strlen(prefix);
++    for (const char *at = args; (at = strstr(at, prefix)); at += length) {
++        if (at == args || at[-1] == ' ') return at;
++    }
++    return nullptr;
++}
++
++static bool nuwaBootArgSet(const char *key) {
++    char args[1100] = {};
++    size_t size = sizeof(args) - 1;
++    if (sysctlbyname("kern.bootargs", args, &size, nullptr, 0) != 0) return false;
++    const char *at = nuwaBootArgToken(args, key);
++    const size_t length = strlen(key);
++    return at && (at[length] == 0 || at[length] == ' ');
++}
++
++#if defined(__arm64e__)
++struct NuwaQuartzCoreSites {
++    uint8_t uuid[16];
++    uintptr_t renderServerStart;
++    uintptr_t framebufferBranch;
++    uintptr_t debugValues;
++    uintptr_t debugOptions;
++    size_t debugOptionsForceOffset;
++    size_t debugOptionsMirroringOffset;
++};
++
++static const NuwaQuartzCoreSites kNuwaQuartzCoreSites[] = {
++    // iPadOS 27.0.1 24A446 (iPad17,1-4) CE33B2BA-2EBB-3B58-A04E-1953E12112AE
++    {{0xce, 0x33, 0xb2, 0xba, 0x2e, 0xbb, 0x3b, 0x58, 0xa0, 0x4e, 0x19, 0x53, 0xe1, 0x21, 0x12, 0xae},
++     0x1846dce88, 0x184461928, 0x1e7020fc0, 0x1e702116c, 128, 156},
++    // iOS 27.0.1 24A446 (iPhone17,2) 1892D244-891C-3C95-A09A-2810410FDCF8
++    {{0x18, 0x92, 0xd2, 0x44, 0x89, 0x1c, 0x3c, 0x95, 0xa0, 0x9a, 0x28, 0x10, 0x41, 0x0f, 0xdc, 0xf8},
++     0x1846dce88, 0x184461928, 0x1e7024fc0, 0x1e702516c, 128, 156},
++    // iOS 18.6.2 22G100 (iPhone14,3 / D64AP) E62E079C-8C25-35B0-96F8-05DDBFEE7E0E
++    {{0xe6, 0x2e, 0x07, 0x9c, 0x8c, 0x25, 0x35, 0xb0, 0x96, 0xf8, 0x05, 0xdd, 0xbf, 0xee, 0x7e, 0x0e},
++     0x184965f74, 0x18476ea7c, 0, 0x1ed7c5a18, 121, 146},
++};
++
++static const NuwaQuartzCoreSites *nuwaQuartzCoreSites(uintptr_t *slide) {
++    void *start = dlsym(RTLD_DEFAULT, "CARenderServerStart");
++    if (!start) return nullptr;
++    const uintptr_t at = (uintptr_t)ptrauth_strip(start, ptrauth_key_function_pointer);
++    for (const NuwaQuartzCoreSites &sites : kNuwaQuartzCoreSites) {
++        const uintptr_t candidate = at - sites.renderServerStart;
++        uint8_t header[0x68] = {};
++        if (!nuwaReadTask(0x180000000 + candidate, header, sizeof(header))) continue;
++        if (memcmp(header, "dyld_v1  arm64e", 16) != 0 ||
++            memcmp(header + 0x58, sites.uuid, sizeof(sites.uuid)) != 0) {
++            continue;
++        }
++        *slide = candidate;
++        return &sites;
++    }
++    return nullptr;
++}
++
++static unsigned nuwaPatchFramebufferBranch(uintptr_t site) {
++    uint32_t word = 0;
++    if (!nuwaReadTask(site, &word, sizeof(word))) return 0x6E40;
++    if (word == 0xd503201f) return 0x6E42;
++    if (word != 0x37000608 && word != 0x37000848) return 0x6E41;
++    const vm_address_t page = site & ~(uintptr_t)(vm_page_size - 1);
++    if (vm_protect(mach_task_self(), page, vm_page_size, FALSE,
++                   VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY) != KERN_SUCCESS) {
++        return 0x6E51;
++    }
++    const uint32_t nop = 0xd503201f;
++    const bool wrote = nuwaWriteTask(site, &nop, sizeof(nop));
++    const bool restored = vm_protect(mach_task_self(), page, vm_page_size, FALSE,
++                                     VM_PROT_READ | VM_PROT_EXECUTE) == KERN_SUCCESS;
++    sys_icache_invalidate((void *)site, sizeof(nop));
++    if (!wrote) return 0x6E52;
++    if (!restored) return 0x6E53;
++    return 0x6E42;
++}
++#endif
++
++extern "C" void nuwa_ios18_prepare_backboardd_display(void) {
++    const char *prog = getprogname();
++    if (!prog || strcmp(prog, "backboardd") != 0) return;
++    static dispatch_once_t sOnce;
++    dispatch_once(&sOnce, ^{
++        // Applied after QuartzCore init_debug (never in launchd env) so 22G100 does not pick
++        // compressed/deep b3a8/RGhA swap surfaces that NativeLegacyDisplay::validateSwap rejects.
++        setenv("CA_DISABLE_FRAMEBUFFER_COMPRESSION", "1", 1);
++        setenv("CA_DISPLAY_EDR_HEADROOM", "1", 1);
++        setenv("CA_FP16_MIN_HEADROOM", "1e30", 1);
++        setenv("CA_ALLOW_EDR_MIRRORING", "0", 1);
++        CFPreferencesSetAppValue(CFSTR("CAEnableFramebufferCompression"), kCFBooleanFalse, kCFPreferencesCurrentApplication);
++        CFPreferencesSetAppValue(CFSTR("CAEnableIOSurfaceCompression"), kCFBooleanFalse, kCFPreferencesCurrentApplication);
++        CFPreferencesSetAppValue(CFSTR("CAEnableDeepFramebuffer"), kCFBooleanFalse, kCFPreferencesCurrentApplication);
++#if defined(__arm64e__)
++        uintptr_t slide = 0;
++        const NuwaQuartzCoreSites *sites = nuwaQuartzCoreSites(&slide);
++        unsigned branchCode = 0;
++        bool wroteMirror = false;
++        const bool wantBgra = nuwaBootArgSet("fb-bgra=1");
++        if (sites) {
++            if (sites->debugValues) {
++                const float one = 1.0f;
++                const float never = 1e30f;
++                (void)nuwaWriteTask(sites->debugValues + 21 * sizeof(float) + slide, &one, sizeof(one));
++                (void)nuwaWriteTask(sites->debugValues + 81 * sizeof(float) + slide, &never, sizeof(never));
++            }
++            if (sites->debugOptions) {
++                const uint8_t off = 0;
++                wroteMirror = nuwaWriteTask(sites->debugOptions + sites->debugOptionsMirroringOffset + slide, &off, sizeof(off));
++            }
++            if (wantBgra && sites->framebufferBranch) {
++                branchCode = nuwaPatchFramebufferBranch(sites->framebufferBranch + slide);
++            }
++        }
++        os_log_error(OS_LOG_DEFAULT,
++                     "[nuwa display] NativeAdrenoMetalV2 backboardd prepare: sites=%d mirror=%d fb-bgra=%d branch=0x%x",
++                     sites ? 1 : 0, wroteMirror ? 1 : 0, wantBgra ? 1 : 0, branchCode);
++#endif
++    });
++}
++
++// Backlight/AOD fix for iOS 18.6.2 22G100 (nuwa) and iOS 27: CoreBrightness in backboardd treats this board
++// as an always-on display and can stop sending brightness-nits to AppleARMBacklight after the screen sleeps.
++// Forward CoreBrightness property writes to AppleARMBacklight via IOKit (fuxi-display-power / fuxi-dim-factor /
++// fuxi-slider) and answer NO for AOD support so the physical brightness path stays active; kernel side is
++// package/AppleARMBacklight.cpp.
++static unsigned nuwaBlService;
++static int (*nuwaBlSetCFProp)(unsigned, void *, void *);
++static int nuwaBlDiagCount;
++
++static void nuwaBlDiag(NSString *msg) {
++    if (!msg || __atomic_fetch_add(&nuwaBlDiagCount, 1, __ATOMIC_RELAXED) >= 72) return;
++    os_log_error(OS_LOG_DEFAULT, "[nuwa backlight] %{public}s", msg.UTF8String);
++}
++
++static void nuwaEnsureBacklightService(void) {
++    if (nuwaBlService && nuwaBlSetCFProp) return;
++    static void *iokit = nullptr;
++    if (!iokit) iokit = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_NOW | RTLD_LOCAL);
++    if (!iokit) return;
++    if (!nuwaBlSetCFProp) nuwaBlSetCFProp = (int (*)(unsigned, void *, void *))dlsym(iokit, "IORegistryEntrySetCFProperty");
++    auto matching = (void *(*)(const char *))dlsym(iokit, "IOServiceMatching");
++    auto getService = (unsigned (*)(unsigned, void *))dlsym(iokit, "IOServiceGetMatchingService");
++    if (!nuwaBlSetCFProp || !matching || !getService) return;
++    unsigned svc = getService(0, matching("AppleARMBacklight"));
++    if (svc) nuwaBlService = svc;
++}
++
++static void nuwaSendBacklightU32(NSString *key, uint32_t value) {
++    nuwaEnsureBacklightService();
++    if (!nuwaBlService || !nuwaBlSetCFProp) return;
++    NSNumber *num = [NSNumber numberWithUnsignedInt:value];
++    nuwaBlSetCFProp(nuwaBlService, (__bridge void *)key, (__bridge void *)num);
++}
++
++static BOOL nuwaIsBrightnessKey(id keyObj) {
++    if (![keyObj isKindOfClass:[NSString class]]) return NO;
++    NSString *key = (NSString *)keyObj;
++    return [key isEqualToString:@"DisplayBrightness"] || [key isEqualToString:@"DisplayBrightness2"] ||
++           [key isEqualToString:@"DisplayBrightnessTarget"] || [key isEqualToString:@"DisplayBrightnessSliderPosition"] ||
++           [key isEqualToString:@"Brightness"] || [key isEqualToString:@"DisplayBrightnessAuto"] ||
++           [key isEqualToString:@"DisplayNitsKey"] || [key isEqualToString:@"DisplayBrightnessNits"];
++}
++
++static NSString *nuwaDescribeVal(id val) {
++    if (!val) return @"nil";
++    if ([val isKindOfClass:[NSNumber class]]) return [NSString stringWithFormat:@"num(%.3f)", [(NSNumber *)val doubleValue]];
++    if ([val isKindOfClass:[NSDictionary class]]) {
++        NSDictionary *d = (NSDictionary *)val;
++        NSMutableString *s = [NSMutableString stringWithString:@"dict{"];
++        int n = 0;
++        for (id k in d) {
++            if (n++ >= 5) { [s appendString:@".."]; break; }
++            if (n > 1) [s appendString:@","];
++            id v = d[k];
++            if ([v isKindOfClass:[NSNumber class]]) [s appendFormat:@"%@=%.3f", k, [(NSNumber *)v doubleValue]];
++            else [s appendFormat:@"%@=%s", k, object_getClassName(v)];
++        }
++        [s appendString:@"}"];
++        return s;
++    }
++    return [NSString stringWithFormat:@"%s", object_getClassName(val)];
++}
++
++static double nuwaLastBrightness = 0.5;
++static BOOL nuwaHasBrightness = NO;
++static BOOL nuwaDisplayOn = YES;
++
++static id nuwaPatchBrightnessResult(id keyObj, id result, const char *tag) {
++    if (!nuwaIsBrightnessKey(keyObj)) return result;
++    static int postLogs = 0;
++    if (__atomic_fetch_add(&postLogs, 1, __ATOMIC_RELAXED) < 8) {
++        nuwaBlDiag([NSString stringWithFormat:@"%s %@=%@ on=%d last=%.3f",
++                    tag, keyObj, nuwaDescribeVal(result), (int)nuwaDisplayOn, nuwaLastBrightness]);
++    }
++    if (!nuwaHasBrightness || nuwaLastBrightness <= 0.005 || !result) return result;
++    const double nits = 2.0 + 498.0 * nuwaLastBrightness * nuwaLastBrightness * nuwaLastBrightness;
++    if ([result isKindOfClass:[NSNumber class]]) {
++        if ([(NSNumber *)result doubleValue] < 0.001) {
++            nuwaBlDiag([NSString stringWithFormat:@"copy fix %@", keyObj]);
++            NSString *k = (NSString *)keyObj;
++            if ([k containsString:@"Nits"]) return [NSNumber numberWithDouble:nits];
++            return [NSNumber numberWithDouble:nuwaLastBrightness];
++        }
++    } else if ([result isKindOfClass:[NSDictionary class]]) {
++        NSDictionary *dict = (NSDictionary *)result;
++        NSArray *fracKeys = @[@"Brightness", @"DisplayBrightness", @"DisplayBrightnessSliderPosition", @"BrightnessLevel"];
++        NSArray *nitsKeys = @[@"NitsPhysical", @"Nits", @"DisplayBrightnessNits"];
++        BOOL changed = NO;
++        NSMutableDictionary *patched = nil;
++        for (NSString *fk in fracKeys) {
++            id v = dict[fk];
++            if ([v isKindOfClass:[NSNumber class]] && [(NSNumber *)v doubleValue] < 0.001) {
++                if (!patched) patched = [dict mutableCopy];
++                patched[fk] = [NSNumber numberWithDouble:nuwaLastBrightness];
++                changed = YES;
++            }
++        }
++        for (NSString *nk in nitsKeys) {
++            id v = dict[nk];
++            if ([v isKindOfClass:[NSNumber class]] && [(NSNumber *)v doubleValue] < 0.001) {
++                if (!patched) patched = [dict mutableCopy];
++                patched[nk] = [NSNumber numberWithDouble:nits];
++                changed = YES;
++            }
++        }
++        if (changed) {
++            nuwaBlDiag([NSString stringWithFormat:@"copy fix dict %@", keyObj]);
++            return patched;
++        }
++    }
++    return result;
++}
++
++static void nuwaObserveBrightnessProp(id keyObj, id propObj) {
++    if (![keyObj isKindOfClass:[NSString class]]) return;
++    NSString *key = (NSString *)keyObj;
++    if ([key isEqualToString:@"DisplayBrightness"] || [key isEqualToString:@"DisplayBrightness2"] ||
++        [key isEqualToString:@"DisplayBrightnessTarget"] || [key isEqualToString:@"DisplayBrightnessSliderPosition"]) {
++        double level = -1.0;
++        if ([propObj isKindOfClass:[NSNumber class]]) {
++            level = [(NSNumber *)propObj doubleValue];
++        } else if ([propObj isKindOfClass:[NSDictionary class]]) {
++            NSDictionary *dict = (NSDictionary *)propObj;
++            id b = dict[@"Brightness"] ?: dict[@"DisplayBrightness"];
++            if ([b isKindOfClass:[NSNumber class]]) level = [(NSNumber *)b doubleValue];
++        }
++        if (level >= 0.0 && level <= 1.0) {
++            nuwaLastBrightness = level;
++            nuwaHasBrightness = YES;
++            uint32_t scaled = (uint32_t)(level * 65535.0 + 0.5);
++            if (scaled > 65535u) scaled = 65535u;
++            nuwaSendBacklightU32(@"fuxi-slider", scaled);
++        }
++    } else if ([key isEqualToString:@"DisplayBrightnessFactor"] || [key isEqualToString:@"DisplayBrightnessFactorWithFade"]) {
++        double factor = -1.0;
++        if ([propObj isKindOfClass:[NSNumber class]]) {
++            factor = [(NSNumber *)propObj doubleValue];
++        } else if ([propObj isKindOfClass:[NSDictionary class]]) {
++            NSDictionary *dict = (NSDictionary *)propObj;
++            id f = dict[@"DisplayBrightnessFactor"] ?: dict[@"Factor"];
++            if ([f isKindOfClass:[NSNumber class]]) factor = [(NSNumber *)f doubleValue];
++        }
++        if (factor >= 0.0) {
++            const BOOL on = factor > 0.001;
++            const BOOL wasOn = nuwaDisplayOn;
++            nuwaDisplayOn = on;
++            if (on) {
++                uint32_t dimScaled = factor >= 0.999 ? 65535u : (uint32_t)(factor * 65535.0 + 0.5);
++                if (!wasOn) {
++                    nuwaBlDiag([NSString stringWithFormat:@"set %@=%@", key, nuwaDescribeVal(propObj)]);
++                    nuwaSendBacklightU32(@"fuxi-display-power", 1u);
++                }
++                if (dimScaled < 65535u || wasOn) {
++                    nuwaSendBacklightU32(@"fuxi-dim-factor", dimScaled);
++                }
++            } else {
++                nuwaBlDiag([NSString stringWithFormat:@"set %@=%@", key, nuwaDescribeVal(propObj)]);
++                nuwaSendBacklightU32(@"fuxi-display-power", 0u);
++            }
++        }
++    } else if ([key isEqualToString:@"DisplayMode"] || [key isEqualToString:@"DisplayPower"] || [key isEqualToString:@"DisplayState"]) {
++        if ([propObj isKindOfClass:[NSNumber class]]) {
++            const long long val = [(NSNumber *)propObj longLongValue];
++            const BOOL on = val != 0;
++            nuwaDisplayOn = on;
++            nuwaBlDiag([NSString stringWithFormat:@"set %@=%lld", key, val]);
++            nuwaSendBacklightU32(@"fuxi-display-power", on ? 1u : 0u);
++        }
++    } else if ([key hasPrefix:@"Display"] || [key hasPrefix:@"Brightness"] || [key hasPrefix:@"AOD"]) {
++        static int miscLogs = 0;
++        if (__atomic_fetch_add(&miscLogs, 1, __ATOMIC_RELAXED) < 12) {
++            nuwaBlDiag([NSString stringWithFormat:@"set %@=%@", key, nuwaDescribeVal(propObj)]);
++        }
++    }
++}
++
++static void nuwaHookBoolGetter(const char *cls, const char *name) {
++    Class c = objc_getClass(cls);
++    SEL sel = sel_registerName(name);
++    Method m = c ? class_getInstanceMethod(c, sel) : nullptr;
++    if (!m || method_getNumberOfArguments(m) != 2) return;
++    __block BOOL (*original)(id, SEL) = (BOOL (*)(id, SEL))method_getImplementation(m);
++    method_setImplementation(m, imp_implementationWithBlock(^BOOL(id selfObj) {
++        (void)original(selfObj, sel);
++        return NO;
++    }));
++    nuwaBlDiag([NSString stringWithFormat:@"hooked %s.%s -> NO", cls, name]);
++}
++
++static void nuwaHookNotifyMethods(Class cls, const char *clsName) {
++    if (!cls) return;
++    unsigned int count = 0;
++    Method *list = class_copyMethodList(cls, &count);
++    if (!list) return;
++    int shown = 0;
++    for (unsigned int i = 0; i < count; ++i) {
++        Method m = list[i];
++        SEL sel = method_getName(m);
++        const char *name = sel_getName(sel);
++        if (!name) continue;
++        const BOOL isNotif = !strncmp(name, "notifyClientsForProperty", 24) ||
++                             !strncmp(name, "sendNotification", 16) ||
++                             !strncmp(name, "notifyPropertyChanged", 21);
++        if (!isNotif) continue;
++        const unsigned int nargs = method_getNumberOfArguments(m);
++        if (nargs != 4 && nargs != 5) continue;
++        char rtype[16] = "", a2[16] = "", a3[16] = "", a4[16] = "";
++        method_getReturnType(m, rtype, sizeof(rtype));
++        method_getArgumentType(m, 2, a2, sizeof(a2));
++        method_getArgumentType(m, 3, a3, sizeof(a3));
++        if (nargs == 5) method_getArgumentType(m, 4, a4, sizeof(a4));
++        if (rtype[0] != 'v' || a2[0] != '@' || a3[0] != '@') continue;
++        if (nargs == 4) {
++            __block void (*orig)(id, SEL, id, id) = (void (*)(id, SEL, id, id))method_getImplementation(m);
++            method_setImplementation(m, imp_implementationWithBlock(^void(id selfObj, id arg0, id arg1) {
++                if (nuwaIsBrightnessKey(arg0)) {
++                    orig(selfObj, sel, arg0, nuwaPatchBrightnessResult(arg0, arg1, "notif"));
++                } else if (nuwaIsBrightnessKey(arg1)) {
++                    orig(selfObj, sel, nuwaPatchBrightnessResult(arg1, arg0, "notif"), arg1);
++                } else {
++                    orig(selfObj, sel, arg0, arg1);
++                }
++            }));
++        } else {
++            if (a4[0] != '@') continue;
++            __block void (*orig)(id, SEL, id, id, id) = (void (*)(id, SEL, id, id, id))method_getImplementation(m);
++            method_setImplementation(m, imp_implementationWithBlock(^void(id selfObj, id arg0, id arg1, id arg2) {
++                if (nuwaIsBrightnessKey(arg0)) {
++                    orig(selfObj, sel, arg0, nuwaPatchBrightnessResult(arg0, arg1, "notif3"), arg2);
++                } else if (nuwaIsBrightnessKey(arg1)) {
++                    orig(selfObj, sel, nuwaPatchBrightnessResult(arg1, arg0, "notif3"), arg1, arg2);
++                } else {
++                    orig(selfObj, sel, arg0, arg1, arg2);
++                }
++            }));
++        }
++        if (shown++ < 10) nuwaBlDiag([NSString stringWithFormat:@"hooked %s.%s", clsName, name]);
++    }
++    free(list);
++}
++
++static BOOL nuwaHookedBSI, nuwaHookedBLC, nuwaHookedModules;
++
++static void nuwaHookBrightnessProps(void) {
++    Class bsi = objc_getClass("BrightnessSystemInternal");
++    Class blc = objc_getClass("BLControl");
++    if (bsi && !nuwaHookedBSI) {
++        nuwaHookedBSI = YES;
++        SEL s3 = sel_registerName("setProperty:forKey:client:");
++        Method m3 = class_getInstanceMethod(bsi, s3);
++        if (m3 && method_getNumberOfArguments(m3) == 5) {
++            __block BOOL (*orig)(id, SEL, id, id, id) = (BOOL (*)(id, SEL, id, id, id))method_getImplementation(m3);
++            method_setImplementation(m3, imp_implementationWithBlock(^BOOL(id selfObj, id prop, id key, id client) {
++                nuwaObserveBrightnessProp(key, prop);
++                return orig(selfObj, s3, prop, key, client);
++            }));
++        }
++        SEL s2 = sel_registerName("setProperty:forKey:");
++        Method m2 = class_getInstanceMethod(bsi, s2);
++        if (m2 && method_getNumberOfArguments(m2) == 4) {
++            __block BOOL (*orig)(id, SEL, id, id) = (BOOL (*)(id, SEL, id, id))method_getImplementation(m2);
++            method_setImplementation(m2, imp_implementationWithBlock(^BOOL(id selfObj, id prop, id key) {
++                nuwaObserveBrightnessProp(key, prop);
++                return orig(selfObj, s2, prop, key);
++            }));
++        }
++        SEL c3 = sel_registerName("copyPropertyForKey:client:");
++        Method mc3 = class_getInstanceMethod(bsi, c3);
++        if (mc3 && method_getNumberOfArguments(mc3) == 4) {
++            __block void *(*orig)(id, SEL, id, id) = (void *(*)(id, SEL, id, id))method_getImplementation(mc3);
++            method_setImplementation(mc3, imp_implementationWithBlock(^void *(id selfObj, id key, id client) {
++                id obj = (__bridge_transfer id)orig(selfObj, c3, key, client);
++                id patched = nuwaPatchBrightnessResult(key, obj, "copy");
++                return (__bridge_retained void *)patched;
++            }));
++        }
++        SEL c2 = sel_registerName("copyPropertyForKey:");
++        Method mc2 = class_getInstanceMethod(bsi, c2);
++        if (mc2 && method_getNumberOfArguments(mc2) == 3) {
++            __block void *(*orig)(id, SEL, id) = (void *(*)(id, SEL, id))method_getImplementation(mc2);
++            method_setImplementation(mc2, imp_implementationWithBlock(^void *(id selfObj, id key) {
++                id obj = (__bridge_transfer id)orig(selfObj, c2, key);
++                id patched = nuwaPatchBrightnessResult(key, obj, "copy");
++                return (__bridge_retained void *)patched;
++            }));
++        }
++        nuwaHookNotifyMethods(bsi, "BSI");
++        nuwaBlDiag(@"BSI brightness property hooks installed");
++    }
++    if (blc && !nuwaHookedBLC) {
++        nuwaHookedBLC = YES;
++        SEL sb = sel_registerName("setPropertyWithKey:property:client:");
++        Method mb = class_getInstanceMethod(blc, sb);
++        if (mb && method_getNumberOfArguments(mb) == 5) {
++            __block BOOL (*orig)(id, SEL, id, id, id) = (BOOL (*)(id, SEL, id, id, id))method_getImplementation(mb);
++            method_setImplementation(mb, imp_implementationWithBlock(^BOOL(id selfObj, id key, id prop, id client) {
++                nuwaObserveBrightnessProp(key, prop);
++                return orig(selfObj, sb, key, prop, client);
++            }));
++        }
++        SEL cb = sel_registerName("copyPropertyWithKey:client:");
++        Method mcb = class_getInstanceMethod(blc, cb);
++        if (mcb && method_getNumberOfArguments(mcb) == 4) {
++            __block void *(*orig)(id, SEL, id, id) = (void *(*)(id, SEL, id, id))method_getImplementation(mcb);
++            method_setImplementation(mcb, imp_implementationWithBlock(^void *(id selfObj, id key, id client) {
++                id obj = (__bridge_transfer id)orig(selfObj, cb, key, client);
++                id patched = nuwaPatchBrightnessResult(key, obj, "blc-copy");
++                return (__bridge_retained void *)patched;
++            }));
++        }
++        nuwaHookNotifyMethods(blc, "BLC");
++        nuwaBlDiag(@"BLControl property hooks installed");
++    }
++    if (!nuwaHookedModules) {
++        Class cbd = objc_getClass("CBDisplayModuleiOS");
++        Class cbdisp = objc_getClass("CBDisplayModule");
++        Class cbm = objc_getClass("CBModule");
++        if (cbd || cbdisp || cbm) {
++            nuwaHookedModules = YES;
++            if (cbd) nuwaHookNotifyMethods(cbd, "CBD");
++            if (cbdisp) nuwaHookNotifyMethods(cbdisp, "CBDisp");
++            if (cbm) nuwaHookNotifyMethods(cbm, "CBM");
++        }
++    }
++}
++
++static BOOL nuwaAodStateHooked, nuwaAodModuleHooked;
++
++static void nuwaHookAod(void) {
++    nuwaHookBrightnessProps();
++    if (!nuwaAodStateHooked && objc_getClass("CBAODState")) {
++        nuwaAodStateHooked = YES;
++        nuwaHookBoolGetter("CBAODState", "isAODSupported");
++    }
++    if (!nuwaAodModuleHooked && objc_getClass("CBAODModule")) {
++        nuwaAodModuleHooked = YES;
++        nuwaHookBoolGetter("CBAODModule", "aodEnabled");
++    }
++}
++
++static BOOL (*nuwaOrigInitBLControl)(id, SEL, long long);
++
++static BOOL nuwaInitBLControl(id selfObj, SEL command, long long mode) {
++    return nuwaOrigInitBLControl(selfObj, command, mode == 3 ? 1 : mode);
++}
++
++static BOOL nuwaBacklightModeDone;
++
++static void nuwaHookBacklightMode(void) {
++    if (nuwaBacklightModeDone) return;
++    Class bsi = objc_getClass("BrightnessSystemInternal");
++    if (!bsi) return;
++    Method method = class_getInstanceMethod(bsi, sel_registerName("initBLControl:"));
++    char type[16] = "";
++    if (method) method_getArgumentType(method, 2, type, sizeof(type));
++    if (!method || method_getNumberOfArguments(method) != 3 || !type[0] || !strchr("qQlL", type[0])) {
++        nuwaBacklightModeDone = YES;
++        nuwaBlDiag(@"initBLControl: ABI mismatch; inactive");
++        return;
++    }
++    nuwaOrigInitBLControl = (BOOL (*)(id, SEL, long long))method_setImplementation(method, (IMP)nuwaInitBLControl);
++    nuwaBacklightModeDone = YES;
++    nuwaBlDiag(@"physical brightness control selected (initBLControl: mode 3 -> 1)");
++}
++
++static void nuwaBacklightRetry(void) {
++    static bool loaded;
++    if (!loaded && !objc_getClass("BrightnessSystemInternal")) {
++        loaded = true;
++        dlopen("/System/Library/PrivateFrameworks/CoreBrightness.framework/CoreBrightness", RTLD_NOW | RTLD_LOCAL);
++    }
++    nuwaHookBacklightMode();
++    nuwaHookAod();
++}
++
++__attribute__((constructor)) static void nuwaBacklightMode(void) {
++    const char *prog = getprogname();
++    if (!prog || strcmp(prog, "backboardd") != 0) return;
++    @autoreleasepool {
++        if (!objc_getClass("BrightnessSystemInternal")) {
++            dlopen("/System/Library/PrivateFrameworks/CoreBrightness.framework/CoreBrightness", RTLD_NOW);
++        }
++        nuwaHookBacklightMode();
++    }
++}
++
++__attribute__((constructor)) static void nuwaBacklightHooks(void) {
++    const char *prog = getprogname();
++    if (!prog || strcmp(prog, "backboardd") != 0) return;
++    @autoreleasepool {
++        nuwaHookAod();
++        for (int i = 1; i <= 40; ++i) {
++            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)i * 250 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
++                @autoreleasepool { nuwaBacklightRetry(); }
++            });
++        }
++    }
++}
++
++#endif

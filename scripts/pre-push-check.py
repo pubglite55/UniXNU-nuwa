@@ -144,6 +144,7 @@ def check_patches():
     step('2. Patch stack stat validation (unixnu-patches + patches/xnu-11417)')
     patches = []
     patches.extend(sorted((DEVICE / 'unixnu-patches').glob('*.patch')))
+    patches.extend(sorted((DEVICE / 'patches/nativemetal').glob('*.patch')))
     series = DEVICE / 'patches/xnu-11417/series'
     if series.is_file():
         for raw in series.read_text(encoding='utf-8').splitlines():
@@ -523,6 +524,8 @@ def check_host_tests():
     print(f'  {checkdirs}')
     board_overrides = run_cmd([sys.executable, str(DEVICE / 'scripts/check-board-overrides.py')]).strip().splitlines()[-1]
     print(f'  {board_overrides}')
+    nm_mig = run_cmd([sys.executable, str(DEVICE / 'scripts/check-nativemetal-migration.py')]).strip().splitlines()[-1]
+    print(f'  {nm_mig}')
 
 
 def check_symbol_hygiene():

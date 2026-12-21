@@ -156,6 +156,7 @@ jobs:
           xcrun clang -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Ipackage package/tests/nuwa_ftm5_host.c -o "$RUNNER_TEMP/nuwa_ftm5_host"
           "$RUNNER_TEMP/nuwa_ftm5_host"
           python3 scripts/check-union-root-checkdirs-host.py
+          python3 scripts/check-nativemetal-migration.py
       - name: test device cust and root image tooling
         working-directory: device
         run: |
@@ -207,6 +208,12 @@ jobs:
             git update-index --cacheinfo 160000,58e5461ed3b751e4c91426b72d8686419abe9550,drivers/AppleKeyStoreState
             echo "::warning::AppleKeyStoreState pinned at 58e5461"
           fi
+      - uses: actions/checkout@v4
+        with:
+          repository: UniXNU/NativeMetal
+          ref: 24d15979cf470f90b312c2c5db42f41a80638e0b
+          path: UniXNU/drivers/NativeMetal
+          submodules: false
       - name: apply device and OS profile patches
         working-directory: UniXNU
         run: |
@@ -214,6 +221,7 @@ jobs:
             echo "apply $p"
             git apply "$p"
           done
+          python3 scripts/test-rust-pac-rewrite.py
           cp ../device/scripts/fileset-24A446-d94ap-symbols.json kits/XnuPrelink/fixtures/
           cp ../device/scripts/fileset-22G100-d64ap-symbols.json kits/XnuPrelink/fixtures/
           for p in ../device/patches/xnuprelink/*.patch; do
@@ -221,6 +229,11 @@ jobs:
             git -C kits/XnuPrelink apply "$PWD/$p"
           done
           cp ../device/scripts/data/ioaccelerator-base-abi-22G100.json scripts/data/
+          for p in ../device/patches/nativemetal/*.patch; do
+            echo "apply NativeMetal $p"
+            git -C drivers/NativeMetal apply "$PWD/$p"
+          done
+          python3 ../device/scripts/check-nativemetal-migration.py --nativemetal drivers/NativeMetal --applied
           for p in ../device/patches/adrenometal/*.patch; do
             echo "apply AdrenoMetal $p"
             git -C drivers/AdrenoMetal apply "$PWD/$p"
@@ -535,6 +548,21 @@ jobs:
           python3 "$built/tree/drivers/QcaBluetooth/tools/test-geni.py"
           python3 "$built/tree/drivers/QcaBluetooth/tools/test-runtime.py"
           python3 scripts/check-video-platform.py --tree "$built/tree"
+          python3 - "$built/tree/build/native-metal-plugin-ios18/NativeAdrenoMetal.bundle/gpu-build.json" <<'PY'
+          import json, pathlib, sys
+          p = pathlib.Path(sys.argv[1])
+          if not p.is_file():
+              raise SystemExit(f'missing NativeMetal gpu-build.json: {p}')
+          doc = json.loads(p.read_text(encoding='utf-8'))
+          assert doc.get('backend') == 'native_adreno740', doc
+          assert doc.get('driver') == 'NativeAdrenoMetalV2', doc
+          assert doc.get('m2v_runtime') is False, doc
+          assert doc.get('turnip_runtime') is False, doc
+          assert doc.get('objc_sync_imports') == 0, doc
+          assert doc.get('objc_msgsend_stubs') == 0, doc
+          assert doc.get('cxx_objc_personality_imports') == 0, doc
+          print('PASS: NativeMetal iOS 18 bundle gpu-build.json verified:', doc.get('driver_rev'), doc.get('target'))
+          PY
       - uses: actions/cache/save@v4
         if: always() && steps.data-cache.outputs.cache-hit != 'true' && hashFiles(format('UniXNU/out/nuwa/{0}/{1}/runtime/data.dbr', steps.vars.outputs.os_profile, steps.vars.outputs.defconfig)) != ''
         with:

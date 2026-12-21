@@ -1,0 +1,2440 @@
+diff --git a/components.toml b/components.toml
+index 355d8af..e27ccb4 100644
+--- a/components.toml
++++ b/components.toml
+@@ -98,26 +98,44 @@ outputs = ["build/adreno740/libAdreno740.a"]
+ legacy_name = "NativeAdreno"
+ legacy_outputs = { "build/native-adreno/libNativeAdreno.a" = "build/adreno740/libAdreno740.a" }
+ 
++[[component]]
++id = "NativeMetal"
++kind = "driver"
++function = "Direct Adreno 740 Metal userspace driver (AIR to NIR to ir3 to PM4, mainline GPU frontend)"
++scope = "graphics"
++repository = "https://github.com/UniXNU/NativeMetal.git"
++revision = "24d15979cf470f90b312c2c5db42f41a80638e0b"
++path = "drivers/NativeMetal"
++hardware = ["Adreno 740", "SM8550", "kernel GPU user-client ABI"]
++os_abi = ["ios-18.6.2-22G100", "ipados-27.0.1-24A446", "macos-27.3-26C5035r"]
++board_dependencies = ["display integration"]
++verified_devices = ["sheng"]
++dependencies = ["Adreno740", "AdrenoPM4"]
++source_files = ["objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm", "cpp/pm4-a740/src/emitter.cpp", "cpp/air-to-nir/src/air_to_nir.cpp", "rust/native-metal-v2-ffi/src/lib.rs"]
++runtime_identifiers = ["NativeMetal", "NativeAdrenoMetalV2", "NativeAdrenoMetal.bundle", "NativeAdrenoMetal", "org.blu-sharky.NativeAdrenoMetal"]
++build_stage = "payload"
++build = ["build-native-metal-plugin.py"]
++outputs = ["build/native-metal-plugin/NativeAdrenoMetal.bundle"]
++
+ [[component]]
+ id = "AdrenoMetal"
+ repository_id = 1426849428
+ kind = "driver"
+-function = "Metal frontend through metal2vulkan and Turnip"
++function = "Deprecated legacy Metal frontend through metal2vulkan and Turnip (use NativeMetal)"
+ scope = "graphics"
+ repository = "https://github.com/UniXNU/AdrenoMetal.git"
+ revision = "bfb49d4e7230e03898a51dea0d51c2ba79e69645"
+ path = "drivers/AdrenoMetal"
+ hardware = ["Turnip Darwin backend", "kernel GPU user-client ABI"]
+-os_abi = ["ipados-17.7.11-21H461", "macos-27.3-26C5035r"]
++os_abi = ["ipados-17.7.11-21H461", "ios-18.6.2-22G100", "ipados-27.0.1-24A446", "macos-27.3-26C5035r"]
+ board_dependencies = ["display integration", "shader cache"]
+ verified_devices = ["sheng"]
+ dependencies = ["Adreno740", "AdrenoPM4"]
+ source_files = ["NativeAdrenoMetalPlugin.mm", "NativeBridgeMetalFrontend.mm", "bridge/NativeMetalBridge.rs"]
+-runtime_identifiers = ["NativeMetal", "NativeAdrenoMetalPlugin.mm", "NativeBridgeMetalFrontend.mm", "bridge/NativeMetalBridge.rs", "NativeAdrenoMetal.bundle", "NativeAdrenoMetal", "org.blu-sharky.NativeAdrenoMetal", "libvulkan_freedreno.dylib"]
++runtime_identifiers = ["NativeAdrenoMetalPlugin.mm", "NativeBridgeMetalFrontend.mm", "bridge/NativeMetalBridge.rs", "NativeAdrenoMetal.bundle", "NativeAdrenoMetal", "org.blu-sharky.NativeAdrenoMetal", "libvulkan_freedreno.dylib"]
+ build_stage = "payload"
+ build = ["build-adreno-metal-plugin.py"]
+ outputs = ["build/adreno-metal-plugin/NativeAdrenoMetal.bundle"]
+-legacy_name = "NativeMetal"
+ 
+ [[component]]
+ id = "ShengUfs"
+diff --git a/scripts/build-boot-runtime.py b/scripts/build-boot-runtime.py
+index c3d74ec..bf8fce4 100644
+--- a/scripts/build-boot-runtime.py
++++ b/scripts/build-boot-runtime.py
+@@ -122,6 +122,13 @@ def build_plugin(target):
+     return ROOT / 'build' / {'ios18': 'adreno-metal-plugin18', 'ios27': 'adreno-metal-plugin27', 'macos27': 'adreno-metal-plugin-macos27'}.get(target, 'adreno-metal-plugin')
+ 
+ 
++def build_native_plugin(target='macos27'):
++    out_dir = ROOT / f'build/native-metal-plugin-{target}'
++    script('build-native-metal-plugin.py', '--target', target,
++           '--out', out_dir / 'NativeAdrenoMetal.bundle', '--pagesize', '4096')
++    return out_dir
++
++
+ def build_boot_shims(work, base=None):
+     """macOS on a read-only root container: the owner apfs_boot_util (scripts/macos-boot-shims) below bootshim/ of the addon
+     (BASE, or one of its own), which the kernel shows over apfs.fs/Contents/Resources with apfs-boot-shim=1."""
+@@ -335,8 +342,14 @@ def main():
+                     script('make-data-seed.py', mount, seed, '--gib', str(request['data_gib']),
+                            '--build', request['build'], *(['--skip-setup'] if request.get('skip_setup') else []))
+                 if addon is None and want_addon:
+-                    prime_list = make_prime_list(request, work, mount) if request['target'] == 'macos27' else None
+-                    plugin = build_plugin(request['target'])
++                    gpu_backend = request.get('gpu_backend') or ('native' if request['target'] in ('macos27', 'ios27') else 'm2v')
++                    if gpu_backend not in ('native', 'm2v'):
++                        raise SystemExit(f'unsupported gpu_backend: {gpu_backend}')
++                    prime_list = (make_prime_list(request, work, mount)
++                                  if request['target'] == 'macos27' and gpu_backend == 'm2v' else None)
++                    plugin = (build_native_plugin(request['target'])
++                              if request['target'] in ('macos27', 'ios27', 'ios18') and gpu_backend == 'native'
++                              else build_plugin(request['target']))
+                     extra = []
+                     if prime_list is not None:
+                         extra += ['--prime-list', prime_list]
+@@ -348,6 +361,8 @@ def main():
+                     # macOS: the plugin goes to /Library/GPUBundles (GPUBundles/ files; the kernel writes and protects them).
+                     if request['target'] == 'macos27':
+                         extra += ['--prefix', 'GPUBundles']
++                        if gpu_backend == 'native':
++                            extra += ['--allow-no-shader-cache']
+                     script('make-gpu-addon.py', '--publish', '--no-daemon', *extra, candidate,
+                            env=dict(os.environ, ADRENO_PLUGIN_DIR=str(plugin)))
+                     if request.get('boot_shims'):
+diff --git a/scripts/build-native-metal-plugin.py b/scripts/build-native-metal-plugin.py
+new file mode 100644
+index 0000000..143d302
+--- /dev/null
++++ b/scripts/build-native-metal-plugin.py
+@@ -0,0 +1,1216 @@
++#!/usr/bin/env python3
++"""Build & validate the standalone arm64e NativeAdrenoMetal.bundle from UniXNU/NativeMetal (zero m2v / zero Turnip).
++
++Modes:
++  --check-env              Verify host toolchains, SDK private IOGPU, PAC rewriter, and prebuilt
++                           arm64e Mesa compiler static archives without compiling.
++  --source DIR --dry-run   Ensure/check host environment, inspect NativeMetal source layout, and print build steps.
++  --source DIR             Ensure Mesa compiler archives, build arm64e NativeAdrenoMetal.bundle with Switch
++                           release hardening (-O3 -DNDEBUG -fno-exceptions -fno-rtti ...), seed precompiled
++                           macOS 27 desktop .nmir3 shaders into Contents/Resources/air-cache, 4 KiB-page sign,
++                           and run strict post-link Mach-O hygiene audit.
++"""
++import argparse
++import concurrent.futures
++import contextlib
++import hashlib
++import io
++import json
++import os
++from pathlib import Path
++import plistlib
++import re
++import shutil
++import struct
++import subprocess
++import sys
++import tarfile
++import tempfile
++import tomllib
++
++ROOT = Path(__file__).resolve().parents[1]
++sys.path.insert(0, str(ROOT / 'scripts'))
++from mesa_patch_identity import validate_recorded_patches
++
++def _default_source() -> Path:
++    for env_key in ('NATIVE_METAL_DIR', 'UNIXNU_NATIVEMETAL_DIR'):
++        if os.environ.get(env_key):
++            return Path(os.environ[env_key])
++    in_tree = ROOT / 'drivers/NativeMetal'
++    if in_tree.is_dir():
++        return in_tree
++    return ROOT.parent / 'NativeMetal'
++
++
++DEFAULT_SOURCE = _default_source()
++DEFAULT_PAGESIZE = int(os.environ.get('UNIXNU_PAGE_SIZE', '4096'))
++if DEFAULT_PAGESIZE not in (4096, 16384):
++    DEFAULT_PAGESIZE = 4096
++DEFAULT_TARGET = 'macos27'
++DEFAULT_OUT = ROOT / 'build/native-metal-plugin-macos27/NativeAdrenoMetal.bundle'
++DEFAULT_MESA_ARM64E = ROOT / 'build/mesa-tu-macos27'
++DEFAULT_MESA_HOST = ROOT / 'build/mesa-compiler-host'
++DEFAULT_MESA_SRC = ROOT / '.cache/mesa-work'
++DEFAULT_WORK = ROOT / 'build/native-metal-v2-work'
++DEFAULT_SEED_CACHE_DIR = ROOT / 'build/native-metal-air-seed-macos27'
++MACOS27_PROFILE = ROOT / 'profiles/os/macos-27.3-26C5035r/profile.toml'
++EXPECTED_MESA_COMMIT = '85fda3b36405bcaea8bffc64aa4f2651dc90770d'
++TRIPLE = 'arm64e-apple-macos27.0'
++RUST_TRIPLE = 'arm64e-apple-darwin'
++TARGET_CONFIG = {
++    'macos27': {
++        'sdk': 'macosx',
++        'triple': 'arm64e-apple-macos27.0',
++        'rust_triple': 'arm64e-apple-darwin',
++        'deploy_env': 'MACOSX_DEPLOYMENT_TARGET',
++        'deploy_ver': '27.0',
++        'default_out': ROOT / 'build/native-metal-plugin-macos27/NativeAdrenoMetal.bundle',
++        'default_mesa': ROOT / 'build/mesa-tu-macos27',
++        'default_work': ROOT / 'build/native-metal-v2-work',
++        'macos': True,
++    },
++    'ios27': {
++        'sdk': 'iphoneos',
++        'triple': 'arm64e-apple-ios27.0',
++        'rust_triple': 'arm64e-apple-ios',
++        'deploy_env': 'IPHONEOS_DEPLOYMENT_TARGET',
++        'deploy_ver': '27.0',
++        'default_out': ROOT / 'build/native-metal-plugin-ios27/NativeAdrenoMetal.bundle',
++        'default_mesa': ROOT / 'build/mesa-tu-ios27',
++        'default_work': ROOT / 'build/native-metal-v2-work-ios27',
++        'macos': False,
++    },
++    'ios18': {
++        'sdk': 'iphoneos',
++        'triple': 'arm64e-apple-ios18.0',
++        'rust_triple': 'arm64e-apple-ios',
++        'deploy_env': 'IPHONEOS_DEPLOYMENT_TARGET',
++        'deploy_ver': '18.0',
++        'default_out': ROOT / 'build/native-metal-plugin-ios18/NativeAdrenoMetal.bundle',
++        'default_mesa': ROOT / 'build/mesa-tu-ios18',
++        'default_work': ROOT / 'build/native-metal-v2-work-ios18',
++        'macos': False,
++    },
++}
++RUST_WORKSPACE_CRATES = (
++    'native-metal-schema',
++    'metal-plan',
++    'backend-xnu-adreno',
++    'native-metal-v2-ffi',
++)
++
++# Core macOS 27 desktop compositor, UI, browser, photo, and media frameworks whose static fc=0 AIR shaders are
++# pre-seeded into Contents/Resources/air-cache from the IPSW OS image so WindowServer / Safari / Photos / Finder
++# hit precompiled .nmir3 on cold boot (missing directories are skipped; slices are SHA-256 deduplicated).
++CORE_DESKTOP_FRAMEWORK_RELPATHS = (
++    'System/Library/PrivateFrameworks/SkyLight.framework',
++    'System/Library/Frameworks/QuartzCore.framework',
++    'System/Library/PrivateFrameworks/RenderBox.framework',
++    'System/Library/Frameworks/CoreImage.framework',
++    'System/Library/PrivateFrameworks/MediaCoreUI.framework',
++    'System/Library/Frameworks/MediaCoreUI.framework',
++    'System/Library/PrivateFrameworks/CoreUI.framework',
++    'System/Library/PrivateFrameworks/IconRendering.framework',
++    'System/Library/Frameworks/SwiftUI.framework',
++    'System/Library/PrivateFrameworks/SwiftUI.framework',
++    'System/Library/Frameworks/WebKit.framework',
++    'System/Library/PrivateFrameworks/WebKit.framework',
++    'System/Library/Frameworks/WebCore.framework',
++    'System/Library/PrivateFrameworks/WebCore.framework',
++    'System/Cryptexes/OS/System/Library/Frameworks/WebKit.framework',
++    'System/Cryptexes/OS/System/Library/PrivateFrameworks/WebCore.framework',
++    'System/Library/PrivateFrameworks/NeutrinoCore.framework',
++    'System/Library/PrivateFrameworks/PhotoImaging.framework',
++    'System/Library/PrivateFrameworks/PhotosUICore.framework',
++    'System/Library/Frameworks/VideoToolbox.framework',
++    'System/Library/Frameworks/CoreMedia.framework',
++)
++
++# Only Mesa compiler/IR3 static archives — strictly NO src/vulkan/** or libvulkan_freedreno.dylib!
++MESA_COMPILER_ARCHIVES = (
++    'src/freedreno/ir3/libfreedreno_ir3.a',
++    'src/freedreno/isa/libir3encode.a',
++    'src/freedreno/isa/libir3decode.a',
++    'src/freedreno/common/libfreedreno_common.a',
++    'src/freedreno/fdl/libfreedreno_layout.a',
++    'src/compiler/spirv/libvtn.a',
++    'src/compiler/nir/libnir.a',
++    'src/compiler/libcompiler.a',
++    'src/compiler/isaspec/libisaspec.a',
++    'src/util/libmesa_util.a',
++    'src/c11/impl/libmesa_util_c11.a',
++    'src/util/libmesa_util_simd.a',
++    'src/util/blake3/libblake3.a',
++    'src/util/libxmlconfig.a',
++)
++
++PAC_RENAMES = {
++    '_pthread_create': '_nmb_pac_pthread_create',
++    '__tlv_atexit': '_nmb_pac_tlv_atexit',
++    '_atexit': '_nmb_pac_atexit',
++    '___cxa_atexit': '_nmb_pac_cxa_atexit',
++    '__dyld_register_func_for_add_image': '_nmb_pac_dyld_register_func_for_add_image',
++    '__Unwind_Backtrace': '_nmb_pac_Unwind_Backtrace',
++    '_dlsym': '_nmb_pac_dlsym',
++}
++
++FORBIDDEN_DYLIB_PATTERNS = (
++    'libvulkan',
++    'metal2vulkan',
++    'freedreno',
++    'turnip',
++    'm2v',
++)
++
++FORBIDDEN_SYMBOL_REGEXES = (
++    re.compile(r'metal2vulkan_runtime', re.I),
++    re.compile(r'^_?vk(Create|Destroy|Allocate|Free|Queue|Cmd|GetInstanceProcAddr|GetDeviceProcAddr|_icd)'),
++    re.compile(r'^_?tu_(device|queue|cmd|cs|bo|image|pipeline|shader|shader_compile|vk)'),
++)
++
++OBJC_SYNC_SYMBOLS = frozenset(('_objc_sync_enter', '_objc_sync_exit'))
++CXX_OBJC_PERSONALITY_SYMBOLS = frozenset(('___gxx_personality_v0', '___objc_personality_v0'))
++
++
++def require(ok, msg):
++    if not ok:
++        raise SystemExit('[ERROR] ' + msg)
++
++
++def capture(cmd, env=None):
++    return subprocess.check_output([str(c) for c in cmd], text=True, env=env).strip()
++
++
++def run(cmd, env=None, cwd=None):
++    print('+', ' '.join(map(str, cmd)), flush=True)
++    subprocess.run([str(c) for c in cmd], check=True, env=env, cwd=cwd)
++
++
++def find_tool(name, extra_paths=()):
++    for cand in (*extra_paths, shutil.which(name) or ''):
++        if cand and Path(cand).is_file():
++            return str(Path(cand))
++    return None
++
++
++def clean_compiler_env(base_env=None):
++    src = os.environ if base_env is None else base_env
++    return {k: v for k, v in src.items()
++            if not k.startswith(('IR3_', 'FD_MESA_', 'NIR_', 'MESA_SHADER_', 'TU_'))}
++
++
++def resolve_rust_toolchain(rustup: str | None) -> str | None:
++    """Resolve Rust toolchain for -Z build-std: env override > installed 1.98.0 > active default."""
++    override = os.environ.get('UNIXNU_RUST_TOOLCHAIN', '').strip()
++    if override:
++        return override
++    if rustup:
++        try:
++            installed = capture([rustup, 'toolchain', 'list']).splitlines()
++            if any(line.startswith('1.98.0') for line in installed):
++                return '1.98.0'
++        except Exception:
++            pass
++    return None
++
++
++def compute_rust_source_stamp(source: Path, driver_rev: str, rust_crate: str = 'native-metal-v2-ffi',
++                              rust_triple: str = RUST_TRIPLE) -> dict:
++    """Compute a content-addressed stamp over NativeMetal Rust sources and Cargo manifests.
++
++    Switching git worktrees or restoring files whose mtimes predate a previous build's
++    cargo-target artifacts would otherwise let cargo reuse stale rlibs/staticlibs.
++    """
++    resolved_source = source.resolve()
++    tracked_files: list[Path] = []
++    for root_file in (
++        resolved_source / 'Cargo.toml',
++        resolved_source / 'Cargo.lock',
++        resolved_source / '.cargo/config.toml',
++        resolved_source / '.cargo/config',
++    ):
++        if root_file.is_file():
++            tracked_files.append(root_file)
++    for sub_rel in ('rust', 'schema/rust'):
++        sub_dir = resolved_source / sub_rel
++        if not sub_dir.is_dir():
++            continue
++        for p in sorted(sub_dir.rglob('*')):
++            if not p.is_file():
++                continue
++            rel_parts = p.relative_to(resolved_source).parts
++            if 'target' in rel_parts or '.git' in rel_parts:
++                continue
++            if p.suffix == '.rs' or p.name in ('Cargo.toml', 'Cargo.lock'):
++                tracked_files.append(p)
++
++    hasher = hashlib.sha256()
++    seen_rels: set[str] = set()
++    for p in sorted(tracked_files, key=lambda item: item.relative_to(resolved_source).as_posix()):
++        rel_posix = p.relative_to(resolved_source).as_posix()
++        if rel_posix in seen_rels:
++            continue
++        seen_rels.add(rel_posix)
++        data = p.read_bytes()
++        hasher.update(f'{rel_posix}\0{len(data)}\0'.encode())
++        hasher.update(data)
++
++    return {
++        'source': str(resolved_source),
++        'driver_rev': driver_rev,
++        'rust_triple': rust_triple,
++        'rust_crate': rust_crate,
++        'content_sha256': hasher.hexdigest(),
++    }
++
++
++def ensure_fresh_rust_workspace(work: Path, cargo: str, rust_manifest: Path, cargo_target: Path,
++                                source: Path, driver_rev: str, rust_crate: str,
++                                cargo_env: dict, *, rust_triple: str = RUST_TRIPLE,
++                                rust_toolchain: str | None = '1.98.0') -> tuple[Path, dict]:
++    """Clean NativeMetal workspace Rust crates when source tree, revision, or Rust content changes."""
++    stamp_path = work / 'rust-source-stamp.json'
++    current_stamp = compute_rust_source_stamp(source, driver_rev, rust_crate, rust_triple=rust_triple)
++    prev_stamp = None
++    if stamp_path.is_file():
++        try:
++            prev_stamp = json.loads(stamp_path.read_text())
++        except Exception:
++            prev_stamp = None
++
++    if prev_stamp != current_stamp:
++        stamp_path.unlink(missing_ok=True)
++        if cargo_target.exists():
++            crates = list(RUST_WORKSPACE_CRATES)
++            if rust_crate not in crates:
++                crates.append(rust_crate)
++            pkg_args = [arg for pkg in crates for arg in ('-p', pkg)]
++            tc_args = [f'+{rust_toolchain}'] if rust_toolchain else []
++            run([cargo, *tc_args, 'clean', '--release', '--target', rust_triple,
++                 '--manifest-path', rust_manifest, '--target-dir', cargo_target, *pkg_args],
++                env=cargo_env)
++    return stamp_path, current_stamp
++
++
++def compiler_flag_sets(sdk: str, debug: bool = False, target: str = DEFAULT_TARGET):
++    """Return (c_flags, cxx_flags, objcxx_flags) for arm64e plugin TUs.
++
++    Release mode matches Switch (0ec74620 / b95bd0c1) and build-adreno-metal-plugin.py (837be218):
++    -O3 -DNDEBUG, disabled C++/ObjC/ARC exceptions, disabled unwind tables & RTTI & stack protector,
++    hidden inline visibility, and direct _objc_msgSend calls (zero __objc_stubs).
++    """
++    triple = TARGET_CONFIG[target]['triple']
++    base = ['-target', triple, '-isysroot', sdk]
++    if debug:
++        dbg = [*base, '-O2', '-g', '-fstack-protector-strong']
++        return list(dbg), list(dbg), list(dbg)
++
++    c_flags = [
++        *base,
++        '-O3', '-DNDEBUG',
++        '-fno-exceptions',
++        '-fno-unwind-tables', '-fno-asynchronous-unwind-tables',
++        '-fno-stack-protector',
++    ]
++    cxx_flags = [
++        *base,
++        '-O3', '-DNDEBUG',
++        '-fno-exceptions', '-fno-cxx-exceptions',
++        '-fno-unwind-tables', '-fno-asynchronous-unwind-tables',
++        '-fno-rtti', '-fno-stack-protector',
++        '-fvisibility-inlines-hidden',
++    ]
++    objcxx_flags = [
++        *cxx_flags,
++        '-fno-objc-exceptions', '-fno-objc-arc-exceptions',
++        '-fno-objc-msgsend-selector-stubs',
++    ]
++    return c_flags, cxx_flags, objcxx_flags
++
++
++def extract_mtlb_slice(path: Path) -> bytes | None:
++    """Extract the highest-version AIR MTLB slice from a raw MTLB or FAT32 (0xcafebabe) .metallib file.
++
++    Returns None for non-MTLB files or precompiled Apple GPU binary archives lacking an AIR MTLB slice,
++    matching NativeMetal/cpp/air-to-nir/src/mtlb_parser.cpp slice selection without reading 100+ MiB GPU slices.
++    """
++    try:
++        size = path.stat().st_size
++    except OSError:
++        return None
++    if size < 88:
++        return None
++    with path.open('rb') as f:
++        hdr = f.read(8)
++        if len(hdr) < 8:
++            return None
++        if hdr[:4] == b'MTLB':
++            f.seek(0)
++            return f.read()
++        magic_be, nfat = struct.unpack('>II', hdr)
++        if magic_be != 0xcafebabe or nfat == 0 or nfat > 64 or 8 + nfat * 20 > size:
++            return None
++        archs = f.read(nfat * 20)
++        if len(archs) != nfat * 20:
++            return None
++        best_ver = None
++        best_range = None
++        for i in range(nfat):
++            _, _, off, sz, _ = struct.unpack_from('>IIIII', archs, i * 20)
++            if sz < 88 or off + sz > size:
++                continue
++            f.seek(off)
++            shdr = f.read(16)
++            if len(shdr) < 16 or shdr[:4] != b'MTLB':
++                continue
++            vmaj, vmin = struct.unpack_from('<HH', shdr, 6)
++            omaj, omin = struct.unpack_from('<HH', shdr, 12)
++            ver = (vmaj, vmin, omaj, omin)
++            if best_ver is None or ver > best_ver:
++                best_ver = ver
++                best_range = (off, sz)
++        if best_range is None:
++            return None
++        f.seek(best_range[0])
++        return f.read(best_range[1])
++
++
++def ensure_mesa_compiler_archives(mesa_arm64e: Path, mesa_src: Path, target: str = DEFAULT_TARGET):
++    """Ensure pinned Mesa source, Meson target configuration, and the 14 compiler archives exist."""
++    pins = json.loads((ROOT / 'scripts/data/adreno-compiler-inputs.json').read_text())
++    if not (mesa_src / '.git').exists():
++        mesa_src.mkdir(parents=True, exist_ok=True)
++        run(['git', 'init', '-q', mesa_src])
++        run(['git', '-C', mesa_src, 'fetch', '--depth=1',
++             pins['mesa'].get('mirror', pins['mesa']['repository']), pins['mesa']['commit']])
++        run(['git', '-C', mesa_src, 'checkout', '--detach', 'FETCH_HEAD'])
++        for patch in pins['patches']:
++            run(['git', '-C', mesa_src, 'apply', ROOT / patch])
++    mesa_rev = capture(['git', '-C', mesa_src, 'rev-parse', 'HEAD'])
++    require(mesa_rev == EXPECTED_MESA_COMMIT,
++            f'{mesa_src}: Mesa HEAD {mesa_rev} != expected {EXPECTED_MESA_COMMIT}')
++
++    venv = ROOT / '.cache/mesa-venv'
++    venv_py = venv / 'bin/python'
++    if not venv_py.is_file():
++        run([sys.executable, '-m', 'venv', venv])
++    deps_ok = subprocess.run(
++        [str(venv_py), '-c', 'import mesonbuild, mako, markupsafe, packaging, yaml, ply'],
++        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
++    ).returncode == 0
++    if not deps_ok:
++        run([venv_py, '-m', 'pip', 'install', '-r', ROOT / 'scripts/requirements-adreno-compiler.txt'])
++
++    if not (mesa_arm64e / 'build.ninja').is_file():
++        # build-turnip-darwin.py validates recorded patches when configuring ROOT/.cache/mesa-work.
++        if mesa_src.resolve() == DEFAULT_MESA_SRC.resolve():
++            diff = subprocess.check_output(['git', '-C', str(mesa_src), 'diff', 'HEAD', '--binary'])
++            if not diff:
++                for patch in pins['patches']:
++                    run(['git', '-C', mesa_src, 'apply', ROOT / patch])
++            validate_recorded_patches(ROOT, mesa_src, pins)
++        run([sys.executable, ROOT / 'scripts/build-turnip-darwin.py', '--target', target, '--configure-only'])
++
++    ninja_env = clean_compiler_env()
++    ninja_env['PATH'] = f"{ROOT / '.cache/mesa-tools/bin'}:{venv / 'bin'}:{ninja_env.get('PATH', '')}"
++    run(['ninja', '-C', mesa_arm64e, *MESA_COMPILER_ARCHIVES], env=ninja_env)
++
++
++def ensure_host_mesa_compiler_archives(mesa_host: Path, mesa_src: Path, tools: dict):
++    """Ensure host-architecture Mesa compiler static archives exist for offline .nmir3 precompilation."""
++    venv = ROOT / '.cache/mesa-venv'
++    ninja_env = clean_compiler_env()
++    ninja_env['PATH'] = f"{ROOT / '.cache/mesa-tools/bin'}:{venv / 'bin'}:{ninja_env.get('PATH', '')}"
++    ninja_env.update(CC=tools['clang'], CXX=tools['clang++'], SDKROOT=tools['sdk'])
++    if not (mesa_host / 'build.ninja').is_file():
++        mesa_host.mkdir(parents=True, exist_ok=True)
++        opts = [
++            '-Dgallium-drivers=', '-Dvulkan-drivers=freedreno', '-Dfreedreno-kmds=darwin',
++            f'-Dtu-darwin-abi-dir={ROOT / "drivers/Adreno740"}', '-Dplatforms=macos',
++            '-Dglx=disabled', '-Degl=disabled', '-Dgbm=disabled', '-Dopengl=false',
++            '-Dgles1=disabled', '-Dgles2=disabled', '-Dllvm=disabled', '-Dshared-glapi=disabled',
++            '-Dxmlconfig=disabled', '-Dshader-cache=enabled', '-Dtools=', '-Dbuild-tests=false',
++            '-Dvideo-codecs=', '-Dvulkan-layers=', '-Dlibunwind=disabled', '-Dlmsensors=disabled',
++            '-Dvalgrind=disabled', '-Dexpat=disabled', '-Dzstd=disabled',
++            '-Dbuildtype=release', '-Db_ndebug=true',
++        ]
++        run([venv / 'bin/meson', 'setup', mesa_host, mesa_src, '--wrap-mode=nodownload', *opts], env=ninja_env)
++    run(['ninja', '-C', mesa_host, *MESA_COMPILER_ARCHIVES], env=ninja_env)
++
++
++def _macos27_root_build_version(root: Path) -> str | None:
++    sv = root / 'System/Library/CoreServices/SystemVersion.plist'
++    if not sv.is_file():
++        return None
++    try:
++        info = plistlib.loads(sv.read_bytes())
++        return str(info.get('ProductBuildVersion', ''))
++    except Exception:
++        return None
++
++
++def _discover_cached_ipsw_os_dmg(expected_sha256: str, expected_build: str) -> Path | None:
++    candidates = []
++    if os.environ.get('UNIXNU_OUT'):
++        candidates.append(Path(os.environ['UNIXNU_OUT']) / 'ipsw' / expected_build)
++    candidates.extend((
++        Path('/Volumes/UniXNUBuild/unixnu-out/ipsw') / expected_build,
++        ROOT / 'out/ipsw' / expected_build,
++    ))
++    for ipsw_dir in candidates:
++        if not ipsw_dir.is_dir():
++            continue
++        for meta_path in sorted(ipsw_dir.glob('*.dmg.json')):
++            try:
++                meta = json.loads(meta_path.read_text())
++            except Exception:
++                continue
++            if meta.get('sha256') == expected_sha256:
++                dmg = meta_path.with_suffix('')
++                if dmg.is_file():
++                    return dmg
++    return None
++
++
++@contextlib.contextmanager
++def resolve_macos27_os_root(explicit_os_root: Path | None):
++    """Yield a read-only macOS 27.3 OS root (explicit path, existing read-only mount, or cached IPSW DMG), or None."""
++    if explicit_os_root is not None:
++        require(explicit_os_root.is_dir(), f'--os-root directory not found: {explicit_os_root}')
++        yield explicit_os_root
++        return
++
++    expected_build = '26C5035r'
++    expected_sha = ''
++    if MACOS27_PROFILE.is_file():
++        prof = tomllib.loads(MACOS27_PROFILE.read_text())
++        expected_build = prof.get('ipsw', {}).get('build', expected_build)
++        expected_sha = prof.get('root', {}).get('os_image_sha256', '')
++
++    # 1. Reuse an already read-only attached macOS 27.3 OS image (e.g. build-boot-runtime.py's os_mount).
++    try:
++        info = plistlib.loads(subprocess.check_output(['hdiutil', 'info', '-plist']))
++    except Exception:
++        info = {}
++    for entry in info.get('images', []):
++        if entry.get('writeable', True):
++            continue
++        for se in entry.get('system-entities', []):
++            mp = se.get('mount-point')
++            if mp and _macos27_root_build_version(Path(mp)) == expected_build:
++                yield Path(mp)
++                return
++
++    # 2. Attach cached IPSW OS DMG read-only if present on the build disk.
++    dmg = _discover_cached_ipsw_os_dmg(expected_sha, expected_build) if expected_sha else None
++    if dmg is None:
++        yield None
++        return
++
++    with tempfile.TemporaryDirectory(prefix='unixnu-nm-os-') as td:
++        mnt = Path(td) / 'os-mount'
++        mnt.mkdir()
++        attached = plistlib.loads(subprocess.check_output([
++            'hdiutil', 'attach', '-readonly', '-nobrowse', '-mountpoint', str(mnt), '-plist', str(dmg)
++        ]))
++        device = attached['system-entities'][0]['dev-entry']
++        try:
++            yield mnt
++        finally:
++            run(['hdiutil', 'detach', device])
++
++
++def ensure_desktop_seed_air_cache_tar(source: Path, mesa_src: Path, mesa_host: Path,
++                                      tools: dict, explicit_os_root: Path | None,
++                                      seed_cache_dir: Path = DEFAULT_SEED_CACHE_DIR) -> Path | None:
++    """Build or reuse a deterministic .nmir3 seed tar.gz for the configured macOS 27 desktop frameworks."""
++    air_dir = source / 'cpp/air-to-nir'
++    precomp_cpp = air_dir / 'tools/nm_air_precompile.cpp'
++    air_srcs = sorted((air_dir / 'src').glob('*.cpp')) if (air_dir / 'src').is_dir() else []
++    if not precomp_cpp.is_file() or not air_srcs:
++        return None
++
++    compiler_hash = hashlib.sha256()
++    compiler_hash.update(EXPECTED_MESA_COMMIT.encode())
++    for p in sorted([*air_srcs, *sorted((air_dir / 'include/air_to_nir').glob('*.h*')),
++                     *sorted((air_dir / 'src').glob('*.h*')), precomp_cpp]):
++        if p.is_file():
++            compiler_hash.update(p.relative_to(source).as_posix().encode())
++            compiler_hash.update(p.read_bytes())
++
++    with resolve_macos27_os_root(explicit_os_root) as os_root:
++        if os_root is None:
++            print('[INFO] No macOS 27.3 OS image mounted or cached; skipping automatic .nmir3 desktop seed cache',
++                  flush=True)
++            return None
++
++        slices_by_sha: dict[str, tuple[str, bytes]] = {}
++        for rel_fw in CORE_DESKTOP_FRAMEWORK_RELPATHS:
++            fw_dir = os_root / rel_fw
++            if not fw_dir.is_dir():
++                continue
++            for ml in sorted(fw_dir.rglob('*.metallib')):
++                if not ml.is_file():
++                    continue
++                sl = extract_mtlb_slice(ml)
++                if sl is None:
++                    continue
++                digest = hashlib.sha256(sl).hexdigest()
++                if digest not in slices_by_sha:
++                    slices_by_sha[digest] = (ml.relative_to(os_root).as_posix(), sl)
++
++        if not slices_by_sha:
++            require(explicit_os_root is None,
++                    f'No AIR MTLB desktop .metallib files found under --os-root {os_root}')
++            return None
++
++        seed_key_hasher = compiler_hash.copy()
++        for digest in sorted(slices_by_sha):
++            seed_key_hasher.update(digest.encode())
++        seed_key = seed_key_hasher.hexdigest()
++
++        seed_cache_dir.mkdir(parents=True, exist_ok=True)
++        cached_tar = seed_cache_dir / f'air-cache-{seed_key[:16]}.tar.gz'
++        if cached_tar.is_file() and cached_tar.stat().st_size > 0:
++            print(f'Reusing cached macOS 27 desktop .nmir3 seed archive: {cached_tar}', flush=True)
++            return cached_tar
++
++        ensure_host_mesa_compiler_archives(mesa_host, mesa_src, tools)
++        with tempfile.TemporaryDirectory(prefix='nm-air-seed-', dir=seed_cache_dir) as td:
++            td_path = Path(td)
++            worker = td_path / 'nm_air_precompile'
++            run([
++                tools['clang++'], '-isysroot', tools['sdk'], '-std=c++20', '-O3', '-DNDEBUG',
++                '-Wall', '-Wextra', '-Werror',
++                '-DHAVE_FUNC_ATTRIBUTE_PACKED=1', '-DNM_AIR_HAS_MESA=1',
++                '-DUTIL_ARCH_LITTLE_ENDIAN=1', '-DUTIL_ARCH_BIG_ENDIAN=0',
++                '-DHAVE_PTHREAD=1', '-DHAVE_TIMESPEC_GET=1', '-DHAVE_STRUCT_TIMESPEC=1',
++                '-I', source / 'schema/include',
++                '-I', air_dir / 'include',
++                '-I', air_dir / 'src',
++                '-isystem', mesa_src / 'include',
++                '-isystem', mesa_src / 'src',
++                '-isystem', mesa_src / 'src/compiler',
++                '-isystem', mesa_src / 'src/compiler/nir',
++                '-isystem', mesa_src / 'src/freedreno',
++                '-isystem', mesa_src / 'src/freedreno/common',
++                '-isystem', mesa_src / 'src/freedreno/ir3',
++                '-isystem', mesa_host / 'src',
++                '-isystem', mesa_host / 'src/compiler',
++                '-isystem', mesa_host / 'src/compiler/nir',
++                '-isystem', mesa_host / 'src/freedreno/ir3',
++                '-isystem', mesa_host / 'src/freedreno/isa',
++                *air_srcs,
++                precomp_cpp,
++                *[mesa_host / rel for rel in MESA_COMPILER_ARCHIVES],
++                '-lpthread', '-lz',
++                '-o', worker,
++            ])
++
++            slices_dir = td_path / 'slices'
++            out_cache = td_path / 'air-cache'
++            slices_dir.mkdir()
++            out_cache.mkdir()
++            work_items = []
++            for digest in sorted(slices_by_sha):
++                rel_path, sl_bytes = slices_by_sha[digest]
++                sp = slices_dir / f'{digest}.metallib'
++                sp.write_bytes(sl_bytes)
++                work_items.append((rel_path, sp))
++
++            clean_env = clean_compiler_env()
++
++            def _compile_slice(item):
++                rel_path, sp = item
++                out = subprocess.check_output(
++                    [str(worker), str(sp), '--cache-dir', str(out_cache), '--fs-desc-set-1'],
++                    text=True, env=clean_env,
++                )
++                lines = [ln for ln in out.strip().splitlines() if ln.strip().startswith('{')]
++                require(bool(lines), f'nm_air_precompile emitted no JSON summary for {rel_path}')
++                return rel_path, json.loads(lines[-1])
++
++            with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 4)) as pool:
++                summaries = list(pool.map(_compile_slice, work_items))
++
++            nmir3_files = sorted(out_cache.rglob('*.nmir3'))
++            require(len(nmir3_files) > 0, 'Desktop seed precompilation produced 0 .nmir3 entries')
++
++            tmp_tar = td_path / 'air-cache.tar.gz'
++            with gzip_deterministic_tar(tmp_tar) as tf:
++                for f in nmir3_files:
++                    data = f.read_bytes()
++                    ti = tarfile.TarInfo(name=f.relative_to(out_cache).as_posix())
++                    ti.size = len(data)
++                    ti.mode = 0o644
++                    ti.mtime = 0
++                    ti.uid = 0
++                    ti.gid = 0
++                    ti.uname = ''
++                    ti.gname = ''
++                    tf.addfile(ti, io.BytesIO(data))
++
++            summary_doc = {
++                'seed_key': seed_key,
++                'mesa_commit': EXPECTED_MESA_COMMIT,
++                'unique_mtlb_slices': len(work_items),
++                'nmir3_entries': len(nmir3_files),
++                'raw_nmir3_bytes': sum(f.stat().st_size for f in nmir3_files),
++                'tar_gz_bytes': tmp_tar.stat().st_size,
++                'libraries': [{'path': rel, **rep} for rel, rep in summaries],
++            }
++            (seed_cache_dir / f'air-cache-{seed_key[:16]}.json').write_text(json.dumps(summary_doc, indent=2) + '\n')
++            os.replace(tmp_tar, cached_tar)
++            print(f'Built macOS 27 desktop .nmir3 seed archive ({len(nmir3_files)} entries, '
++                  f'{cached_tar.stat().st_size} bytes) at {cached_tar}', flush=True)
++            return cached_tar
++
++
++@contextlib.contextmanager
++def gzip_deterministic_tar(path: Path):
++    import gzip
++    with path.open('wb') as raw_f:
++        with gzip.GzipFile(filename='', mode='wb', fileobj=raw_f, compresslevel=9, mtime=0) as gz_f:
++            with tarfile.open(mode='w', fileobj=gz_f, format=tarfile.PAX_FORMAT) as tf:
++                yield tf
++
++
++def check_env(mesa_arm64e: Path, mesa_src: Path, target: str = DEFAULT_TARGET):
++    checks = {}
++    errors = []
++    tcfg = TARGET_CONFIG[target]
++    sdk_name = tcfg['sdk']
++
++    def record(key, ok, detail):
++        checks[key] = {'ok': bool(ok), 'detail': detail}
++        if not ok:
++            errors.append(f'{key}: {detail}')
++
++    # 1. Xcode / SDK / Private IOGPU (macOS only)
++    try:
++        sdk = capture(['xcrun', '--sdk', sdk_name, '--show-sdk-path'])
++        clang = capture(['xcrun', '--sdk', sdk_name, '--find', 'clang'])
++        clangxx = capture(['xcrun', '--sdk', sdk_name, '--find', 'clang++'])
++        ar_tool = capture(['xcrun', '--sdk', sdk_name, '--find', 'ar'])
++        strip_tool = capture(['xcrun', '--sdk', sdk_name, '--find', 'strip'])
++        otool = capture(['xcrun', '--sdk', sdk_name, '--find', 'otool'])
++        nm_tool = capture(['xcrun', '--sdk', sdk_name, '--find', 'nm'])
++        lipo = capture(['xcrun', '--sdk', sdk_name, '--find', 'lipo'])
++        record('xcode_sdk', Path(sdk).is_dir(), f'{sdk_name}: {sdk}')
++        record('clang', Path(clang).is_file(), clang)
++        record('clang++', Path(clangxx).is_file(), clangxx)
++        if tcfg['macos']:
++            iogpu = Path(sdk) / 'System/Library/PrivateFrameworks/IOGPU.framework/IOGPU.tbd'
++            record('iogpu_tbd', iogpu.is_file(), str(iogpu))
++    except Exception as exc:
++        sdk = clang = clangxx = ar_tool = strip_tool = otool = nm_tool = lipo = ''
++        record('xcode_sdk', False, str(exc))
++
++    # 2. Rust toolchain + rust-src + cargo
++    cargo = find_tool('cargo', (str(Path.home() / '.cargo/bin/cargo'),))
++    rustup = find_tool('rustup', (str(Path.home() / '.cargo/bin/rustup'),))
++    rustc = find_tool('rustc', (str(Path.home() / '.cargo/bin/rustc'),))
++    rust_toolchain = resolve_rust_toolchain(rustup)
++    record('cargo', bool(cargo), cargo or 'missing')
++    if rustup and rustc:
++        try:
++            tc_args = [f'+{rust_toolchain}'] if rust_toolchain else []
++            ver = capture([rustc, *tc_args, '--version'])
++            comp_cmd = [rustup, 'component', 'list', '--installed']
++            if rust_toolchain:
++                comp_cmd += ['--toolchain', rust_toolchain]
++            comps = capture(comp_cmd).splitlines()
++            has_src = any(c.startswith('rust-src') for c in comps)
++            record('rustc_toolchain', bool(ver), f'{ver} (selected={rust_toolchain or "default"})')
++            record('rust_src', has_src, ', '.join(comps))
++        except Exception as exc:
++            record('rustc_toolchain', False, str(exc))
++    else:
++        record('rustc_toolchain', False, 'rustup or rustc missing')
++
++    # 3. llvm-objcopy + codesign + rust-pac-rewrite.py
++    objcopy = find_tool('llvm-objcopy', ('/opt/homebrew/opt/llvm/bin/llvm-objcopy', '/usr/local/opt/llvm/bin/llvm-objcopy'))
++    record('llvm_objcopy', bool(objcopy), objcopy or 'missing')
++    codesign = find_tool('codesign', ('/usr/bin/codesign',))
++    record('codesign', bool(codesign), codesign or 'missing')
++    pac_rewriter = ROOT / 'scripts/rust-pac-rewrite.py'
++    record('rust_pac_rewrite', pac_rewriter.is_file(), str(pac_rewriter))
++
++    # 4. Kernel wire ABI headers (read-only)
++    abi_h = ROOT / 'drivers/Adreno740/NativeAdrenoABI.h'
++    gop_h = ROOT / 'drivers/GopFramebuffer/NativeGOPWire.h'
++    record('native_adreno_abi_h', abi_h.is_file(), str(abi_h))
++    record('native_gop_wire_h', gop_h.is_file(), str(gop_h))
++
++    # 5. Mesa compiler source commit pin + prebuilt arm64e static archives
++    if (mesa_src / '.git').exists():
++        mesa_rev = capture(['git', '-C', mesa_src, 'rev-parse', 'HEAD'])
++        record('mesa_src_pin', mesa_rev == EXPECTED_MESA_COMMIT, f'{mesa_rev} (expected {EXPECTED_MESA_COMMIT})')
++    else:
++        record('mesa_src_pin', False, f'missing Mesa source checkout at {mesa_src}')
++
++    archive_paths = []
++    bad_archives = []
++    for rel in MESA_COMPILER_ARCHIVES:
++        p = mesa_arm64e / rel
++        if not p.is_file():
++            bad_archives.append(f'{rel}: missing')
++            continue
++        info = capture([lipo, '-info', p]) if lipo else ''
++        if 'arm64e' not in info:
++            bad_archives.append(f'{rel}: not arm64e ({info})')
++            continue
++        archive_paths.append(p)
++    record('mesa_arm64e_compiler_archives', len(bad_archives) == 0,
++           f'{len(archive_paths)}/{len(MESA_COMPILER_ARCHIVES)} arm64e archives verified'
++           if not bad_archives else '; '.join(bad_archives))
++
++    return {
++        'ok': len(errors) == 0,
++        'errors': errors,
++        'checks': checks,
++        'tools': {
++            'sdk': sdk, 'clang': clang, 'clang++': clangxx, 'ar': ar_tool,
++            'strip': strip_tool, 'otool': otool, 'nm': nm_tool, 'lipo': lipo,
++            'cargo': cargo, 'rust_toolchain': rust_toolchain, 'llvm_objcopy': objcopy, 'codesign': codesign,
++            'rust_pac_rewrite': str(pac_rewriter),
++        },
++        'mesa_archives': [str(p) for p in archive_paths],
++    }
++
++
++def audit_post_link_macho(exe: Path, otool: str, nm_tool: str, *, allow_exceptions: bool = False):
++    """Strict zero-m2v-runtime / zero-Turnip / Switch release Mach-O hygiene validator."""
++    header = exe.read_bytes()[:16]
++    magic, cputype, subtype = (int.from_bytes(header[0:4], 'little'),
++                               int.from_bytes(header[4:8], 'little'),
++                               int.from_bytes(header[8:12], 'little'))
++    require((magic, cputype, subtype & 0xffffff) == (0xfeedfacf, 0x100000c, 2),
++            f'Linked executable is not arm64e Mach-O: {exe}')
++
++    deps = capture([otool, '-L', exe]).splitlines()[1:]
++    bad_deps = []
++    for line in deps:
++        dep = line.strip().split(' ', 1)[0]
++        if any(tok in dep.lower() for tok in FORBIDDEN_DYLIB_PATTERNS):
++            bad_deps.append(dep)
++        elif not (dep.startswith('/System/Library/') or dep.startswith('/usr/lib/')):
++            bad_deps.append(f'non-system dylib: {dep}')
++    require(not bad_deps, f'Forbidden dylib linkage in NativeAdrenoMetalV2: {bad_deps}')
++
++    load_cmds = capture([otool, '-l', exe])
++    has_objc_stubs_section = bool(re.search(r'^\s*sectname\s+__objc_stubs\s*$', load_cmds, re.M))
++
++    undef_lines = capture([nm_tool, '-u', exe]).splitlines()
++    exported_lines = capture([nm_tool, '-gU', exe]).splitlines()
++    all_lines = capture([nm_tool, exe]).splitlines()
++
++    def _extract_syms(lines):
++        return [ln.strip().split()[-1] for ln in lines if ln.strip()]
++
++    undef_syms = _extract_syms(undef_lines)
++    exported_syms = _extract_syms(exported_lines)
++    all_syms = _extract_syms(all_lines)
++
++    bad_syms = []
++    for sym in set(undef_syms) | set(exported_syms) | set(all_syms):
++        if any(rx.search(sym) for rx in FORBIDDEN_SYMBOL_REGEXES):
++            bad_syms.append(sym)
++    require(not bad_syms,
++            f'Forbidden m2v-runtime/Vulkan/Turnip symbols in NativeAdrenoMetalV2: {sorted(bad_syms)[:20]}')
++
++    objc_sync_syms = sorted(s for s in set(undef_syms) if s in OBJC_SYNC_SYMBOLS)
++    personality_syms = sorted(s for s in set(undef_syms) if s in CXX_OBJC_PERSONALITY_SYMBOLS)
++    selector_stub_syms = sorted(s for s in (set(undef_syms) | set(all_syms)) if s.startswith('_objc_msgSend$'))
++    selector_stub_count = len(selector_stub_syms) + (1 if has_objc_stubs_section and not selector_stub_syms else 0)
++
++    if not allow_exceptions:
++        require(not objc_sync_syms,
++                f'Forbidden @synchronized (_objc_sync_*) imports in release NativeAdrenoMetalV2: {objc_sync_syms}')
++        require(selector_stub_count == 0 and not has_objc_stubs_section,
++                f'Forbidden _objc_msgSend$ selector stubs (__objc_stubs={has_objc_stubs_section}) in release '
++                f'NativeAdrenoMetalV2: {selector_stub_syms[:10]}')
++        require(not personality_syms,
++                f'Forbidden C++/ObjC exception personality imports in release NativeAdrenoMetalV2: {personality_syms}')
++
++    return {
++        'dylibs': [l.strip().split(' ', 1)[0] for l in deps if l.strip()],
++        'forbidden_symbols': 0,
++        'objc_sync_imports': len(objc_sync_syms),
++        'objc_msgsend_stubs': selector_stub_count,
++        'cxx_objc_personality_imports': len(personality_syms),
++    }
++
++
++def build_bundle(source: Path, out_bundle: Path, mesa_arm64e: Path, mesa_src: Path,
++                 rust_crate: str, work: Path, dry_run: bool, air_cache_tar: Path | None = None,
++                 debug: bool = False, os_root: Path | None = None, no_seed_cache: bool = False,
++                 mesa_host: Path = DEFAULT_MESA_HOST, pagesize: int = DEFAULT_PAGESIZE,
++                 target: str = DEFAULT_TARGET):
++    require(pagesize in (4096, 16384), f'pagesize must be 4096 or 16384, got {pagesize}')
++    require(target in TARGET_CONFIG, f'target must be one of {sorted(TARGET_CONFIG)}, got {target}')
++    tcfg = TARGET_CONFIG[target]
++    rust_triple = tcfg['rust_triple']
++    if not dry_run:
++        ensure_mesa_compiler_archives(mesa_arm64e, mesa_src, target=target)
++    env_report = check_env(mesa_arm64e, mesa_src, target=target)
++    require(env_report['ok'], 'Host environment check failed: ' + '; '.join(env_report['errors']))
++    tools = env_report['tools']
++
++    require(source.is_dir(), f'NativeMetal source dir not found: {source}')
++    objc_dir = source / 'objc/NativeAdrenoMetalV2'
++    pm4_dir = source / 'cpp/pm4-a740'
++    shim_dir = source / 'cpp/compiler-shim'
++    schema_inc = source / 'schema/include'
++    rust_manifest = source / 'Cargo.toml'
++    if not rust_manifest.is_file():
++        rust_manifest = source / 'rust/Cargo.toml'
++    pac_c = objc_dir / 'RustPacBoundary.c'
++
++    mm_files = sorted(objc_dir.glob('*.mm')) if objc_dir.is_dir() else []
++    pm4_srcs = sorted((pm4_dir / 'src').glob('*.cpp')) if (pm4_dir / 'src').is_dir() else []
++    shim_srcs = sorted(p for p in (shim_dir / 'src').glob('*') if p.suffix in ('.c', '.cpp')) if (shim_dir / 'src').is_dir() else []
++
++    require(rust_manifest.is_file(), f'Missing Cargo.toml in {source}')
++    require(schema_inc.is_dir(), f'Missing schema/include in {source}')
++    require(pac_c.is_file(), f'Missing {pac_c}')
++    require(bool(mm_files), f'No Objective-C++ (.mm) files found in {objc_dir}')
++    require(bool(pm4_srcs), f'No C++ sources found in {pm4_dir / "src"}')
++
++    driver_rev = 'unknown'
++    if (source / '.git').exists():
++        driver_rev = capture(['git', '-C', source, 'rev-parse', 'HEAD'])
++    elif (source / '.driver-rev').is_file():
++        driver_rev = (source / '.driver-rev').read_text().strip()
++
++    c_flags, cxx_flags, objcxx_flags = compiler_flag_sets(tools['sdk'], debug=debug, target=target)
++    print(json.dumps({
++        'mode': 'dry-run' if dry_run else 'build',
++        'target': target,
++        'build_profile': 'debug' if debug else 'release',
++        'source': str(source),
++        'driver_rev': driver_rev,
++        'rust_manifest': str(rust_manifest),
++        'rust_crate': rust_crate,
++        'rust_triple': rust_triple,
++        'rust_toolchain': tools['rust_toolchain'] or 'default',
++        'objc_mm_count': len(mm_files),
++        'pm4_cpp_count': len(pm4_srcs),
++        'compiler_shim_count': len(shim_srcs),
++        'out_bundle': str(out_bundle),
++    }, indent=2), flush=True)
++    if dry_run:
++        print('PASS - dry-run verified host environment and NativeMetal source layout', flush=True)
++        return
++
++    work.mkdir(parents=True, exist_ok=True)
++    obj_dir = work / 'objs'
++    if obj_dir.exists():
++        shutil.rmtree(obj_dir)
++    obj_dir.mkdir(parents=True)
++
++    # 1. Build Rust arm64e staticlib (cleaning workspace crates if source tree or content changed)
++    cargo_env = dict(os.environ, RUSTC_BOOTSTRAP='1', SDKROOT=tools['sdk'])
++    cargo_env[tcfg['deploy_env']] = tcfg['deploy_ver']
++    cargo_target = work / 'cargo-target'
++    rust_toolchain = tools['rust_toolchain']
++    tc_args = [f'+{rust_toolchain}'] if rust_toolchain else []
++    stamp_path, current_stamp = ensure_fresh_rust_workspace(
++        work, tools['cargo'], rust_manifest, cargo_target, source, driver_rev, rust_crate, cargo_env,
++        rust_triple=rust_triple, rust_toolchain=rust_toolchain)
++    run([tools['cargo'], *tc_args, 'build', '--release', '-Z', 'build-std=std,panic_unwind',
++         '--target', rust_triple, '--manifest-path', rust_manifest, '-p', rust_crate,
++         '--target-dir', cargo_target], env=cargo_env)
++    lib_stem = rust_crate.replace('-', '_')
++    rust_lib = cargo_target / rust_triple / 'release' / f'lib{lib_stem}.a'
++    require(rust_lib.is_file(), f'Expected Rust staticlib not found: {rust_lib}')
++    stamp_path.write_text(json.dumps(current_stamp, indent=2, sort_keys=True) + '\n')
++
++    # 2. Rename C callback imports in Rust archive to PAC wrappers
++    rust_lib_pac = work / f'lib{lib_stem}_pac.a'
++    run([tools['llvm_objcopy'], *[f'--redefine-sym={a}={b}' for a, b in PAC_RENAMES.items()],
++         rust_lib, rust_lib_pac])
++
++    # 3. Compile RustPacBoundary.c, cpp/pm4-a740, cpp/compiler-shim, cpp/air-to-nir
++    pac_obj = obj_dir / 'RustPacBoundary.o'
++    run([tools['clang'], *c_flags, '-std=c11', '-Wall', '-Wextra', '-Werror', '-c', pac_c, '-o', pac_obj])
++
++    pm4_objs = []
++    pm4_inc = [
++        '-I', schema_inc,
++        '-I', pm4_dir / 'include',
++        '-I', pm4_dir / 'third_party/mesa-registers/generated',
++        '-I', pm4_dir / 'third_party/mesa-registers',
++    ]
++    for src in pm4_srcs:
++        obj = obj_dir / f'pm4_{src.stem}.o'
++        run([tools['clang++'], *cxx_flags, '-std=c++20', '-Wall', '-Wextra', '-Werror',
++             *pm4_inc, '-c', src, '-o', obj])
++        pm4_objs.append(obj)
++    pm4_lib = work / 'libpm4_a740.a'
++    pm4_lib.unlink(missing_ok=True)
++    run([tools['ar'], 'rcs', pm4_lib, *pm4_objs])
++
++    mesa_inc = [
++        '-isystem', mesa_src / 'include',
++        '-isystem', mesa_src / 'src',
++        '-isystem', mesa_src / 'src/compiler',
++        '-isystem', mesa_src / 'src/compiler/nir',
++        '-isystem', mesa_src / 'src/compiler/spirv',
++        '-isystem', mesa_src / 'src/freedreno',
++        '-isystem', mesa_src / 'src/freedreno/common',
++        '-isystem', mesa_src / 'src/freedreno/ir3',
++        '-isystem', mesa_arm64e / 'src',
++        '-isystem', mesa_arm64e / 'src/compiler',
++        '-isystem', mesa_arm64e / 'src/compiler/nir',
++        '-isystem', mesa_arm64e / 'src/compiler/spirv',
++        '-isystem', mesa_arm64e / 'src/freedreno/ir3',
++        '-isystem', mesa_arm64e / 'src/freedreno/isa',
++    ]
++    shim_objs = []
++    mesa_abi_defs = [
++        '-DHAVE_FUNC_ATTRIBUTE_PACKED=1',
++        '-DNDEBUG',
++        '-DUTIL_ARCH_LITTLE_ENDIAN=1',
++        '-DUTIL_ARCH_BIG_ENDIAN=0',
++        '-DHAVE_PTHREAD=1',
++        '-DHAVE_TIMESPEC_GET=1',
++        '-DHAVE_STRUCT_TIMESPEC=1',
++    ]
++    for src in shim_srcs:
++        obj = obj_dir / f'shim_{src.stem}.o'
++        if src.suffix == '.c':
++            run([tools['clang'], *c_flags, '-std=c11', '-DNM_COMPILER_HAS_MESA=1', *mesa_abi_defs,
++                 '-I', schema_inc, '-I', shim_dir / 'include', *mesa_inc, '-c', src, '-o', obj])
++        else:
++            run([tools['clang++'], *cxx_flags, '-std=c++20', '-DNM_COMPILER_HAS_MESA=1', *mesa_abi_defs,
++                 '-I', schema_inc, '-I', shim_dir / 'include', *mesa_inc, '-c', src, '-o', obj])
++        shim_objs.append(obj)
++    shim_lib = None
++    if shim_objs:
++        shim_lib = work / 'libcompiler_shim.a'
++        shim_lib.unlink(missing_ok=True)
++        run([tools['ar'], 'rcs', shim_lib, *shim_objs])
++
++    air_dir = source / 'cpp/air-to-nir'
++    air_lib = None
++    air_srcs = sorted(p for p in (air_dir / 'src').glob('*.cpp')) if (air_dir / 'src').is_dir() else []
++    if air_srcs:
++        air_objs = []
++        for src in air_srcs:
++            obj = obj_dir / f'air_{src.stem}.o'
++            run([tools['clang++'], *cxx_flags, '-std=c++20', '-Wall', '-Wextra', '-Werror',
++                 '-DNM_AIR_HAS_MESA=1', *mesa_abi_defs,
++                 '-I', schema_inc, '-I', air_dir / 'include', '-I', air_dir / 'src',
++                 *mesa_inc, '-c', src, '-o', obj])
++            air_objs.append(obj)
++        air_lib = work / 'libair_to_nir.a'
++        air_lib.unlink(missing_ok=True)
++        run([tools['ar'], 'rcs', air_lib, *air_objs])
++
++    # 4. Link arm64e MH_BUNDLE
++    if out_bundle.exists():
++        shutil.rmtree(out_bundle)
++    contents_dir = out_bundle / 'Contents' if tcfg['macos'] else out_bundle
++    code_dir = contents_dir / 'MacOS' if tcfg['macos'] else out_bundle
++    res_dir = contents_dir / 'Resources' if tcfg['macos'] else out_bundle
++    code_dir.mkdir(parents=True, exist_ok=True)
++    res_dir.mkdir(parents=True, exist_ok=True)
++    exe = code_dir / 'NativeAdrenoMetal'
++    link_map = work / 'NativeAdrenoMetal.map'
++
++    link_cmd = [
++        tools['clang++'], *objcxx_flags, '-std=c++20', '-fobjc-arc', '-Wno-deprecated-declarations', '-bundle',
++        '-I', ROOT / 'drivers/Adreno740',
++        '-I', ROOT / 'drivers/GopFramebuffer',
++        '-I', schema_inc,
++        '-I', objc_dir,
++        *(['-I', air_dir / 'include'] if (air_dir / 'include').is_dir() else []),
++        '-x', 'objective-c++', *mm_files,
++        '-x', 'none',
++        pac_obj, rust_lib_pac, pm4_lib,
++        *([shim_lib] if shim_lib else []),
++        *([air_lib] if air_lib else []),
++        *env_report['mesa_archives'],
++        '-Wl,-dead_strip', f'-Wl,-map,{link_map}',
++        '-lobjc', '-lz',
++        '-framework', 'Foundation', '-framework', 'CoreFoundation', '-framework', 'Metal', '-framework', 'IOSurface',
++        *(['-F', f'{tools["sdk"]}/System/Library/PrivateFrameworks', '-framework', 'IOGPU'] if tcfg['macos'] else []),
++        '-framework', 'IOKit',
++        '-o', exe,
++    ]
++    run(link_cmd)
++    if not tcfg['macos']:
++        install_name_tool = find_tool('install_name_tool', ('/usr/bin/install_name_tool',))
++        if install_name_tool:
++            run([install_name_tool, '-change',
++                 '/System/Library/Frameworks/IOKit.framework/Versions/A/IOKit',
++                 '/System/Library/Frameworks/IOKit.framework/IOKit', exe])
++
++    # 5. Rewrite Rust indirect branches & audit pre-strip symbols BEFORE strip & codesign;
++    #    keep dSYM beside bundle (if generated under --debug), never inside ramdisk.
++    run([sys.executable, tools['rust_pac_rewrite'], exe, link_map, rust_lib_pac.name])
++    audit_post_link_macho(exe, tools['otool'], tools['nm'], allow_exceptions=debug)
++    run([tools['strip'], '-x', exe])
++    dsym = code_dir / 'NativeAdrenoMetal.dSYM'
++    if dsym.exists():
++        dsym_dst = out_bundle.parent / 'NativeAdrenoMetal.dSYM'
++        shutil.rmtree(dsym_dst, ignore_errors=True)
++        shutil.move(str(dsym), str(dsym_dst))
++
++    # 6. Emit Info.plist + pre-seeded air-cache + gpu-build.json + page-aligned codesign
++    plist_doc = {
++        'CFBundleIdentifier': 'org.blu-sharky.NativeAdrenoMetal',
++        'CFBundleExecutable': 'NativeAdrenoMetal',
++        'CFBundlePackageType': 'BNDL',
++        'CFBundleVersion': '1',
++        'CFBundleShortVersionString': '1',
++        'NSPrincipalClass': 'NativeAdrenoMetalDevice',
++    }
++    if tcfg['macos']:
++        plist_doc['LSMinimumSystemVersion'] = tcfg['deploy_ver']
++    else:
++        plist_doc['MinimumOSVersion'] = tcfg['deploy_ver']
++    (contents_dir / 'Info.plist').write_bytes(plistlib.dumps(plist_doc, fmt=plistlib.FMT_XML))
++
++    effective_air_tar = air_cache_tar
++    if effective_air_tar is None and not no_seed_cache and tcfg['macos']:
++        effective_air_tar = ensure_desktop_seed_air_cache_tar(
++            source, mesa_src, mesa_host, tools, os_root)
++
++    air_cache_entries = 0
++    air_cache_tar_sha256 = None
++    if effective_air_tar is not None:
++        require(effective_air_tar.is_file(), f'Missing --air-cache-tar: {effective_air_tar}')
++        air_cache_tar_sha256 = hashlib.sha256(effective_air_tar.read_bytes()).hexdigest()
++        cache_dst = res_dir / 'air-cache'
++        cache_dst.mkdir(parents=True, exist_ok=True)
++        with tarfile.open(effective_air_tar, 'r:*') as tf:
++            for member in tf.getmembers():
++                rel = Path(member.name)
++                require(not rel.is_absolute() and '..' not in rel.parts,
++                        f'Unsafe tar member path in air-cache: {member.name}')
++                require(member.isfile() or member.isdir(),
++                        f'Unsupported non-regular tar member in air-cache: {member.name}')
++                dst_path = cache_dst / rel
++                if member.isdir():
++                    dst_path.mkdir(parents=True, exist_ok=True)
++                else:
++                    dst_path.parent.mkdir(parents=True, exist_ok=True)
++                    src_f = tf.extractfile(member)
++                    require(src_f is not None, f'Cannot extract {member.name}')
++                    dst_path.write_bytes(src_f.read())
++                    dst_path.chmod(0o644)
++                    if dst_path.suffix == '.nmir3':
++                        air_cache_entries += 1
++        require(air_cache_entries > 0, f'No .nmir3 entries found in {effective_air_tar}')
++        print(f'Seeded {air_cache_entries} precompiled .nmir3 entries into {cache_dst}', flush=True)
++
++    hygiene = audit_post_link_macho(exe, tools['otool'], tools['nm'], allow_exceptions=debug)
++    gpu_build = {
++        'backend': 'native_adreno740',
++        'driver': 'NativeAdrenoMetalV2',
++        'driver_rev': driver_rev,
++        'target': target,
++        'build_mode': 'debug' if debug else 'release',
++        'mesa_compiler_commit': EXPECTED_MESA_COMMIT,
++        'm2v_runtime': False,
++        'turnip_runtime': False,
++        'unsigned_executable_sha256': hashlib.sha256(exe.read_bytes()).hexdigest(),
++        'linked_dylibs': hygiene['dylibs'],
++        'objc_sync_imports': hygiene['objc_sync_imports'],
++        'objc_msgsend_stubs': hygiene['objc_msgsend_stubs'],
++        'cxx_objc_personality_imports': hygiene['cxx_objc_personality_imports'],
++        'air_cache_entries': air_cache_entries,
++        'air_cache_tar_sha256': air_cache_tar_sha256,
++        'page_size': pagesize,
++    }
++    (res_dir / 'gpu-build.json').write_text(json.dumps(gpu_build, indent=2) + '\n')
++
++    run([tools['codesign'], '--force', '--sign', '-', '--pagesize', str(pagesize),
++         '--identifier', 'org.blu-sharky.NativeAdrenoMetal', out_bundle])
++    run([tools['codesign'], '--verify', '--strict', out_bundle])
++    sig = subprocess.run([tools['codesign'], '--display', '--verbose=4', str(out_bundle)],
++                         check=True, capture_output=True, text=True).stderr
++    require(bool(re.search(rf'^Page size={pagesize}$', sig, re.M)), f'Signature must use {pagesize}-byte pages')
++    cdhash = re.search(r'^CDHash=([0-9a-f]{40})$', sig, re.M)[1]
++    receipt = {
++        **gpu_build,
++        'cdhash': cdhash,
++        'signed_executable_sha256': hashlib.sha256(exe.read_bytes()).hexdigest(),
++    }
++    (out_bundle.parent / 'bundle-receipt.json').write_text(json.dumps(receipt, indent=2) + '\n')
++    print(f'PASS - built & verified NativeAdrenoMetalV2 bundle at {out_bundle} '
++          f'(CDHash={cdhash}, air_cache_entries={air_cache_entries})', flush=True)
++
++
++def main():
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument('--target', choices=('macos27', 'ios27', 'ios18'), default=DEFAULT_TARGET,
++                        help='Target OS ABI for NativeAdrenoMetal.bundle (macos27, ios27, or ios18)')
++    parser.add_argument('--source', type=Path, default=DEFAULT_SOURCE,
++                        help='Path to NativeMetal repository checkout (default: $NATIVE_METAL_DIR or drivers/NativeMetal)')
++    parser.add_argument('--out', type=Path, default=None,
++                        help='Output NativeAdrenoMetal.bundle path')
++    parser.add_argument('--air-cache-tar', type=Path, default=None,
++                        help='Optional precompiled .nmir3 tar.gz to seed into bundle air-cache')
++    parser.add_argument('--os-root', type=Path, default=None,
++                        help='Optional mounted macOS 27 OS root for automatic desktop .nmir3 seed precompilation')
++    parser.add_argument('--no-seed-cache', action='store_true',
++                        help='Skip automatic macOS 27 desktop .nmir3 seed cache generation')
++    parser.add_argument('--debug', action='store_true',
++                        help='Build with -O2 -g debug flags instead of Switch release hardening (-O3 -fno-exceptions)')
++    parser.add_argument('--mesa-arm64e', type=Path, default=None,
++                        help='arm64e Mesa compiler build dir')
++    parser.add_argument('--mesa-host', type=Path, default=DEFAULT_MESA_HOST,
++                        help='Host Mesa compiler build dir for offline .nmir3 seed precompilation')
++    parser.add_argument('--mesa-src', type=Path, default=DEFAULT_MESA_SRC,
++                        help='Pinned Mesa source checkout')
++    parser.add_argument('--work', type=Path, default=None,
++                        help='Temporary build/link directory')
++    parser.add_argument('--rust-crate', default='native-metal-v2-ffi',
++                        help='Rust staticlib package name')
++    parser.add_argument('--pagesize', type=int, choices=(4096, 16384), default=DEFAULT_PAGESIZE,
++                        help='Codesign page size in bytes (4096 or 16384; default: $UNIXNU_PAGE_SIZE or 4096)')
++    parser.add_argument('--check-env', action='store_true',
++                        help='Verify host build environment only')
++    parser.add_argument('--dry-run', action='store_true',
++                        help='Verify host environment + source layout without building')
++    args = parser.parse_args()
++    tcfg = TARGET_CONFIG[args.target]
++    out_path = (args.out or tcfg['default_out']).expanduser().resolve()
++    mesa_path = (args.mesa_arm64e or tcfg['default_mesa']).expanduser().resolve()
++    work_path = (args.work or tcfg['default_work']).expanduser().resolve()
++
++    if args.check_env:
++        report = check_env(mesa_path, args.mesa_src.expanduser().resolve(), target=args.target)
++        print(json.dumps(report, indent=2))
++        if not report['ok']:
++            raise SystemExit(1)
++        print(f'PASS - host environment is ready for NativeAdrenoMetalV2 arm64e {args.target} builds')
++        return
++
++    build_bundle(
++        args.source.expanduser().resolve(),
++        out_path,
++        mesa_path,
++        args.mesa_src.expanduser().resolve(),
++        args.rust_crate,
++        work_path,
++        args.dry_run,
++        args.air_cache_tar.expanduser().resolve() if args.air_cache_tar else None,
++        debug=args.debug,
++        os_root=args.os_root.expanduser().resolve() if args.os_root else None,
++        no_seed_cache=args.no_seed_cache,
++        mesa_host=args.mesa_host.expanduser().resolve(),
++        pagesize=args.pagesize,
++        target=args.target,
++    )
++
++
++if __name__ == '__main__':
++    try:
++        main()
++    except subprocess.CalledProcessError as error:
++        print(f'[ERROR] Command exited with status {error.returncode}', file=sys.stderr)
++        raise SystemExit(error.returncode if error.returncode > 0 else 1)
+diff --git a/scripts/build-turnip-darwin.py b/scripts/build-turnip-darwin.py
+index f74d850..858b549 100644
+--- a/scripts/build-turnip-darwin.py
++++ b/scripts/build-turnip-darwin.py
+@@ -34,7 +34,7 @@ pins = json.loads((ROOT / 'scripts/data/adreno-compiler-inputs.json').read_text(
+ if read(['git', '-C', SOURCE, 'rev-parse', 'HEAD']) != pins['mesa']['commit']:
+     sys.exit('Pinned Mesa source differs')
+ validate_recorded_patches(ROOT, SOURCE, pins)
+-if not shutil.which('glslangValidator'):
++if not args.configure_only and not shutil.which('glslangValidator'):
+     sys.exit('glslangValidator is required by the Vulkan runtime build (brew install glslang)')
+ 
+ env = {k: v for k, v in os.environ.items() if not k.startswith(('IR3_', 'FD_MESA_', 'NIR_', 'MESA_SHADER_', 'TU_'))}
+diff --git a/scripts/make-gpu-addon.py b/scripts/make-gpu-addon.py
+index c153daf..d5b46cf 100644
+--- a/scripts/make-gpu-addon.py
++++ b/scripts/make-gpu-addon.py
+@@ -1,7 +1,7 @@
+ #!/usr/bin/env python3
+ """Pack the owner-built Adreno Metal plugin into a GPU addon file for the boot payload.
+ 
+-  make-gpu-addon.py [--publish] [--no-daemon] [--prefix addons|GPUBundles] [--wallpaper DIR] [--wallpaper-floating DIR] [--prime-list FILE] [--pipeline-pack FILE] [--cache-export] OUTPUT
++  make-gpu-addon.py [--publish] [--no-daemon] [--allow-no-shader-cache] [--prefix addons|GPUBundles] [--wallpaper DIR] [--wallpaper-floating DIR] [--prime-list FILE] [--pipeline-pack FILE] [--cache-export] OUTPUT
+ 
+ The files are the ones add-gpu-plugin-data.py stages into a Data seed, with the same paths below /private/var/ngpu and the same modes:
+ addons/NativeAdrenoMetal.bundle/*, addons/NativeAdrenoMetal.publish (--publish),
+@@ -37,7 +37,8 @@ def pad(data):
+ 
+ def main():
+     no_daemon = '--no-daemon' in sys.argv[1:]
+-    args = [a for a in sys.argv[1:] if a not in ('--publish', '--no-daemon')]
++    allow_no_shader_cache = '--allow-no-shader-cache' in sys.argv[1:]
++    args = [a for a in sys.argv[1:] if a not in ('--publish', '--no-daemon', '--allow-no-shader-cache')]
+     publish = '--publish' in sys.argv[1:]
+     wallpaper = None
+     floating = None
+@@ -90,7 +91,8 @@ def main():
+         sys.exit('Build the plugin first: python3 scripts/build-adreno-metal-plugin.py')
+     files = []
+     for path in sorted(p for p in BUNDLE.rglob('*') if p.is_file()):
+-        mode = 0o755 if path.name in ('NativeAdrenoMetal', 'libvulkan_freedreno.dylib') else 0o644
++        is_macos_bin = path.parent.name == 'MacOS' or path.suffix == '.dylib'
++        mode = 0o755 if (path.name in ('NativeAdrenoMetal', 'libvulkan_freedreno.dylib') or is_macos_bin) else 0o644
+         files.append((f'{prefix}/NativeAdrenoMetal.bundle/' + path.relative_to(BUNDLE).as_posix(), mode, path.read_bytes()))
+     if publish:
+         files.append((f'{prefix}/NativeAdrenoMetal.publish', 0o644, b'1\n'))
+@@ -99,18 +101,24 @@ def main():
+     if prefix == 'GPUBundles':
+         application = PLUGIN / 'Shader Cache.app'
+         if not application.is_dir():
+-            sys.exit('Build the macOS Shader Cache app with the matching plugin')
+-        for path in sorted(p for p in application.rglob('*') if p.is_file()):
+-            mode = 0o755 if path.parent.name == 'MacOS' else 0o644
+-            files.append(('Applications/Shader Cache.app/' + path.relative_to(application).as_posix(), mode, path.read_bytes()))
+-        registration = application / 'Contents/MacOS/ShaderCacheRegister'
+-        if not registration.is_file():
+-            sys.exit('Build the Shader Cache LaunchServices registration helper with the matching app')
+-        job = dict(Label='org.unixnu.ShaderCache.register', RunAtLoad=True,
+-                   LimitLoadToSessionType='Aqua', ProcessType='Background',
+-                   ProgramArguments=['/Applications/Shader Cache.app/Contents/MacOS/ShaderCacheRegister'])
+-        files.append(('Library/LaunchAgents/org.unixnu.ShaderCache.register.plist', 0o644,
+-                      plistlib.dumps(job, fmt=plistlib.FMT_XML)))
++            if not allow_no_shader_cache:
++                sys.exit('Build the macOS Shader Cache app with the matching plugin')
++            job = dict(Label='org.unixnu.ShaderCache.register', RunAtLoad=False,
++                       ProgramArguments=['/usr/bin/true'])
++            files.append(('Library/LaunchAgents/org.unixnu.ShaderCache.register.plist', 0o644,
++                          plistlib.dumps(job, fmt=plistlib.FMT_XML)))
++        else:
++            for path in sorted(p for p in application.rglob('*') if p.is_file()):
++                mode = 0o755 if path.parent.name == 'MacOS' else 0o644
++                files.append(('Applications/Shader Cache.app/' + path.relative_to(application).as_posix(), mode, path.read_bytes()))
++            registration = application / 'Contents/MacOS/ShaderCacheRegister'
++            if not registration.is_file():
++                sys.exit('Build the Shader Cache LaunchServices registration helper with the matching app')
++            job = dict(Label='org.unixnu.ShaderCache.register', RunAtLoad=True,
++                       LimitLoadToSessionType='Aqua', ProcessType='Background',
++                       ProgramArguments=['/Applications/Shader Cache.app/Contents/MacOS/ShaderCacheRegister'])
++            files.append(('Library/LaunchAgents/org.unixnu.ShaderCache.register.plist', 0o644,
++                          plistlib.dumps(job, fmt=plistlib.FMT_XML)))
+     if cache_export:   # the plugin sends its cache directory to the UFS log (CacheExport.h)
+         files.append((f'{prefix}/NativeAdrenoMetal.cacheexport', 0o644, b'1\n'))
+     if pipeline_pack:
+diff --git a/scripts/rust-pac-rewrite.py b/scripts/rust-pac-rewrite.py
+index 10fc5a7..04ab243 100644
+--- a/scripts/rust-pac-rewrite.py
++++ b/scripts/rust-pac-rewrite.py
+@@ -1,76 +1,692 @@
+ #!/usr/bin/env python3
+-"""Route the indirect branches of the linked Rust code of an arm64e image through the stripping trampolines.
++"""Route inter-procedural indirect branches in linked Rust arm64e code through PAC-stripping trampolines.
+ 
+   rust-pac-rewrite.py IMAGE MAP ARCHIVE_NAME
+ 
+-rustc's arm64e code calls function pointers with a plain blr/br, which faults on the signed pointers the rest of an arm64e process hands
+-out (drivers/AdrenoMetal/bridge/RustPacBoundary.c). Every blr Xn / br Xn inside a function the link map attributes to an object of
+-ARCHIVE_NAME becomes bl / b to nmb_pac_call_xN (xpaci; br), in place, before the image is signed. blr/br x30 is left alone and counted."""
++rustc's arm64e code invokes signed C/ObjC/vtable function pointers with plain blr/br, which faults on
++arm64e unless routed through _nmb_pac_call_xN (mov x16, xN; xpaci x16; br x16).
++
++CRITICAL AAPCS64 INVARIANT:
++x16 (IP0) is scratch across inter-procedural calls/tail-calls, NOT across intra-function jump tables.
++Therefore:
++  - Every `blr Xn` (n != 30) is rewritten to `bl _nmb_pac_call_xN`.
++  - Every `br Xn` is decoded backward within its enclosing symbol/basic block:
++      * Verified LLVM intra-function jump-table branches (adr Xn, base + ldrb/ldrh/ldrsw + add Xn, Xn, ...)
++        are LEFT UNTOUCHED (unsigned PC-relative local targets; preserves live x16).
++      * Verified inter-procedural tail-call branches (epilogue, 64-bit pointer load / bl-result, or leaf
++        function-pointer argument x0..x7) are rewritten to `b _nmb_pac_call_xN`.
++      * Any unclassified `br Xn` or any `blr/br x30` FAILS CLOSED so silent miscompilation cannot ship.
++"""
++from __future__ import annotations
++
+ import re
+ import struct
+ import sys
+ from pathlib import Path
+ 
+-if len(sys.argv) != 4:
+-    sys.exit(__doc__)
+-image, link_map, archive = Path(sys.argv[1]), Path(sys.argv[2]).read_text(errors='replace'), sys.argv[3]
+-data = bytearray(image.read_bytes())
+-
+-files, text, symbols, part = set(), None, [], None
+-for line in link_map.splitlines():
+-    if line.startswith('# Object files:'): part = 'files'; continue
+-    if line.startswith('# Sections:'): part = 'sections'; continue
+-    if line.startswith('# Symbols:'): part = 'symbols'; continue
+-    if line.startswith('# Dead Stripped'): part = None; continue
+-    if line.startswith('#') or not line.strip(): continue
+-    if part == 'files':
+-        m = re.match(r'\[\s*(\d+)\]\s+(.*)$', line)
+-        if m and archive in m.group(2): files.add(int(m.group(1)))
+-    elif part == 'sections':
+-        f = line.split()
+-        if len(f) >= 4 and f[2] == '__TEXT' and f[3] == '__text': text = (int(f[0], 16), int(f[1], 16))
+-    elif part == 'symbols':
+-        m = re.match(r'(0x[0-9A-Fa-f]+)\s+(0x[0-9A-Fa-f]+)\s+\[\s*(\d+)\]\s+(.*)$', line)
+-        if m: symbols.append((int(m.group(1), 16), int(m.group(2), 16), int(m.group(3)), m.group(4)))
+-if not files or not text:
+-    sys.exit('the map names no object of %s or no __TEXT,__text' % archive)
+-tramp = {}
+-for address, size, index, name in symbols:
+-    m = re.fullmatch(r'_nmb_pac_call_x(\d+)', name)
+-    if m: tramp[int(m.group(1))] = address
+-if sorted(tramp) != list(range(30)):
+-    sys.exit('trampolines missing: %s' % sorted(set(range(30)) - set(tramp)))
+-
+-# __TEXT segment: virtual address to file offset.
+-ncmds = struct.unpack_from('<I', data, 16)[0]
+-at, segment = 32, None
+-for _ in range(ncmds):
+-    cmd, size = struct.unpack_from('<II', data, at)
+-    if cmd == 0x19 and data[at + 8:at + 24].rstrip(b'\0') == b'__TEXT':
+-        vmaddr, vmsize, fileoff = struct.unpack_from('<QQQ', data, at + 24)
+-        segment = (vmaddr, vmsize, fileoff)
+-    at += size
+-vmaddr, vmsize, fileoff = segment
+-lo, hi = text[0], text[0] + text[1]
+-counts = {'blr': 0, 'br': 0, 'x30': 0}
+-for address, size, index, name in symbols:
+-    if index not in files or not lo <= address < hi:
+-        continue
+-    for pc in range(address, min(address + size, hi), 4):
+-        off = pc - vmaddr + fileoff
+-        word = struct.unpack_from('<I', data, off)[0]
+-        kind = {0xD63F0000: 'blr', 0xD61F0000: 'br'}.get(word & 0xFFFFFC1F)
+-        if not kind:
++
++def _sxt(val: int, bits: int) -> int:
++    sign = 1 << (bits - 1)
++    return (val & (sign - 1)) - (val & sign)
++
++
++def is_ctrl_barrier(w: int, allow_bl: bool = False) -> bool:
++    """True if instruction breaks straight-line control flow when scanning backward."""
++    if (w & 0xFC000000) == 0x14000000:  # B
++        return True
++    if (w & 0xFC000000) == 0x94000000:  # BL
++        return not allow_bl
++    if (w & 0xFF000010) == 0x54000000:  # B.cond
++        return True
++    if (w & 0x7E000000) == 0x34000000:  # CBZ/CBNZ
++        return True
++    if (w & 0x7E000000) == 0x36000000:  # TBZ/TBNZ
++        return True
++    if (w & 0xFE000000) == 0xD6000000:  # BR/BLR/RET/ERET/DRPS
++        return True
++    return False
++
++
++def decode_adr(w: int, pc: int) -> tuple[int, int] | None:
++    if (w & 0x9F000000) != 0x10000000:
++        return None
++    rd = w & 31
++    imm21 = _sxt((((w >> 5) & 0x7FFFF) << 2) | ((w >> 29) & 3), 21)
++    return rd, pc + imm21
++
++
++def decode_adrp(w: int, pc: int) -> tuple[int, int] | None:
++    if (w & 0x9F000000) != 0x90000000:
++        return None
++    rd = w & 31
++    imm21 = _sxt((((w >> 5) & 0x7FFFF) << 2) | ((w >> 29) & 3), 21)
++    return rd, (pc & ~0xFFF) + (imm21 << 12)
++
++
++def decode_add_imm(w: int) -> tuple[int, int, int] | None:
++    """64-bit ADD (immediate): Rd, Rn, imm."""
++    if (w & 0xFF800000) != 0x91000000:
++        return None
++    rd = w & 31
++    rn = (w >> 5) & 31
++    imm12 = (w >> 10) & 0xFFF
++    sh = (w >> 22) & 1
++    return rd, rn, imm12 << (12 if sh else 0)
++
++
++def decode_mov_reg(w: int) -> tuple[int, int] | None:
++    """64-bit MOV Xd, Xm (ORR Xd, XZR, Xm)."""
++    if (w & 0xFFE0FFE0) != 0xAA0003E0:
++        return None
++    return w & 31, (w >> 16) & 31
++
++
++def decode_jt_add(w: int, reg: int) -> tuple[int, str] | None:
++    """Match jump-table address calculation targeting X[reg]. Returns (offset_reg, mode) or None."""
++    # ADD Xd, Xn, Xm, LSL #imm6
++    if (w & 0xFF200000) == 0x8B000000:
++        rd = w & 31
++        rn = (w >> 5) & 31
++        rm = (w >> 16) & 31
++        shift = (w >> 22) & 3
++        imm6 = (w >> 10) & 63
++        if rd == reg and rn == reg and shift == 0:
++            if imm6 == 2:
++                return rm, 'scaled4'
++            if imm6 == 0:
++                return rm, 'byte'
++    # ADD Xd, Xn, Wm, UXTW #2 / SXTW #0
++    if (w & 0xFFE00000) == 0x8B200000:
++        rd = w & 31
++        rn = (w >> 5) & 31
++        rm = (w >> 16) & 31
++        opt = (w >> 13) & 7
++        imm3 = (w >> 10) & 7
++        if rd == reg and rn == reg:
++            if opt == 2 and imm3 == 2:  # UXTW #2
++                return rm, 'scaled4'
++            if opt == 6 and imm3 == 0:  # SXTW #0
++                return rm, 'byte'
++    return None
++
++
++def decode_jt_load(w: int, xm: int, mode: str) -> tuple[int, int] | None:
++    """Match table element load into Xm/Wm. Returns (table_base_reg, elem_bytes) or None."""
++    rt = w & 31
++    if rt != xm:
++        return None
++    rn = (w >> 5) & 31
++    if mode == 'scaled4':
++        if (w & 0xFFE00C00) == 0x38600800:  # LDRB Wt, [Xn, Xm/Wm...]
++            return rn, 1
++        if (w & 0xFFE00C00) == 0x78600800:  # LDRH Wt, [Xn, Xm/Wm...]
++            return rn, 2
++    elif mode == 'byte':
++        if (w & 0xFFE00C00) == 0xB8A00800:  # LDRSW Xt, [Xn, Xm/Wm...]
++            return rn, 4
++    return None
++
++
++def is_definitely_non_writing(w: int, reg: int) -> bool:
++    """True when instruction provably does NOT write GPR `reg` (0..30)."""
++    # Explicit non-writing hints (NOP/YIELD/WFE/WFI/SEV/SEVL/ESB/CSDB/BTI) and barriers ONLY.
++    # Deliberately excludes PACIA1716/AUTIA1716 (writes x17), PACIASP/AUTIASP/XPACLRI (writes x30).
++    if w in (0xD503201F, 0xD503203F, 0xD503205F, 0xD503207F, 0xD503209F, 0xD50320BF,
++             0xD503221F, 0xD503229F) or (w & 0xFFFFFF3F) == 0xD503241F or (w & 0xFFFFF000) == 0xD5033000:
++        return True
++    # Pure stores (unsigned offset, unscaled, register offset — NO pre/post writeback)
++    if (w & 0x3BC00000) == 0x39000000:
++        return True
++    if (w & 0x3BE00C00) == 0x38000000:
++        return True
++    if (w & 0x3BE00C00) == 0x38200800:
++        return True
++    # STP / STNP (signed offset, no writeback)
++    if (w & 0x3FC00000) == 0x29000000 or (w & 0x3FC00000) == 0x28000000:
++        return True
++    # SIMD/FP loads & stores without writeback do not write GPRs
++    if (w & 0x3F000000) == 0x3D000000 or (w & 0x3FC00000) == 0x2D000000 or (w & 0x3FC00000) == 0x2D400000:
++        return True
++    # CMP/CMN/TST / ADDS/SUBS/ANDS to XZR/WZR (Rd == 31)
++    if (w & 31) == 31 and (
++        (w & 0x1F000000) == 0x11000000 or
++        (w & 0x1F200000) == 0x0B000000 or
++        (w & 0x1FE00000) == 0x0B200000 or
++        (w & 0x7F800000) == 0x72000000 or
++        (w & 0x7F200000) == 0x6A000000
++    ):
++        return True
++    rd = w & 31
++    if rd != reg:
++        # LDP / LDNP: check Rt2 != reg and (if pre/post-index) Rn != reg
++        if (w & 0x3E400000) == 0x28400000:
++            rt2 = (w >> 10) & 31
++            rn = (w >> 5) & 31
++            writeback = ((w >> 23) & 3) in (1, 3)
++            return rt2 != reg and (not writeback or rn != reg)
++        # Single loads (unsigned offset, unscaled, reg offset; opc != 0 includes signed ldrsb/ldrsh/ldrsw) — no writeback
++        if (w & 0x00C00000) != 0 and (
++            (w & 0x3B000000) == 0x39000000 or
++            (w & 0x3B200C00) == 0x38000000 or
++            (w & 0x3B200C00) == 0x38200800
++        ):
++            return True
++        # Common pure 1-dest GPR instructions
++        if ((w & 0x1F000000) == 0x11000000 or  # ADD/SUB imm
++            (w & 0x1F200000) == 0x0B000000 or  # ADD/SUB shifted
++            (w & 0x1FE00000) == 0x0B200000 or  # ADD/SUB extended
++            (w & 0x1F000000) == 0x12000000 or  # Logical imm
++            (w & 0x1F000000) == 0x0A000000 or  # Logical shifted / MOV
++            (w & 0x1F800000) == 0x13000000 or  # Bitfield
++            (w & 0x1FE00000) == 0x1A800000 or  # CSEL/CSINC/CSINV/CSNEG
++            (w & 0x1F800000) == 0x12800000 or  # MOVZ/MOVN/MOVK
++            (w & 0x1F000000) == 0x10000000 or  # ADR/ADRP
++            (w & 0x1FE00000) == 0x1B000000):   # MADD/MSUB/MUL
++            return True
++    return False
++
++
++def is_64bit_ptr_load(w: int, reg: int) -> bool:
++    """True if instruction loads a 64-bit value into X[reg]."""
++    rt = w & 31
++    if rt == reg:
++        if (w & 0xFFC00000) == 0xF9400000:  # LDR Xt, [Xn, #uimm]
++            return True
++        if (w & 0xFFE00C00) == 0xF8600800:  # LDR Xt, [Xn, Xm...]
++            return True
++        if (w & 0xFFE00C00) in (0xF8400000, 0xF8400400, 0xF8400C00):  # LDUR / pre / post
++            return True
++        if (w & 0xFFFFFC00) == 0xC8DFFC00:  # LDAR Xt, [Xn]
++            return True
++        if (w & 0xFF000000) == 0x58000000:  # LDR Xt, literal
++            return True
++    # 64-bit LDP / LDNP (opc == 2, V == 0, L == 1)
++    if (w & 0xFE400000) == 0xA8400000:
++        rt2 = (w >> 10) & 31
++        if rt == reg or rt2 == reg:
++            return True
++    return False
++
++
++def is_epilogue_insn(w: int) -> bool:
++    """True if instruction restores LR (x30) or tears down stack frame (ADD sp, sp, #imm)."""
++    if (w & 0xFF8003FF) == 0x910003FF:  # ADD sp, sp, #imm
++        return True
++    if (w & 0xFE400000) == 0xA8400000 and (w & 31) == 29 and ((w >> 10) & 31) == 30:  # LDP x29, x30
++        return True
++    if is_64bit_ptr_load(w, 30):
++        return True
++    return False
++
++
++def read_word(data: bytes | bytearray, pc: int, vmaddr: int, fileoff: int) -> int:
++    return struct.unpack_from('<I', data, pc - vmaddr + fileoff)[0]
++
++
++def verify_jump_table_br(
++    data: bytes | bytearray,
++    pc: int,
++    reg: int,
++    sym_start: int,
++    sym_end: int,
++    vmaddr: int,
++    fileoff: int,
++    text_sections: list[tuple[int, int, int]],
++    max_lookback: int = 24,
++) -> bool:
++    """Strictly verify that `br X[reg]` at `pc` is an LLVM intra-function jump-table dispatch."""
++    add_pc = None
++    xm = None
++    mode = None
++    cur = pc - 4
++    steps = 0
++    while cur >= sym_start and steps < max_lookback:
++        w = read_word(data, cur, vmaddr, fileoff)
++        if is_ctrl_barrier(w):
++            return False
++        m = decode_jt_add(w, reg)
++        if m is not None:
++            add_pc = cur
++            xm, mode = m
++            break
++        if not is_definitely_non_writing(w, reg):
++            return False
++        cur -= 4
++        steps += 1
++    if add_pc is None or xm is None or mode is None:
++        return False
++
++    base_addr = None
++    tab_reg = None
++    elem_bytes = None
++    ld_pc = None
++    cur = add_pc - 4
++    steps = 0
++    while cur >= sym_start and steps < max_lookback and (base_addr is None or tab_reg is None):
++        w = read_word(data, cur, vmaddr, fileoff)
++        if is_ctrl_barrier(w):
++            break
++        if base_addr is None:
++            adr = decode_adr(w, cur)
++            if adr is not None and adr[0] == reg:
++                cand_base = adr[1]
++                if (cand_base & 3) != 0 or not (sym_start <= cand_base < sym_end):
++                    return False
++                base_addr = cand_base
++                cur -= 4
++                steps += 1
++                continue
++            if not is_definitely_non_writing(w, reg):
++                return False
++        if tab_reg is None:
++            ld = decode_jt_load(w, xm, mode)
++            if ld is not None:
++                tab_reg, elem_bytes = ld
++                ld_pc = cur
++                cur -= 4
++                steps += 1
++                continue
++            if not is_definitely_non_writing(w, xm):
++                return False
++        cur -= 4
++        steps += 1
++
++    if base_addr is None or tab_reg is None or elem_bytes is None or ld_pc is None:
++        return False
++
++    # Start table-base lookback directly before ld_pc so adrp+add scheduled between adr and ldrb/ldrh/ldrsw is found.
++    tab_add_off = None
++    tab_addr = None
++    tcur = ld_pc - 4
++    tsteps = 0
++    while tcur >= sym_start and tsteps < 12:
++        w = read_word(data, tcur, vmaddr, fileoff)
++        if is_ctrl_barrier(w):
++            break
++        adr = decode_adr(w, tcur)
++        if adr is not None and adr[0] == tab_reg:
++            tab_addr = adr[1] + (tab_add_off or 0)
++            break
++        ai = decode_add_imm(w)
++        if tab_add_off is None and ai is not None and ai[0] == tab_reg and ai[1] == tab_reg:
++            tab_add_off = ai[2]
++            tcur -= 4
++            tsteps += 1
++            continue
++        ap = decode_adrp(w, tcur)
++        if ap is not None and ap[0] == tab_reg:
++            tab_addr = ap[1] + (tab_add_off or 0)
++            break
++        if not is_definitely_non_writing(w, tab_reg):
++            break
++        tcur -= 4
++        tsteps += 1
++
++    if tab_addr is not None:
++        sec_hit = None
++        for s_addr, s_size, s_off in text_sections:
++            if s_addr <= tab_addr and tab_addr + elem_bytes <= s_addr + s_size:
++                sec_hit = (s_addr, s_size, s_off)
++                break
++        if sec_hit is None:
++            return False
++        e0_off = sec_hit[2] + (tab_addr - sec_hit[0])
++        if elem_bytes == 1:
++            tgt0 = base_addr + (data[e0_off] << 2)
++        elif elem_bytes == 2:
++            tgt0 = base_addr + (struct.unpack_from('<H', data, e0_off)[0] << 2)
++        else:
++            tgt0 = base_addr + struct.unpack_from('<i', data, e0_off)[0]
++        if (tgt0 & 3) != 0 or not (sym_start <= tgt0 < sym_end):
++            return False
++
++    return True
++
++
++def decode_any_jt_add(w: int, reg: int) -> bool:
++    """Match jump-table-like `add X[reg], Xn, Xm/Wm, (lsl #2|lsl #0|uxtw #2|sxtw #0)` even when rn != reg."""
++    if (w & 0xFF200000) == 0x8B000000:
++        rd = w & 31
++        shift = (w >> 22) & 3
++        imm6 = (w >> 10) & 63
++        if rd == reg and shift == 0 and imm6 in (0, 2):
++            return True
++    if (w & 0xFFE00000) == 0x8B200000:
++        rd = w & 31
++        opt = (w >> 13) & 7
++        imm3 = (w >> 10) & 7
++        if rd == reg and ((opt == 2 and imm3 == 2) or (opt == 6 and imm3 == 0)):
++            return True
++    return False
++
++
++def has_jt_add_before_br(
++    data: bytes | bytearray,
++    pc: int,
++    reg: int,
++    sym_start: int,
++    vmaddr: int,
++    fileoff: int,
++    max_lookback: int = 24,
++) -> bool:
++    """True when `br X[reg]` is directly fed by a jump-table-like `add X[reg], Xn, Xm, ...` in the same BB."""
++    cur = pc - 4
++    steps = 0
++    while cur >= sym_start and steps < max_lookback:
++        w = read_word(data, cur, vmaddr, fileoff)
++        if is_ctrl_barrier(w):
++            return False
++        if decode_any_jt_add(w, reg):
++            return True
++        if not is_definitely_non_writing(w, reg):
++            return False
++        cur -= 4
++        steps += 1
++    return False
++
++
++def verify_tail_call_br(
++    data: bytes | bytearray,
++    pc: int,
++    reg: int,
++    sym_start: int,
++    sym_name: str,
++    vmaddr: int,
++    fileoff: int,
++    max_lookback: int = 32,
++) -> str | None:
++    """Verify `br X[reg]` is an inter-procedural tail call. Returns reason string or None."""
++    # T1: Epilogue right before br Xn (in same basic block)
++    cur = pc - 4
++    steps = 0
++    while cur >= sym_start and steps < 16:
++        w = read_word(data, cur, vmaddr, fileoff)
++        if is_ctrl_barrier(w):
++            break
++        if is_epilogue_insn(w):
++            return 'epilogue'
++        cur -= 4
++        steps += 1
++
++    # T2: Direct/moved 64-bit pointer load or `bl` return value into `reg`
++    # T3: Leaf thunk using untouched ABI argument register x0..x7
++    tracked = reg
++    cur = pc - 4
++    steps = 0
++    while cur >= sym_start and steps < max_lookback:
++        w = read_word(data, cur, vmaddr, fileoff)
++        if (w & 0xFC000000) == 0x94000000:  # BL
++            if tracked == 0:
++                return 'bl_ret_x0'
++            break
++        if (w & 0x7E000000) == 0x34000000:  # CBZ/CBNZ null-check
++            cur -= 4
++            steps += 1
+             continue
+-        reg = (word >> 5) & 31
+-        if reg == 30:
+-            counts['x30'] += 1
++        if is_ctrl_barrier(w):
++            break
++        if is_64bit_ptr_load(w, tracked):
++            return 'ptr_load'
++        mv = decode_mov_reg(w)
++        if mv is not None and mv[0] == tracked:
++            tracked = mv[1]
++            cur -= 4
++            steps += 1
+             continue
+-        delta = (tramp[reg] - pc) >> 2
+-        if not -(1 << 25) <= delta < (1 << 25):
+-            sys.exit('trampoline out of branch range at %#x' % pc)
+-        struct.pack_into('<I', data, off, (0x94000000 if kind == 'blr' else 0x14000000) | (delta & 0x3FFFFFF))
+-        counts[kind] += 1
+-image.write_bytes(data)
+-print('PASS: Rust indirect branches routed through the PAC trampolines: %d blr, %d br, %d x30 left (%d objects)'
+-      % (counts['blr'], counts['br'], counts['x30'], len(files)))
++        if not is_definitely_non_writing(w, tracked):
++            return None
++        cur -= 4
++        steps += 1
++
++    if cur < sym_start:
++        if 0 <= tracked <= 7:
++            return 'leaf_arg'
++        if 'OUTLINED_FUNCTION_' in sym_name and 0 <= tracked <= 17:
++            return 'outlined_tail_call'
++    return None
++
++
++def rewrite_image_bytes(
++    data: bytearray,
++    symbols: list[tuple[int, int, int, str]],
++    rust_files: set[int],
++    text_lo: int,
++    text_hi: int,
++    vmaddr: int,
++    fileoff: int,
++    text_sections: list[tuple[int, int, int]],
++    data_in_code: list[tuple[int, int]] | None = None,
++) -> dict[str, int]:
++    dice = data_in_code or []
++    tramp: dict[int, int] = {}
++    for address, size, index, name in symbols:
++        m = re.fullmatch(r'_nmb_pac_call_x(\d+)', name)
++        if m:
++            tramp[int(m.group(1))] = address
++    if sorted(tramp) != list(range(30)):
++        raise RuntimeError('trampolines missing: %s' % sorted(set(range(30)) - set(tramp)))
++
++    counts = {'blr': 0, 'br': 0, 'jump_table': 0}
++    seen_pcs: set[int] = set()
++
++    for address, size, index, name in iter_rust_code_symbols(symbols, rust_files, text_lo, text_hi):
++        sym_end = min(address + size, text_hi)
++        for pc in range(address, sym_end, 4):
++            if pc in seen_pcs or _pc_in_ranges(pc, dice):
++                continue
++            seen_pcs.add(pc)
++            off = pc - vmaddr + fileoff
++            word = struct.unpack_from('<I', data, off)[0]
++            kind = {0xD63F0000: 'blr', 0xD61F0000: 'br'}.get(word & 0xFFFFFC1F)
++            if not kind:
++                continue
++            reg = (word >> 5) & 31
++            if reg == 30:
++                raise RuntimeError(f'FAIL-CLOSED: {kind} x30 at {pc:#x} in {name} cannot safely route through bl/b thunk')
++            if reg == 31:
++                raise RuntimeError(f'FAIL-CLOSED: {kind} xzr at {pc:#x} in {name}')
++
++            if kind == 'br':
++                if verify_jump_table_br(data, pc, reg, address, sym_end, vmaddr, fileoff, text_sections):
++                    counts['jump_table'] += 1
++                    continue
++                if has_jt_add_before_br(data, pc, reg, address, vmaddr, fileoff):
++                    raise RuntimeError(
++                        f'FAIL-CLOSED: unverified jump-table-like add+br x{reg} at {pc:#x} in {name}'
++                    )
++                tc_reason = verify_tail_call_br(data, pc, reg, address, name, vmaddr, fileoff)
++                if tc_reason is None:
++                    raise RuntimeError(
++                        f'FAIL-CLOSED: unclassified br x{reg} at {pc:#x} in {name} [{address:#x}..{sym_end:#x})'
++                    )
++
++            target = tramp[reg]
++            if (target & 3) != 0:
++                raise RuntimeError(f'unaligned trampoline target {target:#x}')
++            diff = target - pc
++            if not -(1 << 27) <= diff < (1 << 27):
++                raise RuntimeError(f'trampoline out of branch range at {pc:#x} -> {target:#x}')
++            delta = diff >> 2
++            patched = (0x94000000 if kind == 'blr' else 0x14000000) | (delta & 0x3FFFFFF)
++            struct.pack_into('<I', data, off, patched)
++            verify_w = struct.unpack_from('<I', data, off)[0]
++            verify_tgt = pc + (_sxt(verify_w & 0x3FFFFFF, 26) << 2)
++            if verify_tgt != target:
++                raise RuntimeError(f'branch encode mismatch at {pc:#x}: got {verify_tgt:#x}, want {target:#x}')
++            counts[kind] += 1
++
++    return counts
++
++
++def _pc_in_ranges(pc: int, ranges: list[tuple[int, int]]) -> bool:
++    for lo, hi in ranges:
++        if lo <= pc < hi:
++            return True
++    return False
++
++
++def iter_rust_code_symbols(
++    symbols: list[tuple[int, int, int, str]],
++    rust_files: set[int],
++    text_lo: int,
++    text_hi: int,
++) -> list[tuple[int, int, int, str]]:
++    out = [
++        (a, sz, idx, name) for a, sz, idx, name in symbols
++        if idx in rust_files and text_lo <= a < text_hi and sz > 0 and (a & 3) == 0
++        and not re.match(r'^([lL]?(JTI|CPI)(?:\d|$)|anon(?:\.|$))', name)
++    ]
++    out.sort(key=lambda s: (s[0], -s[1]))
++    return out
++
++
++def parse_macho_text(data: bytes | bytearray) -> tuple[int, int, list[tuple[int, int, int]], list[tuple[int, int]]]:
++    ncmds = struct.unpack_from('<I', data, 16)[0]
++    at = 32
++    segment = None
++    text_sections: list[tuple[int, int, int]] = []
++    dice_raw: list[tuple[int, int]] = []
++    for _ in range(ncmds):
++        cmd, size = struct.unpack_from('<II', data, at)
++        if cmd == 0x19 and data[at + 8:at + 24].rstrip(b'\0') == b'__TEXT':
++            vmaddr, vmsize, fileoff = struct.unpack_from('<QQQ', data, at + 24)
++            segment = (vmaddr, fileoff)
++            nsects = struct.unpack_from('<I', data, at + 64)[0]
++            sat = at + 72
++            for _ in range(nsects):
++                s_addr, s_size, s_off = struct.unpack_from('<QQI', data, sat + 32)
++                text_sections.append((s_addr, s_size, s_off))
++                sat += 80
++        elif cmd == 0x29 and size >= 16:  # LC_DATA_IN_CODE
++            doff, dsize = struct.unpack_from('<II', data, at + 8)
++            for epos in range(doff, min(doff + dsize, len(data) - 7), 8):
++                e_off, e_len, _ = struct.unpack_from('<IHH', data, epos)
++                if e_len > 0:
++                    dice_raw.append((e_off, e_len))
++        at += size
++    if segment is None:
++        raise RuntimeError('no __TEXT segment in Mach-O image')
++    data_in_code = [
++        (segment[0] + (e_off - segment[1]), segment[0] + (e_off - segment[1]) + e_len)
++        for e_off, e_len in dice_raw if e_off >= segment[1]
++    ]
++    return segment[0], segment[1], text_sections, data_in_code
++
++
++def parse_link_map(link_map: str, archive: str):
++    files, text, symbols, part = set(), None, [], None
++    for line in link_map.splitlines():
++        if line.startswith('# Object files:'): part = 'files'; continue
++        if line.startswith('# Sections:'): part = 'sections'; continue
++        if line.startswith('# Symbols:'): part = 'symbols'; continue
++        if line.startswith('# Dead Stripped'): part = None; continue
++        if line.startswith('#') or not line.strip(): continue
++        if part == 'files':
++            m = re.match(r'\[\s*(\d+)\]\s+(.*)$', line)
++            if m and archive in m.group(2):
++                files.add(int(m.group(1)))
++        elif part == 'sections':
++            f = line.split()
++            if len(f) >= 4 and f[2] == '__TEXT' and f[3] == '__text':
++                text = (int(f[0], 16), int(f[1], 16))
++        elif part == 'symbols':
++            m = re.match(r'(0x[0-9A-Fa-f]+)\s+(0x[0-9A-Fa-f]+)\s+\[\s*(\d+)\]\s+(.*)$', line)
++            if m:
++                symbols.append((int(m.group(1), 16), int(m.group(2), 16), int(m.group(3)), m.group(4)))
++    if not files or not text:
++        raise RuntimeError(f'the map names no object of {archive} or no __TEXT,__text')
++    return files, text[0], text[0] + text[1], symbols
++
++
++def audit_no_rewritten_jump_tables(
++    data: bytes | bytearray,
++    symbols: list[tuple[int, int, int, str]],
++    rust_files: set[int],
++    text_lo: int,
++    text_hi: int,
++    vmaddr: int,
++    fileoff: int,
++    text_sections: list[tuple[int, int, int]],
++    data_in_code: list[tuple[int, int]] | None = None,
++) -> dict[str, int]:
++    """Post-rewrite audit: assert ZERO jump-table br sites point at _nmb_pac_call_xN."""
++    dice = data_in_code or []
++    tramp_by_addr: dict[int, int] = {}
++    for address, _, _, name in symbols:
++        m = re.fullmatch(r'_nmb_pac_call_x(\d+)', name)
++        if m:
++            tramp_by_addr[address] = int(m.group(1))
++    seen_pcs: set[int] = set()
++    stats = {'preserved_jt': 0, 'rewritten_br': 0, 'rewritten_blr': 0}
++    for address, size, index, name in iter_rust_code_symbols(symbols, rust_files, text_lo, text_hi):
++        sym_end = min(address + size, text_hi)
++        for pc in range(address, sym_end, 4):
++            if pc in seen_pcs or _pc_in_ranges(pc, dice):
++                continue
++            seen_pcs.add(pc)
++            w = read_word(data, pc, vmaddr, fileoff)
++            if (w & 0xFFFFFC1F) == 0xD61F0000:
++                reg = (w >> 5) & 31
++                if not verify_jump_table_br(data, pc, reg, address, sym_end, vmaddr, fileoff, text_sections):
++                    raise RuntimeError(f'AUDIT FAIL: unrewritten non-jump-table br x{reg} at {pc:#x} in {name}')
++                stats['preserved_jt'] += 1
++            elif (w & 0xFFFFFC1F) == 0xD63F0000:
++                reg = (w >> 5) & 31
++                raise RuntimeError(f'AUDIT FAIL: unrewritten blr x{reg} at {pc:#x} in {name}')
++            elif (w & 0xFC000000) in (0x14000000, 0x94000000):
++                tgt = pc + (_sxt(w & 0x3FFFFFF, 26) << 2)
++                if tgt in tramp_by_addr:
++                    reg = tramp_by_addr[tgt]
++                    if (w & 0xFC000000) == 0x14000000:
++                        if verify_jump_table_br(data, pc, reg, address, sym_end, vmaddr, fileoff, text_sections):
++                            raise RuntimeError(
++                                f'AUDIT FAIL: jump-table br x{reg} was rewritten to _nmb_pac_call_x{reg} at {pc:#x} in {name}'
++                            )
++                        stats['rewritten_br'] += 1
++                    else:
++                        stats['rewritten_blr'] += 1
++    return stats
++
++
++def main() -> int:
++    args = sys.argv[1:]
++    audit_only = False
++    if args and args[0] == '--audit-only':
++        audit_only = True
++        args = args[1:]
++    if len(args) != 3:
++        sys.exit(__doc__)
++    image_path = Path(args[0])
++    link_map = Path(args[1]).read_text(errors='replace')
++    archive = args[2]
++    data = bytearray(image_path.read_bytes())
++    files, lo, hi, symbols = parse_link_map(link_map, archive)
++    vmaddr, fileoff, text_sections, data_in_code = parse_macho_text(data)
++    if audit_only:
++        audit = audit_no_rewritten_jump_tables(data, symbols, files, lo, hi, vmaddr, fileoff, text_sections, data_in_code)
++        print(
++            f"AUDIT PASS: {audit['preserved_jt']} jump-table br preserved, "
++            f"{audit['rewritten_br']} tail-call br + {audit['rewritten_blr']} blr routed through PAC trampolines"
++        )
++        return 0
++    counts = rewrite_image_bytes(data, symbols, files, lo, hi, vmaddr, fileoff, text_sections, data_in_code)
++    audit = audit_no_rewritten_jump_tables(data, symbols, files, lo, hi, vmaddr, fileoff, text_sections, data_in_code)
++    if (audit['preserved_jt'] != counts['jump_table'] or
++            audit['rewritten_br'] != counts['br'] or
++            audit['rewritten_blr'] != counts['blr']):
++        raise RuntimeError(f'AUDIT MISMATCH: counts={counts} audit={audit}')
++    image_path.write_bytes(data)
++    print(
++        'PASS: Rust indirect branches routed through PAC trampolines: '
++        f"{counts['blr']} blr, {counts['br']} br (tail-calls), "
++        f"{counts['jump_table']} jump-table br preserved ({len(files)} objects; "
++        f"audit={audit['preserved_jt']} jt / {audit['rewritten_br']} br / {audit['rewritten_blr']} blr)"
++    )
++    return 0
++
++
++if __name__ == '__main__':
++    try:
++        raise SystemExit(main())
++    except RuntimeError as exc:
++        sys.exit(f'ERROR: {exc}')
+diff --git a/scripts/test-rust-pac-rewrite.py b/scripts/test-rust-pac-rewrite.py
+new file mode 100644
+index 0000000..2c484ea
+--- /dev/null
++++ b/scripts/test-rust-pac-rewrite.py
+@@ -0,0 +1,212 @@
++#!/usr/bin/env python3
++"""Unit tests for jump-table-aware, fail-closed rust-pac-rewrite.py."""
++import importlib.util
++import struct
++from pathlib import Path
++
++rp = Path(__file__).resolve().with_name('rust-pac-rewrite.py')
++spec = importlib.util.spec_from_file_location('rust_pac_rewrite', rp)
++mod = importlib.util.module_from_spec(spec)
++spec.loader.exec_module(mod)
++
++
++def enc_adr(rd: int, pc: int, target: int) -> int:
++    imm = target - pc
++    immlo = imm & 3
++    immhi = (imm >> 2) & 0x7FFFF
++    return 0x10000000 | (immlo << 29) | (immhi << 5) | rd
++
++
++def enc_add_lsl(rd: int, rn: int, rm: int, shift_imm: int) -> int:
++    return 0x8B000000 | (rm << 16) | (shift_imm << 10) | (rn << 5) | rd
++
++
++def enc_ldrb_reg(rt: int, rn: int, rm: int) -> int:
++    return 0x38606800 | (rm << 16) | (rn << 5) | rt
++
++
++def enc_ldrh_reg(rt: int, rn: int, rm: int) -> int:
++    return 0x78607800 | (rm << 16) | (rn << 5) | rt
++
++
++def enc_ldrsw_reg(rt: int, rn: int, rm: int) -> int:
++    return 0xB8A07800 | (rm << 16) | (rn << 5) | rt
++
++
++def enc_br(rn: int) -> int:
++    return 0xD61F0000 | (rn << 5)
++
++
++def enc_blr(rn: int) -> int:
++    return 0xD63F0000 | (rn << 5)
++
++
++def enc_str_uimm_w(rt: int, rn: int, imm_bytes: int) -> int:
++    return 0xB9000000 | ((imm_bytes >> 2) << 10) | (rn << 5) | rt
++
++
++def enc_ldr_x_uimm(rt: int, rn: int, imm_bytes: int) -> int:
++    return 0xF9400000 | ((imm_bytes >> 3) << 10) | (rn << 5) | rt
++
++
++def enc_mov_x(rd: int, rm: int) -> int:
++    return 0xAA0003E0 | (rm << 16) | rd
++
++
++def enc_bl(pc: int, tgt: int) -> int:
++    return 0x94000000 | (((tgt - pc) >> 2) & 0x3FFFFFF)
++
++
++def enc_add_sp(imm: int) -> int:
++    return 0x910003FF | (imm << 10)
++
++
++def enc_nop() -> int:
++    return 0xD503201F
++
++
++def make_env(insns: list[int], sym_name: str = '_rust_fn', sym_base: int = 0x1000, extra_const: bytes = b''):
++    # Trampolines at 0x2000 + 4*i
++    buf = bytearray(0x4000)
++    for i, w in enumerate(insns):
++        struct.pack_into('<I', buf, sym_base + 4 * i, w)
++    if extra_const:
++        buf[0x3000:0x3000 + len(extra_const)] = extra_const
++    syms = [(0x2000 + 4 * r, 4, 2, f'_nmb_pac_call_x{r}') for r in range(30)]
++    syms.append((sym_base, len(insns) * 4, 1, sym_name))
++    secs = [(0x1000, 0x2000, 0x1000), (0x3000, 0x1000, 0x3000)]
++    return buf, syms, secs
++
++
++# 1. Compressed ldrh jump table with scheduled str between add and br (exact prepare_batch_impl shape)
++base = 0x1000
++insns = [
++    enc_adr(9, base + 0, base + 20),       # adr x9, base+20
++    enc_ldrh_reg(10, 11, 8),               # ldrh w10, [x11, x8, lsl #1]
++    enc_add_lsl(9, 9, 10, 2),              # add x9, x9, x10, lsl #2
++    enc_str_uimm_w(3, 31, 0x1a8),          # str w3, [sp, #0x1a8]
++    enc_br(9),                             # br x9
++    enc_nop(),                             # target at base+20
++]
++buf, syms, secs = make_env(insns)
++c = mod.rewrite_image_bytes(buf, syms, {1}, 0x1000, 0x3000, 0, 0, secs)
++assert c == {'blr': 0, 'br': 0, 'jump_table': 1}, c
++assert struct.unpack_from('<I', buf, base + 16)[0] == enc_br(9)
++a = mod.audit_no_rewritten_jump_tables(buf, syms, {1}, 0x1000, 0x3000, 0, 0, secs)
++assert a == {'preserved_jt': 1, 'rewritten_br': 0, 'rewritten_blr': 0}, a
++
++# 2. Compressed ldrb jump table targeting x16 (cd770 shape)
++insns2 = [
++    enc_adr(16, base + 0, base + 16),
++    enc_ldrb_reg(17, 12, 14),
++    enc_add_lsl(16, 16, 17, 2),
++    enc_br(16),
++    enc_nop(),
++]
++buf, syms, secs = make_env(insns2)
++c = mod.rewrite_image_bytes(buf, syms, {1}, 0x1000, 0x3000, 0, 0, secs)
++assert c == {'blr': 0, 'br': 0, 'jump_table': 1}, c
++assert struct.unpack_from('<I', buf, base + 12)[0] == enc_br(16)
++
++# 3. 32-bit ldrsw signed byte-offset jump table
++insns3 = [
++    enc_adr(9, base + 0, base + 16),
++    enc_ldrsw_reg(10, 11, 8),
++    enc_add_lsl(9, 9, 10, 0),
++    enc_br(9),
++    enc_nop(),
++]
++buf, syms, secs = make_env(insns3)
++c = mod.rewrite_image_bytes(buf, syms, {1}, 0x1000, 0x3000, 0, 0, secs)
++assert c == {'blr': 0, 'br': 0, 'jump_table': 1}, c
++
++# 4. Tail calls: ptr_load, epilogue, bl_ret_x0, leaf_arg, outlined_tail_call + blr
++for label, tc_insns, sname in [
++    ('ptr_load', [enc_ldr_x_uimm(8, 0, 0), enc_br(8)], '_tc_ldr'),
++    ('epilogue', [enc_add_sp(0x40), enc_br(3)], '_tc_epi'),
++    ('bl_ret', [enc_bl(base, base + 0x100), enc_mov_x(1, 0), enc_br(1)], '_tc_bl'),
++    ('leaf_arg', [enc_br(0)], '_tc_leaf'),
++    ('outlined', [enc_mov_x(0, 21), enc_br(8)], '_OUTLINED_FUNCTION_1'),
++]:
++    buf, syms, secs = make_env(tc_insns, sym_name=sname)
++    c = mod.rewrite_image_bytes(buf, syms, {1}, 0x1000, 0x3000, 0, 0, secs)
++    assert c == {'blr': 0, 'br': 1, 'jump_table': 0}, (label, c)
++    a = mod.audit_no_rewritten_jump_tables(buf, syms, {1}, 0x1000, 0x3000, 0, 0, secs)
++    assert a == {'preserved_jt': 0, 'rewritten_br': 1, 'rewritten_blr': 0}, (label, a)
++
++# 5. Fail-closed negatives
++for label, bad_insns in [
++    ('blr_x30', [enc_blr(30)]),
++    ('br_x30', [enc_br(30)]),
++    ('unclassified_br', [enc_nop(), enc_br(12)]),
++    ('adr_outside_sym', [enc_adr(9, base, base + 0x400), enc_ldrh_reg(10, 11, 8), enc_add_lsl(9, 9, 10, 2), enc_br(9)]),
++    ('clobbered_between_add_br', [enc_adr(9, base, base + 20), enc_ldrh_reg(10, 11, 8), enc_add_lsl(9, 9, 10, 2), enc_mov_x(9, 15), enc_br(9), enc_nop()]),
++]:
++    buf, syms, secs = make_env(bad_insns)
++    try:
++        mod.rewrite_image_bytes(buf, syms, {1}, 0x1000, 0x3000, 0, 0, secs)
++        raise AssertionError(f'Expected fail-closed error for {label}')
++    except RuntimeError:
++        pass
++
++# 6. Audit catches manually corrupted jump table (b _nmb_pac_call_x9)
++buf, syms, secs = make_env(insns)
++delta = ((0x2000 + 4 * 9) - (base + 16)) >> 2
++struct.pack_into('<I', buf, base + 16, 0x14000000 | (delta & 0x3FFFFFF))
++try:
++    mod.audit_no_rewritten_jump_tables(buf, syms, {1}, 0x1000, 0x3000, 0, 0, secs)
++    raise AssertionError('Audit should reject rewritten jump table!')
++except RuntimeError:
++    pass
++
++# 7. PACIA1716 / AUTIA1716 / PACIASP / AUTIASP must NOT be treated as non-writing hints
++assert not mod.is_definitely_non_writing(0xD503211F, 17)  # PACIA1716
++assert not mod.is_definitely_non_writing(0xD503219F, 17)  # AUTIA1716
++assert not mod.is_definitely_non_writing(0xD503233F, 30)  # PACIASP
++assert not mod.is_definitely_non_writing(0xD50323BF, 30)  # AUTIASP
++assert mod.is_definitely_non_writing(0xD503201F, 17)      # NOP
++assert mod.is_definitely_non_writing(0xD503245F, 17)      # BTI c
++
++# 8. adrp+add scheduled BETWEEN adr and ldrh (requires tcur = ld_pc - 4) + bad table entry rejected
++def enc_adrp(rd, pc, target_page):
++    imm = (target_page >> 12) - (pc >> 12)
++    immlo = imm & 3
++    immhi = (imm >> 2) & 0x7FFFF
++    return 0x90000000 | (immlo << 29) | (immhi << 5) | rd
++
++def enc_add_imm(rd, rn, imm12):
++    return 0x91000000 | ((imm12 & 0xFFF) << 10) | (rn << 5) | rd
++
++insns_between = [
++    enc_adr(9, base + 0, base + 24),
++    enc_adrp(11, base + 4, 0x1000),
++    enc_add_imm(11, 11, 0x800),
++    enc_ldrh_reg(10, 11, 8),
++    enc_add_lsl(9, 9, 10, 2),
++    enc_br(9),
++    enc_nop(),
++]
++buf, syms, secs = make_env(insns_between)
++struct.pack_into('<H', buf, 0x1800, 0)  # entry[0]=0 -> base+24 inside sym
++c = mod.rewrite_image_bytes(buf, syms, {1}, 0x1000, 0x3000, 0, 0, secs)
++assert c == {'blr': 0, 'br': 0, 'jump_table': 1}, c
++# Corrupt entry[0] -> out of sym -> MUST fail closed (not misclassified as tail call even with outlined name!)
++buf_bad, syms_bad, secs_bad = make_env(insns_between, sym_name='_OUTLINED_FUNCTION_9')
++struct.pack_into('<H', buf_bad, 0x1800, 0x4000)
++try:
++    mod.rewrite_image_bytes(buf_bad, syms_bad, {1}, 0x1000, 0x3000, 0, 0, secs_bad)
++    raise AssertionError('Expected fail-closed error for broken JT in outlined symbol')
++except RuntimeError:
++    pass
++
++# 9. lJTI symbol skipped in BOTH rewrite and audit, and data_in_code range skipped cleanly
++buf_jti, syms_jti, secs_jti = make_env([enc_nop(), enc_br(12)], sym_name='lJTI0_0')
++c = mod.rewrite_image_bytes(buf_jti, syms_jti, {1}, 0x1000, 0x3000, 0, 0, secs_jti)
++a = mod.audit_no_rewritten_jump_tables(buf_jti, syms_jti, {1}, 0x1000, 0x3000, 0, 0, secs_jti)
++assert c == {'blr': 0, 'br': 0, 'jump_table': 0} and a == {'preserved_jt': 0, 'rewritten_br': 0, 'rewritten_blr': 0}
++buf_dice, syms_dice, secs_dice = make_env([enc_nop(), enc_br(12)])
++c = mod.rewrite_image_bytes(buf_dice, syms_dice, {1}, 0x1000, 0x3000, 0, 0, secs_dice, data_in_code=[(base + 4, base + 8)])
++a = mod.audit_no_rewritten_jump_tables(buf_dice, syms_dice, {1}, 0x1000, 0x3000, 0, 0, secs_dice, data_in_code=[(base + 4, base + 8)])
++assert c == {'blr': 0, 'br': 0, 'jump_table': 0} and a == {'preserved_jt': 0, 'rewritten_br': 0, 'rewritten_blr': 0}
++
++print('PASS: all rust-pac-rewrite.py unit tests (ldrb/ldrh/ldrsw JT, 5 tail-call classes, PAC hint guard, adrp-between-adr-ldrh, broken-JT fail-closed, lJTI/LC_DATA_IN_CODE audit parity)')
+diff --git a/scripts/unixnu/cli.py b/scripts/unixnu/cli.py
+index 67e42d9..2f7f635 100644
+--- a/scripts/unixnu/cli.py
++++ b/scripts/unixnu/cli.py
+@@ -42,6 +42,8 @@ def common():
+     p.add_argument('--data-ramdisk', metavar='FILE', help='preserved Data ramdisk seed for this installation')
+     p.add_argument('--init-data', action='store_true', help='create and retain a new Data seed from the IPSW for a FIRST installation; requires kernel build')
+     p.add_argument('--gpu-addon', metavar='FILE', help='GPU addon file (scripts/make-gpu-addon.py) the kernel writes into the Data volume at boot')
++    p.add_argument('--gpu-backend', choices=('native', 'm2v'),
++                   help='Metal GPU backend for runtime addon builds: native (NativeMetal) or m2v (legacy metal2vulkan + Turnip); or UNIXNU_GPU_BACKEND')
+     p.add_argument('--unique-chip-id', metavar='HEX', help='platform seed for the device tree; or UNIXNU_UNIQUE_CHIP_ID')
+     p.add_argument('--ipsw', metavar='PATH_OR_URL', help='the target IPSW: a local file or an https URL (default: url of board.toml [ipsw]); or UNIXNU_IPSW')
+     p.add_argument('--dry-run', action='store_true', help='userdata: check sizes and pins, write nothing')
+diff --git a/scripts/unixnu/runtime.py b/scripts/unixnu/runtime.py
+index 929156e..06bccc9 100644
+--- a/scripts/unixnu/runtime.py
++++ b/scripts/unixnu/runtime.py
+@@ -48,6 +48,20 @@ def bind_seed(ctx, seed, kernel_build=False):
+     return identity
+ 
+ 
++def resolve_gpu_backend(args, spec, environ=None):
++    """Select userspace Metal GPU backend: --gpu-backend > UNIXNU_GPU_BACKEND > board.toml > target default."""
++    env = os.environ if environ is None else environ
++    target = spec.get('target', '')
++    default = 'native' if target in ('macos27', 'ios27') else 'm2v'
++    raw = getattr(args, 'gpu_backend', None) or env.get('UNIXNU_GPU_BACKEND') or spec.get('gpu_backend') or default
++    backend = str(raw).strip().lower()
++    if backend not in ('native', 'm2v'):
++        raise Error(f'gpu_backend must be native or m2v, got {raw!r}')
++    if backend == 'native' and target not in ('macos27', 'ios27', 'ios18'):
++        raise Error(f'gpu_backend = "native" requires target macos27, ios27, or ios18, got {target!r}')
++    return backend
++
++
+ def prepare(ctx, kernel_build=False):
+     spec = ctx.board.get('payload', {}).get('runtime')
+     if not spec or not spec.get('enabled', True):
+@@ -92,8 +106,10 @@ def prepare(ctx, kernel_build=False):
+     # collected CDHashes, so an explicit trust bundle alone is not sufficient.
+     if trust and not addon and want_addon:
+         raise Error('Pass both --gpu-addon and its --owner-trust-cache, or omit both to build them from source')
++    gpu_backend = resolve_gpu_backend(args, spec) if want_addon else None
+     request = dict(spec, tree=str(ctx.tree), device=str(ctx.device), output=str(out),
+                    data_ramdisk=str(seed), init_data=init, gpu_addon_enabled=want_addon,
++                   gpu_backend=gpu_backend,
+                    gpu_addon=str(Path(addon).expanduser().resolve()) if addon else None,
+                    trust_cache=str(Path(trust).expanduser().resolve()) if trust else None)
+     if spec.get('appsync') and not spec.get('appsync_tool'):
+@@ -110,7 +126,7 @@ def prepare(ctx, kernel_build=False):
+         if (not seed.is_file() or (want_addon and not addon) or spec.get('wifi_launchd_cache') or
+                 spec.get('bluetooth_tool') or spec.get('appleid_tool') or spec.get('camera_tool') or spec.get('appsync')):
+             request['os_image'] = str(source.disk_image('OS'))
+-        if want_addon and not addon and spec.get('target') == 'macos27':
++        if want_addon and not addon and spec.get('target') == 'macos27' and gpu_backend == 'm2v':
+             prefixes = {'OS': '/', 'SystemOS': '/System/Cryptexes/OS', 'App': '/System/Cryptexes/App'}
+             request['prime_images'] = [dict(name=window['name'], image=str(source.disk_image(window['component'])),
+                                           prefix=prefixes[window['name']])
