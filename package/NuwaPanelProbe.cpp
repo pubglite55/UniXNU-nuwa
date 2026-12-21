@@ -2,11 +2,12 @@
 // Xiaomi 13 Pro (nuwa, SM8550) Samsung E6 panel (m2_38_0c_0a_dsc_cmd) probe & 120Hz switcher.
 // Boot args (disabled when omitted / =0):
 //   nuwa-panel-hz=1   : read-only survey of DSI0 (0xae94000) & INTF_1_TE (0xae36000) registers + TE period.
-//   nuwa-panel-hz=120 : send FIX TE ON + Manual 120Hz DCS sequence over DSI0 TPG FIFO.
-//   nuwa-panel-hz=121 : send FIX TE ON + Auto 120-60Hz DCS sequence over DSI0 TPG FIFO.
-//   nuwa-panel-hz=122 : brightness-gated peak refresh (default via built-in boot args): starts in
-//                       Auto 120-60Hz and switches to Manual 60Hz at DBV <= 328 (80 nit) / back
-//                       to Auto 120-60Hz above it in nuwa_panel_level(); requires vsync >= 120.
+//   nuwa-panel-hz=120 : send FIX TE ON + Manual 120Hz DCS sequence over DSI0 TPG FIFO (default via
+//                       built-in boot args; stays locked 120Hz at all brightness levels; requires vsync >= 120).
+//   nuwa-panel-hz=121 : send FIX TE ON + Auto 120-60Hz DCS sequence over DSI0 TPG FIFO (requires vsync >= 120).
+//   nuwa-panel-hz=122 : brightness-gated peak refresh: starts in Auto 120-60Hz and switches to
+//                       Manual 60Hz at DBV <= 328 (80 nit) / back to Auto 120-60Hz above it in
+//                       nuwa_panel_level(); requires vsync >= 120.
 //   nuwa-te-sync=1    : if DCS succeeds, also halve INTF_TEAR_SYNC_CONFIG_VSYNC low 19-bit VSYNC_COUNT
 //                       while in 120Hz mode (restored in 60Hz mode).
 #include <IOKit/IODeviceMemory.h>
@@ -568,10 +569,10 @@ extern "C" void sheng_dpu_probe(void) {
 
     unsigned teSync = 0;
     PE_parse_boot_argn("nuwa-te-sync", &teSync, sizeof(teSync));
-    if (mode == 122u) {
+    if (mode == 120u || mode == 121u || mode == 122u) {
         unsigned vsync = 0;
         if (!PE_parse_boot_argn("vsync", &vsync, sizeof(vsync)) || vsync < 120u) {
-            /* 120Hz LTPO mode needs the display driver's 120Hz refresh timer (ios27 override uses vsync=60). */
+            /* 120Hz panel modes need the display driver's 120Hz refresh timer (ios27 override uses vsync=60). */
             mode = 1u;
         }
     }

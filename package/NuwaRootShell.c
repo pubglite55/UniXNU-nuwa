@@ -808,19 +808,27 @@ mkdir_parents(const char *path)
     for (size_t i = 1u; i < n; i++) {
         if (copy[i] == '/') {
             copy[i] = '\0';
-            if (mkdir(copy, 0755) != 0 && errno != EEXIST) {
+            if (mkdir(copy, 0755) != 0) {
                 int e = errno;
-                free(copy);
-                errno = e;
-                return -1;
+                struct stat st;
+                if (stat(copy, &st) != 0 || !S_ISDIR(st.st_mode)) {
+                    free(copy);
+                    errno = e;
+                    return -1;
+                }
             }
             copy[i] = '/';
         }
     }
     int r = mkdir(copy, 0755);
-    if (r != 0 && errno == EEXIST) {
+    if (r != 0) {
+        int e = errno;
         struct stat st;
-        if (stat(copy, &st) == 0 && S_ISDIR(st.st_mode)) r = 0;
+        if (stat(copy, &st) == 0 && S_ISDIR(st.st_mode)) {
+            r = 0;
+        } else {
+            errno = e;
+        }
     }
     int e = errno;
     free(copy);

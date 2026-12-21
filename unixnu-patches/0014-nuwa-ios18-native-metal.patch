@@ -97,10 +97,10 @@ index c3d74ec..bf8fce4 100644
                      if request.get('boot_shims'):
 diff --git a/scripts/build-native-metal-plugin.py b/scripts/build-native-metal-plugin.py
 new file mode 100644
-index 0000000..143d302
+index 0000000..056c1e9
 --- /dev/null
 +++ b/scripts/build-native-metal-plugin.py
-@@ -0,0 +1,1216 @@
+@@ -0,0 +1,1284 @@
 +#!/usr/bin/env python3
 +"""Build & validate the standalone arm64e NativeAdrenoMetal.bundle from UniXNU/NativeMetal (zero m2v / zero Turnip).
 +
@@ -429,6 +429,72 @@ index 0000000..143d302
 +        '-fno-objc-msgsend-selector-stubs',
 +    ]
 +    return c_flags, cxx_flags, objcxx_flags
++
++
++def pack_air_mtlb(bitcode: bytes, kernel_names: tuple[str, ...]) -> bytes:
++    """Pack one LLVM AIR bitcode module with compute kernels into a valid MTLB container."""
++    require(len(bitcode) >= 4 and bitcode[:4] == b'BC\xc0\xde',
++            'pack_air_mtlb expects raw LLVM bitcode starting with BC\\xc0\\xde')
++    digest = hashlib.sha256(bitcode).digest()
++    records = bytearray()
++    for name in kernel_names:
++        name_b = name.encode('ascii') + b'\x00'
++        body = bytearray()
++        body += b'NAME' + struct.pack('<H', len(name_b)) + name_b
++        body += b'TYPE' + struct.pack('<HB', 1, 2)  # 2 = compute kernel
++        body += b'HASH' + struct.pack('<H', 32) + digest
++        body += b'MDSZ' + struct.pack('<HQ', 8, len(bitcode))
++        body += b'OFFT' + struct.pack('<HQQQ', 24, 0, 0, 0)
++        body += b'VERS' + struct.pack('<HHHHH', 8, 2, 8, 4, 0)
++        body += b'ENDT'
++        records += struct.pack('<I', 4 + len(body)) + body
++    fn_sec_off = 88
++    fn_sec_len = len(records)
++    after_fn = fn_sec_off + 4 + fn_sec_len
++    pad_len = (-after_fn) & 7
++    bc_sec_off = after_fn + pad_len
++    bc_sec_len = len(bitcode)
++    total_size = bc_sec_off + bc_sec_len
++    hdr = bytearray(88)
++    hdr[0:4] = b'MTLB'
++    struct.pack_into('<HHHBBHHQ', hdr, 4, 1, 2, 8, 0, 2, 18, 0, total_size)
++    struct.pack_into('<QQQQQQQQ', hdr, 24,
++                     fn_sec_off, fn_sec_len,
++                     bc_sec_off, 0,
++                     bc_sec_off, 0,
++                     bc_sec_off, bc_sec_len)
++    out = bytes(hdr) + struct.pack('<I', len(kernel_names)) + bytes(records) + (b'\x00' * pad_len) + bitcode
++    require(len(out) == total_size and out[:4] == b'MTLB', 'pack_air_mtlb size mismatch')
++    return out
++
++
++def generate_scanout_mtlb_header(source: Path, work: Path) -> list[str]:
++    """Assemble objc/NativeAdrenoMetalV2/shaders/scanout_convert.ll into a packed MTLB C header."""
++    ll_path = source / 'objc/NativeAdrenoMetalV2/shaders/scanout_convert.ll'
++    if not ll_path.is_file():
++        return []
++    llvm_as = find_tool('llvm-as', (
++        '/opt/homebrew/opt/llvm/bin/llvm-as',
++        '/usr/local/opt/llvm/bin/llvm-as',
++        '/opt/homebrew/opt/llvm@21/bin/llvm-as',
++        '/opt/homebrew/opt/llvm@20/bin/llvm-as',
++    ))
++    require(llvm_as is not None, f'llvm-as is required to assemble {ll_path}')
++    gen_dir = work / 'gen'
++    gen_dir.mkdir(parents=True, exist_ok=True)
++    bc_path = gen_dir / 'scanout_convert.bc'
++    run([llvm_as, str(ll_path), '-o', str(bc_path)])
++    mtlb = pack_air_mtlb(bc_path.read_bytes(), (
++        'scanout_convert', 'scanout_opaque', 'scanout_convert_scale', 'scanout_opaque_scale',
++    ))
++    lines = ['// Generated from shaders/scanout_convert.ll', '#pragma once',
++             'static const unsigned char kNuwaScanoutMtlb[] = {']
++    for i in range(0, len(mtlb), 16):
++        lines.append('    ' + ', '.join(f'0x{b:02x}' for b in mtlb[i:i+16]) + ',')
++    lines.append('};')
++    (gen_dir / 'nuwa_scanout_mtlb.h').write_text('\n'.join(lines) + '\n', encoding='utf-8')
++    print(f'Packed scanout MTLB ({len(mtlb)} bytes, 4 kernels) -> {gen_dir / "nuwa_scanout_mtlb.h"}', flush=True)
++    return ['-I', str(gen_dir), '-DNUWA_HAS_SCANOUT_MTLB=1']
 +
 +
 +def extract_mtlb_slice(path: Path) -> bytes | None:
@@ -1122,8 +1188,10 @@ index 0000000..143d302
 +    exe = code_dir / 'NativeAdrenoMetal'
 +    link_map = work / 'NativeAdrenoMetal.map'
 +
++    scanout_inc = generate_scanout_mtlb_header(source, work)
 +    link_cmd = [
 +        tools['clang++'], *objcxx_flags, '-std=c++20', '-fobjc-arc', '-Wno-deprecated-declarations', '-bundle',
++        *scanout_inc,
 +        '-I', ROOT / 'drivers/Adreno740',
 +        '-I', ROOT / 'drivers/GopFramebuffer',
 +        '-I', schema_inc,

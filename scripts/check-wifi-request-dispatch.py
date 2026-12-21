@@ -183,8 +183,22 @@ int main(){
   bsses={torn}; gScanCursor=0; gResultsShown=24;
   sheng_wifi_scan_result sr{}; auto sreq=request(kScanResult,&sr,sizeof sr); checked(false,sreq);
   assert(sr.elements_length==12 && wifi_proto_detect_ie_phy_caps(sr.elements,sr.elements_length)==WIFI_PHY_11AX);
+  // kChannelsInfo (207, 10016B), kHeartbeat (481 SET), kExternalPowerState (483 SET/GET).
+  {
+   bsses={bss("CN",-60)};
+   channels_info_native ci{}; auto cir=request(kChannelsInfo,&ci,sizeof ci); checked(false,cir);
+   assert(sizeof(ci)==10016 && ci.count==26 && ci.country[0]=='C' && ci.country[1]=='N');
+   assert(ci.channel[0]==1 && ci.channelSpec[0]==0x1001 && ci.supports40MHz[0]==1 && ci.supports80MHz[0]==0);
+   assert(ci.channel[13]==36 && ci.channelSpec[13]==0xd024 && ci.supports80MHz[13]==1 && ci.dfs[13]==0);
+   assert(ci.channel[17]==52 && ci.dfs[17]==1 && ci.passive[17]==1);
+   auto hbr=request(kHeartbeat,nullptr,0); checked(true,hbr);
+   uint8_t ep=1; auto eps=request(kExternalPowerState,&ep,1); checked(true,eps);
+   auto epg=request(kExternalPowerState,nullptr,0); checked(false,epg); assert(epg.req_val==1);
+   ep=0; eps=request(kExternalPowerState,&ep,1); checked(true,eps);
+   epg=request(kExternalPowerState,nullptr,0); checked(false,epg); assert(epg.req_val==0);
+  }
  }
- std::printf("PASS: %u production dispatcher cases; locale, country, channels, reply ABI, errors, simulated legacy and 900-byte joins with result GET, 11ax phy, and fallback current-network (hardware substituted)\n",cases);
+ std::printf("PASS: %u production dispatcher cases; locale, country, channels, channels_info, heartbeat/ext-power, reply ABI, errors, simulated legacy and 900-byte joins with result GET, 11ax phy, and fallback current-network (hardware substituted)\n",cases);
 }
 '''
     unit = prefix + types + substitutes + notifications + callbacks + helpers + dispatch + test

@@ -104,6 +104,15 @@ static void test_dcs_standby(void)
     CHECK(!wantsPeakRefresh(0u));
     CHECK(!wantsPeakRefresh(328u));
     CHECK(wantsPeakRefresh(329u));
+
+    // Manual 120Hz DCS sequence (nuwa-panel-hz=120 default) & TE vsync halving.
+    CHECK(sizeof(kFixTe120) / sizeof(kFixTe120[0]) == 6u);
+    CHECK(sizeof(kManual120) / sizeof(kManual120[0]) == 18u);
+    for (size_t i = 0; i < sizeof(kManual120) / sizeof(kManual120[0]); ++i) {
+        CHECK(packDcsWords(kManual120[i], words, 8u) >= 1u);
+    }
+    CHECK(halveVsyncCount(0x00030000u) == 0x00018000u);
+    CHECK(halveVsyncCount(0x80030000u) == 0x80018000u);
 }
 
 int main(void)

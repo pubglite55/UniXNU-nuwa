@@ -37,7 +37,7 @@ index 96d9f17..766bf06 100644
          stagedContentHash=0;stagedObs5FrameId=0;stagedFenceWaitUs=0;stagedDigestFlags=0;
          stagedE1={};
      }
-@@ -738,7 +749,38 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
+@@ -738,7 +749,39 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
      IOTimerEventSource *fenceTimer=nullptr;
      IOInterruptEventSource *fenceWakeSource=nullptr;
      bool directOn=false,directBoot=true;
@@ -62,8 +62,9 @@ index 96d9f17..766bf06 100644
 +               !(op&((1u<<22)|(1u<<14)|(1u<<13)|1u)) && !decimation;
 +    }
 +    bool scaledSurface(uint32_t w,uint32_t h,uint64_t stride,uint32_t dstW,uint32_t dstH) const {
-+        // Both pipe halves take an even share of the canvas, which is scaled to the panel without bars.
-+        return dpuScale && w && h && !(w&1u) && h<=dpuPanelH && dstW==dpuPanelW && dstH==dpuPanelH &&
++        // Both pipe halves take an equal share of the canvas (w/2 each; odd widths such as iOS Display Zoom
++        // 1125x2436 trim 1 right-edge column so both VIG pipes stay symmetric with identical phase step).
++        return dpuScale && w>=2u && h && h<=dpuPanelH && dstW==dpuPanelW && dstH==dpuPanelH &&
 +               stride>=uint64_t(w)*4 && stride<=0xffffu && !(stride&3u);
 +    }
 +    static constexpr uint32_t kVig[2]={0x4000,0x6000},kCtlFlush=0x15018;
@@ -186,7 +187,7 @@ index 96d9f17..766bf06 100644
              IOMemoryDescriptor *source=d->directSlots[d->shownSlot].memory;
              PE_Video video={};
              if(!source || PE_current_console(&video) || video.v_baseAddr!=d->bootMapping->getPhysicalAddress() ||
-@@ -895,13 +992,59 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
+@@ -895,13 +992,60 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
          args.source->release();
          args.bootMap->release();
      }
@@ -238,11 +239,12 @@ index 96d9f17..766bf06 100644
 +    void flipScaled(uint32_t iova,uint32_t stride,uint32_t canvasW,uint32_t canvasH) {
 +        // Geometry is rewritten when the canvas size changes, never per frame.
 +        const bool reprogram=!programmedScale || canvasW!=scaledW || canvasH!=scaledH;
++        const uint32_t halfW=canvasW/2;
 +        shownStride=stride;scaledW=canvasW;scaledH=canvasH;
 +        for(unsigned k=0;k<2;++k) {
 +            const uint32_t vig=kVig[k];
 +            mdp[(vig+0x14)/4]=iova;mdp[(vig+0x24)/4]=(bootStride[k]&0xffff0000u)|stride;
-+            if(reprogram)scalePipe(vig,bootOp[k],k?canvasW/2:0,canvasW/2,canvasH,dpuPanelW/2,dpuPanelH);
++            if(reprogram)scalePipe(vig,bootOp[k],k?halfW:0,halfW,canvasH,dpuPanelW/2,dpuPanelH);
 +        }
 +        programmedScale=true;flushPipes();
 +    }

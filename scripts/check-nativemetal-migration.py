@@ -47,7 +47,8 @@ def main():
     require(b'\r\n' not in raw14, '0014-nuwa-ios18-native-metal.patch contains CRLF')
     text14 = raw14.decode('utf-8')
     for needle in ('id = "NativeMetal"', EXPECTED_NM_REV, "'ios18'", 'build-native-metal-plugin.py',
-                   'resolve_gpu_backend', 'build_native_plugin', '/System/Library/Frameworks/IOKit.framework/IOKit'):
+                   'resolve_gpu_backend', 'build_native_plugin', '/System/Library/Frameworks/IOKit.framework/IOKit',
+                   'pack_air_mtlb', 'generate_scanout_mtlb_header', 'NUWA_HAS_SCANOUT_MTLB'):
         require(needle in text14, f'0014 missing expected token: {needle}')
 
     t1 = patch_texts[EXPECTED_PATCHES[0]]
@@ -61,6 +62,7 @@ def main():
         '/RenderBox.framework/',
         'isRGB10A2GammaSupported',
         'nuwa_ios18_prepare_backboardd_display',
+        'nuwa_ios18_start_backboardd_scanout',
         'TARGET_OS_OSX || TARGET_OS_MACCATALYST',
     ):
         require(needle in t1, f'0001 missing expected token: {needle}')
@@ -81,6 +83,10 @@ def main():
         'fuxi-slider',
         'isAODSupported',
         'nuwa_ios18_prepare_backboardd_display',
+        'nuwa_ios18_start_backboardd_scanout',
+        'NuwaScanoutPresenter',
+        'scanout_opaque_scale',
+        'scanout_convert_scale',
     ):
         require(needle in added_code, f'0002 missing expected token: {needle}')
 

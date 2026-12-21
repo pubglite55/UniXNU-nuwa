@@ -84,7 +84,7 @@ enum {
   kCardCaps = 12, kState = 13, kPhyMode = 14, kOpMode = 15, kRssi = 16, kNoise = 17, kPower = 19, kAssociate = 20, kAssociateResult = 21,
   kDisassociate = 22, kSupportedChannels = 27, kLocale = 28, kDeauth = 29, kDriverVersion = 43, kHardwareVersion = 44, kCountryCode = 51,
   kRadioInfo = 54, kScanReqMultiple = 86, kScanCacheClear = 90, kCurrentNetwork = 103, kChannelsInfo = 207, kHwSupportedChannels = 254,
-  kAbortScan = 382,
+  kAbortScan = 382, kHeartbeat = 481, kExternalPowerState = 483,
 };
 // The scan request's type field (offset 0x34): 3 asks for the results already held; the framework reads them at once, without waiting
 // for the scan-done event.
@@ -105,6 +105,34 @@ static_assert(sizeof(assoc_event27) == 540 && __builtin_offsetof(assoc_event27, 
 
 using channel = sheng_wifi_channel;
 struct channels_list { uint32_t version, count; channel list[401]; uint32_t unused; };           // 4824 bytes
+// APPLE80211_IOC_CHANNELS_INFO (type 207, 0x2720 = 10016 bytes on iOS 18 / macOS 13+).
+struct channels_info_native {
+  uint8_t reserved0[8];
+  uint8_t country[4];
+  uint16_t count;
+  uint16_t channelSpec[400];
+  uint8_t channel[400];
+  uint8_t indoor[400];
+  uint8_t dfs[400];
+  uint8_t passive[400];
+  uint8_t supports40MHz[400];
+  uint8_t supports80MHz[400];
+  uint8_t reserved1[2];
+  uint32_t firmwareChannelSpec[400];
+  uint32_t channelBitmap[400];
+  uint8_t reserved2[0x2720 - 0x1910];
+};
+static_assert(sizeof(channels_info_native) == 0x2720 &&
+              __builtin_offsetof(channels_info_native, country) == 8 &&
+              __builtin_offsetof(channels_info_native, count) == 0x0c &&
+              __builtin_offsetof(channels_info_native, channelSpec) == 0x0e &&
+              __builtin_offsetof(channels_info_native, channel) == 0x32e &&
+              __builtin_offsetof(channels_info_native, dfs) == 0x64e &&
+              __builtin_offsetof(channels_info_native, passive) == 0x7de &&
+              __builtin_offsetof(channels_info_native, supports40MHz) == 0x96e &&
+              __builtin_offsetof(channels_info_native, supports80MHz) == 0xafe &&
+              __builtin_offsetof(channels_info_native, firmwareChannelSpec) == 0xc90 &&
+              __builtin_offsetof(channels_info_native, channelBitmap) == 0x12d0, "channels_info layout");
 using scan_result = sheng_wifi_scan_result;                                                       // 0x8e8 bytes (WifiScanResult.h)
 struct assoc_parameters {
   uint32_t ssid_length; uint8_t ssid[32]; uint8_t bssid[6], unused[2];
@@ -738,6 +766,34 @@ int copy_association(const apple80211req &rq, assoc_parameters &out, uint32_t &a
 unsigned gResultsShown;
 // The regulatory country as the access points announce it (802.11d: the Country element, id 7, of the strongest network that has one),
 // falling back to a country persisted via kCountryCode SET, else "XX".
+static uint8_t gExtPowerState;
+static const uint16_t kKnownChannelFreqs[] = {
+  2412, 2417, 2422, 2427, 2432, 2437, 2442, 2447, 2452, 2457, 2462, 2467, 2472,
+  5180, 5200, 5220, 5240, 5260, 5280, 5300, 5320, 5745, 5765, 5785, 5805, 5825
+};
+static void fill_channels_info_native(channels_info_native &info, const char cc[3]) {
+  memset(&info, 0, sizeof info);
+  info.country[0] = static_cast<uint8_t>(cc[0]);
+  info.country[1] = static_cast<uint8_t>(cc[1]);
+  uint16_t n = 0;
+  for (uint16_t f : kKnownChannelFreqs) {
+    if (n >= 400) break;
+    const bool five = f >= 5000;
+    const uint32_t ch = five ? (f - 5000u) / 5u : (f == 2484u ? 14u : (f - 2407u) / 5u);
+    const bool dfs = five && ch >= 52u && ch <= 144u;
+    const uint16_t spec = static_cast<uint16_t>(ch | (five ? 0xd000u : 0x1000u));
+    info.channelSpec[n] = spec;
+    info.firmwareChannelSpec[n] = spec;
+    info.channel[n] = static_cast<uint8_t>(ch);
+    info.dfs[n] = dfs ? 1u : 0u;
+    info.passive[n] = dfs ? 1u : 0u;
+    info.supports40MHz[n] = 1u;
+    info.supports80MHz[n] = five ? 1u : 0u;
+    info.channelBitmap[n] = 3u | (five ? 4u : 0u) | (dfs ? (8u | 32u) : 0u);
+    n++;
+  }
+  info.count = n;
+}
 void country(char cc[3], nw_bss_info &b) {
   cc[0] = gLastCountry[0] ? gLastCountry[0] : 'X';
   cc[1] = gLastCountry[0] ? gLastCountry[1] : 'X';
@@ -926,6 +982,14 @@ int apple80211(bool set, apple80211req &rq) {
     }
     case kLocale: case kPowerSave: case kAuthType: case kCipherKey: return 0;
     case kAbortScan: return 0;   // accepted; a running scan still runs to its end (seconds) and reports it
+    case kHeartbeat: return 0;
+    case kExternalPowerState: {
+      uint8_t ext = 0;
+      if (rq.req_len >= 1 && rq.req_data && !copy_in(rq, &ext, 1)) {
+        gExtPowerState = ext ? 1u : 0u;
+      }
+      return 0;
+    }
     default: return EOPNOTSUPP;
     }
   }
@@ -965,10 +1029,16 @@ int apple80211(bool set, apple80211req &rq) {
   case kAssociateResult: return answer_value(rq, static_cast<uint32_t>(gAssocResult));
   case kSupportedChannels: case kHwSupportedChannels: {
     out.chans.version = 1; unsigned n = 0;
-    static const uint16_t known[] = { 2412, 2417, 2422, 2427, 2432, 2437, 2442, 2447, 2452, 2457, 2462, 2467, 2472,
-                                       5180, 5200, 5220, 5240, 5260, 5280, 5300, 5320, 5745, 5765, 5785, 5805, 5825 };
-    for (uint16_t f : known) { fill_channel(*reinterpret_cast<channel *>(&out.chans.list[n]), f); out.chans.list[n].flags |= 0x80; n++; }
+    for (uint16_t f : kKnownChannelFreqs) { fill_channel(*reinterpret_cast<channel *>(&out.chans.list[n]), f); out.chans.list[n].flags |= 0x80; n++; }
     out.chans.count = n; return copy_out(rq, &out.chans, sizeof out.chans); }
+  case kChannelsInfo: {
+    channels_info_native *ci = static_cast<channels_info_native *>(IOMallocData(sizeof(channels_info_native)));
+    if (!ci) return ENOMEM;
+    struct FreeCi { channels_info_native *p; ~FreeCi() { IOFreeData(p, sizeof(channels_info_native)); } } freeCi{ci};
+    char cc[3]; country(cc, out.bss);
+    fill_channels_info_native(*ci, cc);
+    return copy_out(rq, ci, sizeof(*ci)); }
+  case kExternalPowerState: return answer_value(rq, gExtPowerState ? 1u : 0u);
   case kScanResult: {
     // A held network that has not been heard for a minute is passed over (WifiScanPolicy.h).
     nw_bss_info &b = out.bss; const int count = nw_wifi_bss_count();
