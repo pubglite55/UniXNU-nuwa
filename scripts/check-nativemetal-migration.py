@@ -123,6 +123,12 @@ def main():
             mm_no_comments = '\n'.join(ln for ln in mm_src.splitlines() if not ln.lstrip().startswith('//'))
             for forbidden in ('@synchronized', '@try', '@catch', '@throw'):
                 require(forbidden not in mm_no_comments, f'applied NuwaIos18Compat.mm contains {forbidden}')
+            v2_lines = (nm_src / 'objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm').read_text(encoding='utf-8').splitlines()
+            v2_code = '\n'.join(ln for ln in v2_lines if not ln.lstrip().startswith('//'))
+            require('MTLBarrierScopeRenderTargets' not in v2_code,
+                    'applied NativeAdrenoMetalV2.mm still references API_UNAVAILABLE(ios) MTLBarrierScopeRenderTargets')
+            require('[e textureBarrier]' not in v2_code,
+                    'applied NativeAdrenoMetalV2.mm still calls API_UNAVAILABLE(ios) [e textureBarrier]')
         else:
             for name in EXPECTED_PATCHES:
                 res = subprocess.run(['git', '-C', str(nm_src), 'apply', '--check', str((nm_dir / name).resolve())],
