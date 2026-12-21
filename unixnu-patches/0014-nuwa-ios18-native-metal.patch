@@ -98,10 +98,10 @@ index c3d74ec..472b477 100644
                      if request.get('boot_shims'):
 diff --git a/scripts/build-native-metal-plugin.py b/scripts/build-native-metal-plugin.py
 new file mode 100644
-index 0000000..d003383
+index 0000000..93a04fd
 --- /dev/null
 +++ b/scripts/build-native-metal-plugin.py
-@@ -0,0 +1,1330 @@
+@@ -0,0 +1,1341 @@
 +#!/usr/bin/env python3
 +"""Build & validate the standalone arm64e NativeAdrenoMetal.bundle from UniXNU/NativeMetal (zero m2v / zero Turnip).
 +
@@ -620,12 +620,22 @@ index 0000000..d003383
 +    run(['ninja', '-C', mesa_arm64e, *MESA_COMPILER_ARCHIVES], env=ninja_env)
 +
 +
++def resolve_host_macos_tools() -> dict:
++    """Resolve host macOS SDK/clang tools for building host-only binaries (mesa_host, nm_air_precompile)."""
++    return {
++        'sdk': capture(['xcrun', '--sdk', 'macosx', '--show-sdk-path']),
++        'clang': capture(['xcrun', '--sdk', 'macosx', '--find', 'clang']),
++        'clang++': capture(['xcrun', '--sdk', 'macosx', '--find', 'clang++']),
++    }
++
++
 +def ensure_host_mesa_compiler_archives(mesa_host: Path, mesa_src: Path, tools: dict):
 +    """Ensure host-architecture Mesa compiler static archives exist for offline .nmir3 precompilation."""
++    host_tools = resolve_host_macos_tools()
 +    venv = ROOT / '.cache/mesa-venv'
 +    ninja_env = clean_compiler_env()
 +    ninja_env['PATH'] = f"{ROOT / '.cache/mesa-tools/bin'}:{venv / 'bin'}:{ninja_env.get('PATH', '')}"
-+    ninja_env.update(CC=tools['clang'], CXX=tools['clang++'], SDKROOT=tools['sdk'])
++    ninja_env.update(CC=host_tools['clang'], CXX=host_tools['clang++'], SDKROOT=host_tools['sdk'])
 +    if not (mesa_host / 'build.ninja').is_file():
 +        mesa_host.mkdir(parents=True, exist_ok=True)
 +        opts = [
@@ -785,12 +795,13 @@ index 0000000..d003383
 +            print(f'Reusing cached macOS 27 desktop .nmir3 seed archive: {cached_tar}', flush=True)
 +            return cached_tar
 +
-+        ensure_host_mesa_compiler_archives(mesa_host, mesa_src, tools)
++        host_tools = resolve_host_macos_tools()
++        ensure_host_mesa_compiler_archives(mesa_host, mesa_src, host_tools)
 +        with tempfile.TemporaryDirectory(prefix='nm-air-seed-', dir=seed_cache_dir) as td:
 +            td_path = Path(td)
 +            worker = td_path / 'nm_air_precompile'
 +            run([
-+                tools['clang++'], '-isysroot', tools['sdk'], '-std=c++20', '-O3', '-DNDEBUG',
++                host_tools['clang++'], '-isysroot', host_tools['sdk'], '-std=c++20', '-O3', '-DNDEBUG',
 +                '-Wall', '-Wextra', '-Werror',
 +                '-DHAVE_FUNC_ATTRIBUTE_PACKED=1', '-DNM_AIR_HAS_MESA=1',
 +                '-DUTIL_ARCH_LITTLE_ENDIAN=1', '-DUTIL_ARCH_BIG_ENDIAN=0',
