@@ -1,0 +1,179 @@
+diff --git a/NativeAdrenoPhysPageIndex.h b/NativeAdrenoPhysPageIndex.h
+index 66b3bfe..c439c82 100644
+--- a/NativeAdrenoPhysPageIndex.h
++++ b/NativeAdrenoPhysPageIndex.h
+@@ -96,6 +96,20 @@ public:
+         return true;
+     }
+ 
++    bool findPage(uint64_t pfn4, uint32_t *out_owner_slot, uint32_t *out_count) const {
++        if (!cells_ || !count_ || !pfn4 || pfn4 > kPfnMask) return false;
++        const size_t mask = size_ - 1;
++        for (size_t i = home(pfn4), n = 0; n < size_; i = (i + 1) & mask, ++n) {
++            const uint64_t cell = cells_[i];
++            if (!cell) return false;
++            if (pfnOf(cell) != pfn4) continue;
++            if (out_owner_slot) *out_owner_slot = slotOf(cell);
++            if (out_count) *out_count = countOf(cell);
++            return true;
++        }
++        return false;
++    }
++
+     InsertResult addPage(uint64_t pfn4, uint32_t my_slot, uint32_t *out_owner_slot) {
+         if (!cells_ || !pfn4 || pfn4 > kPfnMask || my_slot >= kSlotUnknown) return Full;
+         const size_t mask = size_ - 1;
+diff --git a/NativeAdrenoVm.cpp b/NativeAdrenoVm.cpp
+index 807e780..498aa7f 100644
+--- a/NativeAdrenoVm.cpp
++++ b/NativeAdrenoVm.cpp
+@@ -302,31 +302,57 @@ IOReturn NativeAdrenoVm::preflight(const NativeAdrenoMemory *memory,unsigned upp
+     }
+     if(a->config.output_bits<32 || a->config.output_bits>48)return kIOReturnBadArgument;
+     uint64_t offset=0,limit=UINT64_C(1)<<a->config.output_bits;
++    uint64_t mem_phys_min=UINT64_MAX,mem_phys_max=0;
+     for(size_t j=0;j<memory->spanCount();++j) {
+         const auto &span=memory->spans()[j];
+         if(span.offset!=offset || !span.physical || !span.bytes || ((span.physical|span.bytes)&4095) ||
+             span.bytes>memory->bytes()-offset || span.physical>=limit || span.bytes>limit-span.physical)
+             return kIOReturnBadArgument;
+         for(const auto &r:regions_)if(r.arena && r.tables->overlaps(span.physical,span.bytes))return kIOReturnBadArgument;
++        if(span.physical<mem_phys_min)mem_phys_min=span.physical;
++        const uint64_t span_end=span.physical+span.bytes;
++        if(span_end>mem_phys_max)mem_phys_max=span_end;
+         offset+=span.bytes;
+     }
+     if(offset!=memory->bytes())return kIOReturnBadArgument;
+     /* exclusive (exclusivePages): no mapped range can alias these pages in conflict, so the pass over every other class's ranges is
+      * not needed. i568: this pass and the table transaction's walked every one of about 50000 ranges on each map, 0.6 ms of its 0.66. */
+     if(exclusive)return kIOReturnSuccess;
+-    /* Only another cache/shareability/privilege class can conflict. The new spans are indexed by physical address in the scratch (the
+-     * caller grew it to them) and every mapped span of another class is looked up in O(log n). Pages of this driver's own buffers are
+-     * all in its ownership map: an import none of whose pages is there can only alias another import. */
++    /* Only another cache/shareability/privilege class can conflict. Pages of this driver's own buffers are all in its ownership map:
++     * an import none of whose pages is there can only alias another import, which phys_index_ tracks per 4 KiB PFN in O(1). */
+     const unsigned mine=aliasClass(permissions,writeback,shareability);
+     if(spanCount()==class_spans_[mine&15])return kIOReturnSuccess;
+     if(!alias_scratch_ || memory->spanCount()>capacity_)return kIOReturnNoResources;
+     const bool importsOnly=memory->imported() && !NativeAdrenoMemory::ownsAnyPage(memory->spans(),memory->spanCount());
++    if(importsOnly && !alias_degraded_) {
++        if(!phys_index_.count())return kIOReturnSuccess;
++        bool need_fallback=false;
++        for(size_t i=0;i<memory->spanCount() && !need_fallback;++i) {
++            const auto &span=memory->spans()[i];
++            const uint64_t end=span.physical+span.bytes;
++            for(uint64_t pa=span.physical;pa<end;pa+=4096) {
++                uint32_t owner=NativeAdrenoPhysPageIndex::kSlotUnknown,cnt=0;
++                if(!phys_index_.findPage(pa>>12,&owner,&cnt))continue;
++                if(cnt==1u && owner!=NativeAdrenoPhysPageIndex::kSlotUnknown && owner<high_) {
++                    const Mapping &m=mappings_[owner];
++                    if(m.memory && m.mapped_spans) {
++                        if(aliasClass(m.permissions,m.writeback,m.shareability)!=mine)return kIOReturnBadArgument;
++                        continue;
++                    }
++                }
++                need_fallback=true;
++                break;
++            }
++        }
++        if(!need_fallback)return kIOReturnSuccess;
++    }
+     for(size_t i=0;i<memory->spanCount();++i)alias_scratch_[i]=(uint32_t)i;
+     NativeAdrenoPhysicalIndex<NativeAdrenoPhysicalSpan> index(memory->spans(),alias_scratch_,memory->spanCount());
+     for(size_t k=0;k<high_;++k) {
+         const Mapping &m=mappings_[k];
+         if(!m.memory || !m.mapped_spans || aliasClass(m.permissions,m.writeback,m.shareability)==mine)continue;
+         if(importsOnly && !m.memory->imported())continue;
++        if(m.phys_min<m.phys_max && (m.phys_max<=mem_phys_min || mem_phys_max<=m.phys_min))continue;
+         for(size_t j=0;j<m.memory->spanCount();++j)
+             if(index.overlaps(m.memory->spans()[j].physical,m.memory->spans()[j].bytes))return kIOReturnBadArgument;
+     }
+diff --git a/tests/test_vm.cpp b/tests/test_vm.cpp
+index eb1be69..c77582a 100644
+--- a/tests/test_vm.cpp
++++ b/tests/test_vm.cpp
+@@ -207,6 +207,84 @@ int main()
+         CHECK(fixture.live.empty()&&fixture.metadata.empty());
+     }
+     std::printf("PASS: VM alias index/fallback preserve attribute-class refusals before MMIO/ownership; 8192-span different-class map/unmap\n");
++    /* R9: NativeAdrenoPhysPageIndex::findPage + O(pages) mixed RO/RW import preflight,
++     * multi-alias fallback (cnt > 1), and removePage owner=kSlotUnknown transition. */
++    {
++        NativeAdrenoPhysPageIndex idx;
++        uint32_t owner=99,cnt=99;
++        CHECK(!idx.findPage(0x100,&owner,&cnt));
++        CHECK(idx.reserve(16));
++        CHECK(idx.addPage(0x100,3,&owner)==NativeAdrenoPhysPageIndex::InsertedUnique);
++        CHECK(idx.findPage(0x100,&owner,&cnt) && owner==3 && cnt==1);
++        CHECK(!idx.findPage(0x101,&owner,&cnt));
++        CHECK(idx.addPage(0x100,7,&owner)==NativeAdrenoPhysPageIndex::CollidedWithOwner && owner==3);
++        CHECK(idx.findPage(0x100,&owner,&cnt) && owner==3 && cnt==2);
++        /* Removing owner (slot 3) leaves cnt==1 with owner==kSlotUnknown. */
++        idx.removePage(0x100,3);
++        CHECK(idx.findPage(0x100,&owner,&cnt) && owner==NativeAdrenoPhysPageIndex::kSlotUnknown && cnt==1);
++        idx.removePage(0x100,7);
++        CHECK(!idx.findPage(0x100,&owner,&cnt) && idx.count()==0);
++        /* Removing non-owner (slot 7) preserves owner (slot 3). */
++        CHECK(idx.addPage(0x200,3,&owner)==NativeAdrenoPhysPageIndex::InsertedUnique);
++        CHECK(idx.addPage(0x200,7,&owner)==NativeAdrenoPhysPageIndex::CollidedWithOwner && owner==3);
++        idx.removePage(0x200,7);
++        CHECK(idx.findPage(0x200,&owner,&cnt) && owner==3 && cnt==1);
++        idx.removePage(0x200,3);
++        CHECK(!idx.findPage(0x200,&owner,&cnt) && idx.count()==0);
++        /* Two distinct PFNs hashing to identical home slot: deleting first must keep second findable via backward-shift. */
++        const size_t cap=idx.capacity();
++        const auto homeOf=[cap](uint64_t pfn){return (size_t)((pfn*UINT64_C(0x9e3779b97f4a7c15))>>28)&(cap-1);};
++        uint64_t pfn1=0x300,pfn2=0;
++        const size_t h1=homeOf(pfn1);
++        for(uint64_t cand=pfn1+1;cand<pfn1+4096;++cand){if(homeOf(cand)==h1){pfn2=cand;break;}}
++        CHECK(pfn2!=0 && pfn2!=pfn1 && homeOf(pfn2)==h1);
++        CHECK(idx.addPage(pfn1,11,&owner)==NativeAdrenoPhysPageIndex::InsertedUnique);
++        CHECK(idx.addPage(pfn2,12,&owner)==NativeAdrenoPhysPageIndex::InsertedUnique);
++        idx.removePage(pfn1,11);
++        CHECK(!idx.findPage(pfn1,&owner,&cnt));
++        CHECK(idx.findPage(pfn2,&owner,&cnt) && owner==12 && cnt==1);
++        idx.removePage(pfn2,12);
++        CHECK(!idx.findPage(pfn2,&owner,&cnt) && idx.count()==0);
++        idx.release();
++    }
++    {
++        Fixture s;CHECK(exposed(s,1024,1024)==kIOReturnSuccess);
++        void *const task=reinterpret_cast<void *>(2);
++        const uint64_t paA=0x40000000ULL,paB=0x40010000ULL,paC=0x40020000ULL;
++        NativeAdrenoMemory impRoA,impRwB,impRwA,impRoA2,impRwB2,impRoB,impRoC;
++        fixture.next_physical=paA; CHECK(!impRoA.importTask(task,0x10000000,8192,40,1u<<30));
++        fixture.next_physical=paB; CHECK(!impRwB.importTask(task,0x10010000,8192,40,1u<<30));
++        fixture.next_physical=paA; CHECK(!impRwA.importTask(task,0x10020000,8192,40,1u<<30));
++        fixture.next_physical=paA; CHECK(!impRoA2.importTask(task,0x10030000,8192,40,1u<<30));
++        fixture.next_physical=paB; CHECK(!impRwB2.importTask(task,0x10040000,8192,40,1u<<30));
++        fixture.next_physical=paB; CHECK(!impRoB.importTask(task,0x10050000,8192,40,1u<<30));
++        fixture.next_physical=paC; CHECK(!impRoC.importTask(task,0x10060000,8192,40,1u<<30));
++        uint64_t hRoA=0,hRwB=0,hBad=0,hRoA2=0,hRwB2=0,hRoC=0;
++        /* Coherent RO (wb=1, sh=3) + disjoint non-coherent RW (wb=0, sh=2) both map cleanly. */
++        CHECK(!s.vm.map(&impRoA,0,0x800000,1,1,3,&hRoA));
++        CHECK(!s.vm.map(&impRwB,0,0x810000,3,0,2,&hRwB));
++        CHECK(!s.vm.map(&impRoC,0,0x820000,1,1,3,&hRoC));
++        /* Conflicting RW over unique RO page (cnt==1, owner!=kSlotUnknown) rejected by fast path. */
++        CHECK(s.vm.map(&impRwA,0,0x830000,3,0,2,&hBad)==kIOReturnBadArgument && !hBad);
++        /* Same-class RO over RO page (cnt==1 -> cnt==2) succeeds; conflicting RW (cnt==2) rejected by fallback. */
++        CHECK(!s.vm.map(&impRoA2,0,0x830000,1,1,3,&hRoA2));
++        CHECK(s.vm.map(&impRwA,0,0x840000,3,0,2,&hBad)==kIOReturnBadArgument && !hBad);
++        /* Same-class RW over RW page (cnt==1 -> cnt==2), then unmap original owner (hRwB) so
++         * phys_index_ transitions to cnt==1, owner==kSlotUnknown -> RO must still be rejected! */
++        CHECK(!s.vm.map(&impRwB2,0,0x840000,3,0,2,&hRwB2));
++        CHECK(!s.vm.unmap(hRwB));
++        CHECK(s.vm.map(&impRoB,0,0x850000,1,1,3,&hBad)==kIOReturnBadArgument && !hBad);
++        /* Once the last RW mapping on paB unmaps, coherent RO on paB succeeds cleanly. */
++        CHECK(!s.vm.unmap(hRwB2));
++        uint64_t hRoB=0;
++        CHECK(!s.vm.map(&impRoB,0,0x850000,1,1,3,&hRoB));
++        CHECK(!s.vm.unmap(hRoB) && !s.vm.unmap(hRoA2) && !s.vm.unmap(hRoA) && !s.vm.unmap(hRoC));
++        CHECK(!impRoA.release() && !impRwB.release() && !impRwA.release() && !impRoA2.release() &&
++              !impRwB2.release() && !impRoB.release() && !impRoC.release());
++        CHECK(!s.vm.detach() && !s.tables.release());
++        CHECK(fixture.live.empty() && fixture.metadata.empty());
++    }
++    std::printf("PASS: R9 phys_index_ findPage + O(pages) mixed RO/RW import preflight and kSlotUnknown fallback\n");
+     /* A 48-bit aperture (msm's per-process window up to BIT(ias)): only the tables a mapping needs exist, maps far apart take their
+      * own tables, an unmap keeps them (io-pgtable frees no table on a page unmap) and release() gives every page back. */
+     {

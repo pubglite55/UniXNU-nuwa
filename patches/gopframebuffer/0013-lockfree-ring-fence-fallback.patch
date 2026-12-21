@@ -1,0 +1,85 @@
+diff --git a/NativeLegacyDisplay.cpp b/NativeLegacyDisplay.cpp
+index 4262d83..5810362 100644
+--- a/NativeLegacyDisplay.cpp
++++ b/NativeLegacyDisplay.cpp
+@@ -327,6 +327,7 @@ extern "C" bool native_adreno_surface_fence(uint64_t first_pa,uint64_t mid_pa,ui
+ extern "C" void native_adreno_register_display_wake(void (*cb)(void *ctx),void *ctx) __attribute__((weak_import));
+ extern "C" void native_adreno_arm_display_watch(uint32_t r0Target,uint32_t r1Target,uint32_t globalTarget,bool useSurface) __attribute__((weak_import));
+ extern "C" void native_adreno_disarm_display_watch(void) __attribute__((weak_import));
++extern "C" bool native_adreno_ring_done_lockfree(uint32_t ring_done[2],uint32_t *recovery_epoch) __attribute__((weak_import));
+ // Panel power/blank state exported for TouchProbe: 0 = panel on, 1 = panel off or blanked.
+ extern "C" {volatile uint32_t native_legacy_panel_off=0;}
+ static bool gPanelBlanked=false;
+@@ -1060,11 +1061,23 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
+         }
+         NativeAdrenoSurfaceFenceInfo sfi={};
+         bool known=false;
++        bool lockFreeOnly=false;
+         const bool useE1Query=(&native_adreno_surface_fence!=nullptr) && (slot!=nullptr);
+         if(useE1Query) {
+             known=native_adreno_surface_fence(slot->physical,slot->midPhysical,slot->lastPhysical,&sfi);
+             submitted=sfi.global_submitted;retired=sfi.global_retired;
+             detail[0]=sfi.ring_done[0];detail[1]=sfi.ring_done[1];detail[2]=sfi.detail_state;
++            if(!known && sfi.detail_state==1 && fenceCaptured && gopSurfaceFence && e1HaveSurf &&
++               !(e1Flags&((1u<<0)|(1u<<4))) && &native_adreno_ring_done_lockfree!=nullptr) {
++                uint32_t lfDone[2]={0,0},lfEpoch=0;
++                if(native_adreno_ring_done_lockfree(lfDone,&lfEpoch) && lfEpoch==e1SurfEpoch) {
++                    sfi.ring_done[0]=lfDone[0];sfi.ring_done[1]=lfDone[1];
++                    sfi.recovery_epoch=lfEpoch;
++                    detail[0]=lfDone[0];detail[1]=lfDone[1];detail[2]=2;
++                    known=true;
++                    lockFreeOnly=true;
++                }
++            }
+         } else {
+             known=&native_adreno_fences_detail?native_adreno_fences_detail(&submitted,&retired,detail):
+                 (&native_adreno_fences && native_adreno_fences(&submitted,&retired));
+@@ -1086,7 +1099,7 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
+                 }
+             }
+         }
+-        const bool globalDone=known && fenceCaptured && int32_t(retired-fenceTarget)>=0;
++        const bool globalDone=!lockFreeOnly && known && fenceCaptured && int32_t(retired-fenceTarget)>=0;
+         bool surfDone=globalDone;
+         if(useE1Query && known && e1HaveSurf) {
+             if(sfi.recovery_epoch!=e1SurfEpoch) {
+diff --git a/Test/test_direct_pipeline_fsm.cpp b/Test/test_direct_pipeline_fsm.cpp
+index 017fd14..d2bc6a0 100644
+--- a/Test/test_direct_pipeline_fsm.cpp
++++ b/Test/test_direct_pipeline_fsm.cpp
+@@ -420,7 +420,7 @@ struct PipelineDisplay {
+             const bool useSurf = gopSurfaceFence && e1HaveSurf && !(e1Flags & ((1u << 0) | (1u << 4)));
+             fenceWatchArmed = true;
+             gpu->armWatch(e1SurfTarget[0], e1SurfTarget[1], fenceTarget, useSurf);
+-            fenceTimer.setTimeoutUS(2000);
++            fenceTimer.setTimeoutUS(8000);
+         } else {
+             fenceTimer.setTimeoutUS(200);
+         }
+@@ -687,7 +687,7 @@ void testFiveStatePipelineAndZeroUsHandoff()
+     d.enqueueAndValidate(&r2);
+     d.kickOnce();
+     assert(d.transferred && d.latchRequest == nullptr && d.fenceFor == &r2 && d.fenceWatchArmed);
+-    assert(d.fenceTimer.timeoutUs == 2000);
++    assert(d.fenceTimer.timeoutUs == 8000);
+     d.nowAbs += 1500000;  // 1.5 ms GPU render
+     gpu.nextInfo.ring_done[0] = 11;
+     gpu.nextInfo.global_retired = 11;
+@@ -904,7 +904,7 @@ void testCancelTimeoutStopAndKillSwitches()
+         assert(gpu.unregisterCalls == 1 && !d.fenceWakeSourceAlive && d.directBoot && d.shownSlot == -1);
+     }
+ 
+-    // 2. Timer fallback (2000 us safety net) when IRQ misses, plus gop-fence-irq=0 and gop-direct-pipeline=0 kill-switches.
++    // 2. Timer fallback (8000 us safety net) when IRQ misses, plus gop-fence-irq=0 and gop-direct-pipeline=0 kill-switches.
+     {
+         FakeGpu gpu;
+         PipelineDisplay d;
+@@ -915,7 +915,7 @@ void testCancelTimeoutStopAndKillSwitches()
+         gpu.nextInfo = {5, 4, {4, 0}, {5, 0}, 0, 2};
+         FakeSwapRequest r1{&s[0], 0, nullptr, 1};
+         d.enqueueAndValidate(&r1); d.kickOnce();
+-        assert(d.fenceWatchArmed && d.fenceTimer.timeoutUs == 2000);
++        assert(d.fenceWatchArmed && d.fenceTimer.timeoutUs == 8000);
+         // Simulate missed IRQ: GPU finished, safety timer fires!
+         gpu.nextInfo.ring_done[0] = 5; gpu.nextInfo.global_retired = 5;
+         d.fenceTick(false);

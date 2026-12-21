@@ -1,0 +1,23 @@
+diff --git a/NativeLegacyDisplay.cpp b/NativeLegacyDisplay.cpp
+index 3413421..3ff9588 100644
+--- a/NativeLegacyDisplay.cpp
++++ b/NativeLegacyDisplay.cpp
+@@ -2908,13 +2908,18 @@ extern "C" void native_dpu_unregister_backend(const NativeDpuBackendOps *ops) {
+ extern "C" const NativeDpuBackendOps *native_dpu_active_backend(void) {
+     return __atomic_load_n(&gDpuBackendOps,__ATOMIC_ACQUIRE);
+ }
++extern "C" void native_adreno_scanout_released(void) __attribute__((weak_import));
+ extern "C" bool native_dpu_scanout_busy(uint64_t surfaceKey) {
+     const NativeDpuBackendOps *ops=__atomic_load_n(&gDpuBackendOps,__ATOMIC_ACQUIRE);
+     return (ops && ops->scanoutBusy)?ops->scanoutBusy(ops->context,surfaceKey):false;
+ }
++extern "C" bool native_adreno_scanout_busy(uint64_t surfaceKey) {
++    return native_dpu_scanout_busy(surfaceKey);
++}
+ extern "C" void native_dpu_scanout_released(void) {
+     const NativeDpuBackendOps *ops=__atomic_load_n(&gDpuBackendOps,__ATOMIC_ACQUIRE);
+     if(ops && ops->scanoutReleased)ops->scanoutReleased(ops->context);
++    if(&native_adreno_scanout_released)native_adreno_scanout_released();
+ }
+ extern "C" void native_legacy_direct_snapshot(void) {
+     IOLock *lock=__atomic_load_n(&gSnapshotLock,__ATOMIC_ACQUIRE);

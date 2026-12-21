@@ -246,6 +246,10 @@ jobs:
             echo "apply GopFramebuffer $p"
             git -C drivers/GopFramebuffer apply "$PWD/$p"
           done
+          for p in ../device/patches/adreno740/*.patch; do
+            echo "apply Adreno740 $p"
+            git -C drivers/Adreno740 apply "$PWD/$p"
+          done
           for p in ../device/patches/ramblock/*.patch; do
             echo "apply RamBlock $p"
             git -C drivers/RamBlock apply "$PWD/$p"

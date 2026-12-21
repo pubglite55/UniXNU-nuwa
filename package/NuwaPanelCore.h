@@ -37,6 +37,16 @@ constexpr uint32_t kDsiIntError = 1u << 24;
 // DSI_INT_CTRL mixes write-1-to-clear status bits with enables; mask these before writing back.
 constexpr uint32_t kDsiIntStatusBits = 0x55115501u;
 
+// Value to write back to DSI_INT_CTRL to clear every set W1C status/error bit while
+// preserving enable/configuration bits outside kDsiIntStatusBits (1 clears a W1C bit).
+inline constexpr uint32_t dsiIntW1cAck(uint32_t status) {
+    return (status & ~kDsiIntStatusBits) | (status & kDsiIntStatusBits);
+}
+
+inline constexpr bool dsiIntHasError(uint32_t status) {
+    return (status & kDsiIntError) != 0u;
+}
+
 // Samsung E6 OLED (m2-38-0c-0a) normal-mode DBV range: nuwa-sde-display-mtp.dtsi bl-min-level = <4>,
 // dsi-panel-m2-38-0c-0a-dsc-cmd.dtsi fac-bl-max-level = <2047> (~500 nits normal ceiling; above 0x7ff requires HBM).
 constexpr uint32_t kPanelMinLevel = 4u;
@@ -269,11 +279,37 @@ inline constexpr uint32_t sanitizeDbv(uint32_t level) {
     return level;
 }
 
+// Nonzero awake DBV clamp for standalone wake brightness/EM16 writes.
+inline constexpr uint32_t sanitizeAwakeDbv(uint32_t level) {
+    const uint32_t sanitized = sanitizeDbv(level);
+    return sanitized == 0u ? kPanelMinLevel : sanitized;
+}
+
+inline constexpr bool panelModeUsesEm16(uint32_t mode) {
+    return mode == 120u || mode == 121u;
+}
+
+// Retry the 120Hz timing switch when the probe failed or never applied FIX TE + manual/auto mode.
+// mode 122 at low brightness intentionally clears gFixTeApplied (Manual 60Hz), so only retry a
+// requested 120/121 when the applied mode is unset or already that same mode.
+inline constexpr bool shouldRetryPanelTiming(uint32_t appliedMode, uint32_t requestedMode, bool fixTeApplied) {
+    if (fixTeApplied) return false;
+    if (appliedMode == 0u) return requestedMode == 120u || requestedMode == 121u || requestedMode == 122u;
+    return (appliedMode == 120u || appliedMode == 121u) && appliedMode == requestedMode;
+}
+
 // Hysteresis state machine for 16-pulse 1920 Hz PWM (prevState: -1 unknown, 0 = 3-pulse, 1 = 16-pulse).
 inline constexpr bool wantsEm16Pulse(int prevState, uint32_t level) {
     if (prevState < 0) return level <= kPeakRefreshDbvThreshold;
     if (prevState != 0) return level < kEm16PulseExitDbv;
     return level <= kEm16PulseEnterDbv;
+}
+
+// The FIX TE + Manual/Auto 120 timing sequences leave the panel in 3-pulse mode; a
+// wake path that wants 16-pulse must send the full EM-cycle sequence and record state 1.
+inline constexpr int em16PulseStateAfterWake(uint32_t mode, uint32_t level) {
+    if (!panelModeUsesEm16(mode)) return -1;
+    return wantsEm16Pulse(0, level) ? 1 : 0;
 }
 
 // Build atomic 12-command EM-cycle 16-pulse / 3-pulse + 0x51 DBV + F7 latch sequence
