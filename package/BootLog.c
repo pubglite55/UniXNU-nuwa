@@ -273,6 +273,7 @@ extern volatile int32_t native_ahs_notifier_state __attribute__((weak_import));
 extern volatile int32_t native_haptics_stats[10] __attribute__((weak_import));
 extern volatile int32_t native_flash_stats[16] __attribute__((weak_import));
 extern volatile int32_t native_camera_service[4] __attribute__((weak_import));
+extern unsigned nuwa_ir_row(char *row, unsigned size) __attribute__((weak_import));
 extern volatile uint64_t native_audio_clock[4] __attribute__((weak_import));
 extern volatile int32_t native_audio_sync[5] __attribute__((weak_import));
 extern volatile uint64_t native_audio_requests[17] __attribute__((weak_import));
@@ -2423,6 +2424,10 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
              native_flash_stats[4], native_flash_stats[5], (unsigned)native_flash_stats[6],
              native_flash_stats[7], native_flash_stats[8], native_flash_stats[9], native_flash_stats[10]);
     at = put(out, at, cap, row, sizeof row);
+  }
+  if (&nuwa_ir_row) {
+    char row[220];
+    if (nuwa_ir_row(row, sizeof row)) at = put(out, at, cap, row, sizeof row);
   }
   if (&native_camera_service && (native_camera_service[0] || native_camera_service[1])) {
     char row[160];

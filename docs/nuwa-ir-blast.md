@@ -55,6 +55,10 @@ Notes:
   byte buffers (`IOMalloc`), sysctls and `native_ir_stats[16]` telemetry. Exports
   `nuwa_ir_probe()`, `nuwa_ir_available()`, `nuwa_ir_send_nec()`,
   `nuwa_ir_send_raw()`, `nuwa_ir_burst()`, `nuwa_ir_send_command()`, `nuwa_ir_row()`.
+- Boot wiring: `package/LegacyDisplayProbe.cpp` weak-imports `nuwa_ir_probe()` and
+  calls it after `nuwa_camera_probe()`; `package/BootLog.c` weak-imports
+  `nuwa_ir_row()` and emits the `[ir]` row (no new boot args). `porting.toml` adds
+  the `ir` structured area and Batch 17 findings for display/packaging/diagnostics.
 - `scripts/build-nuwa-legacy-display-27.py` — compiles `GeniSpi.c` and `NuwaIrProbe.cpp`,
   adds them to the late archive and `sources` hash list, requires `_nuwa_ir_probe`.
 - `package/tests/nuwa_ir_host.c` — 33605-check host suite: board/clock plan, duty words,
@@ -65,51 +69,22 @@ Notes:
   runners (auto-detect `cc`/`clang`/`gcc`, retry without ASan/UBSan when the toolchain
   lacks sanitizer runtimes, e.g. MinGW). Also wired into `scripts/pre-push-check.py`.
 
-### Suggested diffs for shared files (not edited in this worktree)
+### Remaining shared-file suggestion (not applied: `package.yml`)
 
-This worktree deliberately does not edit `LegacyDisplayProbe.cpp` (display file),
-`BootLog.c`, `.github/workflows/package.yml` or `porting.toml`; the coordinator can
-apply these during merge:
-
-```diff
---- a/package/LegacyDisplayProbe.cpp
-+++ b/package/LegacyDisplayProbe.cpp
-@@
- extern "C" void nuwa_camera_probe(void) __attribute__((weak_import));
-+extern "C" void nuwa_ir_probe(void) __attribute__((weak_import));
-@@
-     if (nuwa_camera_probe) nuwa_camera_probe();
-+    if (nuwa_ir_probe) nuwa_ir_probe();
-     sheng_buttons_probe();
-```
-
-```diff
---- a/package/BootLog.c
-+++ b/package/BootLog.c
-@@
- extern volatile int32_t native_flash_stats[16] __attribute__((weak_import));
-+extern unsigned nuwa_ir_row(char *row, unsigned size) __attribute__((weak_import));
-@@
-+  if (&nuwa_ir_row) {
-+    char row[220];
-+    if (nuwa_ir_row(row, sizeof row)) at = put(out, at, cap, row, sizeof row);
-+  }
-   if (&native_camera_service && (native_camera_service[0] || native_camera_service[1])) {
-```
+`package/LegacyDisplayProbe.cpp`, `package/BootLog.c` and `porting.toml` are wired in
+this branch. `.github/workflows/package.yml` is still left to the integrator; add the
+two host suites after the I2C gate:
 
 ```diff
 --- a/.github/workflows/package.yml
 +++ b/.github/workflows/package.yml
-@@ -104,6 +104,8 @@
+@@ -105,6 +105,8 @@
+         run: |
            python3 ../scripts/check-geni-i2c-host.py
 +          python3 ../scripts/check-geni-spi-host.py
 +          python3 ../scripts/check-nuwa-ir-host.py
+           python3 ../scripts/check-nuwa-audio-clock.py --work-dir "$RUNNER_TEMP/nuwa-audio-clock" --cc clang --cxx clang++
 ```
-
-`porting.toml`: add a porting-record entry covering `drivers/QcomGeniSpi/**`,
-`package/NuwaIrCore.h`, `package/NuwaIrProbe.cpp`, `package/tests/nuwa_ir_host.c`,
-`scripts/check-geni-spi-host.py`, `scripts/check-nuwa-ir-host.py`,
-`docs/nuwa-ir-blast.md` (plus the LegacyDisplayProbe/BootLog hook paths once merged).
 
 ## Runtime control
 
@@ -134,6 +109,8 @@ apply these during merge:
 ```sh
 python scripts/check-geni-spi-host.py
 python scripts/check-nuwa-ir-host.py
+python scripts/pre-push-check.py --base 7bb030e --unixnu "C:\Users\L1872\Desktop\nuwa ios\.tmp\UniXNU-13774047"
+# or without porting-record when only steps 1-6 are wanted:
 python scripts/pre-push-check.py --base 7bb030e --skip-porting-record
 ```
 
