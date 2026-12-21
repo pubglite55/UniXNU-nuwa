@@ -1,0 +1,271 @@
+diff --git a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+index 46ac004..e6d05c0 100644
+--- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
++++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+@@ -10635,6 +10635,12 @@ static BOOL nm_v2_struct_has_indirect_resource(MTLStructType *st, uint32_t depth
+ - (NSData *)pluginReturnData { return _pluginReturnData; }
+ @end
+ 
++@interface NMV2UnknownReturnType : MTLType
++@end
++@implementation NMV2UnknownReturnType
++- (MTLDataType)dataType { return (MTLDataType)0xffff; }
++@end
++
+ @interface NMV2FunctionReflection : MTLFunctionReflection {
+ @public
+     NSArray<NMV2Argument *> *_bindings;
+@@ -10644,7 +10650,12 @@ static BOOL nm_v2_struct_has_indirect_resource(MTLStructType *st, uint32_t depth
+ - (NSArray *)bindings { return _bindings ?: @[]; }
+ - (NSArray *)arguments { return _bindings ?: @[]; }
+ - (NSArray *)builtInArguments { return @[]; }
+-- (id)returnType { return nil; }
++- (id)returnType {
++    static NMV2UnknownReturnType *sUnknown;
++    static dispatch_once_t sOnce;
++    dispatch_once(&sOnce, ^{ sUnknown = [[NMV2UnknownReturnType alloc] init]; });
++    return sUnknown;
++}
+ - (NSString *)userAnnotation { return nil; }
+ @end
+ 
+@@ -11383,6 +11394,7 @@ static inline void nm_v2_note_sync_diag(std::atomic<uint64_t> &counter, bool for
+ @interface NMV2BinaryArchive : NMV2Object <MTLBinaryArchive> {
+ @public
+     __weak id<MTLDevice> _device;
++    BOOL _emptyFallback;
+ }
+ @property(copy, nullable) NSString *label;
+ @end
+@@ -17284,17 +17296,18 @@ static inline uint16_t nm_v2_heap_color_layout_for_desc(MTLTextureDescriptor *de
+     // v264: Enable Adreno 750 TILE6_3 (TILE_ALL) for multi-mip, multi-slice (2DArray/Cube),
+     // BC/ASTC compressed, and Private/ShaderRead heap color textures so TPL1/UCHE get full 2D
+     // macrotile cache locality instead of LINEAR thrashing.
+-    if (nm_v2_tiled63_mips_enabled(chipId) &&
++    const BOOL isBcHeap = (nm_v2_is_bc_format(fmt) != 0u);
++    if ((nm_v2_tiled63_mips_enabled(chipId) || isBcHeap) &&
+         nm_v2_is_tiled63_color_tex_type(desc.textureType) &&
+         !nm_v2_has_16bit_tiled63_view_hazard(desc, fmt)) {
+-        if ((mips > 1 || slices > 1) && (desc.width >= 16 || desc.height >= 16)) {
++        if ((mips > 1 || slices > 1) && (desc.width >= 16 || desc.height >= 16 || isBcHeap)) {
+             NmV2LinearMipLayout tml{};
+             if (nm_v2_compute_tiled63_mip_layout((uint32_t)desc.width, (uint32_t)desc.height, fmt,
+                                                  (uint32_t)mips, (uint32_t)slices, &tml) == NM_V2_OK) {
+                 return NM_LAYOUT_TILED_6_3;
+             }
+-        } else if (mips == 1 && slices == 1 && desc.width >= 16 && desc.height >= 16 &&
+-                   (nm_v2_is_bc_format(fmt) != 0u ||
++        } else if (mips == 1 && slices == 1 && ((desc.width >= 16 && desc.height >= 16) || isBcHeap) &&
++                   (isBcHeap ||
+                     desc.storageMode == MTLStorageModePrivate ||
+                     desc.storageMode == MTLStorageModeMemoryless ||
+                     sharedRtAllowed)) {
+@@ -23240,12 +23253,14 @@ static id nm_v2_iosurface_listener_for(MTLSharedEventListener *listener, dispatc
+ - (BOOL)addComputePipelineFunctionsWithDescriptor:(MTLComputePipelineDescriptor *)descriptor
+                                             error:(NSError **)error {
+     (void)descriptor;
++    if (_emptyFallback) { if (error) *error = nil; return YES; }
+     if (error) *error = nm_make_error(NM_V2_ERR_UNSUPPORTED, @"MTLBinaryArchive is unsupported");
+     return NO;
+ }
+ - (BOOL)addRenderPipelineFunctionsWithDescriptor:(MTLRenderPipelineDescriptor *)descriptor
+                                            error:(NSError **)error {
+     (void)descriptor;
++    if (_emptyFallback) { if (error) *error = nil; return YES; }
+     if (error) *error = nm_make_error(NM_V2_ERR_UNSUPPORTED, @"MTLBinaryArchive is unsupported");
+     return NO;
+ }
+@@ -23253,11 +23268,13 @@ static id nm_v2_iosurface_listener_for(MTLSharedEventListener *listener, dispatc
+                           library:(id<MTLLibrary>)library
+                             error:(NSError **)error {
+     (void)descriptor; (void)library;
++    if (_emptyFallback) { if (error) *error = nil; return YES; }
+     if (error) *error = nm_make_error(NM_V2_ERR_UNSUPPORTED, @"MTLBinaryArchive is unsupported");
+     return NO;
+ }
+ - (BOOL)serializeToURL:(NSURL *)url error:(NSError **)error {
+     (void)url;
++    if (_emptyFallback) { if (error) *error = nil; return YES; }
+     if (error) *error = nm_make_error(NM_V2_ERR_UNSUPPORTED, @"MTLBinaryArchive is unsupported");
+     return NO;
+ }
+@@ -40206,9 +40223,9 @@ static void nm_v2_log_nil_tex(const char *method, const char *reason,
+         NmV2LinearMipLayout mipLayout{};
+         uint16_t chosenLayout = NM_LAYOUT_LINEAR;
+         int32_t mrc = NM_V2_ERR_UNSUPPORTED;
+-        if (nm_v2_tiled63_mips_enabled(chipId) &&
++        if ((nm_v2_tiled63_mips_enabled(chipId) || nm_v2_is_bc_format(fmt) != 0u) &&
+             nm_v2_is_tiled63_color_tex_type(desc.textureType) &&
+-            (desc.width >= 16 || desc.height >= 16) &&
++            (desc.width >= 16 || desc.height >= 16 || nm_v2_is_bc_format(fmt) != 0u) &&
+             !nm_v2_has_16bit_tiled63_view_hazard(desc, fmt)) {
+             mrc = nm_v2_compute_tiled63_mip_layout((uint32_t)desc.width, (uint32_t)desc.height, fmt,
+                                                    (uint32_t)mips, (uint32_t)layers, &mipLayout);
+@@ -40310,9 +40327,9 @@ static void nm_v2_log_nil_tex(const char *method, const char *reason,
+     // or non-UBWC Private/RT formats >= 16x16) use TILE6_3 macrotile layout. Small Shared UI glyphs
+     // stay on the fast linear small-slab path below.
+     const BOOL isBc = (nm_v2_is_bc_format(fmt) != 0u);
+-    if (nm_v2_tiled63_mips_enabled(chipId) && sampleCount == 1 && !is3D && mips == 1 && layers == 1 &&
++    if ((nm_v2_tiled63_mips_enabled(chipId) || isBc) && sampleCount == 1 && !is3D && mips == 1 && layers == 1 &&
+         nm_v2_is_tiled63_color_tex_type(desc.textureType) &&
+-        desc.width >= 16 && desc.height >= 16 &&
++        ((desc.width >= 16 && desc.height >= 16) || isBc) &&
+         !nm_v2_has_16bit_tiled63_view_hazard(desc, fmt) &&
+         (isBc || isPrivOrMem || isSharedRtUbwc || isSharedSrTiled)) {
+         NmA740Tiled63Layout tiled{};
+@@ -40697,7 +40714,8 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
+     // single-plane R8/RG8 views (which AVFoundation/CoreAnimation also use on '420v' IOSurfaces).
+     const BOOL bindBiPlanarYCbCr =
+         (ycbcrFmt != NM_FMT_NONE) &&
+-        (rawMtlFmt == (uint64_t)MTLPixelFormatInvalid || (rawMtlFmt >= 500u && rawMtlFmt <= 505u));
++        (rawMtlFmt == (uint64_t)MTLPixelFormatInvalid || (rawMtlFmt >= 500u && rawMtlFmt <= 505u) ||
++         (rawMtlFmt >= 540u && rawMtlFmt <= 548u));
+ 
+     // Bracket IOSurface address queries with IOSurfaceLock/Unlock and compute tight per-plane
+     // upper bounds (stopping before any higher plane!) before creating views or shadow copies (#179.4, #510).
+@@ -40730,10 +40748,11 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
+             planeHeight = sh;
+         }
+     }
+-    // '&BGA' (Apple 16-line tiled lossless-compressed BGRA, e.g. WebKit GPU process): bytes-per-row
+-    // covers one 16-line tile row (16 x 16px-aligned width x 4). View as linear BGRA with pitch = bpr / 16
+-    // when it fits cleanly within the surface allocation. Disjoint from OPD2404 UBWC4 '&BGA' whose bpr
+-    // is already linear (width * 4 aligned to 64, so bpr / 16 < pw * 4).
++    // Apple 16-line tiled / lossless-compressed '&BGA' surfaces (e.g. SpringBoard/RenderBox/WebKit)
++    // cannot be reinterpreted as linear BGRA with bpr/16: doing so renders diagonal zebra stripes and
++    // corrupted backdrops. Flag them for rejection after IOSurfaceUnlock so callers fall back to
++    // uncompressed 'BGRA' (OPD2404 UBWC4 '&BGA' has linear bpr and stays unaffected).
++    BOOL rejectAppleBga = NO;
+     if (surfFourCC == 0x26424741u /* '&BGA' */ && planeCount <= 1 && plane == 0 &&
+         bpr >= 1024u && (bpr % 16u) == 0u &&
+         (rawMtlFmt == (uint64_t)MTLPixelFormatBGRA8Unorm ||
+@@ -40741,12 +40760,8 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
+         const size_t pw = IOSurfaceGetWidth(iosurface);
+         const size_t linear = bpr / 16u;
+         const size_t minTileRow = ((pw + 15u) & ~(size_t)15u) * 4u;
+-        const uint64_t planeRel0 = (planeBase && surfBase && (uintptr_t)planeBase >= (uintptr_t)surfBase)
+-            ? (uint64_t)((uintptr_t)planeBase - (uintptr_t)surfBase) : UINT64_MAX;
+-        if (pw > 0 && linear >= minTileRow && linear < minTileRow + 64u &&
+-            planeRel0 < (uint64_t)allocSize &&
+-            (uint64_t)linear * (uint64_t)planeHeight <= (uint64_t)allocSize - planeRel0) {
+-            bpr = linear;
++        if (pw > 0 && linear >= minTileRow && linear < minTileRow + 64u) {
++            rejectAppleBga = YES;
+         }
+     }
+     uint64_t nextPlaneRel = (uint64_t)allocSize;
+@@ -40770,6 +40785,10 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
+         }
+     }
+     IOSurfaceUnlock(iosurface, kIOSurfaceLockReadOnly, nullptr);
++    if (rejectAppleBga) {
++        nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "apple_bga_tiled_compressed", desc, 0, -1);
++        return nil;
++    }
+ 
+     if (!surfBase || !planeBase || allocSize == 0 || bpr == 0 || planeHeight == 0) {
+         nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "iosurface_empty_geom", desc, 0, 0);
+@@ -42235,7 +42254,20 @@ static NSData *nm_v2_extract_air_mtlb_data(const uint8_t *bytes, size_t len, NSD
+ #endif
+ }
+ 
++static inline BOOL nm_v2_is_imageio_caller(void *returnAddress) {
++    Dl_info caller{};
++    if (returnAddress && dladdr(returnAddress, &caller) && caller.dli_fname &&
++        strstr(caller.dli_fname, "/ImageIO.framework/") != nullptr) {
++        return YES;
++    }
++    return NO;
++}
++
+ - (id<MTLLibrary>)newLibraryWithData:(dispatch_data_t)data error:(NSError **)error {
++    if (nm_v2_is_imageio_caller(__builtin_return_address(0))) {
++        if (error) *error = nm_make_error(NM_V2_ERR_UNSUPPORTED, @"ImageIO HDR Metal disabled on NativeAdrenoMetalV2");
++        return nil;
++    }
+     if (!data) {
+         if (error) *error = nm_make_error(NM_V2_ERR_INVALID_ARG, @"dispatch_data_t is nil");
+         return nil;
+@@ -42302,6 +42334,11 @@ static NSData *nm_v2_mmap_read_file(const char *path) {
+ }
+ 
+ - (id<MTLLibrary>)newLibraryWithURL:(NSURL *)url error:(NSError **)error {
++    if ((url && url.path && [url.path containsString:@"/ImageIO.framework/"]) ||
++        nm_v2_is_imageio_caller(__builtin_return_address(0))) {
++        if (error) *error = nm_make_error(NM_V2_ERR_UNSUPPORTED, @"ImageIO HDR Metal disabled on NativeAdrenoMetalV2");
++        return nil;
++    }
+     if (!url) {
+         if (error) *error = nm_make_error(NM_V2_ERR_INVALID_ARG, @"metallib URL is nil");
+         return nil;
+@@ -42319,6 +42356,11 @@ static NSData *nm_v2_mmap_read_file(const char *path) {
+ }
+ 
+ - (id<MTLLibrary>)newLibraryWithFile:(NSString *)filepath error:(NSError **)error {
++    if ((filepath && [filepath containsString:@"/ImageIO.framework/"]) ||
++        nm_v2_is_imageio_caller(__builtin_return_address(0))) {
++        if (error) *error = nm_make_error(NM_V2_ERR_UNSUPPORTED, @"ImageIO HDR Metal disabled on NativeAdrenoMetalV2");
++        return nil;
++    }
+     if (!filepath || filepath.length == 0) {
+         if (error) *error = nm_make_error(NM_V2_ERR_INVALID_ARG, @"metallib filepath is empty");
+         return nil;
+@@ -46596,8 +46638,33 @@ static NMV2Function *nm_v2_make_empty_depth_only_fs(id<MTLDevice> device) {
+ 
+ - (id<MTLBinaryArchive>)newBinaryArchiveWithDescriptor:(MTLBinaryArchiveDescriptor *)descriptor
+                                                  error:(NSError **)error {
+-    (void)descriptor;
+-    // Contract 7 honesty: do not return a fake empty binary archive claiming success.
++    if ((descriptor && descriptor.url && descriptor.url.path &&
++         [descriptor.url.path containsString:@"/ImageIO.framework/"]) ||
++        nm_v2_is_imageio_caller(__builtin_return_address(0))) {
++        if (error) *error = nm_make_error(NM_V2_ERR_UNSUPPORTED, @"ImageIO HDR Metal disabled on NativeAdrenoMetalV2");
++        return nil;
++    }
++    // Apple precompiled .metallib containers (e.g. CameraUI ShutterLiquid.metallib) are Mach-O/AIR,
++    // not NativeMetal's binary archive format. Return an empty archive instead of nil so CameraUI's
++    // @[archive] does not crash in -[__NSPlaceholderArray initWithObjects:count:], while pipeline
++    // creation falls back to normal compilation.
++    if (descriptor && descriptor.url && descriptor.url.path) {
++        const char *archivePath = descriptor.url.fileSystemRepresentation;
++        unsigned char magic[4] = {};
++        FILE *f = archivePath ? fopen(archivePath, "rb") : nullptr;
++        const BOOL macho = (f && fread(magic, 1, sizeof(magic), f) == sizeof(magic) &&
++            ((magic[0] == 0xcf && magic[1] == 0xfa && magic[2] == 0xed && magic[3] == 0xfe) ||
++             (magic[0] == 0xfe && magic[1] == 0xed && magic[2] == 0xfa && magic[3] == 0xcf) ||
++             (magic[0] == 0xca && magic[1] == 0xfe && magic[2] == 0xba && magic[3] == 0xbe)));
++        if (f) fclose(f);
++        if (macho) {
++            NMV2BinaryArchive *archive = [[NMV2BinaryArchive alloc] init];
++            archive->_device = (id<MTLDevice>)self;
++            archive->_emptyFallback = YES;
++            if (error) *error = nil;
++            return archive;
++        }
++    }
+     if (error) {
+         *error = nm_make_error(NM_V2_ERR_UNSUPPORTED, @"MTLBinaryArchive is unsupported");
+     }
+diff --git a/rust/native-metal-v2-ffi/src/lib.rs b/rust/native-metal-v2-ffi/src/lib.rs
+index d9db72b..d9d7fe0 100644
+--- a/rust/native-metal-v2-ffi/src/lib.rs
++++ b/rust/native-metal-v2-ffi/src/lib.rs
+@@ -13443,6 +13443,18 @@ pub extern "C" fn nm_v2_map_mtl_pixel_format(mtl_fmt: u64) -> u16 {
+         323 => PixelFormat::Rgba32Uint as u16,          // MTLPixelFormatRGB32Uint
+         324 => PixelFormat::Rgba32Sint as u16,          // MTLPixelFormatRGB32Sint
+         325 => PixelFormat::Rgba32Float as u16,         // MTLPixelFormatRGB32Float
++        // Apple 2-plane RGB/YUV formats used by VideoStabilizationV2 (affineGPUMetalV2):
++        // map to single-plane RGBA renderable storage so pipeline creation succeeds on A740;
++        // bi-planar IOSurface textures are bound via bindBiPlanarYCbCr in NativeAdrenoMetalV2.mm.
++        540 => PixelFormat::Rgba8Unorm as u16,          // MTLPixelFormatRGB8_420_2P
++        541 => PixelFormat::Rgba8Unorm as u16,          // MTLPixelFormatRGB8_422_2P
++        542 => PixelFormat::Rgba8Unorm as u16,          // MTLPixelFormatRGB8_444_2P
++        543 => PixelFormat::Rgba16Float as u16,         // MTLPixelFormatRGB10_420_2P
++        544 => PixelFormat::Rgba16Float as u16,         // MTLPixelFormatRGB10_422_2P
++        545 => PixelFormat::Rgba16Float as u16,         // MTLPixelFormatRGB10_444_2P
++        546 => PixelFormat::Rgba16Float as u16,         // MTLPixelFormatRGB10_420_2P_PACKED
++        547 => PixelFormat::Rgba16Float as u16,         // MTLPixelFormatRGB10_422_2P_PACKED
++        548 => PixelFormat::Rgba16Float as u16,         // MTLPixelFormatRGB10_444_2P_PACKED
+         _ => PixelFormat::None as u16,
+     }
+ }

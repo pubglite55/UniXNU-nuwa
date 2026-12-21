@@ -11,6 +11,7 @@ EXPECTED_PATCHES = (
     '0001-ios18-publish-marker-sdk-and-runtime-compat.patch',
     '0002-nuwa-ios18-backboardd-quartzcore-and-backlight.patch',
     '0003-air-to-nir-legacy-store-old-and-inline-inttoptr-sampler.patch',
+    '0004-ios18-camera-photos-xr10-and-compressed-fixes.patch',
 )
 
 
@@ -101,6 +102,18 @@ def main():
     ):
         require(needle in t3, f'0003 missing expected token: {needle}')
 
+    t4 = patch_texts[EXPECTED_PATCHES[3]]
+    for needle in (
+        'nm_v2_is_imageio_caller',
+        'NMV2UnknownReturnType',
+        '_emptyFallback',
+        'apple_bga_tiled_compressed',
+        'nm_v2_is_bc_format(fmt) != 0u',
+        '543 => PixelFormat::Rgba16Float as u16',
+        'rawMtlFmt >= 540u && rawMtlFmt <= 548u',
+    ):
+        require(needle in t4, f'0004 missing expected token: {needle}')
+
     board = tomllib.loads((ROOT / 'board.toml').read_text(encoding='utf-8'))
     require(board['payload']['runtime'].get('gpu_backend') == 'native',
             'board.toml [payload.runtime].gpu_backend must be "native"')
@@ -141,7 +154,7 @@ def main():
                                      text=True, capture_output=True)
                 require(res.returncode == 0, f'{name} failed git apply --check on {nm_src}:\n{res.stdout}{res.stderr}')
 
-    print('PASS: NativeMetal iOS 18 migration checks (3 patches, 0014, board.toml, package.yml, zero @synchronized/@try)')
+    print(f'PASS: NativeMetal iOS 18 migration checks ({len(EXPECTED_PATCHES)} patches, 0014, board.toml, package.yml, zero @synchronized/@try)')
 
 
 if __name__ == '__main__':

@@ -1,5 +1,5 @@
 diff --git a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
-index e35fd91..41ef417 100644
+index e35fd91..46ac004 100644
 --- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
 +++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
 @@ -6,6 +6,13 @@
@@ -236,15 +236,12 @@ index e35fd91..41ef417 100644
          return YES;
      }
      return NO;
-@@ -38726,8 +38799,17 @@ static inline Class nm_v2_device_superclass(void) {
+@@ -38726,8 +38799,14 @@ static inline Class nm_v2_device_superclass(void) {
  - (BOOL)supportsTextureSwizzle { return YES; }
  - (BOOL)supportsSRGBwrites { return YES; }
  - (BOOL)supportsBGR10A2 { return YES; }
 +#if !TARGET_OS_OSX
-+- (BOOL)supportsExtendedXR10Formats {
-+    const char *pn = getprogname();
-+    return (pn && strstr(pn, "Poster") != nullptr && strcmp(pn, "PosterBoard") != 0) ? YES : NO;
-+}
++- (BOOL)supportsExtendedXR10Formats { return NO; }
 +- (BOOL)isRGB10A2GammaSupported { return NO; }
 +- (BOOL)supportsExtendedYUVFormats { return NO; }
 +#else
@@ -254,7 +251,7 @@ index e35fd91..41ef417 100644
  - (BOOL)supportsNonUniformThreadgroupSize { return YES; }
  - (BOOL)supportsBaseVertexInstanceDrawing { return YES; }
  - (BOOL)supportsIndirectDrawAndDispatch { return YES; }
-@@ -39017,12 +39099,18 @@ static inline Class nm_v2_device_superclass(void) {
+@@ -39017,12 +39096,18 @@ static inline Class nm_v2_device_superclass(void) {
              return sEnableMetal3;
          }
  #if !TARGET_OS_OSX
@@ -276,7 +273,7 @@ index e35fd91..41ef417 100644
  #else
          case MTLGPUFamilyApple3: {
              // In WindowServer, QuartzCore's `CA::OGL::new_metal_context` checks `supportsFamily:Apple3`
-@@ -39305,7 +39393,11 @@ static inline Class nm_v2_device_superclass(void) {
+@@ -39305,7 +39390,11 @@ static inline Class nm_v2_device_superclass(void) {
          return nil;
      }
      const BOOL wantRo = ((options & (1UL << 24)) != 0);
@@ -288,7 +285,7 @@ index e35fd91..41ef417 100644
      int32_t rootRc = NM_V2_OK;
      NMV2NoCopyImportRoot *root = [st _acquireNoCopyRootForDevice:(id<MTLDevice>)self
                                                          pageBase:pageBase
-@@ -42217,6 +42309,9 @@ static NSData *nm_v2_mmap_read_file(const char *path) {
+@@ -42217,6 +42306,9 @@ static NSData *nm_v2_mmap_read_file(const char *path) {
          if (error) *error = nm_make_error(NM_V2_ERR_INVALID_ARG, @"metallib URL is nil");
          return nil;
      }
@@ -298,7 +295,7 @@ index e35fd91..41ef417 100644
      NSData *data = [NSData dataWithContentsOfURL:url options:NSDataReadingMappedIfSafe error:error];
      if (!data && url.isFileURL && url.path.length > 0) {
          data = nm_v2_mmap_read_file(url.path.UTF8String);
-@@ -46866,6 +46961,9 @@ static Class nm_v2_metal_device_class(void) {
+@@ -46866,6 +46958,9 @@ static Class nm_v2_metal_device_class(void) {
      if (!port || !nm_check_publish_marker()) {
          return nil;
      }
@@ -308,7 +305,7 @@ index e35fd91..41ef417 100644
      NMV2DeviceState *state = [[NMV2DeviceState alloc] initWithAcceleratorPort:port];
      if (!state) {
          return nil;
-@@ -46882,6 +46980,9 @@ static Class nm_v2_metal_device_class(void) {
+@@ -46882,6 +46977,9 @@ static Class nm_v2_metal_device_class(void) {
      objc_setAssociatedObject(deviceObj, &kNMV2DeviceStateKey, state,
                               OBJC_ASSOCIATION_RETAIN_NONATOMIC);
      nm_v2_fill_base_limits(deviceObj);
