@@ -1,9 +1,9 @@
 diff --git a/objc/NativeAdrenoMetalV2/NuwaIos18Compat.mm b/objc/NativeAdrenoMetalV2/NuwaIos18Compat.mm
 new file mode 100644
-index 0000000..3e7f5c5
+index 0000000..c263b38
 --- /dev/null
 +++ b/objc/NativeAdrenoMetalV2/NuwaIos18Compat.mm
-@@ -0,0 +1,1054 @@
+@@ -0,0 +1,1058 @@
 +// SPDX-License-Identifier: BSD-2-Clause-Patent
 +// Xiaomi 13 Pro (nuwa, SM8550) iOS 18.6.2 (22G100) / iOS 27 (24A446) backboardd
 +// display compatibility: QuartzCore BGRA/EDR/compression suppression (fb-bgra=1)
@@ -135,13 +135,17 @@ index 0000000..3e7f5c5
 +        // Apply compression suppression in every Metal process (backboardd, SpringBoard, Poster*, apps)
 +        // so QuartzCore/RenderBox do not create '&BGA'/'&w4a' compressed surfaces.
 +        setenv("CA_DISABLE_FRAMEBUFFER_COMPRESSION", "1", 1);
-+        setenv("CA_DISPLAY_EDR_HEADROOM", "1", 1);
-+        setenv("CA_FP16_MIN_HEADROOM", "1e30", 1);
-+        setenv("CA_ALLOW_EDR_MIRRORING", "0", 1);
 +        CFPreferencesSetAppValue(CFSTR("CAEnableFramebufferCompression"), kCFBooleanFalse, kCFPreferencesCurrentApplication);
 +        CFPreferencesSetAppValue(CFSTR("CAEnableIOSurfaceCompression"), kCFBooleanFalse, kCFPreferencesCurrentApplication);
 +        CFPreferencesSetAppValue(CFSTR("CAEnableDeepFramebuffer"), kCFBooleanFalse, kCFPreferencesCurrentApplication);
 +        if (!isBackboardd) return;
++        // Keep EDR/deep-surface env overrides scoped to backboardd (after QuartzCore init_debug),
++        // matching d1c2a75. Applying CA_DISPLAY_EDR_HEADROOM=1 to SpringBoard/Poster*/apps makes
++        // QuartzCore request extended-range b3a8 (RGB10A8_2P_XR10, mtlFmt=550) swap surfaces that
++        // crash backboardd in newRenderPSO.
++        setenv("CA_DISPLAY_EDR_HEADROOM", "1", 1);
++        setenv("CA_FP16_MIN_HEADROOM", "1e30", 1);
++        setenv("CA_ALLOW_EDR_MIRRORING", "0", 1);
 +#if defined(__arm64e__)
 +        uintptr_t slide = 0;
 +        const NuwaQuartzCoreSites *sites = nuwaQuartzCoreSites(&slide);
