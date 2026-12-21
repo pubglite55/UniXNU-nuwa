@@ -1,0 +1,99 @@
+diff --git a/QcomDwc3.cpp b/QcomDwc3.cpp
+index 7f5cdcc..d7373c5 100644
+--- a/QcomDwc3.cpp
++++ b/QcomDwc3.cpp
+@@ -17,6 +17,8 @@
+ #include "QcomDwc3Smmu.h"
+ #include "QcomDwc3Pm.h"
+ #include "NuwaUsbHotplugCore.h"
++#include "NuwaUsbRetimerCore.h"
++#include <IOKit/IODeviceTreeSupport.h>
+ #include <IOKit/IOLib.h>
+ #include <kern/thread.h>
+ #include <kern/clock.h>
+@@ -245,6 +247,51 @@ void vbusOverride(bool on) {
+     barrier();
+     native_usb_stats[10] = *hs;
+ }
++bool dtPropertyToken(IORegistryEntry *entry, const char *name, const char *token) {
++    if (!entry) return false;
++    OSData *data = OSDynamicCast(OSData, entry->getProperty(name));
++    if (!data) return false;
++    const char *bytes = static_cast<const char *>(data->getBytesNoCopy());
++    return bytes && nuwa_usb_dt_token_match(bytes, (unsigned)data->getLength(), token);
++}
++bool dtPathToken(const char *path, const char *name, const char *token) {
++    if (!gIODTPlane) return false;
++    IORegistryEntry *entry = IORegistryEntry::fromPath(path, gIODTPlane);
++    const bool match = dtPropertyToken(entry, name, token);
++    if (entry) entry->release();
++    return match;
++}
++bool dtPathCompatible(const char *path, const char *compatible) {
++    return dtPathToken(path, "compatible", compatible);
++}
++// PS5169 lives on i2c@a80000@0x28 with reset GPIO7 on boards that use it. Nuwa has NFC
++// (qcom,sn-nci) at 0x28 and sbu_uart_en on GPIO7, so that probe/reset/orientation path must stay off.
++bool ps5169RetimerAllowed() {
++    static int cached = -1;
++    if (cached < 0) {
++        NuwaUsbRetimerSignals signals = {};
++#if defined(NUWA_USB2_ONLY)
++        signals.usb2Only = true;
++#else
++        signals.usb2Only = false;
++#endif
++        if (!signals.usb2Only) {
++            signals.boardNuwa = dtPathToken("/", "compatible", "xiaomi,nuwa") ||
++                                dtPathToken("/", "model", "Xiaomi 13 Pro") ||
++                                dtPathToken("/product", "model", "xiaomi,nuwa");
++            signals.hasNfcAt0x28 = dtPathCompatible("/soc/qcom,qupv3_1_geni_se@ac0000/i2c@a80000/nq@28", "qcom,sn-nci") ||
++                                  dtPathCompatible("/soc@0/geniqup@ac0000/i2c@a80000/nq@28", "qcom,sn-nci");
++            signals.hasSbuUartGpio7 = dtPathToken("/soc/pinctrl@f000000/sbu_uart_en_ctrl/uart_audio_en_active/config", "pins", "gpio7") ||
++                                       dtPathToken("/soc/pinctrl@f000000/sbu_uart_en_ctrl/uart_audio_en_idle/config", "pins", "gpio7");
++        }
++        uint32_t retimer = 0;
++        signals.bootRetimer = PE_parse_boot_argn("usb-retimer", &retimer, sizeof retimer) ? (retimer ? 1 : 0) : -1;
++        const int decision = nuwa_usb_retimer_decision(&signals);
++        cached = decision == kNuwaUsbRetimerAllow ? 1 : 0;
++        if (!cached) IOLog("qcom-dwc3: PS5169 retimer skipped (decision %d)\n", decision);
++    }
++    return cached != 0;
++}
+ #if !defined(NUWA_USB2_ONLY)
+ // PS5169 retimer on i2c@a80000 (wrap 1 engine 0), address 0x28, reset GPIO 7 active low: the sequence of Linux ps5169.c for USB only.
+ uint32_t i2cRead(void *ctx, uint32_t reg) {return static_cast<volatile uint32_t *>(ctx)[reg / 4];}
+@@ -271,6 +318,7 @@ bool retimerWrite(GeniI2c *bus, volatile uint32_t *se, uint8_t reg, uint8_t valu
+     return geni_i2c_start_write(bus, reg, value) == 0 && i2cFinish(bus, se);
+ }
+ bool retimerInit(bool reverse) {
++    if (!ps5169RetimerAllowed()) return false;
+     Region tlmm = {}, engine = {};
+     bool ok = mapRegion(tlmm, 0xf100000, 0x30000) && mapRegion(engine, 0xa80000, 0x4000);
+     native_usb_stats[32] = 1u << 16;
+@@ -354,6 +402,7 @@ bool qmpInit(bool reverse) {
+ }
+ // The USB 3 path, or false for USB 2 only with the UTMI clock in place of the PIPE clock (a USB 2 cable still works on the former).
+ bool superSpeedInit() {
++    if (!ps5169RetimerAllowed()) return false;
+     Region tlmm = {};
+     if (!mapRegion(tlmm, 0xf100000, 0x10000)) return false;
+     const bool reverse = tlmm.va[(11 * 0x1000 + 4) / 4] & 1u;                   // orientation-gpios, tlmm 11, active high
+@@ -609,6 +658,9 @@ bool bringUp() {
+     stage(7);
+     phyInit();
+     IOSleep(2);
++#if defined(NUWA_USB2_ONLY)
++    (void)ps5169RetimerAllowed();   // keep the board/DT gate compiled and logged in USB2-only builds
++#endif
+     gSuperSpeed = superSpeedInit();
+     if (!gSuperSpeed) selectUtmiClock();
+     stage(8);
+@@ -871,6 +923,7 @@ void setCoreRole(int role) {
+ void followOrientation() {
+ #if !defined(NUWA_USB2_ONLY)
+     if (!gSuperSpeed) return;
++    if (!ps5169RetimerAllowed()) return;
+     Region tlmm = {};
+     if (!mapRegion(tlmm, 0xf100000, 0x10000)) return;
+     const uint32_t reverse = tlmm.va[(11 * 0x1000 + 4) / 4] & 1u;
