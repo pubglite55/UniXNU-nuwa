@@ -62,9 +62,11 @@ constexpr uint32_t kVoteBits = (1u << 18) | (1u << 19) | (1u << 20) | (1u << 21)
 constexpr uint32_t kHalt[] = {0x23294, 0x23284, 0x2327c, 0x23280, 0x1813c, 0x23140, 0x23144, 0x1703c};
 constexpr uint8_t kAddress = 0x11, kBrtLsb = 0x04, kBrtMsb = 0x05;
 // The range CoreBrightness works in. The top level stands for kMaxNits: the panel's luminance has not been measured, so these set the slider's
-// scale, not an absolute brightness. kMidNits is CoreBrightness's own default.
-constexpr uint32_t kMinNits = 2, kMidNits = 140, kMaxNits = 500;
+// scale, not an absolute brightness. The mid sample is derived from the slider curve (midCurveNits()) so the marketing table, calibration
+// parameters and the panel scale below agree instead of assuming CoreBrightness's 140-nit default.
+constexpr uint32_t kMinNits = 2, kMaxNits = 500;
 constexpr uint32_t kMaxLevel = 2047, kPanelMinLevel = 4, kPanelMaxLevel = 0x7ff, kPanelDefaultLevel = 0x280;
+constexpr uint32_t kPanelLevels = kPanelMaxLevel - kPanelMinLevel, kPanelNitRange = kMaxNits - kMinNits;
 constexpr uint32_t kStepMs = 16, kPollMs = 1, kStepDeadlineMs = 25, kAttachMs = 250, kAttachTries = 240, kSleepPowerDelayMs = 1500,
                    kDisplayOffFadeMs = 185;
 // CoreBrightness sender-hook keys (native AdrenoMetal plugin in backboardd). __DATA_CONST,__const keeps them out of the
@@ -77,7 +79,6 @@ static const char kFuxiSliderKey[] SHENG_BACKLIGHT_RO_CONST = "fuxi-slider";
 bool gPanel = false;
 volatile bool gDisplayPowered = true;
 volatile bool gForceSend = false;
-volatile bool gSliderAuthoritative = false;
 volatile bool gReqScheduled = false;
 volatile uint64_t gDisplayOnTs = 0;
 volatile uint32_t gLastLit = kPanelDefaultLevel;
@@ -85,7 +86,7 @@ volatile uint32_t gLastLit = kPanelDefaultLevel;
 uint32_t maxLevel() {return gPanel ? kPanelMaxLevel : kMaxLevel;}
 
 // Blended perceptual curve (~gamma 2.1) for Samsung E6 OLED: maps normalized t in [0..65536]
-// monotonically onto [kPanelMinLevel..kPanelMaxLevel] (4..2047, 1..500 nits) with smooth
+// monotonically onto [kPanelMinLevel..kPanelMaxLevel] (4..2047, 2..500 nits) with smooth
 // perceptual linearity from 0% to 100% and no dark dead-zone or HBM cliff.
 uint32_t curveLevel(uint32_t t) {
     if (t > 65536u) t = 65536u;
@@ -102,6 +103,36 @@ uint32_t levelForSlider(uint32_t position) {
     const uint32_t t = (uint32_t)(((uint64_t)position * 65536ull + 0x7fffu) / 0xffffu);
     return curveLevel(t);
 }
+
+// Linear gPanel luminance scale shared by publish() and levelForNits(): levels [kPanelMinLevel..kPanelMaxLevel]
+// (4..2047) map onto [kMinNits..kMaxNits] (2..500 nits), clamped at both ends. KTZ8866 keeps its own 0..kMaxNits scale.
+uint32_t panelMilliNits(uint32_t value) {
+    if (value <= kPanelMinLevel) return kMinNits * 1000u;
+    if (value >= kPanelMaxLevel) return kMaxNits * 1000u;
+    const uint64_t num = (uint64_t)(value - kPanelMinLevel) * kPanelNitRange * 1000ull;
+    return kMinNits * 1000u + (uint32_t)((2ull * num + kPanelLevels) / (2ull * kPanelLevels));
+}
+uint32_t panelNitsFixed(uint32_t value) {
+    if (value <= kPanelMinLevel) return kMinNits << 16;
+    if (value >= kPanelMaxLevel) return kMaxNits << 16;
+    const uint64_t num = (uint64_t)(value - kPanelMinLevel) * kPanelNitRange * 65536ull;
+    return (uint32_t)(kMinNits << 16) + (uint32_t)((2ull * num + kPanelLevels) / (2ull * kPanelLevels));
+}
+// Inverse of panelMilliNits()/publish() for signed 16.16 nits.
+uint32_t panelLevelForNits(int32_t fixed) {
+    if (fixed <= 0) return 0;
+    const int64_t minFixed = (int64_t)kMinNits << 16;
+    const int64_t maxFixed = (int64_t)kMaxNits << 16;
+    if (fixed <= minFixed) return kPanelMinLevel;
+    if (fixed >= maxFixed) return kPanelMaxLevel;
+    const uint64_t num = (uint64_t)(fixed - minFixed) * kPanelLevels;
+    const uint64_t den = (uint64_t)(maxFixed - minFixed);
+    const uint32_t level = kPanelMinLevel + (uint32_t)((2ull * num + den) / (2ull * den));
+    return level > kPanelMaxLevel ? kPanelMaxLevel : level;
+}
+// The slider curve's midpoint (t = 0.5) on that scale, for the marketing table and calibration keys.
+uint32_t midCurveNitsFixed() {return panelNitsFixed(curveLevel(32768u));}
+uint32_t midCurveNits() {return (midCurveNitsFixed() + 32768u) >> 16;}
 
 struct Window {IOMemoryMap *map; volatile uint32_t *va;};
 Window gGcc, gSe[2];
@@ -458,7 +489,8 @@ class ShengBacklight : public IOService {
         OSDictionary *brightness = OSDictionary::withCapacity(3), *milliNits = OSDictionary::withCapacity(3), *parameters = OSDictionary::withCapacity(2);
         OSNumber *min = OSNumber::withNumber(0ULL, 32), *max = OSNumber::withNumber(top, 32), *current = OSNumber::withNumber(value, 32);
         OSNumber *minMilli = OSNumber::withNumber(kMinNits * 1000ULL, 32), *maxMilli = OSNumber::withNumber(kMaxNits * 1000ULL, 32);
-        OSNumber *currentMilli = OSNumber::withNumber((uint64_t)value * kMaxNits * 1000 / top, 32);
+        const uint64_t milli = gPanel ? (uint64_t)panelMilliNits(value) : (uint64_t)value * kMaxNits * 1000 / top;
+        OSNumber *currentMilli = OSNumber::withNumber(milli, 32);
         if (brightness && milliNits && parameters && min && max && current && minMilli && maxMilli && currentMilli) {
             brightness->setObject("min", min); brightness->setObject("max", max); brightness->setObject("value", current);
             milliNits->setObject("min", minMilli); milliNits->setObject("max", maxMilli); milliNits->setObject("value", currentMilli);
@@ -475,7 +507,8 @@ class ShengBacklight : public IOService {
     // product luminances from their own properties, not from the calibration dictionary: at zero the table rescales to infinity and every
     // slider position means the maximum.
     void publishCalibration() {
-        const int32_t table[] = {(int32_t)(kMinNits << 16), (int32_t)(kMidNits << 16), (int32_t)(kMaxNits << 16)};
+        const uint32_t midFixed = midCurveNitsFixed(), mid = midCurveNits();
+        const int32_t table[] = {(int32_t)(kMinNits << 16), (int32_t)midFixed, (int32_t)(kMaxNits << 16)};
         if (OSData *marketing = OSData::withBytes(table, sizeof table)) {
             setProperty("backlight-marketing-table", marketing);
             marketing->release();
@@ -485,7 +518,7 @@ class ShengBacklight : public IOService {
             setProperty("LmaxProduct", value);
             value->release();
         }
-        const struct {const char *key; uint32_t nits;} products[] = {{"LminProduct", kMinNits}, {"LmidProduct", kMidNits}};
+        const struct {const char *key; uint32_t nits;} products[] = {{"LminProduct", kMinNits}, {"LmidProduct", mid}};
         for (const auto &product : products) {
             if (OSNumber *value = OSNumber::withNumber(product.nits, 32)) {
                 setProperty(product.key, value);
@@ -499,8 +532,8 @@ class ShengBacklight : public IOService {
             {"current-for-max-backlight", kMaxCurrent},
             {"current-for-mid-backlight", kMidCurrent},
             {"hardware-max-current-limit", kMaxCurrent},
-            {"lMinProduct", kMinNits}, {"lMidProduct", kMidNits}, {"lMaxProduct", kMaxNits},
-            {"lMinPanel", kMinNits}, {"lMidPanel", kMidNits}, {"lMaxPanel", kMaxNits},
+            {"lMinProduct", kMinNits}, {"lMidProduct", mid}, {"lMaxProduct", kMaxNits},
+            {"lMinPanel", kMinNits}, {"lMidPanel", mid}, {"lMaxPanel", kMaxNits},
         };
         for (const auto &field : fields) {
             if (OSNumber *number = OSNumber::withNumber((uint64_t)field.value << 16, 32)) {
@@ -635,17 +668,11 @@ public:
         loop->runAction(&ShengBacklight::begin, this);
         return true;
     }
-    // Level for signed 16.16 nits: perceptual cubic (t^3) on Samsung E6 OLED (gPanel), proportional LED current on KTZ8866.
+    // Level for signed 16.16 nits: exact inverse of publish()/panelMilliNits() on the panel's linear scale (the slider
+    // curve is levelForSlider), proportional LED current on KTZ8866.
     static uint32_t levelForNits(int32_t fixed) {
+        if (gPanel) return panelLevelForNits(fixed);
         if (fixed <= 0) return 0;
-        if (gPanel) {
-            const int64_t minFixed = (int64_t)kMinNits << 16;
-            const int64_t maxFixed = (int64_t)kMaxNits << 16;
-            if (fixed <= minFixed) return kPanelMinLevel;
-            if (fixed >= maxFixed) return kPanelMaxLevel;
-            const uint32_t t = (uint32_t)(((uint64_t)(fixed - minFixed) << 16) / (uint64_t)(maxFixed - minFixed));
-            return curveLevel(t);
-        }
         const uint64_t scale = (uint64_t)kMaxNits << 16;
         const uint64_t scaled = ((uint64_t)fixed * kMaxLevel + scale / 2) / scale;
         return scaled < 1 ? 1 : scaled > kMaxLevel ? kMaxLevel : (uint32_t)scaled;
@@ -703,13 +730,10 @@ public:
         bool haveGoal = false;
         if (gPanel) {
             if (OSNumber *slider = OSDynamicCast(OSNumber, dictionary->getObject(kFuxiSliderKey))) {
-                // CoreBrightness slider position (0..65535) from the backboardd hook: once it arrives it is the sole
-                // authoritative brightness source, so lagged brightness-nits writes cannot fight the slider.
-                __atomic_store_n(&gSliderAuthoritative, true, __ATOMIC_RELEASE);
+                // CoreBrightness slider position (0..65535) from the backboardd hook wins over brightness-nits/brightness
+                // in the same call; across calls the newest writer wins so auto-brightness and restores keep working.
                 goal = levelForSlider(slider->unsigned32BitValue());
                 haveGoal = true;
-            } else if (__atomic_load_n(&gSliderAuthoritative, __ATOMIC_ACQUIRE)) {
-                return kIOReturnSuccess;
             }
         }
         if (!haveGoal) {
