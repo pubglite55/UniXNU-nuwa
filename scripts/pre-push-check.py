@@ -520,6 +520,18 @@ def check_host_tests():
     print(f'  {appsync}')
     psci = run_cmd([sys.executable, str(DEVICE / 'scripts/check-nuwa-psci-idle-host.py'), '--cc', cc]).strip().splitlines()[-1]
     print(f'  {psci}')
+    armcpu_idle_cmd = [sys.executable, str(DEVICE / 'scripts/check-armcpu-psci-idle-host.py'), '--cc', cc]
+    gpu_power_cmd = [sys.executable, str(DEVICE / 'scripts/check-gpu-power-host.py'), '--cc', cc]
+    if cxx:
+        armcpu_idle_cmd += ['--cxx', cxx]
+        gpu_power_cmd += ['--cxx', cxx]
+    if not san:
+        armcpu_idle_cmd.append('--no-sanitize')
+        gpu_power_cmd.append('--no-sanitize')
+    armcpu_idle = run_cmd(armcpu_idle_cmd).strip().splitlines()[-1]
+    print(f'  {armcpu_idle}')
+    gpu_power = run_cmd(gpu_power_cmd).strip().splitlines()[-1]
+    print(f'  {gpu_power}')
     checkdirs = run_cmd([sys.executable, str(DEVICE / 'scripts/check-union-root-checkdirs-host.py')]).strip().splitlines()[-1]
     print(f'  {checkdirs}')
     board_overrides = run_cmd([sys.executable, str(DEVICE / 'scripts/check-board-overrides.py')]).strip().splitlines()[-1]
