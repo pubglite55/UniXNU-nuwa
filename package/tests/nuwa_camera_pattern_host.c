@@ -794,6 +794,8 @@ static void test_live_sensor_mapping(void) {
         const NuwaLiveSensorDesc *d = nuwa_live_sensor_for_role(r);
         CHECK(d != NULL && d->role == r);
         CHECK(d->sensor_id == expect_ids[r]);
+        CHECK(d->sensor_model != NULL && d->sensor_model[0] != '\0');
+        CHECK(d->mclk_hz == 19200000u);
         CHECK(d->cci_core == expect_core[r]);
         CHECK(d->cci_bus == expect_bus[r]);
         CHECK(d->mclk_gpio == expect_mclk[r]);
@@ -805,6 +807,10 @@ static void test_live_sensor_mapping(void) {
     }
     CHECK(!nuwa_live_role_is_valid(-1) && !nuwa_live_role_is_valid(4));
     CHECK(nuwa_live_sensor_for_role(4) == NULL);
+    CHECK(strcmp(nuwa_live_sensor_for_role(NUWA_LENS_BACK_WIDE)->sensor_model, "IMX989") == 0);
+    CHECK(strcmp(nuwa_live_sensor_for_role(NUWA_LENS_FRONT)->sensor_model, "OV32C") == 0);
+    CHECK(strcmp(nuwa_live_sensor_for_role(NUWA_LENS_BACK_TELE)->sensor_model, "S5KJN1") == 0);
+    CHECK(strcmp(nuwa_live_sensor_for_role(NUWA_LENS_BACK_ULTRA)->sensor_model, "S5KJN1") == 0);
     CHECK(nuwa_live_sensor_for_id(0x1234u) == NULL);
     CHECK(nuwa_live_sensor_for_port_type("PortTypeUnknown") == NULL);
     CHECK(nuwa_live_sensor_for_port_type(NULL) == NULL);
@@ -865,6 +871,8 @@ static void test_live_validation_and_flash(void) {
     req.fps = 60u;
     CHECK(nuwa_live_stream_req_valid(&req));
     req.sensor_id = 0x0514u; CHECK(!nuwa_live_stream_req_valid(&req)); req.sensor_id = 0x0703u;
+    req.stream_id = 0u; CHECK(!nuwa_live_stream_req_valid(&req));
+    req.stream_id = nuwa_live_stream_id(NUWA_LENS_BACK_WIDE, 0u);
     req.width = 4225u; CHECK(!nuwa_live_stream_req_valid(&req)); req.width = 16u;
     CHECK(!nuwa_live_stream_req_valid(&req)); req.width = 4224u;
     req.height = 3023u; CHECK(!nuwa_live_stream_req_valid(&req)); req.height = 3024u;
@@ -880,9 +888,9 @@ static void test_live_validation_and_flash(void) {
     d = nuwa_live_flash_decide("Off", 0u, 0, 1);
     CHECK(d.force_off == 0 && d.flash_on == 0 && d.level_milli == 0u);
     d = nuwa_live_flash_decide("On", 0u, 0, 1);
-    CHECK(d.flash_on == 1 && d.level_milli == 1000u);
+    CHECK(d.flash_on == 1 && d.level_milli == 0u && d.torch_requested == 0);
     d = nuwa_live_flash_decide("Auto", 0u, 0, 1);
-    CHECK(d.flash_on == 1 && d.level_milli == 1000u);
+    CHECK(d.flash_on == 1 && d.level_milli == 0u && d.torch_requested == 0);
     d = nuwa_live_flash_decide("off", 0u, 0, 1);
     CHECK(d.level_milli == 0u);
     d = nuwa_live_flash_decide("On", 400u, 0, 1);
@@ -901,6 +909,15 @@ static void test_live_validation_and_flash(void) {
     CHECK(nuwa_live_torch_milli_from_fraction(1.0) == 1000u);
     CHECK(nuwa_live_torch_milli_from_fraction(1.5) == 1000u);
     CHECK(nuwa_live_torch_milli_from_fraction(-0.5) == 0u);
+    CHECK(nuwa_live_reprobe_delay_ms(0u) == 250u);
+    CHECK(nuwa_live_reprobe_delay_ms(1u) == 250u);
+    CHECK(nuwa_live_reprobe_delay_ms(2u) == 500u);
+    CHECK(nuwa_live_reprobe_delay_ms(3u) == 1000u);
+    CHECK(nuwa_live_reprobe_delay_ms(4u) == 2000u);
+    CHECK(nuwa_live_reprobe_delay_ms(5u) == 4000u);
+    CHECK(nuwa_live_reprobe_delay_ms(6u) == 8000u);
+    CHECK(nuwa_live_reprobe_delay_ms(20u) == 8000u);
+    CHECK(NUWA_LIVE_PROBE_MAX_ATTEMPTS == 16u);
 }
 
 static void raw10_put4(uint8_t *row, uint32_t x, uint16_t p0, uint16_t p1, uint16_t p2, uint16_t p3) {
@@ -1124,6 +1141,7 @@ typedef struct {
     int info_rc;
     int fail_start;
     int fail_grab;
+    int bad_start_reply;
     int start_calls;
     int stop_calls;
     int grab_calls;
@@ -1154,7 +1172,8 @@ static int fake_start_stream(void *ctx, NuwaLiveStreamReq *req) {
     if (!c || !req) return -1;
     c->start_calls++;
     if (c->fail_start) return -1;
-    if (req->stream_id == 0u) req->stream_id = nuwa_live_stream_id(req->role, 0u);
+    if (c->bad_start_reply) req->stream_id = 0xdead0001u;
+    else if (req->stream_id == 0u) req->stream_id = nuwa_live_stream_id(req->role, 0u);
     return 0;
 }
 
@@ -1233,6 +1252,15 @@ static void test_live_client_fake_ops(void) {
     CHECK(st.initialized == 1 && st.available == 0);
     CHECK(nuwa_live_client_init(&st, &ops) == 1);
     CHECK(st.available == 1);
+
+    /* Nonzero expected stream_id and matching start reply are required. */
+    c.bad_start_reply = 1;
+    uint32_t sid_bad = 0u;
+    CHECK(!nuwa_live_client_start(&st, NUWA_LENS_BACK_WIDE, 64u, 64u, 30u, 0u, &sid_bad));
+    CHECK(sid_bad == 0u && c.power_state[NUWA_LENS_BACK_WIDE] == 0);
+    CHECK(!st.streams[0].active && !st.streams[1].active && !st.streams[2].active && !st.streams[3].active);
+    c.bad_start_reply = 0;
+    c.start_calls = 0;
 
     /* Optional Tele + Ultra concurrent streams. */
     uint32_t sid_t = 0u, sid_u = 0u;

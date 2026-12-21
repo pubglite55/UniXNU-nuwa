@@ -46,7 +46,7 @@ int main(void) {
     assert(!nuwa_vcp_cfg_ready_poll(&state, NULL, "/x"));
     assert(!nuwa_vcp_cfg_ready_poll(&state, fake_probe, NULL));
 
-    /* Hook install latch guard: hooked==0 must not latch so later retries run. */
+    /* Hook install latch guard: partial hook sets must not latch. */
     int hooks = 0;
     assert(!nuwa_vcp_hooks_latch_if_installed(&hooks, 0u));
     assert(hooks == 0);
@@ -59,6 +59,21 @@ int main(void) {
     assert(nuwa_vcp_hooks_latch_if_installed(&hooks, 0u));
     assert(nuwa_vcp_hooks_latch_if_installed(&hooks, 5u));
     assert(hooks == 1);
+
+    /* Complete-latch guard: latch only after all expected hook targets exist. */
+    int hooks2 = 0;
+    assert(!nuwa_vcp_hooks_latch_if_complete(&hooks2, 0u, 8u));
+    assert(hooks2 == 0);
+    assert(!nuwa_vcp_hooks_latch_if_complete(&hooks2, 3u, 8u));
+    assert(hooks2 == 0);
+    assert(!nuwa_vcp_hooks_latch_if_complete(&hooks2, 7u, 8u));
+    assert(hooks2 == 0);
+    assert(!nuwa_vcp_hooks_latch_if_complete(&hooks2, 0u, 0u));
+    assert(hooks2 == 0);
+    assert(!nuwa_vcp_hooks_latch_if_complete(NULL, 8u, 8u));
+    assert(nuwa_vcp_hooks_latch_if_complete(&hooks2, 8u, 8u));
+    assert(hooks2 == 1);
+    assert(nuwa_vcp_hooks_latch_if_complete(&hooks2, 1u, 8u));
 
     printf("PASS: nuwa_vcp_cfg_host\n");
     return 0;

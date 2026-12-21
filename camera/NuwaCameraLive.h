@@ -59,7 +59,9 @@ enum {
  * ============================================================================ */
 typedef struct {
     int role;                /* NUWA_LENS_* */
-    uint32_t sensor_id;      /* CameraSetup DefaultSensorIDs / I2C slave addr */
+    uint32_t sensor_id;      /* D64 logical port/sensor ID (0x0703 etc), NOT chip ID */
+    const char *sensor_model;/* IMX989 / S5KJN1 / OV32C from nuwa DTS/evidence */
+    uint32_t mclk_hz;        /* all 4 DT nodes request 19.2 MHz MCLK */
     const char *port_type;   /* FigCapture PortType string */
     uint32_t cci_core;       /* CCI master 0/1 */
     uint32_t cci_bus;        /* CCI bus within core 0/1 */
@@ -68,13 +70,17 @@ typedef struct {
     uint32_t csiphy;         /* CSIPHY core index */
 } NuwaLiveSensorDesc;
 
+/* 0x0703/0x0713/0x0772/0x0514 are D64 logical port IDs, not chip IDs.
+ * All DT MCLK nodes request 19.2 MHz (sheng QcomCamera 24 MHz is not nuwa).
+ * Front MCLK4 pinctrl-kalama selector 1 = cam_aon_mclk4 (selector 2 is
+ * qdss_gpio2); wh1stl3 NuwaCamera.cpp func=2 is a suspected front probe 0000 cause. */
 static inline const NuwaLiveSensorDesc *nuwa_live_sensor_table(void) {
     static const NuwaLiveSensorDesc kTable[NUWA_LIVE_MAX_SENSORS] = {
-        /* role, sensor, port, cci_core, cci_bus, mclk, rst, csiphy */
-        { NUWA_LENS_BACK_WIDE,  0x0703u, "PortTypeBack",           0u, 1u, 102u, 118u, 2u },
-        { NUWA_LENS_FRONT,      0x0514u, "PortTypeFront",          1u, 1u, 104u, 120u, 4u },
-        { NUWA_LENS_BACK_TELE,  0x0713u, "PortTypeBackTelephoto",  0u, 0u, 103u, 119u, 3u },
-        { NUWA_LENS_BACK_ULTRA, 0x0772u, "PortTypeBackSuperWide",  1u, 0u, 101u, 117u, 5u },
+        /* role, D64 logical id, model, mclk_hz, port, cci_core, cci_bus, mclk, rst, csiphy */
+        { NUWA_LENS_BACK_WIDE,  0x0703u, "IMX989", 19200000u, "PortTypeBack",           0u, 1u, 102u, 118u, 2u },
+        { NUWA_LENS_FRONT,      0x0514u, "OV32C",  19200000u, "PortTypeFront",          1u, 1u, 104u, 120u, 4u },
+        { NUWA_LENS_BACK_TELE,  0x0713u, "S5KJN1", 19200000u, "PortTypeBackTelephoto",  0u, 0u, 103u, 119u, 3u },
+        { NUWA_LENS_BACK_ULTRA, 0x0772u, "S5KJN1", 19200000u, "PortTypeBackSuperWide",  1u, 0u, 101u, 117u, 5u },
     };
     return kTable;
 }
@@ -192,6 +198,7 @@ static inline int nuwa_live_stream_req_valid(const NuwaLiveStreamReq *req) {
     if (!nuwa_live_role_is_valid((int)req->role)) return 0;
     const NuwaLiveSensorDesc *d = nuwa_live_sensor_for_role((int)req->role);
     if (!d || req->sensor_id != d->sensor_id) return 0;
+    if (req->stream_id == 0u) return 0;
     if (req->width < NUWA_LIVE_MIN_DIM * 2u || req->width > NUWA_LIVE_MAX_DIM) return 0;
     if (req->height < NUWA_LIVE_MIN_DIM * 2u || req->height > NUWA_LIVE_MAX_DIM) return 0;
     if ((req->width & 1u) || (req->height & 1u)) return 0;
@@ -562,8 +569,11 @@ static inline NuwaLiveFlashDecision nuwa_live_flash_decide(const char *flash_mod
     }
     if (flash_mode &&
         (nuwa_live_ascii_ieq(flash_mode, "On") || nuwa_live_ascii_ieq(flash_mode, "Auto"))) {
+        /* Photo FlashMode intent only: never hold the LED at 500 mA in normal
+         * preview; hardware torch output is driven solely by explicit TorchLevel > 0
+         * (or a future capture-time preflash sequence). */
         d.flash_on = 1;
-        d.level_milli = 1000u;
+        d.level_milli = 0u;
     }
     return d;
 }
@@ -571,6 +581,18 @@ static inline NuwaLiveFlashDecision nuwa_live_flash_decide(const char *flash_mod
 static inline void nuwa_live_sensor_dims(int role, uint32_t *width, uint32_t *height) {
     if (width) *width = (role == NUWA_LENS_FRONT) ? 4032u : 4224u;
     if (height) *height = 3024u;
+}
+
+/* Bounded backoff for lazy live UserClient re-probing in NuwaIspCapture.m:
+ * retry while the kernel service/UserClient may still be registering, then
+ * stay on the synthetic pattern once exhausted. */
+#define NUWA_LIVE_PROBE_MAX_ATTEMPTS 16u
+static inline uint64_t nuwa_live_reprobe_delay_ms(uint32_t failures) {
+    if (failures == 0u) return 250u;
+    uint32_t shift = failures - 1u;
+    if (shift > 5u) shift = 5u; /* 250 ms << 5 = 8000 ms cap */
+    const uint64_t delay = (uint64_t)250u << shift;
+    return (delay > 8000u) ? 8000u : delay;
 }
 
 /* ============================================================================
@@ -671,7 +693,10 @@ static inline int nuwa_live_client_start(NuwaLiveClientState *st, int role, uint
     if (st->ops->set_power && st->ops->set_power(st->ops->ctx, (uint32_t)role, 1) != 0) {
         return 0;
     }
-    if (st->ops->start_stream(st->ops->ctx, &req) != 0 || !nuwa_live_stream_req_valid(&req)) {
+    const uint32_t expected_stream_id = req.stream_id;
+    if (st->ops->start_stream(st->ops->ctx, &req) != 0 ||
+        req.stream_id != expected_stream_id ||
+        !nuwa_live_stream_req_valid(&req)) {
         if (st->ops->set_power) st->ops->set_power(st->ops->ctx, (uint32_t)role, 0);
         return 0;
     }
