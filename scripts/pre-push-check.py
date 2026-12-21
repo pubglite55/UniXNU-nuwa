@@ -510,6 +510,9 @@ def check_host_tests():
             print(f'  {msg}')
             ycbcr = run_cmd([sys.executable, str(DEVICE / 'scripts/check-ycbcr-matrix.py'), '--cxx', cxx]).strip().splitlines()[-1]
             print(f'  {ycbcr}')
+            qcam = run_cmd([sys.executable, str(DEVICE / 'scripts/check-qcomcamera.py'),
+                            '--cc', cc, '--cxx', cxx, '--no-sanitize']).strip().splitlines()[-1]
+            print(f'  {qcam}')
     batt_cmd = [sys.executable, str(DEVICE / 'scripts/check-battery-host.py'), '--cc', cc]
     if not san:
         batt_cmd.append('--no-sanitize')
