@@ -122,6 +122,11 @@ static void start_fail_cleanup(QcomCamPipeline *p, uint32_t idx, int is_nuwa,
 {
     QcomCamStreamState *s = &p->streams[idx];
     const QcomCamSensorDesc *d = qcom_cam_sensor_desc(s->sensor_id);
+    /* Clear streaming first (ACQ_REL exchange, same as qcom_cam_pipeline_stop)
+     * so an in-flight ISR that has not yet passed its streaming acquire-load
+     * bails out before we tear down hardware or clear dma_pa/va in
+     * release_shared_dma(). */
+    (void)__atomic_exchange_n(&s->streaming, 0, __ATOMIC_ACQ_REL);
     if (vfe_on && d) qcom_cam_vfe_wm_stop(&p->ops, d->vfe_region, 0U);
     if (csiphy_on && d) {
         qcom_cam_csid_stop(&p->ops, d->csid_region, 0U);
@@ -132,16 +137,26 @@ static void start_fail_cleanup(QcomCamPipeline *p, uint32_t idx, int is_nuwa,
         p->sensors_awake = 0U;
     }
     release_shared_dma(p, idx);
-    __atomic_store_n(&s->streaming, 0, __ATOMIC_RELEASE);
 }
 
 int qcom_cam_pipeline_start(QcomCamPipeline *p, uint32_t idx)
 {
-    if (!p || idx >= p->active_streams || !p->powered_up) return QCOM_CAM_START_ERR_ARGS;
+    if (!p || idx >= p->active_streams) return QCOM_CAM_START_ERR_ARGS;
     QcomCamStreamState *s = &p->streams[idx];
+    if (!p->powered_up) {
+        /* Early illegal-state failure must not leave a shared DMA owner held. */
+        release_shared_dma(p, idx);
+        return QCOM_CAM_START_ERR_ARGS;
+    }
     const QcomCamSensorDesc *d = qcom_cam_sensor_desc(s->sensor_id);
-    if (!d) return QCOM_CAM_START_ERR_NO_DESC;
-    if (!s->dma_pa[0] || !s->dma_pa[1] || s->dma_bytes < d->raw_bytes) return QCOM_CAM_START_ERR_DMA;
+    if (!d) {
+        release_shared_dma(p, idx);
+        return QCOM_CAM_START_ERR_NO_DESC;
+    }
+    if (!s->dma_pa[0] || !s->dma_pa[1] || s->dma_bytes < d->raw_bytes) {
+        release_shared_dma(p, idx);
+        return QCOM_CAM_START_ERR_DMA;
+    }
     if (__atomic_exchange_n(&s->streaming, 1, __ATOMIC_ACQ_REL) != 0) return 0;
 
     const int is_nuwa = qcom_cam_board_is(QCOM_CAM_BOARD_NUWA);
@@ -196,7 +211,8 @@ int qcom_cam_pipeline_start(QcomCamPipeline *p, uint32_t idx)
     /* 3. VFE_LITE RDI0 WM0 DMA start & latch buffer 0 */
     if (qcom_cam_vfe_wm_start(&p->ops, d->vfe_region, 0U, s->dma_pa[0],
                               d->raw_stride, d->raw_height) != 0) {
-        start_fail_cleanup(p, idx, is_nuwa, 1, 0);
+        /* Pass vfe_on=1 so cleanup stops any partially programmed VFE WM regs. */
+        start_fail_cleanup(p, idx, is_nuwa, 1, 1);
         return QCOM_CAM_START_ERR_VFE;
     }
     qcom_cam_csid_rup_aup(&p->ops, d->csid_region, 0U);

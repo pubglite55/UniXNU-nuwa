@@ -75,7 +75,9 @@ extern volatile int32_t native_camera_stats[QCOM_CAMERA_STATS_COUNT];
 int  qcom_camera_probe(void);
 void qcom_camera_shutdown(void);
 
-/* Camera control API (nuwa idx: 0=wide, 1=front, 2=tele, 3=ultra; sheng idx: 0=rear, 1=front) */
+/* Camera control API (nuwa idx: 0=wide, 1=front, 2=tele, 3=ultra; sheng idx: 0=rear, 1=front).
+ * qcom_camera_start() on an already-streaming idx is idempotent: returns 0 without
+ * re-attaching/zeroing the live DMA buffers or resetting frame state. */
 int  qcom_camera_start(uint32_t idx);
 void qcom_camera_stop(uint32_t idx);
 void qcom_camera_idle(void);

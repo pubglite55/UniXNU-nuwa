@@ -206,6 +206,33 @@ int main(void)
     const uint64_t pa0 = 0x0000000200000000ULL;
     const uint64_t pa1 = 0x0000000201000000ULL;
 
+    /* Early start failures must release any shared DMA owner (defensive paths). */
+    QcomCamPipeline early;
+    qcom_cam_pipeline_init(&early, &ops);
+    assert(early.powered_up == 0U);
+    assert(qcom_cam_pipeline_attach_dma(&early, 0U, buf0, pa0, buf1, pa1, dma_sz, 1) == 0);
+    assert(early.shared_dma_owner == 1U);
+    assert(qcom_cam_pipeline_start(&early, 0U) == QCOM_CAM_START_ERR_ARGS);
+    assert(early.shared_dma_owner == 0U && early.streams[0].dma_shared == 0U &&
+           early.streams[0].dma_pa[0] == 0ULL && early.streams[0].dma_va[0] == NULL);
+
+    /* NO_DESC early failure releases a stale owner */
+    qcom_cam_pipeline_init(&early, &ops);
+    early.powered_up = 1U;
+    early.streams[0].sensor_id = (QcomCamSensorId)99;
+    early.streams[0].dma_shared = 1U;
+    early.shared_dma_owner = 1U;
+    assert(qcom_cam_pipeline_start(&early, 0U) == QCOM_CAM_START_ERR_NO_DESC);
+    assert(early.shared_dma_owner == 0U && early.streams[0].dma_shared == 0U);
+
+    /* DMA early failure releases owner */
+    qcom_cam_pipeline_init(&early, &ops);
+    early.powered_up = 1U;
+    early.streams[0].dma_shared = 1U;
+    early.shared_dma_owner = 1U;
+    assert(qcom_cam_pipeline_start(&early, 0U) == QCOM_CAM_START_ERR_DMA);
+    assert(early.shared_dma_owner == 0U && early.streams[0].dma_shared == 0U);
+
     /* Reject unaligned / >40-bit / undersized DMA */
     assert(qcom_cam_pipeline_attach_dma(&pipe, 0U, buf0, pa0 | 0x10ULL, buf1, pa1, dma_sz, 1) == -3);
     assert(qcom_cam_pipeline_attach_dma(&pipe, 0U, buf0, 0x0000020000000000ULL, buf1, pa1, dma_sz, 1) == -3);

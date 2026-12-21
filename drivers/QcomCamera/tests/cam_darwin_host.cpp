@@ -37,6 +37,8 @@ static int gDmaFrees = 0;
 static int gDmaAllocAttempts = 0;
 static int gFailDmaAllocOn = -1; /* 1-based allocation attempt to fail; -1 = never */
 static int gMapFrees = 0;
+static uint8_t *gLiveDmaBuf[8];
+static int gLiveDmaCount = 0;
 
 static void (*gIrqHandlers[1024])(void *);
 static void *gIrqCtx[1024];
@@ -230,8 +232,16 @@ public:
         assert(rc == 0 && buf_ != nullptr);
         memset(buf_, 0, bytes_);
         gDmaAllocs++;
+        assert(gLiveDmaCount < 8);
+        gLiveDmaBuf[gLiveDmaCount++] = static_cast<uint8_t *>(buf_);
     }
     ~FakeBufDesc() override {
+        for (int i = 0; i < gLiveDmaCount; i++) {
+            if (gLiveDmaBuf[i] == buf_) {
+                gLiveDmaBuf[i] = gLiveDmaBuf[--gLiveDmaCount];
+                break;
+            }
+        }
         HOST_ALIGNED_FREE(buf_);
         gDmaFrees++;
     }
@@ -376,6 +386,23 @@ int main(int argc, char **argv)
         qcom_camera_get_info(&info);
         assert(info.tele_streaming == 1u && info.sensors_awake == 1u && info.smmu_cb == 69u);
 
+        /* Duplicate start on an already-streaming stream is idempotent and must
+         * not re-attach or zero live ping-pong DMA buffers / reset frame state. */
+        assert(gLiveDmaCount == 2);
+        memset(gLiveDmaBuf[0], 0xAB, gLastDmaCapacity);
+        memset(gLiveDmaBuf[1], 0xAB, gLastDmaCapacity);
+        assert(qcom_camera_start(2u) == 0);
+        assert(gLiveDmaBuf[0][0] == 0xAB && gLiveDmaBuf[0][gLastDmaCapacity - 1u] == 0xAB);
+        assert(gLiveDmaBuf[1][0] == 0xAB && gLiveDmaBuf[1][gLastDmaCapacity - 1u] == 0xAB);
+        qcom_camera_get_info(&info);
+        assert(info.tele_streaming == 1u && info.tele_frames == 0u && info.tele_isr_count == 0u);
+        /* Starting another stream while tele holds the shared pool still returns -4
+         * without touching the live buffers. */
+        assert(qcom_camera_start(3u) == -4);
+        assert(gLiveDmaBuf[0][0] == 0xAB && gLiveDmaBuf[1][0] == 0xAB);
+        memset(gLiveDmaBuf[0], 0, gLastDmaCapacity);
+        memset(gLiveDmaBuf[1], 0, gLastDmaCapacity);
+
         uint8_t nv12[64u * 48u * 3u / 2u]{};
         assert(qcom_camera_copy_nv12(2u, nv12, 64u, 48u) == -2);
         *regWord(SM8550_CAM_PA_CSID_LITE0, CSID780_BUF_DONE_IRQ_STATUS) = CSID780_LITE_BUF_DONE_RDI(0u);
@@ -438,6 +465,7 @@ int main(int argc, char **argv)
         assert(native_camera_stats[0] == 0);
         assert(gLockAllocs == gLockFrees);
         assert(gDmaAllocs == 4 && gDmaFrees == 4);
+        assert(gLiveDmaCount == 0);
         for (int i = 0; i < gRegionCnt; i++) free(gRegions[i].buf);
         printf("PASS cam_darwin_host (nuwa)\n");
         return 0;

@@ -44,6 +44,8 @@ typedef struct {
     uint32_t cci_nack_done;
     uint32_t cci_reset_timeout;     /* 1 -> CCI2_RESET_CMD never acks RST_DONE */
     uint32_t csid_reset_timeout;    /* 1 -> CSID780_RST_CMD never sets RESET_DONE */
+    const volatile int32_t *watch_streaming; /* if set, count cleanup writes seen while != 0 */
+    uint32_t streaming_seen_in_cleanup;
 } FakeNuwa;
 
 static uint32_t gSmmu[0x100000U / 4U];
@@ -124,6 +126,17 @@ static uint32_t nv_rd(void *ctx, uint32_t region, uint32_t off)
 static void nv_wr(void *ctx, uint32_t region, uint32_t off, uint32_t val)
 {
     FakeNuwa *h = (FakeNuwa *)ctx;
+    if (h->watch_streaming) {
+        /* Cleanup-only markers: VFE WM disable and CSIPHY disable (CTRL5=0). */
+        const int vfe_stop = (region == QCOM_CAM_REG_VFE_LITE0 || region == QCOM_CAM_REG_VFE_LITE1) &&
+                             off == VFE780_BUS_WM_CFG(0U) && val == 0U;
+        const int csiphy_off = is_csiphy_region(region) &&
+                               off == CSIPHY_SM8550_CMN_CTRL(5U) && val == 0U;
+        if ((vfe_stop || csiphy_off) &&
+            __atomic_load_n(h->watch_streaming, __ATOMIC_ACQUIRE) != 0) {
+            h->streaming_seen_in_cleanup++;
+        }
+    }
     if (region == QCOM_CAM_REG_APPS_RSC) {
         if (off == 0x0D00U) h->rsc_irqen_writes++;
         if (off == 0x0D00U + 672U * 2U + 0x38U && h->rpmh_log_cnt < 256U) {
@@ -629,10 +642,14 @@ int main(void)
      * rolling back CSIPHY/sensor power/MCLK/shared DMA. */
     assert(qcom_cam_pipeline_attach_dma(&pipe, 2U, buf0, pa0, buf1, pa1, dma_sz, 1) == 0);
     hw.csid_reset_timeout = 1U;
+    hw.watch_streaming = &pipe.streams[2].streaming;
+    hw.streaming_seen_in_cleanup = 0U;
     const uint32_t vfe_before_csid_fail = hw.vfe_updates[0];
     assert(QCOM_CAM_START_ERR_CSID_RESET == -7);
     assert(qcom_cam_pipeline_start(&pipe, 2U) == QCOM_CAM_START_ERR_CSID_RESET);
     assert(pipe.streams[2].streaming == 0 && pipe.shared_dma_owner == 0U && pipe.sensors_awake == 0U);
+    assert(hw.streaming_seen_in_cleanup == 0U); /* streaming cleared before cleanup MMIO */
+    hw.watch_streaming = NULL;
     assert(pipe.streams[2].csid_ver == 0x07080000U);
     assert(hw.vfe_updates[0] == vfe_before_csid_fail); /* VFE never started */
     assert(hw.tlmm_io[NUWA_CAM_GPIO_RST_TELE] == 0U && hw.tlmm_io[NUWA_CAM_GPIO_AVDD_TELE] == 0U);
@@ -646,9 +663,13 @@ int main(void)
     assert(qcom_cam_pipeline_attach_dma(&pipe, 2U, buf0, pa0, buf1, pa1, dma_sz, 1) == 0);
     hw.cci_nack_countdown = 4U; /* 3 setup writes ok, 4th = first init-table write */
     hw.cci_nack_done = 0U;
+    hw.watch_streaming = &pipe.streams[2].streaming;
+    hw.streaming_seen_in_cleanup = 0U;
     assert(QCOM_CAM_START_ERR_SENSOR == -6);
     assert(qcom_cam_pipeline_start(&pipe, 2U) == QCOM_CAM_START_ERR_SENSOR);
     assert(pipe.streams[2].streaming == 0 && pipe.shared_dma_owner == 0U && pipe.sensors_awake == 0U);
+    assert(hw.streaming_seen_in_cleanup == 0U); /* ISR gate cleared before VFE/CSIPHY teardown */
+    hw.watch_streaming = NULL;
     assert(pipe.streams[2].sensor_wr_err == CCI2_IRQ_M0_Q0_NACK_ERR);
     assert(pipe.streams[2].sensor_wr_ok == 314U);
     assert(hw.vfe_cfg[0] == 0U); /* VFE WM stopped */
@@ -661,8 +682,12 @@ int main(void)
     assert(qcom_cam_pipeline_attach_dma(&pipe, 2U, buf0, pa0, buf1, pa1, dma_sz, 1) == 0);
     hw.cci_nack_countdown = 1U; /* first 0x6028 write NACKs */
     hw.cci_nack_done = 0U;
+    hw.watch_streaming = &pipe.streams[2].streaming;
+    hw.streaming_seen_in_cleanup = 0U;
     assert(qcom_cam_pipeline_start(&pipe, 2U) == QCOM_CAM_START_ERR_SENSOR);
     assert(pipe.streams[2].streaming == 0 && pipe.shared_dma_owner == 0U && pipe.sensors_awake == 0U);
+    assert(hw.streaming_seen_in_cleanup == 0U);
+    hw.watch_streaming = NULL;
     assert(pipe.streams[2].sensor_wr_err == CCI2_IRQ_M0_Q0_NACK_ERR);
     assert(pipe.streams[2].sensor_wr_ok == 314U);
     assert(hw.vfe_cfg[0] == 0U);
@@ -672,13 +697,33 @@ int main(void)
     /* 6d. CCI reset_init ack timeout is also a hard failure (-6) with full cleanup. */
     assert(qcom_cam_pipeline_attach_dma(&pipe, 2U, buf0, pa0, buf1, pa1, dma_sz, 1) == 0);
     hw.cci_reset_timeout = 1U;
+    hw.watch_streaming = &pipe.streams[2].streaming;
+    hw.streaming_seen_in_cleanup = 0U;
     assert(qcom_cam_pipeline_start(&pipe, 2U) == QCOM_CAM_START_ERR_SENSOR);
     assert(pipe.streams[2].streaming == 0 && pipe.shared_dma_owner == 0U && pipe.sensors_awake == 0U);
+    assert(hw.streaming_seen_in_cleanup == 0U);
+    hw.watch_streaming = NULL;
     assert(pipe.streams[2].sensor_wr_err == CCI2_ERR_TIMEOUT && pipe.streams[2].sensor_wr_ok == 0U);
     assert(hw.vfe_cfg[0] == 0U);
     assert(hw.tlmm_io[NUWA_CAM_GPIO_RST_TELE] == 0U && (hw.mclk_cbcr_last[3] & 1U) == 0U);
     assert(hw.csiphy_ctrl6[QCOM_CAM_REG_CSIPHY3] == 0U);
     hw.cci_reset_timeout = 0U;
+
+    /* 6d2. VFE WM start failure (PA+frame > VFE780_MAX_PA) must still stop partially
+     * programmed VFE registers (vfe_on=1 cleanup) and roll back everything else. */
+    assert(qcom_cam_pipeline_attach_dma(&pipe, 2U, buf0, pa0, buf1, pa1, dma_sz, 1) == 0);
+    pipe.streams[2].dma_pa[0] = VFE780_MAX_PA - 0x1000ULL; /* aligned, exceeds max with frame */
+    hw.vfe_cfg[0] = 0xDEADBEEFU;
+    hw.watch_streaming = &pipe.streams[2].streaming;
+    hw.streaming_seen_in_cleanup = 0U;
+    assert(QCOM_CAM_START_ERR_VFE == -5);
+    assert(qcom_cam_pipeline_start(&pipe, 2U) == QCOM_CAM_START_ERR_VFE);
+    assert(hw.vfe_cfg[0] == 0U); /* vfe_wm_stop invoked even though wm_start failed */
+    assert(pipe.streams[2].streaming == 0 && pipe.shared_dma_owner == 0U && pipe.sensors_awake == 0U);
+    assert(hw.streaming_seen_in_cleanup == 0U);
+    hw.watch_streaming = NULL;
+    assert(hw.tlmm_io[NUWA_CAM_GPIO_RST_TELE] == 0U && (hw.mclk_cbcr_last[3] & 1U) == 0U);
+    assert(hw.csiphy_ctrl6[QCOM_CAM_REG_CSIPHY3] == 0U);
 
     /* 6e. Retry after all failure cleanups must succeed normally. */
     assert(qcom_cam_pipeline_attach_dma(&pipe, 2U, buf0, pa0, buf1, pa1, dma_sz, 1) == 0);

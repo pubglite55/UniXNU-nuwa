@@ -93,8 +93,10 @@ int  qcom_cam_pipeline_attach_dma(QcomCamPipeline *p, uint32_t idx,
                                   uint32_t bytes, int shared);
 
 /* Start/stop hardware capture on stream idx (see stream mapping above).
- * Any failure stops VFE/CSID, disables CSIPHY, powers the nuwa sensor off,
- * releases the shared DMA owner and clears streaming before returning. */
+ * Calling start on an already-streaming idx returns 0 idempotently without
+ * touching buffers/state. Any failure clears streaming first, stops VFE/CSID,
+ * disables CSIPHY, powers the nuwa sensor off, releases the shared DMA owner
+ * and clears sensors_awake before returning an error. */
 int  qcom_cam_pipeline_start(QcomCamPipeline *p, uint32_t idx);
 void qcom_cam_pipeline_stop(QcomCamPipeline *p, uint32_t idx);
 

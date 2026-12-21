@@ -473,6 +473,12 @@ extern "C" int qcom_camera_start(uint32_t idx)
     if (!gCam.initialized || idx >= gCam.pipe.active_streams) return -1;
     const size_t dmaBytes = static_cast<size_t>(qcom_cam_sensor_dma_bytes());
     IOLockLock(gCam.lock);
+    if (__atomic_load_n(&gCam.pipe.streams[idx].streaming, __ATOMIC_ACQUIRE) != 0) {
+        /* Already streaming: idempotent success without re-attaching or zeroing
+         * the live ping-pong DMA buffers / resetting frame state. */
+        IOLockUnlock(gCam.lock);
+        return 0;
+    }
     if (!ensureSharedDma(dmaBytes)) {
         IOLockUnlock(gCam.lock);
         return -2;

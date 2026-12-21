@@ -54,9 +54,12 @@ nuwa DTBO / LineageOS camera DTSI (see `.tmp/camera-evidence/nuwa-camera-evidenc
   `csidIrqDispatch` scans active streams for the matching CSID region; `CSID_LITE0/1` attach at INTID 637/408 with `edge=true`.
 - Safe idle power-down asserts all sensor resets LOW, gates `MCLK1..4`, and drives the five LDO GPIOs LOW; wake reverses it.
 - The nuwa pipeline powers one sensor at a time and parks it on stop/failure, releasing the shared DMA owner.
-  `qcom_cam_pipeline_start()` returns `-6` (`QCOM_CAM_START_ERR_SENSOR`) on any sensor/CCI reset/write/timeout/missing-table
-  error and `-7` (`QCOM_CAM_START_ERR_CSID_RESET`) on a CSID_LITE reset ack timeout; both paths stop VFE/CSID, disable
-  CSIPHY, power the nuwa sensor off, release shared DMA and clear `streaming` before returning.
+  `qcom_cam_pipeline_start()` clears `streaming` (ACQ_REL) before hardware teardown in `start_fail_cleanup()`, so an in-flight
+  ISR bails out before `dma_pa/va` are cleared; early illegal-state failures (`ARGS`/`NO_DESC`/`DMA`) also release any shared
+  DMA owner; VFE WM start failure still calls `vfe_wm_stop` on partially programmed registers. Return codes: `-6`
+  (`QCOM_CAM_START_ERR_SENSOR`) for any sensor/CCI reset/write/timeout/missing-table error and `-7`
+  (`QCOM_CAM_START_ERR_CSID_RESET`) for a CSID_LITE reset ack timeout, both with full cleanup before returning.
+  `qcom_camera_start()` on an already-streaming stream is idempotent (`0`) and does not re-attach or zero live DMA buffers.
 - Probe mismatch semantics: `qcom_cam_sensor_probe()` returns `0xDEAD1000` with the raw big-endian readback in `*out_id`
   (never coerced for `ID_UNVERIFIED`), and pipeline bringup records `probed=0` plus `probe_err`/`chip_id` without blocking
   `qcom_cam_pipeline_start()`.
