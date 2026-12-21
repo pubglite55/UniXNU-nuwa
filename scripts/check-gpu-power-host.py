@@ -236,6 +236,31 @@ def main():
                 raise SystemExit(f'FAIL: GpuPowerProbe.cpp missing entry {needle!r}')
             checks += 1
 
+        # Static kernel link requires definitions for weak_import symbols referenced by GpuPowerProbe
+        # and the ArmCpu PSCI idle patch (CpuFreqProbe.cpp / ThermalLevel.cpp weak defaults).
+        cpu = (PACKAGE / 'CpuFreqProbe.cpp').read_text(encoding='utf-8')
+        for needle in (
+            'volatile uint32_t sheng_bright_save __attribute__((weak)) = 1u;',
+            'sheng_sched_has_active_gpu_render(void)',
+            '__attribute__((weak)) bool sheng_sched_has_active_gpu_render(void) { return false; }',
+        ):
+            if needle not in cpu:
+                raise SystemExit(f'FAIL: CpuFreqProbe.cpp missing weak default {needle!r}')
+            checks += 1
+        thermal = (PACKAGE / 'ThermalLevel.cpp').read_text(encoding='utf-8')
+        if 'volatile uint32_t sheng_system_sleeping __attribute__((weak)) = 0;' not in thermal:
+            raise SystemExit('FAIL: ThermalLevel.cpp missing weak sheng_system_sleeping default')
+        checks += 1
+        # Every weak_import sheng_* symbol referenced by GpuPowerProbe.cpp must have a definition
+        # in the linked archive (CpuFreqProbe/ThermalLevel) or a 0004 reference-kernel stub.
+        weak_refs = set(re.findall(r'extern\s+"C"\s+[^;\n]*\b(sheng_[a-z0-9_]+)\b[^;\n]*weak_import', probe))
+        weak_refs |= set(re.findall(r'\b(sheng_sched_has_active_gpu_render)\b', probe))
+        definitions = cpu + '\n' + thermal
+        for sym in sorted(weak_refs):
+            if sym not in definitions:
+                raise SystemExit(f'FAIL: GpuPowerProbe weak_import {sym} has no linked definition')
+            checks += 1
+
         # PE_builtin_boot_args bounds and required nuwa/GPU floor defaults.
         bootpol = BOOTPOL.read_text(encoding='utf-8')
         m = re.search(r'char\s+PE_builtin_boot_args\[\]\s*=(.*?);', bootpol, re.DOTALL)
