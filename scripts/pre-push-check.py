@@ -520,6 +520,11 @@ def check_host_tests():
         hotplug_cmd.append('--no-sanitize')
     hotplug = run_cmd(hotplug_cmd).strip().splitlines()[-1]
     print(f'  {hotplug}')
+    nfc_cmd = [sys.executable, str(DEVICE / 'scripts/check-nuwa-nfc-host.py'), '--cc', cc]
+    if not san:
+        nfc_cmd.append('--no-sanitize')
+    for line in run_cmd(nfc_cmd).strip().splitlines():
+        print(f'  {line}')
     san = run_cmd([sys.executable, str(DEVICE / 'scripts/sanitize-camera-d64.py'), '--self-test']).strip().splitlines()[-1]
     print(f'  {san}')
     appsync = run_cmd([sys.executable, str(DEVICE / 'scripts/check-appsync-host.py')]).strip().splitlines()[-1]
