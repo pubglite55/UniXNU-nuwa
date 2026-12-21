@@ -1,0 +1,96 @@
+/* SPDX-License-Identifier: BSD-2-Clause-Patent */
+/*
+ * QcomCameraDarwin.h - XNU/IOKit kernel bridge ABI for SM8550 cameras (nuwa 4-stream / sheng 2-stream).
+ */
+#ifndef QCOM_CAMERA_DARWIN_H
+#define QCOM_CAMERA_DARWIN_H
+
+#include <stdint.h>
+#include "QcomCamPipeline.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct QcomCameraInfo {
+    uint32_t powered_up;
+    uint32_t sensors_awake;
+    uint32_t smmu_cb;
+    uint32_t cci0_ver;
+    uint32_t cci1_ver;
+    uint32_t rear_probed;
+    uint32_t rear_chip_id;
+    uint32_t rear_probe_err;
+    uint32_t front_probed;
+    uint32_t front_chip_id;
+    uint32_t front_probe_err;
+    uint32_t depth_probed;
+    uint32_t depth_chip_id;
+    uint32_t rear_frames;
+    uint32_t front_frames;
+    uint32_t rear_isr_count;
+    uint32_t front_isr_count;
+    uint32_t rear_streaming;
+    uint32_t front_streaming;
+    int32_t  bringup_error;
+    /* ---- nuwa multi-sensor / HAL adapter extension ---- */
+    uint32_t board_id;
+    uint32_t active_streams;
+    uint32_t tele_probed;
+    uint32_t tele_chip_id;
+    uint32_t tele_probe_err;
+    uint32_t tele_frames;
+    uint32_t tele_isr_count;
+    uint32_t tele_streaming;
+    uint32_t ultra_probed;
+    uint32_t ultra_chip_id;
+    uint32_t ultra_probe_err;
+    uint32_t ultra_frames;
+    uint32_t ultra_isr_count;
+    uint32_t ultra_streaming;
+    uint32_t stream_port_type[QCOM_CAM_MAX_STREAMS];
+    uint32_t stream_raw_width[QCOM_CAM_MAX_STREAMS];
+    uint32_t stream_raw_height[QCOM_CAM_MAX_STREAMS];
+    uint32_t stream_raw_stride[QCOM_CAM_MAX_STREAMS];
+    uint32_t stream_raw_bytes[QCOM_CAM_MAX_STREAMS];
+    uint32_t stream_csiphy_id[QCOM_CAM_MAX_STREAMS];
+    uint32_t stream_csid_lite[QCOM_CAM_MAX_STREAMS];
+} QcomCameraInfo;
+
+/* Boot telemetry snapshot exported for kernel log/sysctl readers:
+ *   [0] stage (0=idle, 1=powered, 2=probed, <0=err)
+ *   [1] bringup rpmh_mask, [2] stream0 probed, [3] stream0 chip_id, [4] stream0 probe_err,
+ *   [5] stream1 probed, [6] stream1 chip_id, [7] stream1 probe_err,
+ *   [8] depth (sheng) / tele (nuwa) probed, [9] depth/tele chip_id,
+ *   [10] stream0 frames, [11] stream1 frames, [12] stream0 isr, [13] stream1 isr,
+ *   [14] smmu_cb, [15] cci0_ver,
+ *   [16..18] tele probe_err/frames/isr (nuwa), [19..23] ultra probed/chip/err/frames/isr */
+#define QCOM_CAMERA_STATS_COUNT 24U
+extern volatile int32_t native_camera_stats[QCOM_CAMERA_STATS_COUNT];
+
+/* Initialize hardware mappings, power up SM8550 CAMSS, attach IRQs (SPI 605 / 376),
+ * probe active board sensors (nuwa: wide/front/tele/ultra; sheng: rear/front/depth),
+ * and park sensors safely idle. */
+int  qcom_camera_probe(void);
+void qcom_camera_shutdown(void);
+
+/* Camera control API (nuwa idx: 0=wide, 1=front, 2=tele, 3=ultra; sheng idx: 0=rear, 1=front) */
+int  qcom_camera_start(uint32_t idx);
+void qcom_camera_stop(uint32_t idx);
+void qcom_camera_idle(void);
+int  qcom_camera_copy_nv12(uint32_t idx, uint8_t *nv12_dst, uint32_t dst_w, uint32_t dst_h);
+int  qcom_camera_copy_yuy2(uint32_t idx, uint8_t *yuy2_dst, uint32_t dst_w, uint32_t dst_h);
+/* Wait up to timeout_ms for a new frame (frameSeq != *last_seq), then debayer directly to YUY2.
+ * Returns 1 if a fresh frame was copied, 0 if an existing ready frame was copied after timeout,
+ * or negative if no hardware frame is available or on error. */
+int  qcom_camera_grab_yuy2(uint32_t idx, uint8_t *yuy2_dst, uint32_t dst_w, uint32_t dst_h,
+                           uint32_t *last_seq, uint32_t timeout_ms);
+int  qcom_camera_set_exposure(uint32_t idx, uint32_t lines);
+int  qcom_camera_set_gain(uint32_t idx, uint16_t gain_reg);
+void qcom_camera_get_info(QcomCameraInfo *out);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* QCOM_CAMERA_DARWIN_H */
