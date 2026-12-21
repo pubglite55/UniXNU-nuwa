@@ -29,7 +29,7 @@ diff --git a/scripts/build-boot-runtime.py b/scripts/build-boot-runtime.py
 index 9212e5a..d721d2a 100644
 --- a/scripts/build-boot-runtime.py
 +++ b/scripts/build-boot-runtime.py
-@@ -391,15 +391,50 @@ def main():
+@@ -391,15 +391,56 @@ def main():
              addon = out / 'bluetooth-addon.bin'
              candidate.replace(addon)
              (out / 'bluetooth-service.json').write_bytes((bluetooth / 'report.json').read_bytes())
@@ -47,6 +47,12 @@ index 9212e5a..d721d2a 100644
 +            if relay:
 +                appleid_cmd += ['--absinthe-relay', relay]
 +            run(*appleid_cmd)
++            sapd_bin = os.environ.get('NUWA_SAPD_BIN', '').strip()
++            if sapd_bin:
++                appleid_cmd += ['--sapd-bin', sapd_bin]
++            fp_engines_dir = os.environ.get('NUWA_FP_ENGINES_DIR', '').strip()
++            if fp_engines_dir:
++                appleid_cmd += ['--fp-engines-dir', fp_engines_dir]
 +            appleid_report = json.loads((appleid / 'report.json').read_text())
 +            appleid_dirs = []
 +            for prefix, relative in appleid_report.get('directories', {}).items():

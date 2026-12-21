@@ -143,10 +143,11 @@ static void test_boot_plan(void) {
     assert(nuwa_rtc_boot_plan(true, bad, RAW, 0, &off, &wall) == NUWA_RTC_PLAN_NONE);
     assert(off == 0 && wall == 0);
 
-    /* A PMIC counter reset rejects the old offset and recalibrates without a clock jump. */
-    assert(nuwa_rtc_boot_plan(true, rec, 100u, WALL, &off, &wall) == NUWA_RTC_PLAN_CALIBRATE);
+    /* A PMIC counter reset restores the saved wall clock and rebases the offset onto the new origin. */
+    assert(nuwa_rtc_boot_plan(true, rec, 100u, WALL, &off, &wall) == NUWA_RTC_PLAN_RESTORE_REBASE);
     assert(wall == WALL && off == WALL - 100);
-    assert(nuwa_rtc_boot_plan(true, rec, 100u, 0, &off, &wall) == NUWA_RTC_PLAN_NONE);
+    assert(nuwa_rtc_boot_plan(true, rec, 100u, 0, &off, &wall) == NUWA_RTC_PLAN_RESTORE_REBASE);
+    assert(wall == WALL && off == WALL - 100);
 
     /* Optional output pointers are optional; no record pointer is only accepted with have_record=false. */
     assert(nuwa_rtc_boot_plan(false, NULL, RAW, WALL, NULL, NULL) == NUWA_RTC_PLAN_CALIBRATE);

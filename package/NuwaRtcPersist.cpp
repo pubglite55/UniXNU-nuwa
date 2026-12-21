@@ -294,7 +294,7 @@ void rtcPersistThread(void *, wait_result_t) {
     // counter. native_data_persist_state 2/3 is set before APFS mounts Data, so it is only a
     // precondition: the mount itself is checked through vnode_mount/vfs_statfs below.
     bool data_ready = false;
-    for (unsigned i = 0; i < 120u; ++i) {
+    for (unsigned i = 0; i < 600u; ++i) {
         bool state_ready;
         if (&native_data_persist_state != nullptr) {
             const uint32_t state = __atomic_load_n(&native_data_persist_state, __ATOMIC_RELAXED);
@@ -305,14 +305,14 @@ void rtcPersistThread(void *, wait_result_t) {
             }
             state_ready = state == 2u || state == 3u;
         } else {
-            state_ready = i >= 3u;
+            state_ready = i >= 15u;
         }
-        if (__atomic_load_n(&gReady, __ATOMIC_ACQUIRE) == 0u && (i & 3u) == 0u) (void)openArbiter();
+        if (__atomic_load_n(&gReady, __ATOMIC_ACQUIRE) == 0u && (i & 15u) == 0u) (void)openArbiter();
         uint32_t probe = 0;
         const bool raw_ready = readRaw(&probe) == 0;
         data_ready = state_ready && raw_ready && dataVolumeReady();
         if (data_ready) break;
-        IOSleep(500);
+        IOSleep(100);
     }
     if (!data_ready) {
         __atomic_fetch_add(&gErrs, 1u, __ATOMIC_RELAXED);
@@ -335,7 +335,7 @@ void rtcPersistThread(void *, wait_result_t) {
     const nuwa_rtc_plan_t plan = nuwa_rtc_boot_plan(have_record, rec, raw, now_wall, &offset, &wall);
 
     unsigned write_fail = 0;
-    if (plan == NUWA_RTC_PLAN_RESTORE) {
+    if (plan == NUWA_RTC_PLAN_RESTORE || plan == NUWA_RTC_PLAN_RESTORE_REBASE) {
         if (wall > now_wall) {
             __atomic_fetch_add(&gSelfSet, 1u, __ATOMIC_ACQ_REL);
             clock_set_calendar_microtime((clock_sec_t)wall, 0);
@@ -344,6 +344,14 @@ void rtcPersistThread(void *, wait_result_t) {
         adoptOffset(offset);
         __atomic_store_n(&gPersistedGen, __atomic_load_n(&gOffsetGen, __ATOMIC_ACQUIRE), __ATOMIC_RELEASE);
         __atomic_store_n(&gRestored, 1u, __ATOMIC_RELEASE);
+        if (plan == NUWA_RTC_PLAN_RESTORE_REBASE) {
+            __atomic_store_n(&gStale, 1u, __ATOMIC_RELEASE);
+            const uint32_t generation = __atomic_load_n(&gOffsetGen, __ATOMIC_ACQUIRE);
+            if (!persistOffset(raw, offset, generation)) {
+                __atomic_fetch_add(&gErrs, 1u, __ATOMIC_RELAXED);
+                write_fail = 1;
+            }
+        }
     } else if (plan == NUWA_RTC_PLAN_CALIBRATE) {
         if (have_record) __atomic_store_n(&gStale, 1u, __ATOMIC_RELEASE);
         adoptOffset(offset);

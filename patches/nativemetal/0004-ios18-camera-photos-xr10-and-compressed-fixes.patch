@@ -1,5 +1,5 @@
 diff --git a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
-index 46ac004..ecf24e6 100644
+index 46ac004..5e9a259 100644
 --- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
 +++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
 @@ -10635,6 +10635,12 @@ static BOOL nm_v2_struct_has_indirect_resource(MTLStructType *st, uint32_t depth
@@ -65,7 +65,71 @@ index 46ac004..ecf24e6 100644
                      desc.storageMode == MTLStorageModePrivate ||
                      desc.storageMode == MTLStorageModeMemoryless ||
                      sharedRtAllowed)) {
-@@ -23240,12 +23258,14 @@ static id nm_v2_iosurface_listener_for(MTLSharedEventListener *listener, dispatc
+@@ -19252,9 +19270,9 @@ static BOOL nm_v2_extract_fc_values(NMV2Function *fn,
+         SEL sType = NSSelectorFromString(@"dataType");
+         SEL sData = NSSelectorFromString(@"data");
+ 
+-        auto recordFcEntry = [&](uint32_t idx, MTLDataType dt, const void *ptr) -> BOOL {
++        auto recordFcEntry = [&](uint32_t idx, MTLDataType dt, id item) -> BOOL {
+             uint32_t airType = 0, airSize = 0;
+-            if (!ptr || !nm_v2_map_mtl_fc_type(dt, &airType, &airSize) || airSize == 0 ||
++            if (!item || !nm_v2_map_mtl_fc_type(dt, &airType, &airSize) || airSize == 0 ||
+                 airSize > sizeof(((NmAirFuncConstValue *)nullptr)->data)) {
+                 if (error) {
+                     *error = nm_make_error(
+@@ -19268,7 +19286,30 @@ static BOOL nm_v2_extract_fc_values(NMV2Function *fn,
+             entry.index = idx;
+             entry.type = airType;
+             entry.size = airSize;
+-            memcpy(entry.data, ptr, airSize);
++            // MTLFunctionConstantInternal -data returns an NSData object, not a raw pointer.
++            // Check the method encoding so both object and legacy raw-pointer implementations work.
++            Method dataMethod = class_getInstanceMethod(object_getClass(item), sData);
++            const char *dataEnc = dataMethod ? method_getTypeEncoding(dataMethod) : nullptr;
++            const BOOL returnsObject = dataEnc && (dataEnc[0] == '@' || (dataEnc[0] == 'r' && dataEnc[1] == '@'));
++            if (returnsObject) {
++                id value = ((id (*)(id, SEL))objc_msgSend)(item, sData);
++                if ([value isKindOfClass:[NSData class]]) {
++                    NSData *d = (NSData *)value;
++                    if (d.length < airSize) return NO;
++                    memcpy(entry.data, d.bytes, airSize);
++                } else if ([value isKindOfClass:[NSValue class]]) {
++                    unsigned char tmp[32];
++                    if (airSize > sizeof(tmp)) return NO;
++                    [(NSValue *)value getValue:tmp];
++                    memcpy(entry.data, tmp, airSize);
++                } else {
++                    return NO;
++                }
++            } else {
++                const void *ptr = ((const void *(*)(id, SEL))objc_msgSend)(item, sData);
++                if (!ptr) return NO;
++                memcpy(entry.data, ptr, airSize);
++            }
+             fcByIndex[idx] = entry;
+             return YES;
+         };
+@@ -19289,8 +19330,7 @@ static BOOL nm_v2_extract_fc_values(NMV2Function *fn,
+                     continue;
+                 }
+                 const MTLDataType dt = ((MTLDataType (*)(id, SEL))objc_msgSend)(item, sType);
+-                const void *ptr = ((const void *(*)(id, SEL))objc_msgSend)(item, sData);
+-                if (!recordFcEntry((uint32_t)decl.index, dt, ptr)) {
++                if (!recordFcEntry((uint32_t)decl.index, dt, item)) {
+                     return NO;
+                 }
+             }
+@@ -19311,8 +19351,7 @@ static BOOL nm_v2_extract_fc_values(NMV2Function *fn,
+                     continue;
+                 }
+                 const MTLDataType dt = ((MTLDataType (*)(id, SEL))objc_msgSend)(item, sType);
+-                const void *ptr = ((const void *(*)(id, SEL))objc_msgSend)(item, sData);
+-                if (!recordFcEntry((uint32_t)idx, dt, ptr)) {
++                if (!recordFcEntry((uint32_t)idx, dt, item)) {
+                     return NO;
+                 }
+             }
+@@ -23240,12 +23279,14 @@ static id nm_v2_iosurface_listener_for(MTLSharedEventListener *listener, dispatc
  - (BOOL)addComputePipelineFunctionsWithDescriptor:(MTLComputePipelineDescriptor *)descriptor
                                              error:(NSError **)error {
      (void)descriptor;
@@ -80,7 +144,7 @@ index 46ac004..ecf24e6 100644
      if (error) *error = nm_make_error(NM_V2_ERR_UNSUPPORTED, @"MTLBinaryArchive is unsupported");
      return NO;
  }
-@@ -23253,11 +23273,13 @@ static id nm_v2_iosurface_listener_for(MTLSharedEventListener *listener, dispatc
+@@ -23253,11 +23294,13 @@ static id nm_v2_iosurface_listener_for(MTLSharedEventListener *listener, dispatc
                            library:(id<MTLLibrary>)library
                              error:(NSError **)error {
      (void)descriptor; (void)library;
@@ -94,7 +158,7 @@ index 46ac004..ecf24e6 100644
      if (error) *error = nm_make_error(NM_V2_ERR_UNSUPPORTED, @"MTLBinaryArchive is unsupported");
      return NO;
  }
-@@ -40206,9 +40228,9 @@ static void nm_v2_log_nil_tex(const char *method, const char *reason,
+@@ -40206,9 +40249,9 @@ static void nm_v2_log_nil_tex(const char *method, const char *reason,
          NmV2LinearMipLayout mipLayout{};
          uint16_t chosenLayout = NM_LAYOUT_LINEAR;
          int32_t mrc = NM_V2_ERR_UNSUPPORTED;
@@ -106,7 +170,7 @@ index 46ac004..ecf24e6 100644
              !nm_v2_has_16bit_tiled63_view_hazard(desc, fmt)) {
              mrc = nm_v2_compute_tiled63_mip_layout((uint32_t)desc.width, (uint32_t)desc.height, fmt,
                                                     (uint32_t)mips, (uint32_t)layers, &mipLayout);
-@@ -40310,9 +40332,9 @@ static void nm_v2_log_nil_tex(const char *method, const char *reason,
+@@ -40310,9 +40353,9 @@ static void nm_v2_log_nil_tex(const char *method, const char *reason,
      // or non-UBWC Private/RT formats >= 16x16) use TILE6_3 macrotile layout. Small Shared UI glyphs
      // stay on the fast linear small-slab path below.
      const BOOL isBc = (nm_v2_is_bc_format(fmt) != 0u);
@@ -118,7 +182,7 @@ index 46ac004..ecf24e6 100644
          !nm_v2_has_16bit_tiled63_view_hazard(desc, fmt) &&
          (isBc || isPrivOrMem || isSharedRtUbwc || isSharedSrTiled)) {
          NmA740Tiled63Layout tiled{};
-@@ -40695,9 +40717,13 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
+@@ -40695,9 +40738,13 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
      const uint64_t rawMtlFmt = (uint64_t)desc.pixelFormat;
      // Detect explicit bi-planar YCbCr request (invalid/Apple private YCbCr 500..505) vs explicit
      // single-plane R8/RG8 views (which AVFoundation/CoreAnimation also use on '420v' IOSurfaces).
@@ -133,7 +197,7 @@ index 46ac004..ecf24e6 100644
  
      // Bracket IOSurface address queries with IOSurfaceLock/Unlock and compute tight per-plane
      // upper bounds (stopping before any higher plane!) before creating views or shadow copies (#179.4, #510).
-@@ -40730,10 +40756,11 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
+@@ -40730,10 +40777,11 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
              planeHeight = sh;
          }
      }
@@ -149,7 +213,7 @@ index 46ac004..ecf24e6 100644
      if (surfFourCC == 0x26424741u /* '&BGA' */ && planeCount <= 1 && plane == 0 &&
          bpr >= 1024u && (bpr % 16u) == 0u &&
          (rawMtlFmt == (uint64_t)MTLPixelFormatBGRA8Unorm ||
-@@ -40741,12 +40768,8 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
+@@ -40741,12 +40789,8 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
          const size_t pw = IOSurfaceGetWidth(iosurface);
          const size_t linear = bpr / 16u;
          const size_t minTileRow = ((pw + 15u) & ~(size_t)15u) * 4u;
@@ -164,7 +228,7 @@ index 46ac004..ecf24e6 100644
          }
      }
      uint64_t nextPlaneRel = (uint64_t)allocSize;
-@@ -40770,6 +40793,10 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
+@@ -40770,6 +40814,10 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
          }
      }
      IOSurfaceUnlock(iosurface, kIOSurfaceLockReadOnly, nullptr);
@@ -175,7 +239,7 @@ index 46ac004..ecf24e6 100644
  
      if (!surfBase || !planeBase || allocSize == 0 || bpr == 0 || planeHeight == 0) {
          nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "iosurface_empty_geom", desc, 0, 0);
-@@ -42235,7 +42262,20 @@ static NSData *nm_v2_extract_air_mtlb_data(const uint8_t *bytes, size_t len, NSD
+@@ -42235,7 +42283,20 @@ static NSData *nm_v2_extract_air_mtlb_data(const uint8_t *bytes, size_t len, NSD
  #endif
  }
  
@@ -196,7 +260,7 @@ index 46ac004..ecf24e6 100644
      if (!data) {
          if (error) *error = nm_make_error(NM_V2_ERR_INVALID_ARG, @"dispatch_data_t is nil");
          return nil;
-@@ -42302,6 +42342,11 @@ static NSData *nm_v2_mmap_read_file(const char *path) {
+@@ -42302,6 +42363,11 @@ static NSData *nm_v2_mmap_read_file(const char *path) {
  }
  
  - (id<MTLLibrary>)newLibraryWithURL:(NSURL *)url error:(NSError **)error {
@@ -208,7 +272,7 @@ index 46ac004..ecf24e6 100644
      if (!url) {
          if (error) *error = nm_make_error(NM_V2_ERR_INVALID_ARG, @"metallib URL is nil");
          return nil;
-@@ -42319,6 +42364,11 @@ static NSData *nm_v2_mmap_read_file(const char *path) {
+@@ -42319,6 +42385,11 @@ static NSData *nm_v2_mmap_read_file(const char *path) {
  }
  
  - (id<MTLLibrary>)newLibraryWithFile:(NSString *)filepath error:(NSError **)error {
@@ -220,7 +284,7 @@ index 46ac004..ecf24e6 100644
      if (!filepath || filepath.length == 0) {
          if (error) *error = nm_make_error(NM_V2_ERR_INVALID_ARG, @"metallib filepath is empty");
          return nil;
-@@ -46596,8 +46646,40 @@ static NMV2Function *nm_v2_make_empty_depth_only_fs(id<MTLDevice> device) {
+@@ -46596,8 +46667,40 @@ static NMV2Function *nm_v2_make_empty_depth_only_fs(id<MTLDevice> device) {
  
  - (id<MTLBinaryArchive>)newBinaryArchiveWithDescriptor:(MTLBinaryArchiveDescriptor *)descriptor
                                                   error:(NSError **)error {
@@ -263,6 +327,463 @@ index 46ac004..ecf24e6 100644
      if (error) {
          *error = nm_make_error(NM_V2_ERR_UNSUPPORTED, @"MTLBinaryArchive is unsupported");
      }
+diff --git a/objc/NativeAdrenoMetalV2/NuwaIos18Compat.mm b/objc/NativeAdrenoMetalV2/NuwaIos18Compat.mm
+index b944f68..3ee0dfe 100644
+--- a/objc/NativeAdrenoMetalV2/NuwaIos18Compat.mm
++++ b/objc/NativeAdrenoMetalV2/NuwaIos18Compat.mm
+@@ -1045,6 +1045,452 @@ static void *nuwaScanoutWorker(void *rawArg) {
+     return nullptr;
+ }
+ 
++// ---- Batch 15: SpringBoard compat (auto-lock attention reset + flashlight bridge) ----
++#include <atomic>
++#include <dispatch/dispatch.h>
++#include <mach-o/dyld.h>
++#include <objc/message.h>
++#include <os/lock.h>
++#include <string.h>
++
++namespace {
++
++static bool nuwaHookMethodImpl(Class cls, SEL sel, IMP replacement, IMP *origOut) {
++    if (!cls || !sel || !replacement) return false;
++    Method m = class_getInstanceMethod(cls, sel);
++    if (!m) return false;
++    Class superCls = class_getSuperclass(cls);
++    Method sm = superCls ? class_getInstanceMethod(superCls, sel) : nullptr;
++    if (m != sm) {
++        if (origOut) *origOut = method_getImplementation(m);
++        method_setImplementation(m, replacement);
++        return true;
++    }
++    const char *types = method_getTypeEncoding(m);
++    if (!types) return false;
++    if (class_addMethod(cls, sel, replacement, types)) {
++        if (origOut) *origOut = method_getImplementation(sm);
++        return true;
++    }
++    return false;
++}
++
++static bool nuwaHookOnce(std::atomic<bool> &flag, Class cls, SEL sel, IMP replacement, IMP *origOut) {
++    if (flag.load(std::memory_order_acquire)) return true;
++    if (!cls || !sel) return false;
++    bool expected = false;
++    if (!flag.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) return true;
++    if (!nuwaHookMethodImpl(cls, sel, replacement, origOut)) {
++        flag.store(false, std::memory_order_release);
++        return false;
++    }
++    return true;
++}
++
++static bool nuwaHookClassOnce(std::atomic<bool> &flag, Class cls, SEL sel, IMP replacement, IMP *origOut) {
++    if (!cls) return false;
++    Class meta = object_getClass((id)cls);
++    return nuwaHookOnce(flag, meta, sel, replacement, origOut);
++}
++
++// ---- Auto-lock: stop 1 Hz attention lost timeout reset ----
++static IMP gOrigAttnSetCfgReset = nullptr;
++static IMP gOrigAttnSetCfgResetErr = nullptr;
++static IMP gOrigAttnResume = nullptr;
++static IMP gOrigAttnSuspend = nullptr;
++static IMP gOrigAttnInvalidate = nullptr;
++static IMP gOrigAttnSetActivate = nullptr;
++
++static bool nuwaAttnConfigShouldSuppressReset(id config) {
++    if (!config) return false;
++    SEL sIdent = sel_registerName("identifier");
++    if (![config respondsToSelector:sIdent]) return false;
++    id ident = ((id (*)(id, SEL))objc_msgSend)(config, sIdent);
++    if (!ident || ![ident isKindOfClass:[NSString class]]) return false;
++    return [(NSString *)ident containsString:@"GlobalBacklightIdleTimer"];
++}
++
++static void nuwaAttnSetCfgReset(id self, SEL _cmd, id config, BOOL shouldReset) {
++    if (nuwaAttnConfigShouldSuppressReset(config)) shouldReset = NO;
++    if (gOrigAttnSetCfgReset) {
++        ((void (*)(id, SEL, id, BOOL))gOrigAttnSetCfgReset)(self, _cmd, config, shouldReset);
++    }
++}
++
++static BOOL nuwaAttnSetCfgResetErr(id self, SEL _cmd, id config, BOOL shouldReset, NSError **error) {
++    if (nuwaAttnConfigShouldSuppressReset(config)) shouldReset = NO;
++    BOOL ret = YES;
++    if (gOrigAttnSetCfgResetErr) {
++        ret = ((BOOL (*)(id, SEL, id, BOOL, NSError **))gOrigAttnSetCfgResetErr)(self, _cmd, config, shouldReset, error);
++    }
++    (void)ret;
++    if (error) *error = nil;
++    return YES;
++}
++
++static BOOL nuwaAttnResume(id self, SEL _cmd, NSError **error) {
++    BOOL ret = YES;
++    if (gOrigAttnResume) ret = ((BOOL (*)(id, SEL, NSError **))gOrigAttnResume)(self, _cmd, error);
++    (void)ret;
++    if (error) *error = nil;
++    return YES;
++}
++
++static BOOL nuwaAttnSuspend(id self, SEL _cmd, NSError **error) {
++    BOOL ret = YES;
++    if (gOrigAttnSuspend) ret = ((BOOL (*)(id, SEL, NSError **))gOrigAttnSuspend)(self, _cmd, error);
++    (void)ret;
++    if (error) *error = nil;
++    return YES;
++}
++
++static BOOL nuwaAttnInvalidate(id self, SEL _cmd, NSError **error) {
++    BOOL ret = YES;
++    if (gOrigAttnInvalidate) ret = ((BOOL (*)(id, SEL, NSError **))gOrigAttnInvalidate)(self, _cmd, error);
++    (void)ret;
++    if (error) *error = nil;
++    return YES;
++}
++
++static void nuwaAttnSetActivate(id self, SEL _cmd, BOOL active) {
++    (void)active;
++    if (gOrigAttnSetActivate) {
++        ((void (*)(id, SEL, BOOL))gOrigAttnSetActivate)(self, _cmd, NO);
++    }
++}
++
++static std::atomic<bool> gHookedAttnSetCfgReset{false};
++static std::atomic<bool> gHookedAttnSetCfgResetErr{false};
++static std::atomic<bool> gHookedAttnResume{false};
++static std::atomic<bool> gHookedAttnSuspend{false};
++static std::atomic<bool> gHookedAttnInvalidate{false};
++static std::atomic<bool> gHookedAttnSetActivate{false};
++
++// ---- Flashlight bridge: AVFlashlight / SBUIFlashlightController -> fuxi-torch-level ----
++static std::atomic<uint32_t> gNuwaTorchLevelBits{0};
++
++static float nuwaTorchGetLevel(void) {
++    uint32_t bits = gNuwaTorchLevelBits.load(std::memory_order_acquire);
++    float f = 0.0f;
++    memcpy(&f, &bits, sizeof(f));
++    return f;
++}
++
++static void nuwaTorchSetLevel(float f) {
++    if (!(f > 0.0f)) f = 0.0f;
++    if (f > 1.0f) f = 1.0f;
++    uint32_t bits = 0;
++    memcpy(&bits, &f, sizeof(bits));
++    gNuwaTorchLevelBits.store(bits, std::memory_order_release);
++}
++
++typedef CFMutableDictionaryRef (*NuwaIOServiceMatchingFn)(const char *name);
++typedef uint32_t (*NuwaIOServiceGetMatchingServiceFn)(uint32_t mainPort, CFDictionaryRef matching);
++typedef int (*NuwaIORegistryEntrySetCFPropertiesFn)(uint32_t service, CFTypeRef properties);
++typedef int (*NuwaIOObjectReleaseFn)(uint32_t object);
++
++static NuwaIOServiceMatchingFn gIOServiceMatching = nullptr;
++static NuwaIOServiceGetMatchingServiceFn gIOServiceGetMatchingService = nullptr;
++static NuwaIORegistryEntrySetCFPropertiesFn gIORegistryEntrySetCFProperties = nullptr;
++static NuwaIOObjectReleaseFn gIOObjectRelease = nullptr;
++static os_unfair_lock gTorchHwLock = OS_UNFAIR_LOCK_INIT;
++static uint32_t gTorchService = 0;
++
++static bool nuwaTorchLoadIOKitLocked(void) {
++    if (gIOServiceMatching && gIOServiceGetMatchingService &&
++        gIORegistryEntrySetCFProperties && gIOObjectRelease) {
++        return true;
++    }
++    void *h = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_NOW | RTLD_LOCAL);
++    if (!h) return false;
++    gIOServiceMatching = (NuwaIOServiceMatchingFn)dlsym(h, "IOServiceMatching");
++    gIOServiceGetMatchingService = (NuwaIOServiceGetMatchingServiceFn)dlsym(h, "IOServiceGetMatchingService");
++    gIORegistryEntrySetCFProperties = (NuwaIORegistryEntrySetCFPropertiesFn)dlsym(h, "IORegistryEntrySetCFProperties");
++    gIOObjectRelease = (NuwaIOObjectReleaseFn)dlsym(h, "IOObjectRelease");
++    return gIOServiceMatching && gIOServiceGetMatchingService &&
++           gIORegistryEntrySetCFProperties && gIOObjectRelease;
++}
++
++static uint32_t nuwaTorchFindServiceLocked(void) {
++    if (!nuwaTorchLoadIOKitLocked()) return 0;
++    const char *names[3] = { "AppleH16CamIn", "AppleCamera", "AppleH13CamIn" };
++    for (int i = 0; i < 3; i++) {
++        CFMutableDictionaryRef match = gIOServiceMatching(names[i]);
++        if (!match) continue;
++        uint32_t svc = gIOServiceGetMatchingService(0, match);
++        if (svc) return svc;
++    }
++    return 0;
++}
++
++static bool nuwaTorchWriteHw(float level) {
++    if (!(level > 0.0f)) level = 0.0f;
++    if (level > 1.0f) level = 1.0f;
++    uint64_t lvl = (uint64_t)(level * 1000.0f + 0.5f);
++    if (level > 0.0f && lvl == 0) lvl = 1;
++    if (lvl > 1000) lvl = 1000;
++
++    os_unfair_lock_lock(&gTorchHwLock);
++    bool ok = false;
++    for (int attempt = 0; attempt < 2 && !ok; attempt++) {
++        if (!gTorchService) gTorchService = nuwaTorchFindServiceLocked();
++        if (!gTorchService) break;
++        CFMutableDictionaryRef dict = CFDictionaryCreateMutable(
++            kCFAllocatorDefault, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
++        if (!dict) break;
++        CFNumberRef num = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt64Type, &lvl);
++        if (num) {
++            CFDictionarySetValue(dict, CFSTR("fuxi-torch-level"), num);
++            int kr = gIORegistryEntrySetCFProperties(gTorchService, dict);
++            ok = (kr == 0);
++            CFRelease(num);
++        }
++        CFRelease(dict);
++        if (!ok) {
++            gIOObjectRelease(gTorchService);
++            gTorchService = 0;
++        }
++    }
++    os_unfair_lock_unlock(&gTorchHwLock);
++    return ok;
++}
++
++static void nuwaTorchApplyLevel(float level) {
++    if (!(level > 0.0f)) level = 0.0f;
++    if (level > 1.0f) level = 1.0f;
++    nuwaTorchSetLevel(level);
++    nuwaTorchWriteHw(level);
++}
++
++static IMP gOrigAVFlashlightInit = nullptr;
++
++static id nuwaAVFlashlightInit(id self, SEL _cmd) {
++    (void)_cmd;
++    if (!self) return nil;
++    return self;
++}
++
++static BOOL nuwaAVFlashlightHasFlashlight(id self, SEL _cmd) {
++    (void)self;
++    (void)_cmd;
++    return YES;
++}
++
++static BOOL nuwaAVFlashlightIsAvailable(id self, SEL _cmd) {
++    (void)self;
++    (void)_cmd;
++    return YES;
++}
++
++static BOOL nuwaAVFlashlightIsOverheated(id self, SEL _cmd) {
++    (void)self;
++    (void)_cmd;
++    return NO;
++}
++
++static float nuwaAVFlashlightLevel(id self, SEL _cmd) {
++    (void)self;
++    (void)_cmd;
++    return nuwaTorchGetLevel();
++}
++
++static BOOL nuwaAVFlashlightTurnPowerOn(id self, SEL _cmd, NSError **error) {
++    (void)self;
++    (void)_cmd;
++    if (error) *error = nil;
++    float cur = nuwaTorchGetLevel();
++    if (cur <= 0.0f) cur = 0.5f;
++    nuwaTorchApplyLevel(cur);
++    return YES;
++}
++
++static void nuwaAVFlashlightTurnPowerOff(id self, SEL _cmd) {
++    (void)self;
++    (void)_cmd;
++    nuwaTorchApplyLevel(0.0f);
++}
++
++static BOOL nuwaAVFlashlightSetLevel(id self, SEL _cmd, float level, NSError **error) {
++    (void)self;
++    (void)_cmd;
++    if (error) *error = nil;
++    nuwaTorchApplyLevel(level);
++    return YES;
++}
++
++static BOOL nuwaAVFlashlightBeamWidthControlSupported(id self, SEL _cmd) {
++    (void)self;
++    (void)_cmd;
++    return NO;
++}
++
++static IMP gOrigSBUISetLevel = nullptr;
++static IMP gOrigSBUITurnOn = nullptr;
++static IMP gOrigSBUITurnOff = nullptr;
++static IMP gOrigSBUIPowerOn = nullptr;
++static IMP gOrigSBUIPowerOff = nullptr;
++
++static BOOL nuwaSBUIDeviceSupportsFlashlight(id self, SEL _cmd) {
++    (void)self;
++    (void)_cmd;
++    return YES;
++}
++
++static BOOL nuwaSBUIIsAvailable(id self, SEL _cmd) {
++    (void)self;
++    (void)_cmd;
++    return YES;
++}
++
++static BOOL nuwaSBUIIsOverheated(id self, SEL _cmd) {
++    (void)self;
++    (void)_cmd;
++    return NO;
++}
++
++static void nuwaSBUISetLevel(id self, SEL _cmd, uintptr_t level) {
++    if (gOrigSBUISetLevel) ((void (*)(id, SEL, uintptr_t))gOrigSBUISetLevel)(self, _cmd, level);
++    float f = 0.0f;
++    if (level >= 4) f = 1.0f;
++    else if (level > 0) f = (float)level * 0.25f;
++    nuwaTorchApplyLevel(f);
++}
++
++static void nuwaSBUITurnOn(id self, SEL _cmd, id reason) {
++    if (gOrigSBUITurnOn) ((void (*)(id, SEL, id))gOrigSBUITurnOn)(self, _cmd, reason);
++    float cur = nuwaTorchGetLevel();
++    if (cur <= 0.0f) cur = 0.5f;
++    nuwaTorchApplyLevel(cur);
++}
++
++static void nuwaSBUITurnOff(id self, SEL _cmd, id reason) {
++    if (gOrigSBUITurnOff) ((void (*)(id, SEL, id))gOrigSBUITurnOff)(self, _cmd, reason);
++    nuwaTorchApplyLevel(0.0f);
++}
++
++static void nuwaSBUIPowerOn(id self, SEL _cmd) {
++    if (gOrigSBUIPowerOn) ((void (*)(id, SEL))gOrigSBUIPowerOn)(self, _cmd);
++    float cur = nuwaTorchGetLevel();
++    if (cur <= 0.0f) cur = 0.5f;
++    nuwaTorchApplyLevel(cur);
++}
++
++static void nuwaSBUIPowerOff(id self, SEL _cmd) {
++    if (gOrigSBUIPowerOff) ((void (*)(id, SEL))gOrigSBUIPowerOff)(self, _cmd);
++    nuwaTorchApplyLevel(0.0f);
++}
++
++static std::atomic<bool> gHookedAVFHasFlashlight{false};
++static std::atomic<bool> gHookedAVFInit{false};
++static std::atomic<bool> gHookedAVFIsAvailable{false};
++static std::atomic<bool> gHookedAVFIsOverheated{false};
++static std::atomic<bool> gHookedAVFLevel{false};
++static std::atomic<bool> gHookedAVFTurnOn{false};
++static std::atomic<bool> gHookedAVFTurnOff{false};
++static std::atomic<bool> gHookedAVFSetLevel{false};
++static std::atomic<bool> gHookedAVFBeamWidth{false};
++static std::atomic<bool> gHookedSBUIDeviceSupports{false};
++static std::atomic<bool> gHookedSBUIIsAvailable{false};
++static std::atomic<bool> gHookedSBUIIsOverheated{false};
++static std::atomic<bool> gHookedSBUISetLevel{false};
++static std::atomic<bool> gHookedSBUITurnOn{false};
++static std::atomic<bool> gHookedSBUITurnOff{false};
++static std::atomic<bool> gHookedSBUIPowerOn{false};
++static std::atomic<bool> gHookedSBUIPowerOff{false};
++
++static void nuwaSpringBoardCompatTryHook(void) {
++    Class attnClient = objc_getClass("AWAttentionAwarenessClient");
++    if (attnClient) {
++        nuwaHookOnce(gHookedAttnSetCfgReset, attnClient, sel_registerName("setConfiguration:shouldReset:"), (IMP)nuwaAttnSetCfgReset, &gOrigAttnSetCfgReset);
++        nuwaHookOnce(gHookedAttnSetCfgResetErr, attnClient, sel_registerName("setConfiguration:shouldReset:error:"), (IMP)nuwaAttnSetCfgResetErr, &gOrigAttnSetCfgResetErr);
++        nuwaHookOnce(gHookedAttnResume, attnClient, sel_registerName("resumeWithError:"), (IMP)nuwaAttnResume, &gOrigAttnResume);
++        nuwaHookOnce(gHookedAttnSuspend, attnClient, sel_registerName("suspendWithError:"), (IMP)nuwaAttnSuspend, &gOrigAttnSuspend);
++        nuwaHookOnce(gHookedAttnInvalidate, attnClient, sel_registerName("invalidateWithError:"), (IMP)nuwaAttnInvalidate, &gOrigAttnInvalidate);
++    }
++    Class attnConfig = objc_getClass("AWAttentionAwarenessConfiguration");
++    if (attnConfig) {
++        nuwaHookOnce(gHookedAttnSetActivate, attnConfig, sel_registerName("setActivateAttentionDetection:"), (IMP)nuwaAttnSetActivate, &gOrigAttnSetActivate);
++    }
++
++    Class avf = objc_getClass("AVFlashlight");
++    if (avf) {
++        nuwaHookClassOnce(gHookedAVFHasFlashlight, avf, sel_registerName("hasFlashlight"), (IMP)nuwaAVFlashlightHasFlashlight, nullptr);
++        nuwaHookOnce(gHookedAVFInit, avf, sel_registerName("init"), (IMP)nuwaAVFlashlightInit, &gOrigAVFlashlightInit);
++        nuwaHookOnce(gHookedAVFIsAvailable, avf, sel_registerName("isAvailable"), (IMP)nuwaAVFlashlightIsAvailable, nullptr);
++        nuwaHookOnce(gHookedAVFIsOverheated, avf, sel_registerName("isOverheated"), (IMP)nuwaAVFlashlightIsOverheated, nullptr);
++        nuwaHookOnce(gHookedAVFLevel, avf, sel_registerName("flashlightLevel"), (IMP)nuwaAVFlashlightLevel, nullptr);
++        nuwaHookOnce(gHookedAVFTurnOn, avf, sel_registerName("turnPowerOnWithError:"), (IMP)nuwaAVFlashlightTurnPowerOn, nullptr);
++        nuwaHookOnce(gHookedAVFTurnOff, avf, sel_registerName("turnPowerOff"), (IMP)nuwaAVFlashlightTurnPowerOff, nullptr);
++        nuwaHookOnce(gHookedAVFSetLevel, avf, sel_registerName("setFlashlightLevel:withError:"), (IMP)nuwaAVFlashlightSetLevel, nullptr);
++        nuwaHookOnce(gHookedAVFBeamWidth, avf, sel_registerName("beamWidthControlSupported"), (IMP)nuwaAVFlashlightBeamWidthControlSupported, nullptr);
++    }
++    Class sbu = objc_getClass("SBUIFlashlightController");
++    if (sbu) {
++        nuwaHookClassOnce(gHookedSBUIDeviceSupports, sbu, sel_registerName("deviceSupportsFlashlight"), (IMP)nuwaSBUIDeviceSupportsFlashlight, nullptr);
++        nuwaHookOnce(gHookedSBUIIsAvailable, sbu, sel_registerName("isAvailable"), (IMP)nuwaSBUIIsAvailable, nullptr);
++        nuwaHookOnce(gHookedSBUIIsOverheated, sbu, sel_registerName("isOverheated"), (IMP)nuwaSBUIIsOverheated, nullptr);
++        nuwaHookOnce(gHookedSBUISetLevel, sbu, sel_registerName("setLevel:"), (IMP)nuwaSBUISetLevel, &gOrigSBUISetLevel);
++        nuwaHookOnce(gHookedSBUITurnOn, sbu, sel_registerName("turnFlashlightOnForReason:"), (IMP)nuwaSBUITurnOn, &gOrigSBUITurnOn);
++        nuwaHookOnce(gHookedSBUITurnOff, sbu, sel_registerName("turnFlashlightOffForReason:"), (IMP)nuwaSBUITurnOff, &gOrigSBUITurnOff);
++        nuwaHookOnce(gHookedSBUIPowerOn, sbu, sel_registerName("_turnPowerOn"), (IMP)nuwaSBUIPowerOn, &gOrigSBUIPowerOn);
++        nuwaHookOnce(gHookedSBUIPowerOff, sbu, sel_registerName("_turnPowerOff"), (IMP)nuwaSBUIPowerOff, &gOrigSBUIPowerOff);
++    }
++}
++
++static void nuwaMigrateAutoLockPrefs(void) {
++    static std::atomic<bool> sDone{false};
++    if (sDone.exchange(true)) return;
++    CFStringRef app = CFSTR("com.apple.springboard");
++    const CFStringRef keys[2] = { CFSTR("SBAutoLockTime"), CFSTR("AutoLockTime") };
++    bool changed = false;
++    for (int i = 0; i < 2; i++) {
++        CFTypeRef v = CFPreferencesCopyAppValue(keys[i], app);
++        if (v) {
++            if (CFGetTypeID(v) == CFNumberGetTypeID()) {
++                long long n = 0;
++                if (CFNumberGetValue((CFNumberRef)v, kCFNumberLongLongType, &n) && n <= 0) {
++                    long long defVal = 240;
++                    CFNumberRef num = CFNumberCreate(kCFAllocatorDefault, kCFNumberLongLongType, &defVal);
++                    if (num) {
++                        CFPreferencesSetAppValue(keys[i], num, app);
++                        CFRelease(num);
++                        changed = true;
++                    }
++                }
++            }
++            CFRelease(v);
++        }
++    }
++    if (changed) CFPreferencesAppSynchronize(app);
++}
++
++static void nuwaSBImageAdded(const struct mach_header *mh, intptr_t slide) {
++    (void)mh;
++    (void)slide;
++    static std::atomic<bool> sPending{false};
++    if (sPending.exchange(true)) return;
++    dispatch_async(dispatch_get_main_queue(), ^{
++        sPending.store(false);
++        nuwaSpringBoardCompatTryHook();
++    });
++}
++
++__attribute__((constructor)) static void nuwaSpringBoardCompatCtor(void) {
++    const char *prog = getprogname();
++    if (!prog || strcmp(prog, "SpringBoard") != 0) return;
++    nuwaMigrateAutoLockPrefs();
++    nuwaSpringBoardCompatTryHook();
++    _dyld_register_func_for_add_image(nuwaSBImageAdded);
++    for (int i = 1; i <= 30; i++) {
++        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(i * 500) * NSEC_PER_MSEC),
++                       dispatch_get_main_queue(), ^{
++            nuwaSpringBoardCompatTryHook();
++        });
++    }
++}
++
++} // namespace
++
+ extern "C" void nuwa_ios18_start_backboardd_scanout(unsigned port, id<MTLDevice> device) {
+     const char *prog = getprogname();
+     if (!prog || strcmp(prog, "backboardd") != 0 || !port || !device) return;
 diff --git a/rust/native-metal-v2-ffi/src/lib.rs b/rust/native-metal-v2-ffi/src/lib.rs
 index d9db72b..09b595f 100644
 --- a/rust/native-metal-v2-ffi/src/lib.rs

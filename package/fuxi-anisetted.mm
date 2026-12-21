@@ -1678,6 +1678,66 @@ absinthe_connect_timeout(const char *host, uint16_t port, int timeout_ms, int *e
     return fd;
 }
 
+static int64_t g_local_sapd_dead_until_ms = 0LL;
+
+static bool
+http_forward_to_host(const char *host, uint16_t port,
+                     const char *method, const char *req_path,
+                     const uint8_t *req_body, size_t req_len,
+                     int conn_timeout_ms, int io_timeout_sec,
+                     bool retry_timeout,
+                     std::vector<uint8_t> &resp_body_out, int *err_out)
+{
+    resp_body_out.clear();
+    if (err_out) *err_out = 0;
+    int err = 0;
+    int fd = absinthe_connect_timeout(host, port, conn_timeout_ms, &err);
+    if (fd < 0 && retry_timeout && err == ETIMEDOUT) {
+        fd = absinthe_connect_timeout(host, port, conn_timeout_ms, &err);
+    }
+    if (fd < 0) {
+        if (err_out) *err_out = err;
+        return false;
+    }
+    struct timeval tv = { io_timeout_sec, 0 };
+    (void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    (void)setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+    char hdr[256];
+    int hl = snprintf(hdr, sizeof(hdr),
+                      "%s %s HTTP/1.1\r\nHost: %s:%u\r\nContent-Type: application/octet-stream\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n",
+                      method, req_path, host, (unsigned)port, req_len);
+    if (hl > 0) send_all(fd, hdr, (size_t)hl);
+    if (req_body && req_len > 0u) send_all(fd, req_body, req_len);
+
+    std::vector<uint8_t> raw;
+    raw.reserve(2048u);
+    uint8_t chunk[2048];
+    for (;;) {
+        ssize_t n = recv(fd, chunk, sizeof(chunk), 0);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) {
+            if (n < 0 && raw.empty()) err = errno;
+            break;
+        }
+        if (raw.size() + (size_t)n > 262144u) break;
+        raw.insert(raw.end(), chunk, chunk + n);
+    }
+    close(fd);
+
+    size_t hdr_end = 0u;
+    if (!fuxi_ani_find_hdr_end((const char *)raw.data(), raw.size(), &hdr_end)) {
+        if (err_out) *err_out = err ? err : EPROTO;
+        return false;
+    }
+    if (hdr_end < 12u ||
+        (memcmp(raw.data(), "HTTP/1.1 200", 12u) != 0 && memcmp(raw.data(), "HTTP/1.0 200", 12u) != 0)) {
+        if (err_out) *err_out = EIO;
+        return false;
+    }
+    resp_body_out.assign(raw.begin() + (ptrdiff_t)hdr_end, raw.end());
+    return !resp_body_out.empty();
+}
+
 static bool
 absinthe_forward_http(const char *method, const char *req_path,
                       const uint8_t *req_body, size_t req_len,
@@ -1890,6 +1950,43 @@ handle_client(int cfd)
 
         if (strcmp(path, "/health") == 0) {
             send_http_json(cfd, 200, "OK", g_state.build_health_json());
+            close(cfd);
+            return;
+        }
+        if (fuxi_ani_path_is_endpoint(path, "/mescal-sign")) {
+            if (strcmp(method, "POST") != 0) {
+                send_http_json(cfd, 405, "Method Not Allowed", "{\"error\":\"method_not_allowed\"}");
+                close(cfd);
+                return;
+            }
+            std::vector<uint8_t> sig;
+            int err = 0;
+            const char *src = "none";
+            int64_t now_ms = fuxi_monotonic_ms();
+            if (now_ms >= __atomic_load_n(&g_local_sapd_dead_until_ms, __ATOMIC_RELAXED)) {
+                if (http_forward_to_host("127.0.0.1", 8099u, "POST", "/sign",
+                                         req_body.data(), req_body.size(),
+                                         500, 25, false, sig, &err)) {
+                    src = "sapd";
+                } else {
+                    __atomic_store_n(&g_local_sapd_dead_until_ms, now_ms + 5000LL, __ATOMIC_RELAXED);
+                }
+            }
+            if (sig.empty()) {
+                if (absinthe_forward_http("POST", "/mescal-sign", req_body.data(), req_body.size(),
+                                          3000, 15, true, sig, &err)) {
+                    src = "relay";
+                }
+            }
+            if (!sig.empty()) {
+                os_log_error(g_log, "fuxi-anisetted: proxied /mescal-sign %zu B -> sig=%zu B (src=%{public}s)",
+                             req_body.size(), sig.size(), src);
+                send_http_binary(cfd, 200, "OK", sig.data(), sig.size());
+            } else {
+                os_log_error(g_log, "fuxi-anisetted: /mescal-sign failed (%zu B, errno=%d)",
+                             req_body.size(), err);
+                send_http_json(cfd, 503, "Service Unavailable", "{\"error\":\"mescal_sign_failed\"}");
+            }
             close(cfd);
             return;
         }

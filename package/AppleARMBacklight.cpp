@@ -652,11 +652,6 @@ public:
     }
     using IOService::copyProperty;
     OSObject *copyDisplayTimestamp() const {
-        // A timestamp copy while the panel is powered down is CoreBrightness checking the wake clock; restore the panel
-        // in case the DisplayBrightnessFactor=1 notification was missed (fuxi copyDisplayTimestamp safety net).
-        if (gPanel && !__atomic_load_n(&gDisplayPowered, __ATOMIC_ACQUIRE)) {
-            const_cast<ShengBacklight *>(this)->onDisplayPower(true);
-        }
         uint64_t ts = __atomic_load_n(&gDisplayOnTs, __ATOMIC_ACQUIRE);
         if (!ts) {
             ts = mach_continuous_time();

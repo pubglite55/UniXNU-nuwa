@@ -873,6 +873,14 @@ static void fuxi_aa_ctx_absinthe_hdrs(id self, SEL _cmd, id data, id flowID,
         orig(self, _cmd, data, flowID, completion);
         return;
     }
+    if (!fuxi_absinthe_relay_reachable()) {
+        os_log_error(gLog, "FuxiAppleID: AAURLSessionContext skip local Absinthe (relay unreachable; omit X-MMe-Nas-E)");
+        void (^cb)(NSDictionary *, NSError *) = [completion copy];
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            cb(nil, nil);
+        });
+        return;
+    }
     void (^cb)(NSDictionary *, NSError *) = [completion copy];
     orig(self, _cmd, data, flowID, ^(NSDictionary *hdrsIn, NSError *err) {
         fuxi_aa_ctx_absinthe_finish(hdrsIn, err, cb);
@@ -888,6 +896,14 @@ static void fuxi_aa_ctx_absinthe_hdrs_ios18(id self, SEL _cmd, id data,
     }
     if (!completion) {
         orig(self, _cmd, data, completion);
+        return;
+    }
+    if (!fuxi_absinthe_relay_reachable()) {
+        os_log_error(gLog, "FuxiAppleID: AAURLSessionContext skip local Absinthe (relay unreachable; omit X-MMe-Nas-E)");
+        void (^cb)(NSDictionary *, NSError *) = [completion copy];
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            cb(nil, nil);
+        });
         return;
     }
     void (^cb)(NSDictionary *, NSError *) = [completion copy];
@@ -1552,8 +1568,8 @@ static void fuxi_ak_urlsess_req_or_hdrs(id self, SEL _cmd, NSURLSession *sess, N
 // ============================================================================
 // App Store Mescal / FairPlay SAP signing via on-device Unicorn x86_64 sapd (127.0.0.1:8099)
 // ============================================================================
-static IMP gOrigMescalPromise, gOrigMescalSessSign, gOrigMescalSessSignBag, gOrigMescalFpInit, gOrigMescalFpComplete, gOrigMescalFpSign;
-static BOOL gHookedMescalPromise, gHookedMescalSessSign, gHookedMescalSessSignBag, gHookedMescalFpInit, gHookedMescalFpComplete, gHookedMescalFpSign;
+static IMP gOrigMescalPromise, gOrigMescalSync, gOrigMescalSessSign, gOrigMescalSessSignBag, gOrigMescalFpInit, gOrigMescalFpComplete, gOrigMescalFpSign;
+static BOOL gHookedMescalPromise, gHookedMescalSync, gHookedMescalSessSign, gHookedMescalSessSignBag, gHookedMescalFpInit, gHookedMescalFpComplete, gHookedMescalFpSign;
 static IMP gOrigPatFetch;
 static BOOL gHookedPatFetch;
 static IMP gOrigAmsPromiseFinishErr;
@@ -1571,6 +1587,7 @@ static BOOL gHookedNsSessDataTaskAuth;
 static IMP gOrigKbSyncAcct, gOrigKbSyncLegacy, gOrigKbSyncSwift;
 static BOOL gHookedKbSyncAcct, gHookedKbSyncLegacy, gHookedKbSyncSwift;
 static void fuxi_sapd_log(NSString *msg);
+static int64_t fuxi_monotonic_ms(void);
 
 static id fuxi_ns_sess_data_task_auth(id self, SEL _cmd, NSURLRequest *req) {
     @try {
@@ -1835,42 +1852,64 @@ static BOOL fuxi_ams_promise_finish_err(id self, SEL _cmd, NSError *err) {
     return ((BOOL (*)(id, SEL, NSError *))gOrigAmsPromiseFinishErr)(self, _cmd, err);
 }
 
+static int64_t gSapdDeadUntilMs = 0;
+static int64_t gMescalRelayDeadUntilMs = 0;
+static uint32_t gMescalLogCnt = 0;
+
 static NSData *fuxi_sapd_sign(NSData *payload) {
-    if (!payload) return nil;
-    int fd = socket(AF_INET, SOCK_STREAM, 0);
-    if (fd < 0) return nil;
-    struct timeval tv = {20, 0};
-    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
-    struct sockaddr_in addr = {};
-    addr.sin_family = AF_INET;
-    addr.sin_port = htons(8099);
-    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
-        os_log(gLog, "FuxiMescal: sapd connect(127.0.0.1:8099) failed errno=%d", errno);
-        close(fd);
+    if (!payload || payload.length == 0) return nil;
+    int64_t nowMs = fuxi_monotonic_ms();
+    int st1 = 0, err1 = 0, st2 = 0, err2 = 0, st3 = 0, err3 = 0;
+
+    /* 1. Try local on-device fuxi-sapd (127.0.0.1:8099/sign). */
+    if (nowMs >= __atomic_load_n(&gSapdDeadUntilMs, __ATOMIC_RELAXED)) {
+        NSData *sig = fuxi_http_request_raw("127.0.0.1", 8099, "POST", "/sign", payload, 500, 25, &st1, &err1);
+        if (st1 == 200 && sig.length > 0) {
+            __atomic_store_n(&gSapdDeadUntilMs, 0LL, __ATOMIC_RELAXED);
+            if (__atomic_fetch_add(&gMescalLogCnt, 1u, __ATOMIC_RELAXED) < 20u) {
+                os_log_error(gLog, "FuxiMescal[%s]: signed %lu B -> %lu B (src=sapd)",
+                             getprogname() ?: "?", (unsigned long)payload.length, (unsigned long)sig.length);
+            }
+            return sig;
+        }
+        __atomic_store_n(&gSapdDeadUntilMs, nowMs + 5000LL, __ATOMIC_RELAXED);
+    }
+
+    /* 2. Forward via unsandboxed on-device fuxi-anisetted (127.0.0.1:6969/mescal-sign -> sapd/relay). */
+    if (nowMs < __atomic_load_n(&gMescalRelayDeadUntilMs, __ATOMIC_RELAXED)) {
         return nil;
     }
-    char hdr[256];
-    int hl = snprintf(hdr, sizeof(hdr),
-                      "POST /sign HTTP/1.1\r\nHost: 127.0.0.1:8099\r\nContent-Type: application/octet-stream\r\nContent-Length: %lu\r\nConnection: close\r\n\r\n",
-                      (unsigned long)payload.length);
-    send(fd, hdr, (size_t)hl, 0);
-    if (payload.length > 0) send(fd, payload.bytes, payload.length, 0);
-    NSMutableData *resp = [NSMutableData data];
-    char buf[2048];
-    ssize_t n;
-    while ((n = recv(fd, buf, sizeof(buf), 0)) > 0) {
-        [resp appendBytes:buf length:(NSUInteger)n];
+    NSData *sig = fuxi_http_request_raw("127.0.0.1", 6969, "POST", "/mescal-sign", payload, 2000, 25, &st2, &err2);
+    if (st2 == 200 && sig.length > 0) {
+        __atomic_store_n(&gMescalRelayDeadUntilMs, 0LL, __ATOMIC_RELAXED);
+        if (__atomic_fetch_add(&gMescalLogCnt, 1u, __ATOMIC_RELAXED) < 20u) {
+            os_log_error(gLog, "FuxiMescal[%s]: signed %lu B -> %lu B (src=anisetted)",
+                         getprogname() ?: "?", (unsigned long)payload.length, (unsigned long)sig.length);
+        }
+        return sig;
     }
-    close(fd);
-    NSData *sep = [@"\r\n\r\n" dataUsingEncoding:NSUTF8StringEncoding];
-    NSRange r = [resp rangeOfData:sep options:0 range:NSMakeRange(0, resp.length)];
-    if (r.location == NSNotFound) return nil;
-    NSString *statusLine = [[NSString alloc] initWithBytes:resp.bytes length:MIN((NSUInteger)32, r.location) encoding:NSUTF8StringEncoding];
-    if (![statusLine containsString:@"200"]) return nil;
-    NSData *sig = [resp subdataWithRange:NSMakeRange(NSMaxRange(r), resp.length - NSMaxRange(r))];
-    return sig.length > 0 ? sig : nil;
+    if (st2 == 0 || st2 == 404) {
+        char host[64] = {0};
+        uint16_t port = 16969;
+        if (fuxi_load_absinthe_relay(host, sizeof(host), &port) && host[0] != '\0') {
+            sig = fuxi_http_request_raw(host, port, "POST", "/mescal-sign", payload, 2500, 15, &st3, &err3);
+            if (st3 == 200 && sig.length > 0) {
+                __atomic_store_n(&gMescalRelayDeadUntilMs, 0LL, __ATOMIC_RELAXED);
+                if (__atomic_fetch_add(&gMescalLogCnt, 1u, __ATOMIC_RELAXED) < 20u) {
+                    os_log_error(gLog, "FuxiMescal[%s]: signed %lu B -> %lu B (src=direct-relay)",
+                                 getprogname() ?: "?", (unsigned long)payload.length, (unsigned long)sig.length);
+                }
+                return sig;
+            }
+        }
+    }
+    __atomic_store_n(&gMescalRelayDeadUntilMs, nowMs + 5000LL, __ATOMIC_RELAXED);
+    if (__atomic_fetch_add(&gMescalLogCnt, 1u, __ATOMIC_RELAXED) < 20u) {
+        os_log_error(gLog, "FuxiMescal[%s]: sign failed (%lu B, sapd=%d/%d ani=%d/%d relay=%d/%d)",
+                     getprogname() ?: "?", (unsigned long)payload.length,
+                     st1, err1, st2, err2, st3, err3);
+    }
+    return nil;
 }
 
 static id fuxi_mescal_promise(id self, SEL _cmd, id data, NSInteger type, id bag) {
@@ -1884,6 +1923,15 @@ static id fuxi_mescal_promise(id self, SEL _cmd, id data, NSInteger type, id bag
     }
     os_log(gLog, "FuxiAppleID: AMSMescal signaturePromiseFromData fallback (sapd nil)");
     return ((id (*)(id, SEL, id, NSInteger, id))gOrigMescalPromise)(self, _cmd, data, type, bag);
+}
+
+static id fuxi_mescal_sync(id self, SEL _cmd, id data, NSInteger type, id bag, NSError **err) {
+    NSData *sig = [data isKindOfClass:NSData.class] ? fuxi_sapd_sign((NSData *)data) : nil;
+    if (sig.length > 0) {
+        if (err) *err = nil;
+        return sig;
+    }
+    return gOrigMescalSync ? ((id (*)(id, SEL, id, NSInteger, id, NSError **))gOrigMescalSync)(self, _cmd, data, type, bag, err) : nil;
 }
 
 static id fuxi_mescal_sess_sign(id self, SEL _cmd, id data, id bag, NSError **err) {
@@ -2608,6 +2656,7 @@ static void fuxi_install_hooks(void) {
         if (mescal) {
             Class meta = object_getClass(mescal);
             fuxi_swizzle(meta, "signaturePromiseFromData:type:bag:", (IMP)fuxi_mescal_promise, &gOrigMescalPromise, &gHookedMescalPromise, "+[AMSMescal signaturePromiseFromData:type:bag:]");
+            fuxi_swizzle(meta, "signatureFromData:type:bag:error:", (IMP)fuxi_mescal_sync, &gOrigMescalSync, &gHookedMescalSync, "+[AMSMescal signatureFromData:type:bag:error:]");
         }
         Class msess = objc_getClass("AMSMescalSession");
         fuxi_swizzle(msess, "signData:bag:error:", (IMP)fuxi_mescal_sess_sign, &gOrigMescalSessSign, &gHookedMescalSessSign, "-[AMSMescalSession signData:bag:error:]");

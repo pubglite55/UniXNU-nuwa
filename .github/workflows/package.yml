@@ -36,6 +36,10 @@ on:
         description: "Optional Mac/PC Absinthe relay host[:port] written to etc/absinthe-relay.txt"
         type: string
         default: ""
+      fp_engines_url:
+        description: "Optional URL to Apple Music arm64-v8a archive containing libCoreFP.so & libstoreapi.so (overrides FUXI_FP_ENGINES_URL secret)"
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -478,6 +482,44 @@ jobs:
         if: steps.vars.outputs.os_profile == 'ios-18.6.2-22G100'
         working-directory: device
         run: python3 scripts/extract-files.py --section Video
+      - name: check FairPlay SAP fp-engines config
+        id: fp-engines-check
+        if: steps.vars.outputs.os_profile == 'ios-18.6.2-22G100'
+        env:
+          FP_ENGINES_URL: ${{ inputs.fp_engines_url || secrets.FUXI_FP_ENGINES_URL }}
+        run: |
+          if [ -n "$FP_ENGINES_URL" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: restore unicorn ios arm64 cache
+        if: steps.vars.outputs.os_profile == 'ios-18.6.2-22G100' && steps.fp-engines-check.outputs.enabled == 'true'
+        uses: actions/cache@v4
+        with:
+          path: device/.cache/unicorn-ios
+          key: nuwa-unicorn-ios-arm64-v1-${{ hashFiles('device/scripts/build-fuxi-sapd.py') }}
+      - name: build fuxi-sapd and stage FairPlay SAP libraries
+        if: steps.vars.outputs.os_profile == 'ios-18.6.2-22G100' && steps.fp-engines-check.outputs.enabled == 'true'
+        working-directory: device
+        env:
+          FP_ENGINES_URL: ${{ inputs.fp_engines_url || secrets.FUXI_FP_ENGINES_URL }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          command -v cmake >/dev/null || brew install cmake
+          archive="$RUNNER_TEMP/fp-engines-archive"
+          if [[ "$FP_ENGINES_URL" == https://api.github.com/* ]]; then
+            curl -fsSL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/octet-stream" "$FP_ENGINES_URL" -o "$archive"
+          elif [[ "$FP_ENGINES_URL" == https://github.com/* ]]; then
+            curl -fsSL -H "Authorization: Bearer $GH_TOKEN" "$FP_ENGINES_URL" -o "$archive"
+          else
+            curl -fsSL "$FP_ENGINES_URL" -o "$archive"
+          fi
+          python3 scripts/extract-fp-engines.py "$archive" "$RUNNER_TEMP/fp-engines"
+          rm -f "$archive"
+          python3 scripts/build-fuxi-sapd.py \
+            --cache-dir .cache/unicorn-ios \
+            --output "$RUNNER_TEMP/fuxi-sapd"
       - name: enable usb debug serial mode
         if: ${{ inputs.usb_debug }}
         working-directory: device
@@ -508,6 +550,8 @@ jobs:
           DEFCONFIG_STEM: ${{ steps.vars.outputs.defconfig }}
           UNIXNU_SEED_FIRST_BOOT_MIGRATION: "1"
           NUWA_ABSINTHE_RELAY: ${{ inputs.absinthe_relay || '' }}
+          NUWA_SAPD_BIN: ${{ steps.fp-engines-check.outputs.enabled == 'true' && format('{0}/fuxi-sapd', runner.temp) || '' }}
+          NUWA_FP_ENGINES_DIR: ${{ steps.fp-engines-check.outputs.enabled == 'true' && format('{0}/fp-engines', runner.temp) || '' }}
         run: |
           args=(--os "$OS_PROFILE" --uefi ../uefi-nuwa)
           seed="../UniXNU/out/nuwa/${OS_PROFILE}/${DEFCONFIG_STEM}/runtime/data.dbr"

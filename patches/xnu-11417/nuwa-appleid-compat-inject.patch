@@ -6,7 +6,7 @@ diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
 index e5a9563..a1d2c90 100644
 --- a/bsd/kern/kern_exec.c
 +++ b/bsd/kern/kern_exec.c
-@@ -1333,6 +1333,67 @@ grade:
+@@ -1333,6 +1333,76 @@ grade:
  	}
  #endif
  
@@ -40,6 +40,7 @@ index e5a9563..a1d2c90 100644
 +						"/Applications/AppStore.app/AppStore",
 +						"/System/Applications/AppStore.app/AppStore",
 +						"/usr/libexec/videocodecd",
++						"/usr/libexec/appleaccountd",
 +					};
 +					for (size_t i = 0; i < sizeof(fuxi_appleid_targets) / sizeof(fuxi_appleid_targets[0]); ++i) {
 +						if (strcmp(fpath, fuxi_appleid_targets[i]) == 0) {
@@ -54,6 +55,14 @@ index e5a9563..a1d2c90 100644
 +							"/MobileStore.app/MobileStore",
 +							"/Podcasts.app/Podcasts",
 +							"/jetpackassetd",
++							"/appleaccountd",
++							"/ind",
++							"/familycircled",
++							"/cloudd",
++							"/cdpd",
++							"/Family.app/Family",
++							"/Setup.app/Setup",
++							"/SpringBoard.app/SpringBoard",
 +						};
 +						size_t nlen = strlen(fpath);
 +						for (size_t i = 0; i < sizeof(fuxi_appleid_suffixes) / sizeof(fuxi_appleid_suffixes[0]); ++i) {

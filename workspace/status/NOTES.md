@@ -8,7 +8,18 @@
 >   3. `NuwaPanelProbe.cpp` `sendPacket()` 未等 `kDsiStatus` DMA 空闲 / 未查 `kDsiIntError` / 未保存恢复 `kDsiDmaSchedule(0x390)` 与 `kDsiDmaLength` / 未屏蔽 `kDsiIntStatusBits(0x55115501)`。
 >   4. `setProperties()` 每次 `1 us` 触发且 `0002` 双 hook（BSI+BLC）重复写 `fuxi-slider`。
 > - **Batch14 改动**：`package/NuwaPanelCore.h`、`package/NuwaPanelProbe.cpp`、`package/BootWatchdogPolicy.c`（`nuwa-panel-hz=120`）、`package/AppleARMBacklight.cpp`（`4..0x7ff`、`(8t+62t²+30t³)/100`、`gReqScheduled` 16 ms 聚合）、`patches/nativemetal/0002-nuwa-ios18-backboardd-quartzcore-and-backlight.patch`（`nuwaLastSentSlider`/`nuwaLastSentDim` 去重 + 对齐 nits 曲线）、`package/tests/nuwa_panel_vblank_host.cpp`（扩充至 140 项通过）、`porting.toml`。
-> - **状态**：待跑全部宿主门禁 → 提交 `[skip ci]` 推送 → 单次 ARM CI → 离线核验 `prepare-usb-flash.py` → 刷入 `3705933` `boot_b + cust -S 256M` 并验机。
+> - **CI / 离线核验 / 刷机 / 启动校验（2026-12-22 00:00 UTC+8）**：
+>   - **CI `50817540530`（`03052cb`, `macos-15-intel`）**：`completed / success`；`prelink.log` **`unresolved=0, stubbed=0`**；`ios18 .nmir3 seed archive` **`1125 entries`**（+3 vs Batch 12）；步骤 14 `nuwa_panel_vblank_host` / 33 `package` / 34 `Bluetooth` 全部 `success`。
+>   - **离线核验（`prepare-usb-flash.py` → `downloads/ios-18.6.2-22G100-03052cb/ci-50817540530/usb-batch14-flash/_verification.json`）**：`verified_offline=true`、`args_bytes=976`、1B APFS `0x32189c4` (`0x54000483 -> 0x5400048b`)、FIPS HMAC 未动（`resealed=false`，`63463347...d7cc2a0`）。
+>   - **刷机 `3705933`**：`boot_b`（191248 KB）`OKAY`、`cust -S 256M`（100486 KB）`OKAY`、`set_active b` `OKAY`（回读 `current-slot: b`）、`reboot OKAY`（未动 `userdata`/`boot_a`/`super`/`unixnu`）。
+>   - **实机启动校验**：`36.2s` 上线 `unixnu-shd`；`IOKitBuildVersion` = `Mon Dec 21 14:39:44 UTC 2026`；`AppleARMBacklight` `brightness={"min"=0,"max"=2047,"value"=2047}`、`BrightnessMilliNits={"min"=2000,"max"=500000,"value"=500000}`；`SpringBoard`(27)/`cameracaptured`(60)/`backboardd`(61)/`fuxi-anisetted`(72)/`akd`(145)/`appleaccountd`(167) 全部存活；`CrashReporter` `recent_or_panic=0`（仍 323 项）。
+>   - **状态**：已刷机启动，**视觉效果待用户实测**（亮度线性/1920 Hz 消频闪/锁定 120 Hz + 相册缩略图色彩）。
+>
+> **2026-12-21 22:25 UTC+8 · Batch15 实机诊断完成（Apple ID 登录实时日志 + 自动锁屏 + 手电筒 + RTC）**
+> - **Apple ID 无法登录（已抓 `appleid-live-syslog.log` 20,227 行）**：GSA + `fuxi-anisetted`（`mdLen=40 mdmLen=80 rinfo=50660608`）与 `setup.icloud.com/setup/familykit/childAccountCutOffAge`（HTTP 200）已通；终步 `POST https://setup.icloud.com/setup/signin/v2/login` 因 `AAAbsintheSigner` 无 SEP/relay 返回 `-4403 / AAAbsintheError=-42184`（`sigLen=0`），被 Apple 返回 `status=400 reason=3005`。同时 `nuwa-appleid-compat-inject.patch` 漏注 `/usr/libexec/appleaccountd`（补丁写的是 iOS 27 路径）。Batch 15 计划移植 `Mrioosts/UniXNU-fuxi` 本机 `fuxi-sapd`（`127.0.0.1:8099`）并修正注入路径与 `FuxiAppleID.mm`。
+> - **自动锁屏 & 变暗**：`EffectiveUserSettings.plist` `maxInactivity=240s` 正常；实机 syslog 确认 `SpringBoard` 每 1 Hz 触发 `TelephonyManager:UpdateSB` → `backboardd` 每秒 `reset attention lost timeout`，叠加 `AppleARMBacklight.cpp:654-660` `copyDisplayTimestamp()` 唤醒副作用。
+> - **手电筒开关缺失**：`NuwaFlashProbe.cpp` 与 `AVCaptureSession.plist` 已就绪，但 `NuwaCameraService.cpp` 缺 `camera-flash=1` 与 `fuxi-torch-level` `setProperties()`，`SpringBoard` 缺 `AVFlashlight`/`SBUIFlashlightController` 桥接。
+> - **RTC**：`/private/var/db/unixnu-rtc-offset`（32 B `NUWARTC1`）有效，`saved_raw=54541s`、`offset=1797806975`。
 
 > **2026-12-21 21:00 UTC+8 · Batch13：相册缩略图 raw-YCbCr 偏色根因定位修复（移除 `bindBiPlanarYCbCr` `500..505`）+ `air_imageblock.inc` 2D Array 支持**
 > - **Batch12 (`1267699`, ARM CI `50793181727`) 真机验证结果（设备 `3705933`, run `.tmp/auto-iter/runs/20261221-203710-batch12-1267699`）**：

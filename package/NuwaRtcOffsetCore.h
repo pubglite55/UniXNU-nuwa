@@ -77,19 +77,33 @@ static inline bool nuwa_rtc_encode_record(uint8_t out[NUWA_RTC_RECORD_BYTES],
 	return true;
 }
 
-static inline bool nuwa_rtc_decode_record(const uint8_t in[NUWA_RTC_RECORD_BYTES],
-                                          uint32_t cur_raw_sec, int64_t *out_offset,
-                                          int64_t *out_wall) {
-	if (!in || !out_offset || !out_wall) return false;
+static inline bool nuwa_rtc_decode_record_any(const uint8_t in[NUWA_RTC_RECORD_BYTES],
+                                              uint32_t *out_saved_raw,
+                                              int64_t *out_offset) {
+	if (!in || !out_saved_raw || !out_offset) return false;
 	if (memcmp(in, NUWA_RTC_OFFSET_MAGIC, 8u) != 0) return false;
 	if (nuwa_rtc_get_le32(in + 8u) != NUWA_RTC_OFFSET_VERSION) return false;
 	if (nuwa_rtc_get_le32(in + 28u) != nuwa_rtc_crc32(in, 28u)) return false;
 	const uint32_t saved_raw = nuwa_rtc_get_le32(in + 12u);
+	const int64_t off = (int64_t)nuwa_rtc_get_le64(in + 16u);
+	if (!nuwa_rtc_offset_in_range(off)) return false;
+	const int64_t saved_wall = (int64_t)saved_raw + off;
+	if (!nuwa_rtc_wall_plausible(saved_wall)) return false;
+	*out_saved_raw = saved_raw;
+	*out_offset = off;
+	return true;
+}
+
+static inline bool nuwa_rtc_decode_record(const uint8_t in[NUWA_RTC_RECORD_BYTES],
+                                          uint32_t cur_raw_sec, int64_t *out_offset,
+                                          int64_t *out_wall) {
+	if (!in || !out_offset || !out_wall) return false;
+	uint32_t saved_raw = 0;
+	int64_t off = 0;
+	if (!nuwa_rtc_decode_record_any(in, &saved_raw, &off)) return false;
 	/* A smaller current counter means the PMIC counter restarted: the saved offset belongs to
 	 * another power session and must not be applied to the new counter origin. */
 	if (cur_raw_sec < saved_raw) return false;
-	const int64_t off = (int64_t)nuwa_rtc_get_le64(in + 16u);
-	if (!nuwa_rtc_offset_in_range(off)) return false;
 	const int64_t wall = (int64_t)cur_raw_sec + off;
 	if (!nuwa_rtc_wall_plausible(wall)) return false;
 	*out_offset = off;
@@ -122,7 +136,8 @@ static inline bool nuwa_rtc_should_save(int64_t cur_wall_sec, uint32_t cur_raw_s
 typedef enum {
 	NUWA_RTC_PLAN_NONE = 0,       /* calendar implausible and no usable offset: wait for a set */
 	NUWA_RTC_PLAN_RESTORE = 1,    /* apply saved wall (only when >= current calendar) */
-	NUWA_RTC_PLAN_CALIBRATE = 2   /* first boot/stale/corrupt: keep calendar, save fresh offset */
+	NUWA_RTC_PLAN_CALIBRATE = 2,  /* first boot/stale/corrupt: keep calendar, save fresh offset */
+	NUWA_RTC_PLAN_RESTORE_REBASE = 3 /* saved wall restored after counter reset; rebase offset */
 } nuwa_rtc_plan_t;
 
 /* Decide what a boot should do with the current calendar and optional offset record.
@@ -144,6 +159,21 @@ static inline nuwa_rtc_plan_t nuwa_rtc_boot_plan(bool have_record,
 		if (out_offset) *out_offset = off;
 		if (out_wall) *out_wall = wall;
 		return NUWA_RTC_PLAN_RESTORE;
+	}
+	/* Power-off can reset the PMIC counter below the saved origin. Restore the saved wall clock
+	 * and rebase the offset onto the new counter origin instead of discarding the record. */
+	if (have_record && record) {
+		uint32_t saved_raw = 0;
+		int64_t saved_off = 0;
+		if (nuwa_rtc_decode_record_any(record, &saved_raw, &saved_off)) {
+			const int64_t saved_wall = (int64_t)saved_raw + saved_off;
+			const int64_t rebased_off = saved_wall - (int64_t)cur_raw_sec;
+			if (saved_wall >= cur_calendar_sec && nuwa_rtc_offset_in_range(rebased_off)) {
+				if (out_offset) *out_offset = rebased_off;
+				if (out_wall) *out_wall = saved_wall;
+				return NUWA_RTC_PLAN_RESTORE_REBASE;
+			}
+		}
 	}
 	if (nuwa_rtc_wall_plausible(cur_calendar_sec)) {
 		const int64_t new_off = cur_calendar_sec - (int64_t)cur_raw_sec;

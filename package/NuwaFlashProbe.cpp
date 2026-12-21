@@ -208,6 +208,10 @@ extern "C" void nuwa_flash_probe(void) {
     else native_flash_stats[0] = -2;
 }
 
+extern "C" bool nuwa_flash_available(void) {
+    return __atomic_load_n(&native_flash_stats[0], __ATOMIC_ACQUIRE) == 2;
+}
+
 extern "C" int nuwa_flash_torch_set(uint32_t current_ma) {
     return setTorch(current_ma);
 }
