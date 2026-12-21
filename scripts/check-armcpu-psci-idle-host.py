@@ -1,0 +1,187 @@
+#!/usr/bin/env python3
+"""Host checks for the nuwa ArmCpu PSCI idle phase-2 consumer patch.
+
+Extracts ArmCpuPsciIdle.h from patches/armcpu/0001-nuwa-psci-idle.patch, compiles
+package/tests/armcpu_psci_idle_host.c with C11 and (when available) C++17, and
+statically verifies the patch wiring and BootWatchdogPolicy/kernel_args invariants.
+If --armcpu <ArmCpu.cpp> is supplied (or an ArmCpu.cpp with the pinned blob exists),
+also verifies git apply --check against the pinned ArmCpu.cpp.
+"""
+import argparse
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import tomllib
+from pathlib import Path
+
+DEVICE = Path(__file__).resolve().parents[1]
+PATCH = DEVICE / 'patches/armcpu/0001-nuwa-psci-idle.patch'
+TEST = DEVICE / 'package/tests/armcpu_psci_idle_host.c'
+BOOTPOL = DEVICE / 'package/BootWatchdogPolicy.c'
+BOARD = DEVICE / 'board.toml'
+
+
+def extract_added_file(patch_text, filename):
+    lines = patch_text.splitlines()
+    out = []
+    active = False
+    for line in lines:
+        if line.startswith('diff --git '):
+            active = line.endswith(' b/' + filename)
+            continue
+        if not active:
+            continue
+        if line.startswith('+++') or line.startswith('---') or line.startswith('@@'):
+            continue
+        if line.startswith('+'):
+            out.append(line[1:])
+        elif line.startswith(' '):
+            out.append(line[1:])
+    if not out:
+        raise SystemExit(f'FAIL: no added file {filename} in {PATCH}')
+    return '\n'.join(out) + '\n'
+
+
+def pick_compiler(explicit, names):
+    if explicit:
+        return explicit
+    for n in names:
+        p = shutil.which(n)
+        if p:
+            return p
+    return None
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--cc', default=None, help='C compiler')
+    parser.add_argument('--cxx', default=None, help='C++ compiler')
+    parser.add_argument('--no-sanitize', action='store_true')
+    parser.add_argument('--armcpu', type=Path, default=None, help='pinned ArmCpu.cpp to git apply --check')
+    args = parser.parse_args()
+
+    checks = 0
+    if not PATCH.is_file():
+        raise SystemExit(f'FAIL: missing {PATCH}')
+    patch_text = PATCH.read_text(encoding='utf-8')
+    added_header = extract_added_file(patch_text, 'ArmCpuPsciIdle.h')
+
+    for needle in (
+        '+++ b/ArmCpu.cpp',
+        '+++ b/ArmCpuPsciIdle.h',
+        '#include "ArmCpuPsciIdle.h"',
+        'armcpu-psci-idle',
+        'IOMallocData',
+        'LowResetVectorBase',
+        'ml_static_vtop',
+        'psciConduit',
+        'ml_is_quiescing',
+        'sheng_system_sleeping',
+        'native_legacy_panel_off',
+        'sheng_sched_has_active_gpu_render',
+        'armcpu_psci_idle_control',
+        'ArmCpu::psciIdleEnter',
+        'ArmCpu::psciIdleResume',
+        'ArmCpu::restoreGicAfterPowerdown',
+        'kSgiPpiEnable',
+        '0x60808080U',
+        'ARMCPU_PSCI_STATE_POWERDOWN',
+        '[cpu psci]',
+        '--index;',
+        'if (gStats || gPsciIdleInstalled)',
+        '(gStats || gPsciIdleInstalled) && __atomic_exchange_n',
+        'gPsciIdleReady',
+    ):
+        if needle not in patch_text:
+            raise SystemExit(f'FAIL: patch missing {needle!r}')
+        checks += 1
+    if 'ARMCPU_PSCI_STATE_STANDBY_PROBE' in patch_text:
+        raise SystemExit('FAIL: invalid standby probe must not be present')
+    checks += 1
+    for needle in (
+        'ARMCPU_PSCI_FN_CPU_SUSPEND',
+        'ARMCPU_PSCI_STATE_POWERDOWN',
+        'ARMCPU_PSCI_MODE_OFF',
+        'ARMCPU_PSCI_MODE_PANEL_OFF',
+        'ARMCPU_PSCI_MODE_ADAPTIVE',
+        'armcpu_psci_should_enter',
+        'armcpu_psci_record_exit',
+        'armcpu_psci_note_inline',
+        'armcpu_psci_note_resume',
+        '__attribute__((aligned(128)))',
+    ):
+        if needle not in added_header:
+            raise SystemExit(f'FAIL: ArmCpuPsciIdle.h missing {needle!r}')
+        checks += 1
+
+    boot = BOOTPOL.read_text(encoding='utf-8')
+    if 'armcpu-psci-idle=2' not in boot or 'PE_builtin_boot_args' not in boot:
+        raise SystemExit('FAIL: armcpu-psci-idle=2 missing from PE_builtin_boot_args')
+    board = tomllib.loads(BOARD.read_text(encoding='utf-8'))
+    cmdline = ' '.join(board['payload']['kernel_args'])
+    if len(cmdline) >= 1000:
+        raise SystemExit(f'FAIL: kernel_args too long: {len(cmdline)}')
+    checks += 2
+
+    # Optional pinned-source apply check.
+    armcpu_src = args.armcpu
+    if armcpu_src is None:
+        for cand in (DEVICE.parent / '.tmp/ArmCpu-inspect', DEVICE.parent.parent / '.tmp/ArmCpu-inspect'):
+            if (cand / 'pin-ArmCpu.cpp').is_file():
+                armcpu_src = cand / 'pin-ArmCpu.cpp'
+                break
+    if armcpu_src and armcpu_src.is_file():
+        with tempfile.TemporaryDirectory(prefix='armcpu-apply-') as td:
+            t = Path(td)
+            raw = armcpu_src.read_bytes()
+            if raw[:2] in (b'\xff\xfe', b'\xfe\xff'):
+                text = raw.decode('utf-16')
+            else:
+                text = raw.decode('utf-8')
+            (t / 'ArmCpu.cpp').write_text(text.replace('\r\n', '\n'), encoding='utf-8', newline='\n')
+            subprocess.run(['git', '-C', str(t), 'init', '-q'], check=True, capture_output=True)
+            res = subprocess.run(
+                ['git', '-C', str(t), 'apply', '--check', str(PATCH)],
+                capture_output=True, text=True)
+            if res.returncode != 0:
+                raise SystemExit(f'FAIL: ArmCpu patch does not apply cleanly:\n{res.stderr}')
+            checks += 1
+
+    cc = pick_compiler(args.cc, ('clang', 'gcc'))
+    if not cc:
+        raise SystemExit('FAIL: no C compiler found')
+    cxx = pick_compiler(args.cxx, ('clang++', 'g++'))
+    san = [] if (args.no_sanitize or os.name == 'nt' or 'clang' not in Path(cc).name.lower()) else [
+        '-fsanitize=address,undefined'
+    ]
+    with tempfile.TemporaryDirectory(prefix='nuwa-armcpu-psci-') as td:
+        t = Path(td)
+        inc = t / 'inc'
+        inc.mkdir()
+        (inc / 'ArmCpuPsciIdle.h').write_text(added_header, encoding='utf-8', newline='\n')
+        exe_c = t / ('psci_c.exe' if os.name == 'nt' else 'psci_c')
+        subprocess.run([cc, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', *san,
+                        '-I', str(inc), str(TEST), '-o', str(exe_c)], check=True)
+        out_c = subprocess.run([str(exe_c)], check=True, capture_output=True, text=True).stdout.strip()
+        if 'armcpu_psci_idle_host:' not in out_c or 'PASS' not in out_c:
+            raise SystemExit(f'FAIL: C host test output unexpected: {out_c}')
+        print(f'  {out_c}')
+        checks += 1
+        if cxx:
+            exe_cxx = t / ('psci_cxx.exe' if os.name == 'nt' else 'psci_cxx')
+            subprocess.run([cxx, '-x', 'c++', '-std=c++17', '-O2', '-Wall', '-Wextra', '-Werror', *san,
+                            '-I', str(inc), str(TEST), '-o', str(exe_cxx)], check=True)
+            out_cxx = subprocess.run([str(exe_cxx)], check=True, capture_output=True, text=True).stdout.strip()
+            if 'armcpu_psci_idle_host:' not in out_cxx or 'PASS' not in out_cxx:
+                raise SystemExit(f'FAIL: C++ host test output unexpected: {out_cxx}')
+            print(f'  {out_cxx}')
+            checks += 1
+
+    print(f'PASS: check-armcpu-psci-idle-host ({checks} checks)')
+
+
+if __name__ == '__main__':
+    main()

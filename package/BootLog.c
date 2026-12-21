@@ -1004,7 +1004,7 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
   LOG_AT("armcpu rows");
   if (&armcpu_stats_row) {
     char row[400];
-    for (unsigned i = 0; i < 17 && armcpu_stats_row(i, row, sizeof row); ++i) at = put(out, at, cap, row, sizeof row);
+    for (unsigned i = 0; i < 18 && armcpu_stats_row(i, row, sizeof row); ++i) at = put(out, at, cap, row, sizeof row);
   }
   // Threads a cluster type took from the other type's run queues, and the times a core went idle while the other type had more
   // runnable threads than cores (the second counts with the Edge matrix unbuilt too).
