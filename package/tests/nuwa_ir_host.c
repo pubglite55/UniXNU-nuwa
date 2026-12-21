@@ -201,10 +201,112 @@ static void test_build_request(void) {
     for (unsigned i = 0; i < 3800u; ++i) CHECK(words[i] == 0x00ffu);
     CHECK(nuwa_ir_build_request(&req, 60000u, 50u, words, NUWA_IR_MAX_WORDS, &enc) == -1);
 
+    /* Word-cap boundaries: rejected requests are never clamped. */
+    CHECK(nuwa_ir_parse_command("burst 200000", &req) == 0);
+    CHECK(nuwa_ir_build_request(&req, 38000u, 50u, words, NUWA_IR_MAX_WORDS, &enc) == -1);
+    CHECK(nuwa_ir_parse_command("burst 102400", &req) == 0);
+    CHECK(nuwa_ir_build_request(&req, 40000u, 50u, words, NUWA_IR_MAX_WORDS, &enc) == 4096);
+    CHECK(enc.words == 4096u && enc.bytes == 8192u);
+    CHECK(nuwa_ir_parse_command("burst 102500", &req) == 0);
+    CHECK(nuwa_ir_build_request(&req, 40000u, 50u, words, NUWA_IR_MAX_WORDS, &enc) == -1);
+    CHECK(nuwa_ir_parse_command("raw 100000 100000", &req) == 0);
+    CHECK(nuwa_ir_build_request(&req, 38000u, 50u, words, NUWA_IR_MAX_WORDS, &enc) == -1);
+
     nuwa_ir_request_clear(&req);
     req.kind = 99u;
     CHECK(nuwa_ir_build_request(&req, 38000u, 50u, words, NUWA_IR_MAX_WORDS, &enc) == -1);
     CHECK(nuwa_ir_build_request(NULL, 38000u, 50u, words, NUWA_IR_MAX_WORDS, &enc) == -1);
+}
+
+static void test_request_limits(void) {
+    nuwa_ir_request_t req;
+    uint32_t words = 0u;
+    nuwa_ir_request_clear(&req);
+
+    CHECK(nuwa_ir_request_fits(NULL, 38000u, NUWA_IR_MAX_WORDS, &words) == -1);
+    CHECK(nuwa_ir_request_words(NULL, 38000u, &words) == -1);
+    CHECK(nuwa_ir_request_words(&req, 38000u, NULL) == -1);
+
+    CHECK(nuwa_ir_parse_command("off", &req) == 0);
+    CHECK(nuwa_ir_request_words(&req, 38000u, &words) == 0 && words == 0u);
+    CHECK(nuwa_ir_request_fits(&req, 38000u, NUWA_IR_MAX_WORDS, &words) == 0 && words == 0u);
+
+    CHECK(nuwa_ir_parse_command("nec 0x04 0x08", &req) == 0);
+    CHECK(nuwa_ir_request_words(&req, 38000u, &words) == 0 && words == 2566u);
+    CHECK(nuwa_ir_request_fits(&req, 38000u, NUWA_IR_MAX_WORDS, &words) == 0 && words == 2566u);
+    CHECK(nuwa_ir_request_fits(&req, 38000u, 2565u, &words) == -1 && words == 2566u);
+    CHECK(nuwa_ir_request_fits(&req, 38000u, NUWA_IR_MAX_WORDS, NULL) == 0);
+    CHECK(nuwa_ir_request_fits(&req, 38000u, 0u, &words) == -1);
+    CHECK(nuwa_ir_request_words(&req, 19999u, &words) == -1);
+    CHECK(nuwa_ir_request_words(&req, 60001u, &words) == -1);
+    /* NEC always has 16 one-bits and 16 zero-bits; at 60 kHz it is 4092 words, just under the cap. */
+    CHECK(nuwa_ir_request_words(&req, 60000u, &words) == 0 && words == 4092u);
+    CHECK(nuwa_ir_request_fits(&req, 60000u, NUWA_IR_MAX_WORDS, &words) == 0 && words == 4092u);
+    CHECK(nuwa_ir_request_fits(&req, 60000u, 4091u, &words) == -1 && words == 4092u);
+
+    CHECK(nuwa_ir_parse_command("repeat", &req) == 0);
+    CHECK(nuwa_ir_request_words(&req, 38000u, &words) == 0 && words == 449u);
+    CHECK(nuwa_ir_request_words(&req, 60000u, &words) == 0 && words == 709u);
+
+    CHECK(nuwa_ir_parse_command("raw 9000 4500 560 560", &req) == 0);
+    CHECK(nuwa_ir_request_words(&req, 38000u, &words) == 0 && words == 555u);
+    CHECK(nuwa_ir_request_fits(&req, 38000u, NUWA_IR_MAX_WORDS, &words) == 0 && words == 555u);
+    CHECK(nuwa_ir_parse_command("raw 100000 100000", &req) == 0);
+    CHECK(nuwa_ir_request_words(&req, 38000u, &words) == 0 && words == 7600u);
+    CHECK(nuwa_ir_request_fits(&req, 38000u, NUWA_IR_MAX_WORDS, &words) == -1 && words == 7600u);
+    CHECK(nuwa_ir_request_fits(&req, 38000u, NUWA_IR_MAX_WORDS, NULL) == -1);
+
+    /* Raw struct with 256 short durations fits (256 words); long ones exceed the cap. */
+    nuwa_ir_request_clear(&req);
+    req.kind = NUWA_IR_KIND_RAW;
+    req.raw_count = NUWA_IR_MAX_RAW;
+    for (unsigned i = 0; i < NUWA_IR_MAX_RAW; ++i) req.raw_us[i] = 20u;   /* 0.76 -> 1 period each */
+    CHECK(nuwa_ir_request_words(&req, 38000u, &words) == 0 && words == 256u);
+    CHECK(nuwa_ir_request_fits(&req, 38000u, NUWA_IR_MAX_WORDS, &words) == 0);
+    for (unsigned i = 0; i < NUWA_IR_MAX_RAW; ++i) req.raw_us[i] = 100000u;
+    CHECK(nuwa_ir_request_words(&req, 38000u, &words) == 0 && words == 256u * 3800u);
+    CHECK(nuwa_ir_request_fits(&req, 38000u, NUWA_IR_MAX_WORDS, &words) == -1);
+    req.raw_count = 0u;
+    CHECK(nuwa_ir_request_words(&req, 38000u, &words) == -1);
+    req.raw_count = NUWA_IR_MAX_RAW + 1u;
+    CHECK(nuwa_ir_request_words(&req, 38000u, &words) == -1);
+    req.raw_count = 1u;
+    req.raw_us[0] = 0u;
+    CHECK(nuwa_ir_request_words(&req, 38000u, &words) == -1);
+    req.raw_us[0] = NUWA_IR_MAX_DURATION_US + 1u;
+    CHECK(nuwa_ir_request_words(&req, 38000u, &words) == -1);
+
+    /* Burst cap checks matching the probe enqueue gate (sysctl/EINVAL, C API/-22). */
+    CHECK(nuwa_ir_parse_command("burst 100000", &req) == 0);
+    CHECK(nuwa_ir_request_fits(&req, 38000u, NUWA_IR_MAX_WORDS, &words) == 0 && words == 3800u);
+    CHECK(nuwa_ir_request_fits(&req, 40000u, NUWA_IR_MAX_WORDS, &words) == 0 && words == 4000u);
+    CHECK(nuwa_ir_request_fits(&req, 60000u, NUWA_IR_MAX_WORDS, &words) == -1 && words == 6000u);
+    CHECK(nuwa_ir_parse_command("burst 200000", &req) == 0);
+    CHECK(nuwa_ir_request_fits(&req, 38000u, NUWA_IR_MAX_WORDS, &words) == -1 && words == 7600u);
+    CHECK(nuwa_ir_request_fits(&req, 20000u, NUWA_IR_MAX_WORDS, &words) == 0 && words == 4000u);
+    CHECK(nuwa_ir_request_fits(&req, 21000u, NUWA_IR_MAX_WORDS, &words) == -1 && words == 4200u);
+    CHECK(nuwa_ir_parse_command("burst 102400", &req) == 0);
+    CHECK(nuwa_ir_request_fits(&req, 40000u, NUWA_IR_MAX_WORDS, &words) == 0 && words == 4096u);
+    CHECK(nuwa_ir_parse_command("burst 102500", &req) == 0);
+    CHECK(nuwa_ir_request_fits(&req, 40000u, NUWA_IR_MAX_WORDS, &words) == -1 && words == 4100u);
+    CHECK(nuwa_ir_parse_command("burst 1000000", &req) == 0);
+    CHECK(nuwa_ir_request_fits(&req, 20000u, NUWA_IR_MAX_WORDS, &words) == -1 && words == 20000u);
+
+    nuwa_ir_request_clear(&req);
+    req.kind = NUWA_IR_KIND_BURST;
+    req.burst_us = 0u;
+    CHECK(nuwa_ir_request_words(&req, 38000u, &words) == -1);
+    req.burst_us = NUWA_IR_MAX_DURATION_US + 1u;
+    CHECK(nuwa_ir_request_words(&req, 38000u, &words) == -1);
+    nuwa_ir_request_clear(&req);
+    req.kind = 99u;
+    CHECK(nuwa_ir_request_words(&req, 38000u, &words) == -1);
+
+    const uint32_t durations[2] = {1000u, 1000u};
+    CHECK(nuwa_ir_durations_words(durations, 2u, 38000u, &words) == 0 && words == 76u);
+    CHECK(nuwa_ir_durations_words(durations, 0u, 38000u, &words) == -1);
+    CHECK(nuwa_ir_durations_words(NULL, 2u, 38000u, &words) == -1);
+    CHECK(nuwa_ir_durations_words(durations, 2u, 38000u, NULL) == -1);
 }
 
 /* Minimal GENI SPI TX model: register file + 16-word TX FIFO that drains on each M_IRQ_STATUS read. */
@@ -381,6 +483,21 @@ static void test_geni_spi_integration(void) {
     CHECK(sim.bytes_written == burst_bytes && sim.fifo_peak <= SIM_DEPTH && sim.status_reads > 50u);
     for (uint32_t i = 0; i < burst_bytes; ++i) CHECK(sim.wire[i] == bytes[i]);
 
+    /* Exact 4096-word cap (8192 bytes) at 40 kHz fits the TX buffer and the GENI FIFO model. */
+    sim.bytes_written = 0;
+    sim.fifo_peak = 0;
+    CHECK(nuwa_ir_parse_command("burst 102400", &req) == 0);
+    CHECK(nuwa_ir_build_request(&req, 40000u, 50u, words, NUWA_IR_MAX_WORDS, &enc) == 4096);
+    const uint32_t max_bytes = nuwa_ir_pack_bytes(words, enc.words, bytes, sizeof bytes);
+    CHECK(max_bytes == 8192u && bytes[0] == 0xffu && bytes[1] == 0x00u && bytes[8191] == 0x00u);
+    CHECK(geni_spi_transfer(&spi, bytes, NULL, max_bytes, 0) == 0);
+    CHECK(sim.bytes_written == max_bytes && sim.fifo_peak <= SIM_DEPTH && !sim.wr_error);
+    for (uint32_t i = 0; i < max_bytes; ++i) CHECK(sim.wire[i] == bytes[i]);
+
+    /* Over-cap burst at 40 kHz is rejected before packing/transfer. */
+    CHECK(nuwa_ir_parse_command("burst 102500", &req) == 0);
+    CHECK(nuwa_ir_build_request(&req, 40000u, 50u, words, NUWA_IR_MAX_WORDS, &enc) == -1);
+
     /* FIFO_IF_DISABLE set by firmware: allow_fifo_disabled still selects FIFO PIO (Linux fallback). */
     sim_init(&sim, 1);
     se = (struct geni_io){&sim, sim_rd, sim_wr, NULL};
@@ -417,6 +534,7 @@ int main(void) {
     test_encode_pulses();
     test_parser();
     test_build_request();
+    test_request_limits();
     test_geni_spi_integration();
     printf("PASS: nuwa_ir_host %u checks\n", checks);
     return 0;

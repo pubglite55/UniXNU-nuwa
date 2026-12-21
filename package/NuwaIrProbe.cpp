@@ -15,6 +15,8 @@
 //   sysctl kern.nuwa_ir                       string RW: off | nec <addr> <cmd> | repeat | raw <us...> | burst <us>
 //   sysctl kern.nuwa_ir_carrier               int RW: 20000..60000 Hz (default 38000)
 //   sysctl kern.nuwa_ir_duty                  int RW: 1..100 % (default 50)
+//   Requests are validated before enqueue against the current carrier's 4096-word cap;
+//   over-cap or invalid commands return EINVAL (sysctl) / -22 (C API), never clamped.
 // Boot args:
 //   nuwa-ir=1 (default) probe + sysctl ready; 0 disables; 2 sends NEC 0x00/0x00 boot test;
 //   3 sends a 100 ms 38 kHz burst boot test. Hardware carrier/range must be validated on device.
@@ -41,7 +43,7 @@ extern "C" {
 // [1] last init/SPI rc, [2] GENI_FW_REVISION_RO, [3] frames sent, [4] send errors,
 // [5] last word count, [6] last byte count, [7] requested carrier Hz, [8] actual carrier Hz,
 // [9] divider, [10] DFS level (SE_GENI_CLK_SEL), [11] SE_HW_PARAM_0, [12] QUP wrapper hw version,
-// [13] fifo_disabled | poll_only << 1, [14] last requested duration us, [15] last geni_spi_transfer rc.
+// [13] fifo_disabled | poll_only << 1, [14] last requested duration us, [15] last transmit/geni_spi_transfer rc.
 extern "C" { volatile int32_t native_ir_stats[16]; }
 extern "C" bool sm8550_gcc_update32(volatile uint32_t *reg, uint32_t clear, uint32_t set) __attribute__((weak_import));
 
@@ -59,7 +61,7 @@ constexpr uint32_t kRcg = NUWA_IR_GCC_WRAP2_S1_RCG;
 constexpr uint32_t kTlmmSpan = 0x4000u;                  // GPIO60..63 pages are contiguous
 constexpr uint32_t kPinFuncQup2Se1 = 1u << 2;            // pinctrl-sm8550.c: qup2_se1 is function index 1 on GPIO60..63
 constexpr uint32_t kPinDrive6mA = 2u << 6;               // drive-strength <6>: (6 / 2) - 1 = 2
-constexpr uint32_t kInitDelayMs = 20000u;                // stagger after haptics (18 s) and flash (21 s)
+constexpr uint32_t kInitDelayMs = 20000u;                // deferred: after haptics (18 s), 1 s before flash (21 s)
 constexpr unsigned kLogTxLimit = 8u;
 
 struct Window {
@@ -88,8 +90,15 @@ uint32_t gTxCount = 0u;
 uint32_t gTxErrors = 0u;
 unsigned gMode = 1u;
 bool gReady = false;
+bool gWrap2Voted = false;
+uint32_t gProbeStarted = 0u;
 
 bool mapWindow(Window &w, uint64_t base, uint64_t size) {
+    if (w.map) {
+        w.map->release();
+        w.map = nullptr;
+        w.va = nullptr;
+    }
     IODeviceMemory *mem = IODeviceMemory::withRange(base, size);
     w.map = mem ? mem->map(kIOMapAnywhere | kIOMapInhibitCache) : nullptr;
     if (mem) mem->release();
@@ -134,8 +143,62 @@ void fail(int step, int rc) {
     printf("[nuwa-ir] init failed step=%d rc=%d se=%#x\n", step, rc, static_cast<unsigned>(kSe));
 }
 
+void unmapWindow(Window &w) {
+    if (w.map) {
+        w.map->release();
+        w.map = nullptr;
+    }
+    w.va = nullptr;
+}
+
+void cleanupMaps() {
+    unmapWindow(gTlmm);
+    unmapWindow(gSe);
+    unmapWindow(gWrapper);
+    unmapWindow(gGccLow);
+    unmapWindow(gGcc1e);
+    unmapWindow(gGcc23);
+    unmapWindow(gGccVote);
+}
+
+void releaseWrap2Vote() {
+    if (!gWrap2Voted || !gGccVote.va) return;
+    volatile uint32_t *vote = reinterpret_cast<volatile uint32_t *>(
+        reinterpret_cast<uintptr_t>(gGccVote.va) + (kGccVote & 0xfffu));
+    if (sm8550_gcc_update32) {
+        (void)sm8550_gcc_update32(vote, kVoteBits, 0u);
+    } else {
+        wr(gGccVote.va, kGccVote & 0xfffu, rd(gGccVote.va, kGccVote & 0xfffu) & ~kVoteBits);
+    }
+    gWrap2Voted = false;
+}
+
+void cleanupResources() {
+    releaseWrap2Vote();
+    cleanupMaps();
+    memset(&gSpi, 0, sizeof gSpi);
+    gClockLevel = 0u;
+    gLastDivider = 0u;
+    gLastActualCarrier = 0u;
+}
+
+void abortProbe(int step, int rc) {
+    fail(step, rc);
+    cleanupResources();
+    if (gLock) {
+        IOLockFree(gLock);
+        gLock = nullptr;
+    }
+    gReady = false;
+    memset(&gSlot, 0, sizeof gSlot);
+    __atomic_store_n(&gProbeStarted, 0u, __ATOMIC_RELEASE);
+}
+
 bool setupPins() {
-    if (!mapWindow(gTlmm, kTlmm + static_cast<uint64_t>(NUWA_IR_GPIO_MISO) * 0x1000ULL, kTlmmSpan)) return false;
+    if (!mapWindow(gTlmm, kTlmm + static_cast<uint64_t>(NUWA_IR_GPIO_MISO) * 0x1000ULL, kTlmmSpan)) {
+        native_ir_stats[1] = -12;
+        return false;
+    }
     for (unsigned i = 0u; i < 4u; ++i) {
         wr(gTlmm.va, i * 0x1000u, kPinFuncQup2Se1 | kPinDrive6mA);
     }
@@ -145,23 +208,33 @@ bool setupPins() {
 bool setupClocks() {
     if (!mapWindow(gGccLow, kGcc, 0x1000) || !mapWindow(gGcc1e, kGcc + 0x1e000, 0x1000) ||
         !mapWindow(gGcc23, kGcc + 0x23000, 0x1000) || !mapWindow(gGccVote, kGcc + 0x52000, 0x1000)) {
+        native_ir_stats[1] = -12;
         return false;
     }
     // GPLL0 is the 300/600 MHz parent used by the 100 MHz etc. QUP DFS entries; enable and wait for lock.
+    // The GPLL0 enable bit is shared with other subsystems and is intentionally left on rollback.
     wr(gGccVote.va, kGccPllEnable & 0xfffu, rd(gGccVote.va, kGccPllEnable & 0xfffu) | 1u);
-    unsigned waited = 0u;
-    while (!(rd(gGccLow.va, 0u) & (1u << 31)) && waited < 10000u) {
+    bool locked = (rd(gGccLow.va, 0u) & (1u << 31)) != 0u;
+    for (unsigned waited = 0u; !locked && waited < 10000u; ++waited) {
         IODelay(10);
-        ++waited;
+        locked = (rd(gGccLow.va, 0u) & (1u << 31)) != 0u;
     }
-    if (waited == 10000u) return false;
+    if (!locked) locked = (rd(gGccLow.va, 0u) & (1u << 31)) != 0u;
+    if (!locked) {
+        native_ir_stats[1] = -110;
+        return false;
+    }
     volatile uint32_t *vote = reinterpret_cast<volatile uint32_t *>(
         reinterpret_cast<uintptr_t>(gGccVote.va) + (kGccVote & 0xfffu));
     if (sm8550_gcc_update32) {
-        if (!sm8550_gcc_update32(vote, 0u, kVoteBits)) return false;
+        if (!sm8550_gcc_update32(vote, 0u, kVoteBits)) {
+            native_ir_stats[1] = -5;
+            return false;
+        }
     } else {
         wr(gGccVote.va, kGccVote & 0xfffu, rd(gGccVote.va, kGccVote & 0xfffu) | kVoteBits);
     }
+    gWrap2Voted = true;
     // AHB branches with hardware clock gating (bit 1) can read CLK_OFF while idle (clk-branch.c hwcg).
     for (unsigned tries = 0u; tries < 2000u; ++tries) {
         bool running = true;
@@ -177,6 +250,7 @@ bool setupClocks() {
         if (running) return true;
         IODelay(10);
     }
+    native_ir_stats[1] = -110;
     return false;
 }
 
@@ -207,11 +281,11 @@ bool setupSpi() {
     gClockLevel = static_cast<uint32_t>(level);
 
     memset(&gSpi, 0, sizeof gSpi);
-    gSpi.se.ctx = reinterpret_cast<void *>(gSe.va);
+    gSpi.se.ctx = const_cast<void *>(static_cast<const volatile void *>(gSe.va));
     gSpi.se.rd = ioRd;
     gSpi.se.wr = ioWr;
     gSpi.se.delay_us = delayUs;
-    gSpi.wrapper.ctx = reinterpret_cast<void *>(gWrapper.va);
+    gSpi.wrapper.ctx = const_cast<void *>(static_cast<const volatile void *>(gWrapper.va));
     gSpi.wrapper.rd = ioRd;
     gSpi.wrapper.wr = nullptr;
     gSpi.wrapper.delay_us = nullptr;
@@ -238,8 +312,26 @@ bool setupSpi() {
 
 bool allocateBuffers() {
     if (!gWords) gWords = static_cast<uint16_t *>(IOMalloc(NUWA_IR_MAX_WORDS * sizeof(uint16_t)));
+    if (!gWords) return false;
     if (!gBytes) gBytes = static_cast<uint8_t *>(IOMalloc(NUWA_IR_MAX_BYTES));
-    return gWords != nullptr && gBytes != nullptr;
+    if (!gBytes) {
+        IOFree(gWords, NUWA_IR_MAX_WORDS * sizeof(uint16_t));
+        gWords = nullptr;
+        return false;
+    }
+    return true;
+}
+
+int failTx(const nuwa_ir_request_t *req, int rc) {
+    ++gTxErrors;
+    native_ir_stats[15] = rc;
+    if (gTxErrors <= kLogTxLimit) {
+        printf("[nuwa-ir] tx failed kind=%u rc=%d irq=%#x status=%#x txfs=%#x rxfs=%#x\n",
+               static_cast<unsigned>(req ? req->kind : 0u), rc, gSpi.snap_irq, gSpi.snap_status,
+               gSpi.snap_txfs, gSpi.snap_rxfs);
+    }
+    syncStats(rc);
+    return rc;
 }
 
 int transmit(const nuwa_ir_request_t *req, uint32_t carrier_hz, uint32_t duty_percent) {
@@ -247,37 +339,25 @@ int transmit(const nuwa_ir_request_t *req, uint32_t carrier_hz, uint32_t duty_pe
     if (req->kind == NUWA_IR_KIND_OFF) return 0;
     const uint32_t oversampling = gSpi.oversampling ? gSpi.oversampling : 1u;
     uint32_t spi_speed = 0u, divider = 0u, actual = 0u;
-    if (nuwa_ir_clock_plan(NUWA_IR_SRC_HZ, carrier_hz, oversampling, &spi_speed, &divider, &actual)) return -22;
+    if (nuwa_ir_clock_plan(NUWA_IR_SRC_HZ, carrier_hz, oversampling, &spi_speed, &divider, &actual)) {
+        return failTx(req, -22);
+    }
     nuwa_ir_encoded_t enc;
     const int words = nuwa_ir_build_request(req, carrier_hz, duty_percent, gWords, NUWA_IR_MAX_WORDS, &enc);
-    if (words < 0) return -22;
+    if (words < 0) return failTx(req, -22);
     if (words == 0) return 0;
     const uint32_t bytes = nuwa_ir_pack_bytes(gWords, enc.words, gBytes, NUWA_IR_MAX_BYTES);
-    if (!bytes) return -22;
+    if (!bytes) return failTx(req, -22);
     int rc = geni_spi_set_clock(&gSpi, spi_speed, NUWA_IR_SRC_HZ, gClockLevel);
-    if (rc) {
-        ++gTxErrors;
-        native_ir_stats[15] = rc;
-        syncStats(rc);
-        return rc;
-    }
+    if (rc) return failTx(req, rc);
     rc = geni_spi_transfer(&gSpi, gBytes, nullptr, static_cast<size_t>(bytes), 0);
     gLastDivider = divider;
     gLastActualCarrier = actual;
     native_ir_stats[5] = static_cast<int32_t>(enc.words);
     native_ir_stats[6] = static_cast<int32_t>(bytes);
     native_ir_stats[14] = static_cast<int32_t>(enc.requested_us > 0x7fffffffull ? 0x7fffffffull : enc.requested_us);
-    native_ir_stats[15] = rc;
-    if (rc) {
-        ++gTxErrors;
-        if (gTxErrors <= kLogTxLimit) {
-            printf("[nuwa-ir] tx failed kind=%u rc=%d irq=%#x status=%#x txfs=%#x rxfs=%#x\n",
-                   static_cast<unsigned>(req->kind), rc, gSpi.snap_irq, gSpi.snap_status,
-                   gSpi.snap_txfs, gSpi.snap_rxfs);
-        }
-        syncStats(rc);
-        return rc;
-    }
+    if (rc) return failTx(req, rc);
+    native_ir_stats[15] = 0;
     ++gTxCount;
     syncStats(0);
     if (gTxCount <= kLogTxLimit) {
@@ -286,6 +366,47 @@ int transmit(const nuwa_ir_request_t *req, uint32_t carrier_hz, uint32_t duty_pe
                carrier_hz, actual, divider);
     }
     return 0;
+}
+
+int validateQueuedRequestLocked(const nuwa_ir_request_t &req, uint32_t carrier_hz) {
+    if (req.kind == NUWA_IR_KIND_OFF) return 0;
+    const uint32_t oversampling = gSpi.oversampling ? gSpi.oversampling : 1u;
+    uint32_t spi_speed = 0u, divider = 0u, actual = 0u;
+    if (nuwa_ir_clock_plan(NUWA_IR_SRC_HZ, carrier_hz, oversampling, &spi_speed, &divider, &actual)) return -22;
+    uint32_t words = 0u;
+    if (nuwa_ir_request_fits(&req, carrier_hz, NUWA_IR_MAX_WORDS, &words)) return -22;
+    return 0;
+}
+
+int enqueueRequest(const nuwa_ir_request_t &req, const char *command_text) {
+    if (!gLock || !gReady) return -19;
+    IOLockLock(gLock);
+    if (gSlot.pending) {
+        IOLockUnlock(gLock);
+        return EBUSY;
+    }
+    const int error = validateQueuedRequestLocked(req, gCarrierHz);
+    if (error) {
+        IOLockUnlock(gLock);
+        return error;
+    }
+    gSlot.request = req;
+    gSlot.pending = 1u;
+    if (command_text) {
+        size_t n = 0u;
+        while (n + 1u < sizeof gIrCommand && command_text[n]) {
+            gIrCommand[n] = command_text[n];
+            ++n;
+        }
+        gIrCommand[n] = '\0';
+    }
+    IOLockWakeup(gLock, &gSlot, false);
+    IOLockUnlock(gLock);
+    return 0;
+}
+
+int queueRequest(const nuwa_ir_request_t &req) {
+    return enqueueRequest(req, nullptr);
 }
 
 int carrierSysctl(struct sysctl_oid *oidp, void *, int, struct sysctl_req *req) {
@@ -330,17 +451,8 @@ int commandSysctl(struct sysctl_oid *oidp, void *, int, struct sysctl_req *req) 
     if (!gReady || !gLock) return ENXIO;
     nuwa_ir_request_t parsed;
     if (nuwa_ir_parse_command(command, &parsed)) return EINVAL;
-    IOLockLock(gLock);
-    if (gSlot.pending) {
-        IOLockUnlock(gLock);
-        return EBUSY;
-    }
-    gSlot.request = parsed;
-    gSlot.pending = 1u;
-    memcpy(gIrCommand, command, sizeof gIrCommand);
-    gIrCommand[sizeof gIrCommand - 1u] = '\0';
-    IOLockWakeup(gLock, &gSlot, false);
-    IOLockUnlock(gLock);
+    const int queued = enqueueRequest(parsed, command);
+    if (queued) return queued == EBUSY ? EBUSY : EINVAL;
     return 0;
 }
 
@@ -379,29 +491,15 @@ void registerSysctls() {
     sysctl_register_oid(&commandOid);
 }
 
-int queueRequest(const nuwa_ir_request_t &req) {
-    if (!gLock || !gReady) return -19;
-    IOLockLock(gLock);
-    if (gSlot.pending) {
-        IOLockUnlock(gLock);
-        return EBUSY;
-    }
-    gSlot.request = req;
-    gSlot.pending = 1u;
-    IOLockWakeup(gLock, &gSlot, false);
-    IOLockUnlock(gLock);
-    return 0;
-}
-
 void workerThread(void *, wait_result_t) {
     thread_set_thread_name(current_thread(), "nuwa-ir");
     IOSleep(kInitDelayMs);
-    if (!setupPins()) { fail(1, -12); return; }
-    if (!setupClocks()) { fail(2, -110); return; }
+    if (!setupPins()) { abortProbe(1, native_ir_stats[1] ? native_ir_stats[1] : -12); return; }
+    if (!setupClocks()) { abortProbe(2, native_ir_stats[1] ? native_ir_stats[1] : -110); return; }
     native_ir_stats[0] = 1;
-    if (!setupSpi()) { fail(3, native_ir_stats[1] ? native_ir_stats[1] : -19); return; }
+    if (!setupSpi()) { abortProbe(3, native_ir_stats[1] ? native_ir_stats[1] : -19); return; }
     native_ir_stats[0] = 2;
-    if (!allocateBuffers()) { fail(4, -12); return; }
+    if (!allocateBuffers()) { abortProbe(4, -12); return; }
     gReady = true;
     registerSysctls();
     native_ir_stats[0] = 3;
@@ -435,33 +533,36 @@ void workerThread(void *, wait_result_t) {
         const uint32_t carrier = gCarrierHz;
         const uint32_t duty = gDutyPercent;
         IOLockUnlock(gLock);
-        (void)transmit(&local, carrier, duty);
+        (void)transmit(&local, carrier, duty); // failures counted/logged/stats in transmit()
     }
 }
 
 } // namespace
 
 extern "C" void nuwa_ir_probe(void) {
-    static bool started = false;
-    if (started) return;
+    uint32_t expected = 0u;
+    if (!__atomic_compare_exchange_n(&gProbeStarted, &expected, 1u, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return;
     unsigned mode = 1u;
     PE_parse_boot_argn("nuwa-ir", &mode, sizeof mode);
     if (mode == 0u) {
         native_ir_stats[0] = 0;
         return;
     }
-    started = true;
     gMode = mode;
     gLock = IOLockAlloc();
     if (!gLock) {
         native_ir_stats[0] = -1;
+        __atomic_store_n(&gProbeStarted, 0u, __ATOMIC_RELEASE);
         return;
     }
     thread_t th = nullptr;
     if (kernel_thread_start(workerThread, nullptr, &th) == KERN_SUCCESS && th) {
         thread_deallocate(th);
     } else {
+        IOLockFree(gLock);
+        gLock = nullptr;
         native_ir_stats[0] = -2;
+        __atomic_store_n(&gProbeStarted, 0u, __ATOMIC_RELEASE);
     }
 }
 

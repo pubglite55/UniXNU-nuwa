@@ -69,8 +69,8 @@ extern "C" {
 #define NUWA_IR_MAX_WORDS 4096u
 #define NUWA_IR_MAX_BYTES (NUWA_IR_MAX_WORDS * 2u)
 #define NUWA_IR_MAX_RAW 256u
-#define NUWA_IR_CMD_MAX 1024u
-#define NUWA_IR_MAX_DURATION_US 1000000u
+#define NUWA_IR_CMD_MAX 1024u /* sysctl string buffer: at most 1023 chars + NUL */
+#define NUWA_IR_MAX_DURATION_US 1000000u /* parser maximum; encoded words must fit NUWA_IR_MAX_WORDS */
 
 /* Standard NEC timings (38 kHz timing reference; scaled by carrier_hz). */
 #define NUWA_IR_NEC_HEADER_MARK_US 9000u
@@ -336,6 +336,69 @@ static inline int nuwa_ir_nec_repeat_pulses(uint32_t *durations_us, uint32_t max
     durations_us[1] = NUWA_IR_NEC_REPEAT_SPACE_US;
     durations_us[2] = NUWA_IR_NEC_BIT_MARK_US;
     return 3;
+}
+
+/* Exact encoded word count for alternating mark/space durations at carrier_hz,
+ * without writing any words. Returns 0 and stores the count (>= 1), or -1. */
+static inline int nuwa_ir_durations_words(const uint32_t *durations_us, uint32_t count,
+                                          uint32_t carrier_hz, uint32_t *words_out) {
+    if (!durations_us || count == 0u || !words_out) return -1;
+    if (carrier_hz < NUWA_IR_CARRIER_MIN_HZ || carrier_hz > NUWA_IR_CARRIER_MAX_HZ) return -1;
+    uint64_t total = 0u;
+    for (uint32_t i = 0u; i < count; ++i) {
+        const uint32_t us = durations_us[i];
+        if (us == 0u || us > NUWA_IR_MAX_DURATION_US) return -1;
+        total += ((uint64_t)us * carrier_hz + 500000u) / 1000000u;
+        if (total > 0xffffffffULL) return -1;
+    }
+    if (total == 0u) return -1;
+    *words_out = (uint32_t)total;
+    return 0;
+}
+
+/* Word count a request would encode to at carrier_hz (independent of duty cycle).
+ * "off" yields 0 words. Returns 0 or -1 on invalid request/carrier. */
+static inline int nuwa_ir_request_words(const nuwa_ir_request_t *req, uint32_t carrier_hz, uint32_t *words_out) {
+    if (!req || !words_out) return -1;
+    switch (req->kind) {
+    case NUWA_IR_KIND_OFF:
+        *words_out = 0u;
+        return 0;
+    case NUWA_IR_KIND_NEC: {
+        uint32_t pulses[NUWA_IR_NEC_DURATIONS];
+        const int n = nuwa_ir_nec_pulses(req->address, req->command, pulses, NUWA_IR_NEC_DURATIONS);
+        if (n <= 0) return -1;
+        return nuwa_ir_durations_words(pulses, (uint32_t)n, carrier_hz, words_out);
+    }
+    case NUWA_IR_KIND_REPEAT: {
+        uint32_t pulses[3];
+        const int n = nuwa_ir_nec_repeat_pulses(pulses, 3u);
+        if (n <= 0) return -1;
+        return nuwa_ir_durations_words(pulses, (uint32_t)n, carrier_hz, words_out);
+    }
+    case NUWA_IR_KIND_RAW:
+        if (req->raw_count == 0u || req->raw_count > NUWA_IR_MAX_RAW) return -1;
+        return nuwa_ir_durations_words(req->raw_us, (uint32_t)req->raw_count, carrier_hz, words_out);
+    case NUWA_IR_KIND_BURST: {
+        if (req->burst_us == 0u || req->burst_us > NUWA_IR_MAX_DURATION_US) return -1;
+        const uint32_t one = req->burst_us;
+        return nuwa_ir_durations_words(&one, 1u, carrier_hz, words_out);
+    }
+    default:
+        return -1;
+    }
+}
+
+/* Pre-enqueue / pre-transmit validation against the word cap at carrier_hz.
+ * Returns 0 when the request fits in max_words, -1 when invalid or over the cap.
+ * words_out (optional) receives the exact count even when it exceeds max_words. */
+static inline int nuwa_ir_request_fits(const nuwa_ir_request_t *req, uint32_t carrier_hz,
+                                       uint32_t max_words, uint32_t *words_out) {
+    if (max_words == 0u) return -1;
+    uint32_t words = 0u;
+    if (nuwa_ir_request_words(req, carrier_hz, &words)) return -1;
+    if (words_out) *words_out = words;
+    return words <= max_words ? 0 : -1;
 }
 
 /* Build carrier words for a parsed request. Returns word count (0 for "off"), or -1. */

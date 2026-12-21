@@ -48,23 +48,47 @@ Notes:
   - Duration to carrier words: `DIV_ROUND_CLOSEST(us * carrier_hz, 1e6)`.
   - NEC: 9 ms mark, 4.5 ms space, 32 bits LSB-first (`address, ~address, command,
     ~command`), 560 us mark + 560/1690 us space, 560 us trailing mark (67 durations);
-    repeat = 9 ms / 2250 us / 560 us. Raw pulse lists up to 256 durations; burst up
-    to 1 s (clamped by the 4096-word / 8192-byte TX buffer).
+    repeat = 9 ms / 2250 us / 560 us. Raw pulse lists up to 256 durations.
+    Every request (`nec`/`repeat`/`raw`/`burst`) is validated before enqueue with
+    `nuwa_ir_request_words()`/`nuwa_ir_request_fits()` against the current carrier's
+    4096-word / 8192-byte cap; over-cap requests are rejected, never clamped
+    (`EINVAL` from sysctl, `-22` from the C API, and the last `kern.nuwa_ir` string
+    is left unchanged). Maximum single burst at the cap: 4096 words = 107.8 ms at
+    38 kHz, 102.4 ms at 40 kHz, 68.3 ms at 60 kHz, 204.8 ms at 20 kHz. Thus
+    `burst 100000` fits at 38/40 kHz (3800/4000 words) but is rejected at 60 kHz
+    (6000 words), and `burst 200000` is rejected at 38 kHz (7600 words). NEC frames
+    always contain 16 one-bits and 16 zero-bits, so they are 2566 words at 38 kHz
+    and 4092 words at 60 kHz and fit at every allowed carrier. `raw` input via the
+    sysctl is additionally limited by the 1023-character sysctl string
+    (`NUWA_IR_CMD_MAX` = 1024): 256 durations fit only with short values; use the C
+    API `nuwa_ir_send_raw()` for arbitrary 256-entry lists.
 - `package/NuwaIrProbe.cpp` — kernel probe/thread (20 s init delay), board pins/GCC
   clocks/DFS scan, `geni_spi_init/setup/set_clock/transfer`, dynamic 8 KiB word and
   byte buffers (`IOMalloc`), sysctls and `native_ir_stats[16]` telemetry. Exports
   `nuwa_ir_probe()`, `nuwa_ir_available()`, `nuwa_ir_send_nec()`,
   `nuwa_ir_send_raw()`, `nuwa_ir_burst()`, `nuwa_ir_send_command()`, `nuwa_ir_row()`.
+  `nuwa_ir_probe()` claims start with an atomic compare-exchange and resets the
+  claim on thread-start or init failure; `enqueueRequest()` validates the clock plan
+  and 4096-word cap under `gLock` using the current carrier; every `transmit()`
+  failure (clock plan, encode/pack, `geni_spi_set_clock`, `geni_spi_transfer`)
+  increments `err`, writes `native_ir_stats[15]`, refreshes stats and logs the first
+  8 failures; init failure frees buffers, unmaps windows, rolls back the QUPv3_2
+  wrap2 vote bits (GPLL0's shared enable bit stays on), frees `gLock` and resets the
+  atomic start flag. The 20 s delay runs after haptics (18 s) and 1 s before flash
+  (21 s).
 - Boot wiring: `package/LegacyDisplayProbe.cpp` weak-imports `nuwa_ir_probe()` and
   calls it after `nuwa_camera_probe()`; `package/BootLog.c` weak-imports
   `nuwa_ir_row()` and emits the `[ir]` row (no new boot args). `porting.toml` adds
   the `ir` structured area and Batch 17 findings for display/packaging/diagnostics.
 - `scripts/build-nuwa-legacy-display-27.py` — compiles `GeniSpi.c` and `NuwaIrProbe.cpp`,
   adds them to the late archive and `sources` hash list, requires `_nuwa_ir_probe`.
-- `package/tests/nuwa_ir_host.c` — 33605-check host suite: board/clock plan, duty words,
-  NEC bit layout, raw/encode limits, parser, request builder, and a GENI SPI TX FIFO
-  model through the real `GeniSpi.c` (full NEC frame and 100 ms burst byte-exact,
-  `FIFO_IF_DISABLE` fallback, error propagation).
+- `package/tests/nuwa_ir_host.c` — 52253-check host suite: board/clock plan, duty words,
+  NEC bit layout, raw/encode limits, parser, request builder, pre-enqueue word-count
+  and fits checks (`nuwa_ir_request_words`/`nuwa_ir_request_fits` for every kind,
+  carrier and boundary including 4096/4097-word bursts and NEC at 60 kHz), and a GENI
+  SPI TX FIFO model through the real `GeniSpi.c` (full NEC frame, 100 ms burst and
+  exact 4096-word/8192-byte burst byte-exact, `FIFO_IF_DISABLE` fallback, error
+  propagation).
 - `scripts/check-geni-spi-host.py`, `scripts/check-nuwa-ir-host.py` — standalone host
   runners (auto-detect `cc`/`clang`/`gcc`, retry without ASan/UBSan when the toolchain
   lacks sanitizer runtimes, e.g. MinGW). Also wired into `scripts/pre-push-check.py`.
@@ -96,7 +120,7 @@ two host suites after the I2C gate:
 | `nec <addr> <cmd>` | Standard NEC frame, decimal or `0x` hex, each `0..255` |
 | `repeat` | NEC repeat frame (9 ms / 2250 us / 560 us) |
 | `raw <us> <us> ...` | Alternating mark/space durations in us, `1..1000000`, at most 256 |
-| `burst <us>` | Continuous carrier burst for `us` microseconds (e.g. `100000` = 100 ms) |
+| `burst <us>` | Continuous carrier burst for `us` microseconds (e.g. `100000` = 100 ms); rejected if the encoded word count exceeds 4096 at the current carrier |
 
 - `kern.nuwa_ir_carrier` (int, default 38000, range 20000..60000 Hz)
 - `kern.nuwa_ir_duty` (int, default 50, range 1..100 %)
