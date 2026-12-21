@@ -28,6 +28,7 @@ extern "C" {
 #include "ShengAdsp.h"
 #include "ShengGpr.h"
 #include "ShengAudioReach.h"
+#include "NuwaMicRoute.h"
 #include "ShengCs35l43.h"
 #include "GeniI2c.h"
 #include "AudioI2cDiag.h"
@@ -47,6 +48,8 @@ extern "C" {
 #include "NuwaAudioDsp.h"
 #ifdef NUWA_AUDIO_CS35L41
 #include "NuwaCs35l41.h"
+#include "NuwaWcd938xMic.h"
+#include "NuwaAmpRoute.h"
 #endif
 
 extern kmod_info_t g_kernel_kmod_info;
@@ -97,6 +100,8 @@ constexpr uint32_t kInFlight = 4, kLeadFrames = 30 * kPeriodFrames, kKeepMs = 50
 #endif
 // Capture periods (mono) live in the second half of the DSP buffer; the microphone graphs start in this order and stop in reverse.
 constexpr uint32_t kCapBytes = kPeriodFrames * 2, kCapOffset = 32 * 1024, kCapSlots = 8;
+constexpr uint32_t kCapChannelsMax = 2u, kCapBytesMax = kPeriodFrames * 2u * kCapChannelsMax;
+static_assert(kCapSlots * kCapBytesMax <= kBufferBytes - kCapOffset, "capture slots exceed buffer second half");
 const uint32_t kMicUp[2] = {AR_SG_MIC, AR_SG_CAPTURE}, kMicDown[2] = {AR_SG_CAPTURE, AR_SG_MIC};
 constexpr uint64_t kGcc = 0x00100000ULL, kTlmm = 0x0f100000ULL, kSmmu = 0x15000000ULL;
 #ifdef NUWA_AUDIO_CS35L41
@@ -208,6 +213,7 @@ struct Audio {
     uint32_t ringHead, ringCount, token, handle;
     volatile uint32_t up;
     uint32_t toneMs, atten, mode;
+    uint32_t micMode = NUWA_MIC_MODE_DEFAULT, capChannels = 1u, capBytes = kCapBytes;
     // The shared memory of the service (ShengAudioAbi.h).
     OSSharedPtr<IOBufferMemoryDescriptor> control, outRing, inRing;
     ShengAudioControl *ctl;
@@ -849,8 +855,9 @@ extern "C" {extern volatile int32_t native_mic_capture[8];}
 // Asks the DSP to fill capture period n.
 bool askCapture(uint64_t n) {
     uint8_t b[GPR_MAX_PACKET];
+    const uint32_t capBytes = gAudio.capBytes ? gAudio.capBytes : kCapBytes;
     const uint32_t slot = (uint32_t)(n % kCapSlots);
-    if (!send(b, ar_read(b, sizeof b, kPort, (uint32_t)n, gAudio.dspAddr + kCapOffset + slot * kCapBytes, gAudio.handle, kCapBytes))) return false;
+    if (!send(b, ar_read(b, sizeof b, kPort, (uint32_t)n, gAudio.dspAddr + kCapOffset + slot * capBytes, gAudio.handle, capBytes))) return false;
     gAudio.capInFlight++;
     return true;
 }
@@ -888,14 +895,17 @@ void stopInput() {
 // Copying whole periods put a few stale samples into every short one: the clicks of the recordings.
 void captured(const ArAnswer &a) {
     if (gAudio.capInFlight) gAudio.capInFlight--;
-    const uint32_t slot = (uint32_t)((a.address - (gAudio.dspAddr + kCapOffset)) / kCapBytes) % kCapSlots;
-    const uint32_t offset = a.offset < kCapBytes ? a.offset & ~1u : 0, bytes = a.data_bytes < kCapBytes - offset ? a.data_bytes : kCapBytes - offset;
-    const int16_t *src = reinterpret_cast<const int16_t *>(gAudio.bufferVa + kCapOffset + slot * kCapBytes + offset);
-    const uint32_t count = bytes / 2;
+    const uint32_t capBytes = gAudio.capBytes ? gAudio.capBytes : kCapBytes;
+    const unsigned capChannels = gAudio.capChannels ? gAudio.capChannels : 1u;
+    const uint32_t slot = (uint32_t)((a.address - (gAudio.dspAddr + kCapOffset)) / capBytes) % kCapSlots;
+    const uint32_t offset = a.offset < capBytes ? a.offset & ~1u : 0, bytes = a.data_bytes < capBytes - offset ? a.data_bytes : capBytes - offset;
+    const int16_t *src = reinterpret_cast<const int16_t *>(gAudio.bufferVa + kCapOffset + slot * capBytes + offset);
+    const uint32_t total = bytes / 2, count = capChannels > 1u ? total / capChannels : total;
     syncCapture();
     const uint64_t t = gAudio.capPos;
-    for (uint32_t i = 0; i < count; ++i) gAudio.in[(t + i) % kRingFrames] = src[i];
-    if (count) notePeak(src, count, 16);
+    // The shared input ring is mono. For the opt-in 2-channel capture source, copy channel 0 (AMIC1); do not interleave or synthesize samples.
+    for (uint32_t i = 0; i < count; ++i) gAudio.in[(t + i) % kRingFrames] = src[i * capChannels];
+    if (total) notePeak(src, total, 16);
     gAudio.capPos = t + count;
     gAudio.ctl->in_written = gAudio.capPos;
     if (count < kPeriodFrames) native_audio_sync[3] = native_audio_sync[3] + (1 << 16);
@@ -1129,7 +1139,9 @@ bool micStream(uint8_t dev, uintptr_t tx, uintptr_t m) {
     ok = ok && swrUpdate(dev, 0x308f, 0x01, 0);
     if (!ok) {capStage(-1); return false;}
     capStage(2);
+    uint32_t decimatorEnable = 1u;
 #ifdef NUWA_AUDIO_CS35L41
+    if (nuwa_mic_mode_sanitize(gAudio.micMode) == NUWA_MIC_MODE_DEFAULT) {
     // Xiaomi 13 Pro (nuwa) bottom main microphone (identical WCD9385 routing to fuxi per nuwa-audio-mtp.dtsi):
     // MICBIAS1 (0x3022) at 2.75 V (0x23, matching qcom,cdc-micbias1-mv = 2750), then enabled (0x40);
     // AMIC1 analog select (0x345a bit 0 = 1: 1=AMIC, 0=DMIC); TX analog & div2 clocks (0x3408);
@@ -1159,6 +1171,38 @@ bool micStream(uint8_t dev, uintptr_t tx, uintptr_t m) {
     capStage(4);
     // TX macro decimator 0: SWR_MIC0 (index 1, Master DP2 CH1) through SWR_MIC, 48 kHz, 150 Hz high-pass, clock on, muted until settling.
     wr32(tx, 0x100, (rd32(tx, 0x100) & ~0xfu) | 1);
+    } else {
+        // Opt-in scaffold modes 1 (AMIC5/ADC4 mono) and 2 (AMIC1+AMIC5 2ch); see NuwaMicRoute.h/NuwaWcd938xMic.h.
+        NuwaWcd938xMicPlan plan;
+        if (!nuwa_wcd938x_mic_plan(gAudio.micMode, &plan) || !plan.count) {capStage(-2); return false;}
+        for (unsigned i = 0; i < plan.count && ok; ++i) {
+            const NuwaWcdStep &s = plan.steps[i];
+            if (s.op == NuwaWcdWrite) ok = swrWrite(dev, s.reg, s.value);
+            else if (s.op == NuwaWcdUpdate) ok = swrUpdate(dev, s.reg, s.mask, s.value);
+            else if (s.op == NuwaWcdDelayMs) IOSleep(s.delay_ms);
+            else ok = false;
+        }
+        if (!ok) {capStage(-2); return false;}
+        capStage(3);
+        for (uint16_t bank = 0; bank <= 0x10 && ok; bank += 0x10)
+            ok = swrWrite(dev, (uint16_t)(0x122 + bank), 1) && swrWrite(dev, (uint16_t)(0x123 + bank), 0) &&
+                 swrWrite(dev, (uint16_t)(0x124 + bank), 0) && swrWrite(dev, (uint16_t)(0x125 + bank), 0) &&
+                 swrWrite(dev, (uint16_t)(0x126 + bank), 0xff) && swrWrite(dev, (uint16_t)(0x128 + bank), 2);
+        ok = ok && swrWrite(dev, 0x102, 0) && swrWrite(dev, 0x103, 0) &&
+             swrWrite(dev, 0x105, plan.slave_channel_mask);
+        for (uint16_t bank = 0; bank <= 0x10 && ok; bank += 0x10)
+            ok = swrWrite(dev, (uint16_t)(0x120 + bank), plan.slave_channel_mask);
+        if (!ok) {capStage(-3); return false;}
+        for (uint32_t bank = 0; bank < 2; ++bank) {
+            wr32(m, 0x1224 + 0x40 * bank, 0x01u | (uint32_t)plan.master_dp2_channel_mask << 24);
+            wr32(m, 0x1228 + 0x40 * bank, 0x02);
+            wr32(m, 0x1234 + 0x40 * bank, 0xf0);
+        }
+        wr32(m, 0x122c, 0);
+        capStage(4);
+        wr32(tx, 0x100, (rd32(tx, 0x100) & ~0xfu) | plan.decimator0_source);
+        decimatorEnable = plan.decimator_enable_mask;
+    }
 #else
     // Micbias 3 at 2.75 V, then on; ADC2 from INP3 (AMIC3); the ADC clocks; ADC2 request in normal mode; ADC2 gain 18 (of 20; recordings
     // at 10 were quiet, i533).
@@ -1189,16 +1233,20 @@ bool micStream(uint8_t dev, uintptr_t tx, uintptr_t m) {
     // TX macro decimator 0: SWR_MIC1 through SWR_MIC, 48 kHz, 150 Hz high-pass, clock on, muted until the analog path settles.
     wr32(tx, 0x100, (rd32(tx, 0x100) & ~0xfu) | 2);
 #endif
-    wr32(tx, 0x104, (rd32(tx, 0x104) & ~3u) | 1);
+    wr32(tx, 0x104, (rd32(tx, 0x104) & ~3u) | decimatorEnable);
     wr32(tx, 0x404, (rd32(tx, 0x404) & ~(3u << 5 | 3u << 1)) | 2u << 5);
     wr32(tx, 0x400, (rd32(tx, 0x400) & ~0x3fu) | 4 | 0x10);
     wr32(tx, 0x400, rd32(tx, 0x400) | 0x20);
     capStage(5);
-    // The DSP's capture graphs.
+    // The DSP's capture graphs (mode 0 keeps the unchanged mono format and channel mask).
     uint8_t b[GPR_MAX_PACKET];
-    const ArFormat f = {kRate, 16, 1};
+    const unsigned micMode = nuwa_mic_mode_sanitize(gAudio.micMode);
+    const ArFormat f = nuwa_mic_format(micMode);
+    const uint32_t channelMask = nuwa_mic_channel_mask(micMode);
+    const uint32_t capBytes = nuwa_mic_period_bytes(micMode, kPeriodFrames);
+    const unsigned capChannels = nuwa_mic_channels(micMode);
     if (!command(ar_open_mic_device(b, sizeof b, kPort, ++gAudio.token), b, AR_OP_GRAPH_OPEN)) {capStage(-6); return false;}
-    if (!command(ar_config_mic_device(b, sizeof b, kPort, ++gAudio.token, &f, 1), b, AR_OP_SET_CFG)) {capStage(-7); return false;}
+    if (!command(ar_config_mic_device(b, sizeof b, kPort, ++gAudio.token, &f, channelMask), b, AR_OP_SET_CFG)) {capStage(-7); return false;}
     if (!command(ar_open_capture_stream(b, sizeof b, kPort, ++gAudio.token), b, AR_OP_GRAPH_OPEN)) {capStage(-8); return false;}
     if (!command(ar_config_capture_stream(b, sizeof b, kPort, ++gAudio.token, &f), b, AR_OP_SET_CFG)) {capStage(-9); return false;}
     for (uint32_t sg : kMicUp)
@@ -1214,7 +1262,7 @@ bool micStream(uint8_t dev, uintptr_t tx, uintptr_t m) {
     uint32_t asked = 0, back = 0;
     auto ask = [&](uint32_t n) {
         const uint32_t slot = n % kCapSlots;
-        if (send(b, ar_read(b, sizeof b, kPort, n, gAudio.dspAddr + kCapOffset + slot * kCapBytes, gAudio.handle, kCapBytes))) {++asked; native_mic_capture[2] = (int32_t)asked;}
+        if (send(b, ar_read(b, sizeof b, kPort, n, gAudio.dspAddr + kCapOffset + slot * capBytes, gAudio.handle, capBytes))) {++asked; native_mic_capture[2] = (int32_t)asked;}
     };
     for (uint32_t n = 0; n < 4; ++n) ask(n);
     while (back < 200) {
@@ -1222,14 +1270,18 @@ bool micStream(uint8_t dev, uintptr_t tx, uintptr_t m) {
         if (!nextAnswer(a, 1000)) {capStage(-12); break;}
         if (a.opcode == AR_OP_READ_DONE) {
             native_mic_capture[1] = (int32_t)a.status;
-            const uint32_t slot = (uint32_t)((a.address - (gAudio.dspAddr + kCapOffset)) / kCapBytes) % kCapSlots;
-            const int16_t *p = reinterpret_cast<const int16_t *>(gAudio.bufferVa + kCapOffset + slot * kCapBytes);
-            const uint32_t count = (a.data_bytes ? a.data_bytes : kCapBytes) / 2;
-            for (uint32_t i = 0; i < count && i < kPeriodFrames; ++i) {
-                const int32_t v = p[i] < 0 ? -p[i] : p[i];
-                sum += (uint32_t)v; ++samples;
-                if (v > peak) peak = v;
-                if (v) ++nonzero;
+            const uint32_t slot = (uint32_t)((a.address - (gAudio.dspAddr + kCapOffset)) / capBytes) % kCapSlots;
+            const int16_t *p = reinterpret_cast<const int16_t *>(gAudio.bufferVa + kCapOffset + slot * capBytes);
+            const uint32_t totalSamples = (a.data_bytes ? a.data_bytes : capBytes) / 2;
+            const uint32_t frames = totalSamples / capChannels;
+            for (uint32_t fr = 0; fr < frames && fr < kPeriodFrames; ++fr) {
+                for (unsigned ch = 0; ch < capChannels; ++ch) {
+                    const int32_t raw = p[fr * capChannels + ch];
+                    const int32_t v = raw < 0 ? -raw : raw;
+                    sum += (uint32_t)v; ++samples;
+                    if (v > peak) peak = v;
+                    if (v) ++nonzero;
+                }
             }
             native_mic_capture[3] = (int32_t)++back;
             native_mic_capture[4] = native_mic_capture[4] + (int32_t)a.data_bytes;
@@ -1568,6 +1620,15 @@ extern "C" void sheng_audio_probe(void) {
     gAudio.atten = 30;
     PE_parse_boot_argn("audio-tone-ms", &gAudio.toneMs, sizeof gAudio.toneMs);
     PE_parse_boot_argn("audio-atten", &gAudio.atten, sizeof gAudio.atten);
+#ifdef NUWA_AUDIO_CS35L41
+    unsigned mic = NUWA_MIC_MODE_DEFAULT;
+    if (PE_parse_boot_argn("audio-mic", &mic, sizeof mic)) gAudio.micMode = nuwa_mic_mode_sanitize(mic);
+    else gAudio.micMode = NUWA_MIC_MODE_DEFAULT;
+#else
+    gAudio.micMode = NUWA_MIC_MODE_DEFAULT;
+#endif
+    gAudio.capChannels = nuwa_mic_channels(gAudio.micMode);
+    gAudio.capBytes = nuwa_mic_period_bytes(gAudio.micMode, kPeriodFrames);
     unsigned eq = 0;
     if (PE_parse_boot_argn("audio-eq", &eq, sizeof eq) && eq < NUWA_DSP_MODES) gAudio.effectsMode = eq;
     native_audio_stats[0] = 1;
