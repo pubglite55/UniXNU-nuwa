@@ -19,7 +19,7 @@
 // [7] RX fragments, [8] timeouts, [9] I2C errors, [10] protocol errors,
 // [11] pin levels VEN|FIRM<<1|CLKREQ<<2|IRQ<<3, [12] clock result |
 // post CLK_CFG<<8, [13] post SCL_COUNTERS, [14] rail result | IRQ count<<8,
-// [15] sysctl writes | diagnostic runs<<16.
+// [15] sysctl writes (16b, saturating) | diagnostic runs (15b, saturating)<<16.
 #include <IOKit/IOLib.h>
 #include <IOKit/IOLocks.h>
 #include <IOKit/IOMemoryDescriptor.h>
@@ -63,6 +63,8 @@ struct Region {
 
 bool mapRegion(uint64_t phys, uint64_t length, Region &region)
 {
+    if (region.va)
+        return true;
     IODeviceMemory *memory = IODeviceMemory::withRange(phys, length);
     if (!memory)
         return false;
@@ -70,6 +72,12 @@ bool mapRegion(uint64_t phys, uint64_t length, Region &region)
     memory->release();
     region.va = region.keep ? static_cast<uintptr_t>(region.keep->getVirtualAddress()) : 0;
     return region.va != 0;
+}
+
+void unmapRegion(Region &region)
+{
+    region.keep = OSSharedPtr<IOMemoryMap>();
+    region.va = 0;
 }
 
 uint32_t rd32(uintptr_t base, uint32_t reg)
@@ -112,9 +120,19 @@ struct NfcHw {
     GeniI2c bus;
     IOSimpleLock *busLock = nullptr;
     uint32_t clockWords[16] = {};
+    uint32_t pinCtlOrig[6] = {};
+    uint32_t pinIoOrig[6] = {};
+    uint32_t irqIntrCfgOrig = 0;
+    uint32_t irqIntrStatusOrig = 0;
     int railResult = 0;
+    bool pinsSaved = false, pinsConfigured = false;
+    bool gpllEnabled = false, se0BitAdded = false, railVoted = false;
+    bool tlmmShared = false, seAttached = false;
     bool ready = false;
 };
+
+constexpr unsigned kPins[] = {NUWA_NFC_GPIO_SDA, NUWA_NFC_GPIO_SCL, NUWA_NFC_GPIO_VEN,
+                              NUWA_NFC_GPIO_FIRM, NUWA_NFC_GPIO_CLKREQ, NUWA_NFC_GPIO_IRQ};
 
 NfcHw gHw;
 IOLock *gStateLock = nullptr;
@@ -184,6 +202,19 @@ uint32_t gccRead(uint32_t reg)
     return rd32(base, reg & 0xfffu);
 }
 
+bool gccUpdate(uint32_t reg, uint32_t clear, uint32_t set)
+{
+    if (!gHw.gccVote.va)
+        return false;
+    volatile uint32_t *p = reinterpret_cast<volatile uint32_t *>(gHw.gccVote.va + (reg & 0xfffu));
+    if (sm8550_gcc_update32)
+        return sm8550_gcc_update32(p, clear, set);
+    const uint32_t old = rd32(gHw.gccVote.va, reg & 0xfffu);
+    wr32(gHw.gccVote.va, reg & 0xfffu, (old & ~clear) | set);
+    const uint32_t now = rd32(gHw.gccVote.va, reg & 0xfffu);
+    return (now & set) == set && (now & (clear & ~set)) == 0;
+}
+
 bool setupClocks()
 {
     if (!mapRegion(kGcc, 0x1000, gHw.gccLow) ||
@@ -191,35 +222,27 @@ bool setupClocks()
         !mapRegion(kGcc + 0x23000, 0x1000, gHw.gcc23) ||
         !mapRegion(kGcc + 0x52000, 0x1000, gHw.gccVote))
         return false;
-    volatile uint32_t *gpllEn = reinterpret_cast<volatile uint32_t *>(
-        gHw.gccVote.va + (NUWA_NFC_GCC_GPLL0_ENABLE & 0xfffu));
-    if (sm8550_gcc_update32) {
-        if (!sm8550_gcc_update32(gpllEn, 0, 1u))
+    if (!gHw.gpllEnabled) {
+        if (!gccUpdate(NUWA_NFC_GCC_GPLL0_ENABLE, 0, 1u))
             return false;
-    } else {
-        wr32(gHw.gccVote.va, NUWA_NFC_GCC_GPLL0_ENABLE & 0xfffu,
-             rd32(gHw.gccVote.va, NUWA_NFC_GCC_GPLL0_ENABLE & 0xfffu) | 1u);
-    }
-    bool gpllReady = false;
-    for (unsigned i = 0; i < 10000u; ++i) {
-        if (rd32(gHw.gccLow.va, NUWA_NFC_GCC_GPLL0_MODE) & (1u << 31)) {
-            gpllReady = true;
-            break;
+        bool gpllReady = false;
+        for (unsigned i = 0; i < 10000u; ++i) {
+            if (rd32(gHw.gccLow.va, NUWA_NFC_GCC_GPLL0_MODE) & (1u << 31)) {
+                gpllReady = true;
+                break;
+            }
+            IODelay(10);
         }
-        IODelay(10);
-    }
-    if (!gpllReady)
-        return false;
-
-    volatile uint32_t *vote = reinterpret_cast<volatile uint32_t *>(
-        gHw.gccVote.va + (NUWA_NFC_GCC_VOTE & 0xfffu));
-    if (sm8550_gcc_update32) {
-        if (!sm8550_gcc_update32(vote, 0, NUWA_NFC_GCC_VOTE_BITS))
+        if (!gpllReady)
             return false;
-    } else {
-        wr32(gHw.gccVote.va, NUWA_NFC_GCC_VOTE & 0xfffu,
-             rd32(gHw.gccVote.va, NUWA_NFC_GCC_VOTE & 0xfffu) | NUWA_NFC_GCC_VOTE_BITS);
+        gHw.gpllEnabled = true;
     }
+
+    const uint32_t origVote = rd32(gHw.gccVote.va, NUWA_NFC_GCC_VOTE & 0xfffu);
+    if ((origVote & (1u << 22)) == 0)
+        gHw.se0BitAdded = true;
+    if (!gccUpdate(NUWA_NFC_GCC_VOTE, 0, NUWA_NFC_GCC_VOTE_BITS))
+        return false;
     const uint32_t halts[] = {NUWA_NFC_HALT_CORE_2X, NUWA_NFC_HALT_CORE, NUWA_NFC_HALT_M_AHB,
                               NUWA_NFC_HALT_S_AHB, NUWA_NFC_HALT_S0};
     for (unsigned i = 0; i < 2000u; ++i) {
@@ -238,20 +261,64 @@ bool setupClocks()
 
 bool setupPins()
 {
+    if (gHw.pinsConfigured)
+        return true;
     if (!mapRegion(kTlmm, kTlmmMapSize, gHw.tlmm))
         return false;
+    for (unsigned i = 0; i < sizeof kPins / sizeof kPins[0]; ++i) {
+        const uint32_t ctl = tb_tlmm_ctl(kPins[i]);
+        gHw.pinCtlOrig[i] = rd32(gHw.tlmm.va, ctl);
+        gHw.pinIoOrig[i] = rd32(gHw.tlmm.va, ctl + kPinIo);
+    }
+    const uint32_t irqCtl = tb_tlmm_ctl(NUWA_NFC_GPIO_IRQ);
+    gHw.irqIntrCfgOrig = rd32(gHw.tlmm.va, irqCtl + kIntrCfg);
+    gHw.irqIntrStatusOrig = rd32(gHw.tlmm.va, irqCtl + kIntrStatus);
+    gHw.pinsSaved = true;
     wr32(gHw.tlmm.va, tb_tlmm_ctl(NUWA_NFC_GPIO_SDA), NUWA_NFC_PIN_CTL_I2C);
     wr32(gHw.tlmm.va, tb_tlmm_ctl(NUWA_NFC_GPIO_SCL), NUWA_NFC_PIN_CTL_I2C);
     wr32(gHw.tlmm.va, tb_tlmm_io(NUWA_NFC_GPIO_VEN), 0);
     wr32(gHw.tlmm.va, tb_tlmm_ctl(NUWA_NFC_GPIO_VEN), NUWA_NFC_PIN_CTL_OUTPUT);
     wr32(gHw.tlmm.va, tb_tlmm_io(NUWA_NFC_GPIO_FIRM), 0);
     wr32(gHw.tlmm.va, tb_tlmm_ctl(NUWA_NFC_GPIO_FIRM), NUWA_NFC_PIN_CTL_OUTPUT);
-    wr32(gHw.tlmm.va, tb_tlmm_ctl(NUWA_NFC_GPIO_CLKREQ), NUWA_NFC_PIN_CTL_INPUT_PULLDOWN);
+    /* DTS nfc_enable_active sets bias-disable on CLKREQ (input, no pull). */
+    wr32(gHw.tlmm.va, tb_tlmm_ctl(NUWA_NFC_GPIO_CLKREQ), NUWA_NFC_PIN_CTL_INPUT_NOPULL);
     wr32(gHw.tlmm.va, tb_tlmm_ctl(NUWA_NFC_GPIO_IRQ), NUWA_NFC_PIN_CTL_INPUT_PULLDOWN);
-    const uint32_t irqCtl = tb_tlmm_ctl(NUWA_NFC_GPIO_IRQ);
-    wr32(gHw.tlmm.va, irqCtl + kIntrCfg, rd32(gHw.tlmm.va, irqCtl + kIntrCfg) & ~1u);
+    wr32(gHw.tlmm.va, irqCtl + kIntrCfg, gHw.irqIntrCfgOrig & ~1u);
     wr32(gHw.tlmm.va, irqCtl + kIntrStatus, 0);
+    gHw.pinsConfigured = true;
     return true;
+}
+
+void restorePins()
+{
+    if (!gHw.pinsSaved || !gHw.tlmm.va) {
+        gHw.pinsConfigured = false;
+        gHw.pinsSaved = false;
+        return;
+    }
+    for (unsigned i = 0; i < sizeof kPins / sizeof kPins[0]; ++i) {
+        const uint32_t ctl = tb_tlmm_ctl(kPins[i]);
+        wr32(gHw.tlmm.va, ctl + kPinIo, gHw.pinIoOrig[i]);
+        wr32(gHw.tlmm.va, ctl, gHw.pinCtlOrig[i]);
+    }
+    const uint32_t irqCtl = tb_tlmm_ctl(NUWA_NFC_GPIO_IRQ);
+    wr32(gHw.tlmm.va, irqCtl + kIntrCfg, gHw.irqIntrCfgOrig);
+    wr32(gHw.tlmm.va, irqCtl + kIntrStatus, 0);
+    gHw.pinsConfigured = false;
+    gHw.pinsSaved = false;
+}
+
+/* Unmap the private clock/engine windows. TLMM is handled separately in
+ * rollbackHardware because a shared TLMM IRQ handler stays registered. */
+void unmapRegions()
+{
+    unmapRegion(gHw.gccLow);
+    unmapRegion(gHw.gcc18);
+    unmapRegion(gHw.gcc23);
+    unmapRegion(gHw.gccVote);
+    unmapRegion(gHw.se);
+    for (unsigned i = 0; i < (unsigned)sizeof gHw.bus; ++i)
+        ((uint8_t *)&gHw.bus)[i] = 0;
 }
 
 int voteRailL15B()
@@ -281,19 +348,27 @@ int voteRailL15B()
         IOFreeData(db, kDbSize);
         return -16;
     }
-    auto send = [&](uint32_t address, uint32_t value) {
+    auto send = [&](uint32_t address, uint32_t value) -> bool {
         QcomRpmhWrite writes[16];
         const unsigned n = qcom_rpmh_active_request(&layout, NUWA_NFC_RPMH_TCS, &address, &value, 1, writes, 16);
+        if (n == 0 || n > 16u)
+            return false;
         for (unsigned i = 0; i < n; ++i)
             wr32(rsc.va, NUWA_NFC_RPMH_TCS_OFFSET + writes[i].offset, writes[i].value);
         IOSleep(2);
         const unsigned m = qcom_rpmh_finish(&layout, NUWA_NFC_RPMH_TCS, writes, 16);
+        if (m == 0 || m > 16u)
+            return false;
         for (unsigned i = 0; i < m; ++i)
             wr32(rsc.va, NUWA_NFC_RPMH_TCS_OFFSET + writes[i].offset, writes[i].value);
+        return true;
     };
-    send(res.address + 8u, NUWA_NFC_RAIL_MODE_HPM);
-    send(res.address, NUWA_NFC_RAIL_MV);
-    send(res.address + 4u, 1u);
+    if (!send(res.address + 8u, NUWA_NFC_RAIL_MODE_HPM) ||
+        !send(res.address, NUWA_NFC_RAIL_MV) ||
+        !send(res.address + 4u, 1u)) {
+        IOFreeData(db, kDbSize);
+        return -5;
+    }
     IOFreeData(db, kDbSize);
     return 1;
 }
@@ -341,20 +416,41 @@ void nfcTlmmIrq(void *)
     }
 }
 
+/* Share the TLMM summary line (SPI 240) before attaching the exclusive SE
+ * engine IRQ (SPI 353). Both calls retry kIOReturnNotReady a finite number of
+ * times; progress is recorded in NuwaNfcIrqState so a retry after an SE attach
+ * failure keeps the TLMM share and never re-attaches an already-bound SPI. */
 bool setupInterrupts()
 {
     if (!armcpu_spi_attach || !armcpu_spi_share)
         return false;
-    int rc = 0;
-    for (unsigned tries = 0;; ++tries) {
-        rc = armcpu_spi_attach(kSeIntid, false, nfcBusIrq, nullptr, nullptr, nullptr);
-        if (rc != kIOReturnNotReady || tries >= 60u)
+    NuwaNfcIrqState state = {gHw.tlmmShared, gHw.seAttached};
+    for (;;) {
+        const int step = nuwa_nfc_irq_next(&state);
+        if (step == NuwaNfcIrqReady)
             break;
-        IOSleep(250);
+        int rc = -1;
+        for (unsigned tries = 0;; ++tries) {
+            if (step == NuwaNfcIrqShareTlmm)
+                rc = armcpu_spi_share(kTlmmIntid, nfcTlmmIrq, nullptr);
+            else if (step == NuwaNfcIrqAttachSe)
+                rc = armcpu_spi_attach(kSeIntid, false, nfcBusIrq, nullptr, nullptr, nullptr);
+            if (rc != kIOReturnNotReady || tries >= 60u)
+                break;
+            IOSleep(250);
+        }
+        if (rc) {
+            gHw.tlmmShared = state.tlmmShared;
+            gHw.seAttached = state.seAttached;
+            IOLog("nuwa-nfc: irq step %d failed rc=0x%x (tlmm=%d se=%d)\n",
+                  step, rc, state.tlmmShared ? 1 : 0, state.seAttached ? 1 : 0);
+            return false;
+        }
+        (void)nuwa_nfc_irq_step_done(&state, step, rc);
+        gHw.tlmmShared = state.tlmmShared;
+        gHw.seAttached = state.seAttached;
     }
-    if (rc)
-        return false;
-    return armcpu_spi_share(kTlmmIntid, nfcTlmmIrq, nullptr) == 0;
+    return true;
 }
 
 void armNfcIrqPin(bool enable)
@@ -371,25 +467,71 @@ void armNfcIrqPin(bool enable)
     wr32(gHw.tlmm.va, ctl + kIntrStatus, 0);
 }
 
+/* Undo only the private parts of a failed setup: restore the saved pinmux and
+ * IRQ trigger state, drop our SE0 bit 22 vote when we added it, and unmap the
+ * regions. Shared GPLL0/QUP1 core-AHB votes, the L15B rail vote (shared with
+ * Wi-Fi/audio) and an already-registered TLMM share are retained so retries are
+ * idempotent and cannot cut another driver's clock or supply. */
+void rollbackHardware(int fail)
+{
+    NuwaNfcRollbackPlan plan = {};
+    (void)nuwa_nfc_rollback_plan(gHw.pinsConfigured, gHw.se0BitAdded, gHw.railVoted,
+                                 gHw.tlmmShared, gHw.seAttached, &plan);
+    if (plan.restorePins)
+        restorePins();
+    if (plan.clearSe0Vote && gHw.gccVote.va) {
+        if (gccUpdate(NUWA_NFC_GCC_VOTE, 1u << 22, 0))
+            gHw.se0BitAdded = false;
+    }
+    if (plan.unmapRegions) {
+        unmapRegions();
+        /* A registered TLMM share cannot be detached; keep its mapping so a
+         * late nfcTlmmIrq cannot dereference an unmapped register window. */
+        if (!plan.keepTlmmShare)
+            unmapRegion(gHw.tlmm);
+    }
+    IOLog("nuwa-nfc: setup rollback fail=%d pins=%d se0=%d unmap=%d keep_gpll=%d keep_rail=%d keep_tlmm=%d\n",
+          fail, plan.restorePins ? 1 : 0, plan.clearSe0Vote ? 1 : 0, plan.unmapRegions ? 1 : 0,
+          plan.keepSharedVotes ? 1 : 0, plan.keepRail ? 1 : 0, plan.keepTlmmShare ? 1 : 0);
+}
+
 int setupHardware()
 {
     if (gHw.ready)
         return 0;
     if (!gHw.busLock)
         return -1;
-    if (!setupPins())
-        return -1;
-    if (!setupClocks())
-        return -2;
-    gHw.railResult = voteRailL15B();
-    if (gHw.railResult < 0)
-        return -3;
-    if (!setupBus())
-        return -4;
-    if (!setupInterrupts())
-        return -5;
-    gHw.ready = true;
-    return 0;
+    int fail = 0;
+    do {
+        if (!setupPins()) {
+            fail = -1;
+            break;
+        }
+        if (!setupClocks()) {
+            fail = -2;
+            break;
+        }
+        if (!gHw.railVoted) {
+            gHw.railResult = voteRailL15B();
+            if (gHw.railResult < 0) {
+                fail = -3;
+                break;
+            }
+            gHw.railVoted = true;
+        }
+        if (!setupBus()) {
+            fail = -4;
+            break;
+        }
+        if (!setupInterrupts()) {
+            fail = -5;
+            break;
+        }
+        gHw.ready = true;
+        return 0;
+    } while (false);
+    rollbackHardware(fail);
+    return fail;
 }
 
 bool prepareBusForRun()
@@ -554,8 +696,8 @@ void publishStats(int stage, int mode, const NuwaNfcSm *sm, const NuwaNfcReassem
     native_nfc_stats[11] = pinSnapshot;
     native_nfc_stats[14] = (gHw.railResult & 0xff) |
                            static_cast<int32_t>((__atomic_load_n(&gNfcIrqs, __ATOMIC_ACQUIRE) & 0xffffffu) << 8);
-    const uint32_t runs = (static_cast<uint32_t>(native_nfc_stats[15]) >> 16) + 1u;
-    native_nfc_stats[15] = (native_nfc_stats[15] & 0xffff) | static_cast<int32_t>((runs & 0xffffu) << 16);
+    native_nfc_stats[15] = static_cast<int32_t>(
+        nuwa_nfc_packed_inc_high(static_cast<uint32_t>(native_nfc_stats[15])));
     if (gStateLock)
         IOLockUnlock(gStateLock);
 }
@@ -712,8 +854,8 @@ int nfcSysctl(struct sysctl_oid *oidp, void *, int, struct sysctl_req *req)
         return EINVAL;
     if (gStateLock)
         IOLockLock(gStateLock);
-    native_nfc_stats[15] = (native_nfc_stats[15] & ~0xffff) |
-                           ((native_nfc_stats[15] + 1) & 0xffff);
+    native_nfc_stats[15] = static_cast<int32_t>(
+        nuwa_nfc_packed_inc_low(static_cast<uint32_t>(native_nfc_stats[15])));
     if (gStateLock)
         IOLockUnlock(gStateLock);
     if (value == 0)
@@ -756,23 +898,45 @@ void nfcThread(void *, wait_result_t)
 
 }  // namespace
 
+/* Allocate resources and start the worker before publishing the sysctl and
+ * latching gProbeStarted. Allocation or thread-start failure releases every
+ * acquired resource and leaves gProbeStarted false so a later call can retry;
+ * no half-initialized sysctl or lock is left behind. */
 extern "C" void nuwa_nfc_probe(void)
 {
     if (gProbeStarted)
         return;
-    gProbeStarted = true;
-    gStateLock = IOLockAlloc();
+    if (!gStateLock)
+        gStateLock = IOLockAlloc();
     if (!gStateLock) {
         native_nfc_stats[0] = -1;
+        IOLog("nuwa-nfc: probe failed: state lock allocation\n");
         return;
     }
-    gHw.busLock = IOSimpleLockAlloc();
+    if (!gHw.busLock)
+        gHw.busLock = IOSimpleLockAlloc();
     if (!gHw.busLock) {
         IOLockFree(gStateLock);
         gStateLock = nullptr;
         native_nfc_stats[0] = -1;
+        IOLog("nuwa-nfc: probe failed: bus lock allocation\n");
         return;
     }
+    native_nfc_stats[0] = 0;
+    thread_t thread = nullptr;
+    const kern_return_t kr = kernel_thread_start(nfcThread, nullptr, &thread);
+    if (kr != KERN_SUCCESS || !thread) {
+        if (thread)
+            thread_deallocate(thread);
+        IOSimpleLockFree(gHw.busLock);
+        gHw.busLock = nullptr;
+        IOLockFree(gStateLock);
+        gStateLock = nullptr;
+        native_nfc_stats[0] = -2;
+        IOLog("nuwa-nfc: probe failed: kernel_thread_start kr=0x%x\n", static_cast<unsigned>(kr));
+        return;
+    }
+    thread_deallocate(thread);
     nfcOid.oid_parent = &sysctl__kern_children;
     nfcOid.oid_number = OID_AUTO;
     nfcOid.oid_kind = int(CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_OID2);
@@ -782,9 +946,5 @@ extern "C" void nuwa_nfc_probe(void)
     nfcOid.oid_descr = "nuwa SN-NCI diagnostic (write 1=RESET+INIT, 2=+RF_DISCOVERY; read packed status)";
     nfcOid.oid_version = SYSCTL_OID_VERSION;
     sysctl_register_oid(&nfcOid);
-    thread_t thread = nullptr;
-    if (kernel_thread_start(nfcThread, nullptr, &thread) == KERN_SUCCESS && thread)
-        thread_deallocate(thread);
-    else
-        native_nfc_stats[0] = -2;
+    gProbeStarted = true;
 }

@@ -51,6 +51,7 @@
 #define NUWA_NFC_PIN_CTL_I2C ((NUWA_NFC_FUNC_QUP1_SE0 << 2) | 3u) /* func 1, pull-up, 2 mA */
 #define NUWA_NFC_PIN_CTL_OUTPUT (1u << 9)                         /* GPIO, output, 2 mA, no pull */
 #define NUWA_NFC_PIN_CTL_INPUT_PULLDOWN 1u
+#define NUWA_NFC_PIN_CTL_INPUT_NOPULL 0u                          /* DTS bias-disable */
 #define NUWA_NFC_IRQ_CFG_BASE ((3u << 5) | (1u << 2) | (1u << 1) | (1u << 4)) /* AP, rising */
 
 /* GIC SPI 353 (i2c@a80000 interrupts <0 0x161 4>) and shared TLMM summary SPI 208. */
@@ -687,6 +688,98 @@ static inline int nuwa_nfc_sm_tick(struct NuwaNfcSm *sm, uint64_t now_ms)
         return 1;
     }
     return 0;
+}
+
+/* Interrupt setup ordering/rollback state: share the TLMM summary line first,
+ * then attach the exclusive SE engine IRQ. A failed share never leaves an SE
+ * handler attached; a failed SE attach keeps tlmmShared so retry does not
+ * re-share and cannot hit a permanent "already attached" error. */
+enum NuwaNfcIrqStep {
+    NuwaNfcIrqNone = 0,
+    NuwaNfcIrqShareTlmm = 1,
+    NuwaNfcIrqAttachSe = 2,
+    NuwaNfcIrqReady = 3,
+};
+
+struct NuwaNfcIrqState {
+    bool tlmmShared;
+    bool seAttached;
+};
+
+static inline int nuwa_nfc_irq_next(const struct NuwaNfcIrqState *st)
+{
+    if (!st)
+        return NuwaNfcIrqNone;
+    if (!st->tlmmShared)
+        return NuwaNfcIrqShareTlmm;
+    if (!st->seAttached)
+        return NuwaNfcIrqAttachSe;
+    return NuwaNfcIrqReady;
+}
+
+static inline int nuwa_nfc_irq_step_done(struct NuwaNfcIrqState *st, int step, int rc)
+{
+    if (!st || rc != 0)
+        return rc ? rc : NuwaNfcErrArg;
+    if (step == NuwaNfcIrqShareTlmm) {
+        st->tlmmShared = true;
+        return NuwaNfcOk;
+    }
+    if (step == NuwaNfcIrqAttachSe) {
+        st->seAttached = true;
+        return NuwaNfcOk;
+    }
+    return NuwaNfcErrUnexpected;
+}
+
+/* Hardware setup rollback plan: restore pins and release private mappings only
+ * while no SE handler is attached; keep shared GPLL0/QUP1 core-AHB votes, the
+ * shared L15B rail vote and an already-registered TLMM share (including its
+ * mapping, since the shared handler cannot be detached) so retries are
+ * idempotent and never cut another driver's supply/clock. */
+struct NuwaNfcRollbackPlan {
+    bool restorePins;
+    bool clearSe0Vote;
+    bool unmapRegions;
+    bool keepSharedVotes;
+    bool keepRail;
+    bool keepTlmmShare;
+};
+
+static inline int nuwa_nfc_rollback_plan(bool pinsConfigured, bool se0BitAdded, bool railVoted,
+                                         bool tlmmShared, bool seAttached,
+                                         struct NuwaNfcRollbackPlan *out)
+{
+    if (!out)
+        return NuwaNfcErrArg;
+    out->restorePins = pinsConfigured && !seAttached;
+    out->clearSe0Vote = se0BitAdded && !seAttached;
+    out->unmapRegions = !seAttached;
+    out->keepSharedVotes = true;
+    out->keepRail = railVoted;
+    out->keepTlmmShare = tlmmShared;
+    return NuwaNfcOk;
+}
+
+/* Saturating packed 16-bit counters for native_nfc_stats[15]: low half counts
+ * sysctl writes, high half counts diagnostic runs and stays <= 0x7fff so the
+ * signed int32 slot never overflows or goes negative. */
+static inline uint32_t nuwa_nfc_packed_inc_low(uint32_t packed)
+{
+    uint32_t low = packed & 0xffffu;
+    const uint32_t high = (packed >> 16) & 0x7fffu;
+    if (low < 0xffffu)
+        ++low;
+    return (high << 16) | low;
+}
+
+static inline uint32_t nuwa_nfc_packed_inc_high(uint32_t packed)
+{
+    const uint32_t low = packed & 0xffffu;
+    uint32_t high = (packed >> 16) & 0x7fffu;
+    if (high < 0x7fffu)
+        ++high;
+    return (high << 16) | low;
 }
 
 #endif

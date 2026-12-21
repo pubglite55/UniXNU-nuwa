@@ -25,6 +25,7 @@ static void test_hardware_facts(void)
     CHECK(NUWA_NFC_PIN_CTL_I2C == 0x7u);
     CHECK(NUWA_NFC_PIN_CTL_OUTPUT == 0x200u);
     CHECK(NUWA_NFC_PIN_CTL_INPUT_PULLDOWN == 1u);
+    CHECK(NUWA_NFC_PIN_CTL_INPUT_NOPULL == 0u);
     CHECK((NUWA_NFC_IRQ_CFG_BASE & 0x1ffu) == 0x76u);
     CHECK(NUWA_NFC_GIC_INTID == 385u && NUWA_NFC_TLMM_INTID == 240u);
     CHECK(NUWA_NFC_I2C_CLK_CFG_1M == 0x11u && NUWA_NFC_I2C_SCL_1M == 0x202012u);
@@ -536,6 +537,90 @@ static void test_state_machine(void)
     CHECK(nuwa_nfc_sm_rx(&sm, &pkt) == 0 && sm.state == NuwaNfcSmNeedInit);
 }
 
+static void test_irq_state(void)
+{
+    struct NuwaNfcIrqState st = {false, false};
+    CHECK(nuwa_nfc_irq_next(NULL) == NuwaNfcIrqNone);
+    CHECK(nuwa_nfc_irq_next(&st) == NuwaNfcIrqShareTlmm);
+
+    /* Failed share changes nothing; retry still asks for the shared TLMM line. */
+    CHECK(nuwa_nfc_irq_step_done(&st, NuwaNfcIrqShareTlmm, -5) == -5);
+    CHECK(!st.tlmmShared && !st.seAttached);
+    CHECK(nuwa_nfc_irq_next(&st) == NuwaNfcIrqShareTlmm);
+
+    /* Share success advances to exclusive SE attach. */
+    CHECK(nuwa_nfc_irq_step_done(&st, NuwaNfcIrqShareTlmm, 0) == 0);
+    CHECK(st.tlmmShared && !st.seAttached);
+    CHECK(nuwa_nfc_irq_next(&st) == NuwaNfcIrqAttachSe);
+
+    /* Failed SE attach preserves tlmmShared; retry must not re-share TLMM. */
+    CHECK(nuwa_nfc_irq_step_done(&st, NuwaNfcIrqAttachSe, 1) == 1);
+    CHECK(st.tlmmShared && !st.seAttached);
+    CHECK(nuwa_nfc_irq_next(&st) == NuwaNfcIrqAttachSe);
+
+    /* SE attach success reaches Ready. */
+    CHECK(nuwa_nfc_irq_step_done(&st, NuwaNfcIrqAttachSe, 0) == 0);
+    CHECK(st.tlmmShared && st.seAttached);
+    CHECK(nuwa_nfc_irq_next(&st) == NuwaNfcIrqReady);
+
+    /* Argument validation, repeat step and invalid step. */
+    CHECK(nuwa_nfc_irq_step_done(NULL, NuwaNfcIrqShareTlmm, 0) == NuwaNfcErrArg);
+    CHECK(nuwa_nfc_irq_step_done(&st, NuwaNfcIrqShareTlmm, 0) == 0);
+    CHECK(nuwa_nfc_irq_step_done(&st, NuwaNfcIrqNone, 0) == NuwaNfcErrUnexpected);
+    CHECK(nuwa_nfc_irq_step_done(&st, NuwaNfcIrqReady, 0) == NuwaNfcErrUnexpected);
+    CHECK(nuwa_nfc_irq_step_done(&st, NuwaNfcIrqAttachSe, 0) == 0);
+}
+
+static void test_rollback_plan(void)
+{
+    struct NuwaNfcRollbackPlan p;
+    CHECK(nuwa_nfc_rollback_plan(false, false, false, false, false, NULL) == NuwaNfcErrArg);
+
+    /* Fresh failure before any pin/clock/rail state: only unmap, keep nothing. */
+    memset(&p, 0xff, sizeof p);
+    CHECK(nuwa_nfc_rollback_plan(false, false, false, false, false, &p) == 0);
+    CHECK(!p.restorePins && !p.clearSe0Vote && p.unmapRegions);
+    CHECK(p.keepSharedVotes && !p.keepRail && !p.keepTlmmShare);
+
+    /* Pins/SE0/rail all added, failure after bus setup before IRQ: restore
+     * private state, retain shared GPLL0/QUP1 votes and the L15B rail vote. */
+    CHECK(nuwa_nfc_rollback_plan(true, true, true, false, false, &p) == 0);
+    CHECK(p.restorePins && p.clearSe0Vote && p.unmapRegions);
+    CHECK(p.keepSharedVotes && p.keepRail && !p.keepTlmmShare);
+
+    /* Share succeeded, SE attach failed: also retain the TLMM share. */
+    CHECK(nuwa_nfc_rollback_plan(true, true, true, true, false, &p) == 0);
+    CHECK(p.restorePins && p.clearSe0Vote && p.unmapRegions);
+    CHECK(p.keepSharedVotes && p.keepRail && p.keepTlmmShare);
+
+    /* If an SE handler is attached, never restore/unmap underneath it. */
+    CHECK(nuwa_nfc_rollback_plan(true, true, true, true, true, &p) == 0);
+    CHECK(!p.restorePins && !p.clearSe0Vote && !p.unmapRegions);
+    CHECK(p.keepSharedVotes && p.keepRail && p.keepTlmmShare);
+}
+
+static void test_packed_counters(void)
+{
+    /* Low half (sysctl writes) saturates at 0xffff without spilling. */
+    CHECK(nuwa_nfc_packed_inc_low(0u) == 1u);
+    CHECK(nuwa_nfc_packed_inc_low(0x0000fffeu) == 0x0000ffffu);
+    CHECK(nuwa_nfc_packed_inc_low(0x0000ffffu) == 0x0000ffffu);
+    CHECK(nuwa_nfc_packed_inc_low(0x00010000u) == 0x00010001u);
+    CHECK(nuwa_nfc_packed_inc_low(0x0001ffffu) == 0x0001ffffu);
+
+    /* High half (diagnostic runs) saturates at 0x7fff so the signed int32
+     * stats[15] slot can never go negative or overflow near INT32_MAX. */
+    CHECK(nuwa_nfc_packed_inc_high(0u) == 0x00010000u);
+    CHECK(nuwa_nfc_packed_inc_high(0x0000ffffu) == 0x0001ffffu);
+    CHECK(nuwa_nfc_packed_inc_high(0x7ffeffffu) == 0x7fffffffu);
+    CHECK(nuwa_nfc_packed_inc_high(0x7fffffffu) == 0x7fffffffu);
+    CHECK(nuwa_nfc_packed_inc_low(0x7fffffffu) == 0x7fffffffu);
+    CHECK(nuwa_nfc_packed_inc_low(0x7fff0000u) == 0x7fff0001u);
+    /* Any stale high sign bit is masked out (never produces a negative slot). */
+    CHECK(nuwa_nfc_packed_inc_low(0xffff0000u) == 0x7fff0001u);
+    CHECK(nuwa_nfc_packed_inc_high(0xffffffffu) == 0x7fffffffu);
+}
+
 int main(void)
 {
     test_hardware_facts();
@@ -545,6 +630,9 @@ int main(void)
     test_nci_frames();
     test_nci_reassembly();
     test_state_machine();
+    test_irq_state();
+    test_rollback_plan();
+    test_packed_counters();
     printf("PASS nuwa nfc: %u checks\n", checks);
     return 0;
 }
