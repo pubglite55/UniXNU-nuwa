@@ -1597,7 +1597,7 @@ static void nuwa_stream_retimer_locked(NuwaStreamStorage *st, const char *reason
     if (!st || !st->running || !st->timer) return;
     const double fps = nuwa_stream_active_fps_locked(st);
     const uint64_t intervalNs = nuwa_camera_interval_ns(fps);
-    dispatch_source_t timer = (dispatch_source_t)st->timer;
+    dispatch_source_t timer = (__bridge dispatch_source_t)st->timer;
     dispatch_source_set_timer(timer, DISPATCH_TIME_NOW, intervalNs, intervalNs / 10u);
     nuwa_cam_log("stream(%s) RETIMER fps=%.2f intervalNs=%llu reason=%s",
                  st->isFront ? "Front-PATTERN" : "Back-PATTERN",
@@ -2362,7 +2362,6 @@ static OSStatus nuwa_stream_set_property(NuwaBaseObjectRef obj, CFStringRef key,
     }
     if ([k isEqualToString:@"FormatIndex"]) {
         if (value && [(__bridge id)value isKindOfClass:NSNumber.class]) {
-            const NuwaStreamFormatSpec *table = st->isFront ? kNuwaFrontFormats : kNuwaBackFormats;
             const size_t count = st->isFront ? (sizeof(kNuwaFrontFormats) / sizeof(kNuwaFrontFormats[0]))
                                              : (sizeof(kNuwaBackFormats) / sizeof(kNuwaBackFormats[0]));
             int32_t idx = [(__bridge NSNumber *)value intValue];
