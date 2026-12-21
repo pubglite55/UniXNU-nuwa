@@ -1,0 +1,162 @@
+diff --git a/NativeDpuGeometry.h b/NativeDpuGeometry.h
+new file mode 100644
+index 0000000..67fd526
+--- /dev/null
++++ b/NativeDpuGeometry.h
+@@ -0,0 +1,84 @@
++// SPDX-License-Identifier: BSD-2-Clause-Patent
++// Aspect-preserving scanout geometry for the SM8550 DPU 9.0 two-pipe scaler path.
++// Pure header (no IOKit dependencies) so host tests can cover the same arithmetic
++// used by NativeLegacyDisplay::flipScaled().
++#pragma once
++#include <stdint.h>
++
++namespace native_dpu_geom {
++
++struct ScaleGeometry {
++    uint32_t srcX = 0, srcY = 0, srcW = 0, srcH = 0;
++    uint32_t pipeSrcX[2] = {0, 0};
++    uint32_t pipeSrcW[2] = {0, 0};
++    uint32_t dstW = 0, dstH = 0;
++};
++
++inline constexpr bool validDims(uint32_t canvasW, uint32_t canvasH,
++                                uint32_t panelW, uint32_t panelH) {
++    return canvasW >= 2u && canvasH && panelW >= 2u && panelH;
++}
++
++// Compute the source rectangle and two-pipe split used by the stock two-VIG
++// full-panel scaler. With preserveAspect=true the canvas is center-cropped to the
++// physical panel aspect ratio ("cover") so a 1284x2778 logical canvas on a
++// 1440x3200 panel no longer receives a +2.71% anisotropic stretch; 1242x2760 or
++// exact 1440x3200 canvases already match the panel aspect and crop nothing.
++// The source width is always split exactly across both pipes (odd widths map the
++// extra column into the right pipe instead of dropping the rightmost column).
++inline constexpr ScaleGeometry computeScaleGeometry(uint32_t canvasW, uint32_t canvasH,
++                                                    uint32_t panelW, uint32_t panelH,
++                                                    bool preserveAspect) {
++    ScaleGeometry g{};
++    if (!validDims(canvasW, canvasH, panelW, panelH)) return g;
++
++    uint32_t sx = 0u, sy = 0u, sw = canvasW, sh = canvasH;
++    if (preserveAspect) {
++        const uint64_t canvasCross = uint64_t(canvasW) * uint64_t(panelH);
++        const uint64_t panelCross = uint64_t(canvasH) * uint64_t(panelW);
++        if (canvasCross > panelCross) {
++            // Canvas wider than panel: keep full height, crop width symmetrically.
++            sh = canvasH;
++            uint32_t cropW = uint32_t((uint64_t(sh) * panelW + panelH / 2u) / panelH);
++            if (cropW > canvasW) cropW = canvasW;
++            if (cropW >= 2u) {
++                sw = cropW;
++                sx = (canvasW - sw) / 2u;
++            }
++        } else if (canvasCross < panelCross) {
++            // Canvas narrower/taller than panel: keep full width, crop height symmetrically.
++            sw = canvasW;
++            uint32_t cropH = uint32_t((uint64_t(sw) * panelH + panelW / 2u) / panelW);
++            if (cropH > canvasH) cropH = canvasH;
++            if (cropH) {
++                sh = cropH;
++                sy = (canvasH - sh) / 2u;
++            }
++        }
++    }
++
++    const uint32_t leftW = sw / 2u;
++    const uint32_t rightW = sw - leftW;
++    g.srcX = sx; g.srcY = sy; g.srcW = sw; g.srcH = sh;
++    g.pipeSrcX[0] = sx;
++    g.pipeSrcW[0] = leftW;
++    g.pipeSrcX[1] = sx + leftW;
++    g.pipeSrcW[1] = rightW;
++    g.dstW = panelW; g.dstH = panelH;
++    return g;
++}
++
++// True when the crop/split stays inside the source canvas and both pipes have
++// at least one source column and total source coverage exactly equals srcW.
++inline constexpr bool geometryValid(const ScaleGeometry &g, uint32_t canvasW, uint32_t canvasH) {
++    if (!g.srcW || !g.srcH || !g.dstW || !g.dstH) return false;
++    if (g.srcX > canvasW || g.srcW > canvasW - g.srcX) return false;
++    if (g.srcY > canvasH || g.srcH > canvasH - g.srcY) return false;
++    if (!g.pipeSrcW[0] || !g.pipeSrcW[1]) return false;
++    if (g.pipeSrcX[0] != g.srcX) return false;
++    if (g.pipeSrcX[1] != g.srcX + g.pipeSrcW[0]) return false;
++    if (g.pipeSrcW[0] + g.pipeSrcW[1] != g.srcW) return false;
++    return true;
++}
++
++}  // namespace native_dpu_geom
+diff --git a/NativeLegacyDisplay.cpp b/NativeLegacyDisplay.cpp
+index 5f0b311..94f9270 100644
+--- a/NativeLegacyDisplay.cpp
++++ b/NativeLegacyDisplay.cpp
+@@ -25,6 +25,7 @@
+ #include <libkern/c++/OSDictionary.h>
+ #include <libkern/c++/OSNumber.h>
+ #include <pexpert/pexpert.h>
++#include "NativeDpuGeometry.h"
+ #if defined(NATIVE_LEGACY_MACOS) && NATIVE_LEGACY_MACOS
+ #include <IOKit/IODeviceTreeSupport.h>
+ #include <libkern/OSKextLib.h>
+@@ -697,6 +698,7 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
+     // display pipe instead of by the GPU (dpu-scale=1). The panel is scanned by two half-width pipes, so each takes half of the
+     // canvas and scales it to half of the panel.
+     bool dpuScale=false,programmedScale=false,pendingScaled=false,shownScaled=false;
++    bool dpuAspectFit=true;
+     bool bootFlushPending=false,recoveringBoot=false,directFault=false;
+     uint32_t dpuPanelW=0,dpuPanelH=0,scaledW=0,scaledH=0;
+     // Every modified word, including the original address and complete stride word.
+@@ -713,8 +715,8 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
+                !(op&((1u<<22)|(1u<<14)|(1u<<13)|1u)) && !decimation;
+     }
+     bool scaledSurface(uint32_t w,uint32_t h,uint64_t stride,uint32_t dstW,uint32_t dstH) const {
+-        // Both pipe halves take an equal share of the canvas (w/2 each; odd widths such as iOS Display Zoom
+-        // 1125x2436 trim 1 right-edge column so both VIG pipes stay symmetric with identical phase step).
++        // The two VIG pipes split the source canvas exactly; odd widths place the extra column in the right
++        // pipe. Aspect-ratio cropping (dpu-aspect=1 default) happens in flipScaled via NativeDpuGeometry.h.
+         return dpuScale && w>=2u && h && h<=dpuPanelH && dstW==dpuPanelW && dstH==dpuPanelH &&
+                stride>=uint64_t(w)*4 && stride<=0xffffu && !(stride&3u);
+     }
+@@ -825,6 +827,8 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
+         native_legacy_direct[22]=mdp[(0x44000+0x04)/4];native_legacy_direct[23]=mdp[(0x45000+0x04)/4];
+         // The scaler is the default now; dpu-scale=0 keeps the GPU path for comparison.
+         unsigned scale=1;PE_parse_boot_argn("dpu-scale",&scale,sizeof scale);
++        unsigned aspect=1;PE_parse_boot_argn("dpu-aspect",&aspect,sizeof aspect);
++        dpuAspectFit=(aspect!=0);
+         const uint32_t outX0=mdp[(kVig[0]+0x10)/4],outX1=mdp[(kVig[1]+0x10)/4];
+         native_legacy_direct[28]=outX0;native_legacy_direct[29]=outX1;
+         if(scale!=0) {
+@@ -960,9 +964,9 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
+         flushPipes();
+     }
+     // Geometry changes only on entry to scaled mode, never on every frame.
+-    void scalePipe(uint32_t vig,uint32_t bootOpVal,uint32_t srcX,uint32_t srcW,uint32_t srcH,uint32_t dstW,uint32_t dstH) {
++    void scalePipe(uint32_t vig,uint32_t bootOpVal,uint32_t srcX,uint32_t srcY,uint32_t srcW,uint32_t srcH,uint32_t dstW,uint32_t dstH) {
+         const uint32_t size=pipeSize(srcW,srcH),out=pipeSize(dstW,dstH);
+-        mdp[(vig+0x08)/4]=srcX;
++        mdp[(vig+0x08)/4]=(srcY<<16)|(srcX&0xffffu);
+         mdp[(vig+0x00)/4]=size;
+         // Enable SW pixel extension override (MDSS_MDP_OP_PE_OVERRIDE) so SW_PIX_EXT registers take effect.
+         mdp[(vig+0x38)/4]=bootOpVal|(1u<<31);
+@@ -982,14 +986,16 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
+         mdp[(sc+0x04)/4]=(1u<<31)|(3u<<16)|(1u<<14)|1u|(alpha?((1u<<29)|(1u<<10)):0);
+     }
+     void flipScaled(uint32_t iova,uint32_t stride,uint32_t canvasW,uint32_t canvasH) {
+-        // Geometry is rewritten when the canvas size changes, never per frame.
++        // Geometry is rewritten when the canvas size changes, never per frame. Aspect-preserving cover crop
++        // removes the 1284x2778->1440x3200 anisotropic stretch; dpu-aspect=0 restores the full-canvas split.
+         const bool reprogram=!programmedScale || canvasW!=scaledW || canvasH!=scaledH;
+-        const uint32_t halfW=canvasW/2;
++        const native_dpu_geom::ScaleGeometry geom=
++            native_dpu_geom::computeScaleGeometry(canvasW,canvasH,dpuPanelW,dpuPanelH,dpuAspectFit);
+         shownStride=stride;scaledW=canvasW;scaledH=canvasH;
+         for(unsigned k=0;k<2;++k) {
+             const uint32_t vig=kVig[k];
+             mdp[(vig+0x14)/4]=iova;mdp[(vig+0x24)/4]=(bootStride[k]&0xffff0000u)|stride;
+-            if(reprogram)scalePipe(vig,bootOp[k],k?halfW:0,halfW,canvasH,dpuPanelW/2,dpuPanelH);
++            if(reprogram)scalePipe(vig,bootOp[k],geom.pipeSrcX[k],geom.srcY,geom.pipeSrcW[k],geom.srcH,dpuPanelW/2,dpuPanelH);
+         }
+         programmedScale=true;flushPipes();
+     }
