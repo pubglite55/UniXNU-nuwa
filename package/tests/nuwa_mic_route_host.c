@@ -78,6 +78,10 @@ int main(void)
     CHECK(m2.rate == 48000 && m2.bits == 16 && m2.channels == 2);
     CHECK(nuwa_mic_period_bytes(0, 480) == 960 && nuwa_mic_period_bytes(1, 480) == 960 && nuwa_mic_period_bytes(2, 480) == 1920);
     CHECK(nuwa_mic_frames_from_bytes(960, 0) == 480 && nuwa_mic_frames_from_bytes(1920, 2) == 480);
+    CHECK(nuwa_mic_align_offset(0, 1, 960) == 0 && nuwa_mic_align_offset(1, 1, 960) == 0);
+    CHECK(nuwa_mic_align_offset(0, 2, 1920) == 0 && nuwa_mic_align_offset(2, 2, 1920) == 0);
+    CHECK(nuwa_mic_align_offset(3, 2, 1920) == 0 && nuwa_mic_align_offset(6, 2, 1920) == 4);
+    CHECK(nuwa_mic_align_offset(1920, 2, 1920) == 0 && nuwa_mic_align_offset(1921, 2, 1920) == 0);
 
     NuwaWcd938xMicPlan p0, p1, p2;
     CHECK(!nuwa_wcd938x_mic_plan(0, NULL));

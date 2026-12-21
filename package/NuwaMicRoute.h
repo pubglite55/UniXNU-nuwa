@@ -65,6 +65,15 @@ static inline uint32_t nuwa_mic_frames_from_bytes(uint32_t bytes, unsigned mode)
     return channels ? bytes / (channels * 2u) : 0u;
 }
 
+/* Aligns a returned capture offset down to a whole interleaved frame boundary (2 B mono, 4 B stereo). */
+static inline uint32_t nuwa_mic_align_offset(uint32_t offset, unsigned channels, uint32_t capBytes)
+{
+    if (channels != 2u) channels = 1u;
+    if (offset >= capBytes) return 0u;
+    const uint32_t frameBytes = channels * 2u;
+    return offset & ~(frameBytes - 1u);
+}
+
 static inline unsigned nuwa_mic_boot_mode(int present, unsigned raw)
 {
     return present ? nuwa_mic_mode_sanitize(raw) : NUWA_MIC_MODE_DEFAULT;

@@ -29,8 +29,12 @@ def main():
         raise SystemExit('NuwaMicRoute.h: default mic mode must stay 0')
     if '#define NUWA_AMP_ROUTE_DEFAULT NUWA_AMP_ROUTE_STEREO' not in amp_h:
         raise SystemExit('NuwaAmpRoute.h: default amp route must stay stereo')
-    if 'Opts = 0' not in headset_h and 'opts = 0' not in headset_h:
+    if not re.search(r'^\s*\*\s*Safety default: opts = 0\.', headset_h, re.M):
         raise SystemExit('NuwaHeadsetCore.h: default disabled contract marker missing')
+    if not re.search(r'^#define NUWA_HEADSET_OPT_ALL 0x0fu$', headset_h, re.M):
+        raise SystemExit('NuwaHeadsetCore.h: capability mask missing')
+    if not re.search(r'nuwa_headset_init\(NuwaHeadsetStateMachine \*sm, uint32_t opts\)', headset_h):
+        raise SystemExit('NuwaHeadsetCore.h: init signature changed')
     if 'NuwaHeadsetCore.h' in audio or 'nuwa_headset_' in audio:
         raise SystemExit('AudioProbe.cpp must not include or call the host-only NuwaHeadsetCore scaffold by default')
     for marker in ('#include "NuwaMicRoute.h"', '#include "NuwaWcd938xMic.h"', '#include "NuwaAmpRoute.h"',

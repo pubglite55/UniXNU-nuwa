@@ -303,16 +303,16 @@ static inline int nuwa_headset_step(NuwaHeadsetStateMachine *sm, NuwaHeadsetEven
         return 0;
 
     case NuwaHeadsetStateSwitching:
-        if (ev == NuwaHeadsetEventRemove || ev == NuwaHeadsetEventFsaError ||
-            ev == NuwaHeadsetEventRxError) {
+        if (ev == NuwaHeadsetEventRemove) {
+            nh_emit_off(sm, out, NUWA_HEADSET_DEBOUNCE_REMOVE_MS);
+            sm->state = NuwaHeadsetStateDebounceRemove;
+            sm->timer_ms = NUWA_HEADSET_DEBOUNCE_REMOVE_MS;
+            return 1;
+        }
+        if (ev == NuwaHeadsetEventFsaError || ev == NuwaHeadsetEventRxError) {
             nh_emit_off(sm, out, NUWA_HEADSET_RX_POWER_DOWN_MS);
-            if (ev == NuwaHeadsetEventRemove) {
-                sm->state = NuwaHeadsetStateDebounceRemove;
-                sm->timer_ms = NUWA_HEADSET_DEBOUNCE_REMOVE_MS;
-            } else {
-                sm->error_count++;
-                sm->state = NuwaHeadsetStateError;
-            }
+            sm->error_count++;
+            sm->state = NuwaHeadsetStateError;
             return 1;
         }
         if (ev == NuwaHeadsetEventRxSettled || ev == NuwaHeadsetEventTimeout ||

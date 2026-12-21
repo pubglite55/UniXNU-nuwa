@@ -898,7 +898,8 @@ void captured(const ArAnswer &a) {
     const uint32_t capBytes = gAudio.capBytes ? gAudio.capBytes : kCapBytes;
     const unsigned capChannels = gAudio.capChannels ? gAudio.capChannels : 1u;
     const uint32_t slot = (uint32_t)((a.address - (gAudio.dspAddr + kCapOffset)) / capBytes) % kCapSlots;
-    const uint32_t offset = a.offset < capBytes ? a.offset & ~1u : 0, bytes = a.data_bytes < capBytes - offset ? a.data_bytes : capBytes - offset;
+    const uint32_t offset = nuwa_mic_align_offset(a.offset, capChannels, capBytes);
+    const uint32_t bytes = a.data_bytes < capBytes - offset ? a.data_bytes : capBytes - offset;
     const int16_t *src = reinterpret_cast<const int16_t *>(gAudio.bufferVa + kCapOffset + slot * capBytes + offset);
     const uint32_t total = bytes / 2, count = capChannels > 1u ? total / capChannels : total;
     syncCapture();

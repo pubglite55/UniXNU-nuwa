@@ -43,7 +43,10 @@ startup and graph flow but build the codec steps from `nuwa_wcd938x_mic_plan()`.
 Capture period size is `nuwa_mic_period_bytes(mode, 480)` (960 B mono, 1920 B
 dual) within the second half of the DSP buffer (`kCapOffset = 32 KiB`, 8 slots
 × 1920 B = 15360 B <= 32 KiB; static assertion added). The mono HAL ring takes
-channel 0 for 2ch captures; diagnostics count all returned channel samples.
+channel 0 for 2ch captures; returned offsets are aligned down to whole
+interleaved frames (`nuwa_mic_align_offset`: 2 B mono, 4 B stereo) so a DSP
+offset cannot select the wrong channel; diagnostics count all returned channel
+samples.
 
 ## 2. CS35L41 speaker / top-only handset scaffold (`NuwaAmpRoute.h`)
 
@@ -87,7 +90,9 @@ claims):
 - State transitions: blocked -> detached -> probing -> debounce-insert ->
   switching -> present-headphone/present-headset; remove goes through
   debounce-remove then safe teardown (codec/HPH/RX off, FSA off, GPIO7 idle
-  low); FSA/RX errors while present force safe teardown and enter error state.
+  low); a remove during switching tears down immediately and still requests the
+  full 200 ms remove debounce delay; FSA/RX errors while present force safe
+  teardown and enter error state.
 - Placeholder FSA registers in the scaffold: device ID `0x00` (`0x01`),
   switch `0x05` (off `0x00`, headphone `0x01`, headset `0x03`), enable `0x06`
   (off `0x00`, on `0x01`). These are contract placeholders; verify against the

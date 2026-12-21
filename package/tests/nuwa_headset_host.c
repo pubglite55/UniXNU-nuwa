@@ -153,11 +153,32 @@ int main(void)
     CHECK(a.gpio7_level == 0 && a.fsa_write_count == 2 && a.rx_macro_enable == 0 && a.hph_enable == 0 &&
           sm.state == NuwaHeadsetStateError && sm.error_count == 1);
 
-    /* Remove during switch settle immediately turns FSA/GPIO7 off. */
+    /* Remove during switch settle turns FSA/GPIO7 off and preserves the 200 ms remove debounce. */
     drive_to_present(&sm, NuwaHeadsetAccessoryHeadphone);
     CHECK(nuwa_headset_step(&sm, NuwaHeadsetEventRemove, 0, &a) == 0 && sm.state == NuwaHeadsetStateDebounceRemove);
     CHECK(nuwa_headset_step(&sm, NuwaHeadsetEventFsaError, 0, &a) == 1 && a.gpio7_level == 0 && a.rx_macro_enable == 0 &&
           sm.state == NuwaHeadsetStateError);
+
+    /* Switching -> Remove (e.g. during a headset type switch settle) tears down and returns 200 ms debounce delay. */
+    drive_to_present(&sm, NuwaHeadsetAccessoryHeadphone);
+    CHECK(nuwa_headset_step(&sm, NuwaHeadsetEventInsertHeadset, 0, &a) == 1 && sm.state == NuwaHeadsetStateSwitching);
+    CHECK(nuwa_headset_step(&sm, NuwaHeadsetEventRemove, 5, &a) == 1);
+    CHECK(a.gpio7_level == 0 && a.fsa_write_count == 2 && a.fsa_writes[0].value == NUWA_HEADSET_FSA_ENABLE_OFF &&
+          a.fsa_writes[1].value == NUWA_HEADSET_FSA_SWITCH_OFF && a.rx_macro_enable == 0 && a.hph_enable == 0 &&
+          a.headset_mic_enable == 0 && a.mbhc_enable == 0);
+    CHECK(a.delay_ms == NUWA_HEADSET_DEBOUNCE_REMOVE_MS && sm.state == NuwaHeadsetStateDebounceRemove &&
+          sm.timer_ms == NUWA_HEADSET_DEBOUNCE_REMOVE_MS && sm.gpio7_level == 0 && sm.rx_macro_on == 0);
+    CHECK(nuwa_headset_step(&sm, NuwaHeadsetEventNone, NUWA_HEADSET_DEBOUNCE_REMOVE_MS - 1, &a) == 0 && no_actions(&a));
+    CHECK(nuwa_headset_step(&sm, NuwaHeadsetEventNone, NUWA_HEADSET_DEBOUNCE_REMOVE_MS, &a) == 1 &&
+          a.gpio7_level == 0 && a.fsa_write_count == 2 && sm.state == NuwaHeadsetStateDetached &&
+          sm.accessory == NuwaHeadsetAccessoryNone);
+
+    /* Switching -> Remove immediately after enter also returns the 200 ms debounce delay. */
+    drive_to_present(&sm, NuwaHeadsetAccessoryHeadset);
+    CHECK(nuwa_headset_step(&sm, NuwaHeadsetEventInsertHeadphone, 0, &a) == 1 && sm.state == NuwaHeadsetStateSwitching);
+    CHECK(nuwa_headset_step(&sm, NuwaHeadsetEventRemove, 0, &a) == 1);
+    CHECK(a.gpio7_level == 0 && a.delay_ms == NUWA_HEADSET_DEBOUNCE_REMOVE_MS &&
+          sm.state == NuwaHeadsetStateDebounceRemove && sm.timer_ms == NUWA_HEADSET_DEBOUNCE_REMOVE_MS);
 
     /* Debounce cancellation: insert then remove before timeout produces cleanup only after remove debounce. */
     nuwa_headset_init(&sm, NUWA_HEADSET_OPT_ALL);
