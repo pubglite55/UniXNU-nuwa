@@ -604,6 +604,23 @@ if BUILD == '22G100':
                       DEVICE / 'package/NuwaVcpCfgReady.h',
                       DEVICE / 'camera/vcp_hevc.cfg']
 
+    # Camera Phase 2B (iOS 18.6.2 22G100 / D64AP): SM8550 QcomCamera pure-kernel
+    # CAMSS core (nuwa default 4-stream / sheng reference) + Darwin IOKit bridge.
+    qcam = DEVICE / 'drivers/QcomCamera'
+    qcam_out = OUT / 'qcom-camera'
+    qcam_objects = [Path(line.split(' ', 1)[1]) for line in run([
+        sys.executable, ROOT / 'scripts/build-qcom-camera.py', qcam, qcam_out, '--tree', ROOT],
+        text=True, timeout=3600).splitlines() if line.startswith('OBJ ')]
+    require(len(qcam_objects) >= 10, 'QcomCamera core object set')
+    compile_cpp(qcam / 'kernel/QcomCameraDarwin.cpp', OUT / 'QcomCameraDarwin.o',
+                ('-Os', '-I', str(qcam / 'include'), '-I', str(qcam / 'kernel')))
+    video_objects += qcam_objects + [OUT / 'QcomCameraDarwin.o']
+    video_sources += [ROOT / 'scripts/build-qcom-camera.py',
+                      qcam / 'kernel/QcomCameraDarwin.cpp', qcam / 'kernel/QcomCameraDarwin.h']
+    for qdir in ('include', 'src'):
+        video_sources += sorted((qcam / qdir).glob('*.h'))
+    video_sources += sorted((qcam / 'src').glob('*.c'))
+
 compile_cpp(KITS / 'NuwaStage1Stubs.cpp', OUT / 'NuwaStage1Stubs.o', stub_flags)
 
 hid_abi = json.loads(abi_fixture('hid-device').read_text())
