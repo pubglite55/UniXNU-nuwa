@@ -14,6 +14,7 @@ typedef struct {
     uint32_t reg[0x1000 / 4];        /* plain registers */
     uint32_t status;                 /* M_IRQ status */
     int active, op, hold, length, address;
+    int hold_cmd;                    /* the preceding write held the stop condition for a read phase */
     uint32_t rx, rx_count;
     int present, mute, cancel_ack, abort_ack;
     uint8_t slave[256], pointer;
@@ -78,17 +79,21 @@ static void eng_write(void *ctx, uint32_t r, uint32_t v)
         if (e->active) {e->status |= GENI_M_ILLEGAL_CMD | GENI_M_CMD_DONE; return;}
         e->op = (int)(v >> 27); e->address = (int)((v >> 9) & 0x7f); e->hold = (v & GENI_STOP_STRETCH) != 0; e->active = 1;
         if (e->op == GENI_OP_WRITE) {
+            e->hold_cmd = e->hold;
             e->length = (int)e->reg[GENI_TX_LEN / 4];
             if (e->reg[GENI_TX_WATERMARK / 4] && !e->mute) e->status |= GENI_M_TX_WATERMARK;
         } else {
             const uint32_t n = e->reg[GENI_RX_LEN / 4];
-            CHECK(e->op == GENI_OP_READ && (n == 1 || n > 4 || (e->address == 0x40 && n == 4)));
+            const int direct = !e->hold_cmd;
+            e->hold_cmd = 0;
+            CHECK(e->op == GENI_OP_READ && (direct ? n >= 1 : (n == 1 || n > 4 || (e->address == 0x40 && n == 4))));
             if (e->mute) return;
             if (!e->present) {e->status |= (1u << 10) | GENI_M_CMD_DONE; e->active = 0; return;}
-            if (n > 4) {
+            if (direct || n > 4) {
                 CHECK((e->reg[GENI_M_IRQ_EN / 4] & (GENI_M_RX_WATERMARK | GENI_M_RX_LAST)) == (GENI_M_RX_WATERMARK | GENI_M_RX_LAST));
                 CHECK(e->reg[GENI_RX_WATERMARK / 4] && e->reg[GENI_RX_WATERMARK / 4] < e->depth);
-                e->rx_total = e->short_read ? e->short_read : n; e->rx_sent = 0; e->rx_level = 0; e->rx_head = 0; e->stream_pos = e->pointer;
+                e->rx_total = e->short_read ? e->short_read : n; e->rx_sent = 0; e->rx_level = 0; e->rx_head = 0;
+                if (!direct) e->stream_pos = e->pointer;
                 rx_refill(e);
                 return;
             }
@@ -318,6 +323,38 @@ int main(void)
         int r = GeniPending;
         for (unsigned i = 0; r == GeniPending && i < 64; ++i) r = geni_i2c_poll(&b);
         CHECK(r == GeniFailed && b.error == GeniErrNoData && e.rx_level == 0 && e.reg[GENI_M_IRQ_EN / 4] == GENI_M_IRQ_WANTED);
+    }
+    /* Raw I2C reads (no register write phase): a 3-byte NCI header then a 68-byte
+       payload stream continuing from the previous read's position. */
+    {
+        uint8_t hdr[3], payload[68];
+        for (unsigned i = 0; i < sizeof e.stream; ++i) e.stream[i] = (uint8_t)(i * 3u + 0x5au);
+        e.stream_pos = 0; e.short_read = 0; e.rx_total = 0;
+        CHECK(geni_i2c_start_read_only_buffer(&b, NULL, 3) == -1);
+        CHECK(geni_i2c_start_read_only_buffer(&b, hdr, 0) == -1);
+        CHECK(geni_i2c_start_read_only_buffer(&b, hdr, 3) == 0 && !e.hold && !e.hold_cmd);
+        {
+            int r = GeniPending;
+            for (unsigned i = 0; r == GeniPending && i < 32; ++i) r = geni_i2c_poll(&b);
+            CHECK(r == GeniDone && e.reg[GENI_M_IRQ_EN / 4] == GENI_M_IRQ_WANTED && b.rx_buffer == NULL);
+        }
+        for (unsigned i = 0; i < 3; ++i) CHECK(hdr[i] == (uint8_t)(i * 3u + 0x5au));
+        CHECK(geni_i2c_start_read_only_buffer(&b, payload, 68) == 0);
+        {
+            int r = GeniPending;
+            for (unsigned i = 0; r == GeniPending && i < 128; ++i) r = geni_i2c_poll(&b);
+            CHECK(r == GeniDone && b.rx_done == 68 && e.rx_level == 0);
+        }
+        for (unsigned i = 0; i < 68; ++i) CHECK(payload[i] == (uint8_t)((i + 3u) * 3u + 0x5au));
+        /* A short raw read fails and leaves no words behind. */
+        e.short_read = 2;
+        CHECK(geni_i2c_start_read_only_buffer(&b, payload, 5) == 0);
+        {
+            int r = GeniPending;
+            for (unsigned i = 0; r == GeniPending && i < 32; ++i) r = geni_i2c_poll(&b);
+            CHECK(r == GeniFailed && b.error == GeniErrNoData && e.rx_level == 0);
+        }
+        e.short_read = 0; e.rx_total = 0;
     }
     /* The register transfers still work after buffered ones. */
     e.rx_total = 0; e.short_read = 0;

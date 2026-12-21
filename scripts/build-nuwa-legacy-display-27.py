@@ -427,6 +427,7 @@ compile_cpp(KITS / 'ThermalProbe.cpp', OUT / 'ThermalProbe.o', ('-I', str(KITS))
 compile_cpp(KITS / 'NuwaPanelProbe.cpp', OUT / 'NuwaPanelProbe.o', ('-I', str(KITS)))
 compile_cpp(KITS / 'NuwaHapticsProbe.cpp', OUT / 'NuwaHapticsProbe.o', ('-I', str(KITS)))
 compile_cpp(KITS / 'NuwaFlashProbe.cpp', OUT / 'NuwaFlashProbe.o', ('-I', str(KITS)))
+compile_cpp(KITS / 'NuwaNfcProbe.cpp', OUT / 'NuwaNfcProbe.o', ('-I', str(KITS)))
 gpu_includes = tuple(
     x for d in (
         'kits/sheng',
@@ -851,14 +852,14 @@ run(['xcrun', 'ar', 'rcs', archive, late, OUT / 'original-bindings.o', OUT / 'or
      hid_late, OUT / 'hid-bindings.o', OUT / 'hid-addresses.o', OUT / 'HidInputProbe.o',
      nuwa_sensor_hid_late, OUT / 'NuwaSensorsProbe.o',
      OUT / 'ButtonProbe.o', OUT / 'NuwaFtm5Touch.o', OUT / 'CpuFreqProbe.o',
-     OUT / 'ThermalProbe.o', OUT / 'NuwaPanelProbe.o', OUT / 'NuwaHapticsProbe.o', OUT / 'NuwaFlashProbe.o', *rtc_objects, OUT / 'GpuPowerProbe.o', OUT / 'NuwaStage1Stubs.o', *adsp_objects, *hw_objects, *video_objects, *usb_objects])
+     OUT / 'ThermalProbe.o', OUT / 'NuwaPanelProbe.o', OUT / 'NuwaHapticsProbe.o', OUT / 'NuwaFlashProbe.o', OUT / 'NuwaNfcProbe.o', *rtc_objects, OUT / 'GpuPowerProbe.o', OUT / 'NuwaStage1Stubs.o', *adsp_objects, *hw_objects, *video_objects, *usb_objects])
 
 if BUILD == '22G100':
     symbols = run(['xcrun', 'nm', '-gU', archive], text=True).splitlines()
     for symbol in ('_sheng_bluetooth_probe', '_qbt_boot', '_qbt_transport_init', '_qbt_geni_prepare',
                    '_sm8550_geni_uart14_source', '_sm8550_gcc_update32', '_sm8550_qup_dma_attach',
                    '_sheng_video_probe', '_qcom_iris_video_publish', '_vt_paravirt_attach',
-                   '_nuwa_camera_probe', '_nuwa_camera_service_start', '_nuwa_flash_probe', '_nuwa_ir_probe'):
+                   '_nuwa_camera_probe', '_nuwa_camera_service_start', '_nuwa_flash_probe', '_nuwa_ir_probe', '_nuwa_nfc_probe'):
         require(sum(line.split()[-2:] == ['T', symbol] for line in symbols) == 1,
                 f'missing or duplicate Bluetooth archive definition: {symbol}')
 
@@ -915,6 +916,8 @@ sources = [
     KITS / 'NuwaHapticsCore.h',
     KITS / 'NuwaFlashProbe.cpp',
     KITS / 'NuwaFlashCore.h',
+    KITS / 'NuwaNfcProbe.cpp',
+    KITS / 'NuwaNfcCore.h',
     *rtc_sources,
     KITS / 'GpuPowerProbe.cpp',
     KITS / 'GpuPowerBoard.h',

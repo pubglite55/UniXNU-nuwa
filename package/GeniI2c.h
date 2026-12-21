@@ -108,9 +108,12 @@ int geni_i2c_start_read(GeniI2c *g, uint8_t reg);
 int geni_i2c_start_write_bytes(GeniI2c *g, const uint8_t *bytes, uint32_t length);
 int geni_i2c_start_read_bytes(GeniI2c *g, const uint8_t *bytes, uint32_t length, uint32_t read_length);
 /* Buffered forms of any length: write length bytes from bytes; or write command_length (1..8) bytes holding the stop condition, then
- * read length bytes into buffer. RX watermark and last interrupts are enabled for the read only. */
+ * read length bytes into buffer. RX watermark and last interrupts are enabled for the read only.
+ * geni_i2c_start_read_only_buffer starts a raw I2C read (address + read) with no preceding command
+ * bytes, as NXP NCI streaming transports require. RX watermark/last interrupts are enabled for it. */
 int geni_i2c_start_write_buffer(GeniI2c *g, const uint8_t *bytes, uint32_t length);
 int geni_i2c_start_read_buffer(GeniI2c *g, const uint8_t *command, uint32_t command_length, uint8_t *buffer, uint32_t length);
+int geni_i2c_start_read_only_buffer(GeniI2c *g, uint8_t *buffer, uint32_t length);
 /* Feeds M_IRQ status bits (already cleared by whoever read them). Returns GeniPending, GeniDone (read value in g->data) or GeniFailed.
  * An error without CMD_DONE remains busy; its first status/phase is kept until completion or the caller's timeout ladder. */
 int geni_i2c_event(GeniI2c *g, uint32_t status);
