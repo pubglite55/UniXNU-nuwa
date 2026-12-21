@@ -1,8 +1,70 @@
 diff --git a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
-index 46ac004..5e9a259 100644
+index 46ac004..ecd4e7b 100644
 --- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
 +++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
-@@ -10635,6 +10635,12 @@ static BOOL nm_v2_struct_has_indirect_resource(MTLStructType *st, uint32_t depth
+@@ -1501,6 +1501,61 @@ static void nm_v2_note_error_once(const char *domain, NSInteger code, NSString *
+     if (fresh) nm_v2_oslog_err("%s error %ld: %s", domain, (long)code, text);
+ }
+ 
++// iOS 18.6.2 22G100 PhotosUICore: -[PXGMetalRenderer _setupYCbCrMatrices] builds the 0x300-byte
++// ycbcr_matrices buffer at self+0x30 (fragment buffer 3), but it has no callers in 22G100
++// (_setupConstantBuffers only tail-calls _setupSquareGeometryBuffer). Without that buffer,
++// _createPipelineStateForColorProgram:... records FC3 bit 3 (has_ycbcr_matrix) as 0 and
++// _drawSpritesWithRenderPass: skips binding fragment buffer 3, so the 2-plane R8/RG8 YCbCr
++// fallback samples raw Y/Cb/Cr without the YCbCr->RGB matrix (orange/red tint). Restore the
++// matrix setup after _setupConstantBuffers runs, once PXGMetalRenderer is loaded.
++static thread_local bool sNmV2PxgYcbcrHookReentry = false;
++static void nm_v2_ensure_pxg_ycbcr_matrix_setup(void) {
++    // 0 = pending (retry until PXGMetalRenderer loads), 1 = installed, 2 = installing,
++    // 3 = class present but method signature incompatible (permanent no-op).
++    static std::atomic<int> sState{0};
++    if (sState.load(std::memory_order_acquire) != 0) return;
++    int expected = 0;
++    if (!sState.compare_exchange_strong(expected, 2, std::memory_order_acq_rel)) return;
++    Class cls = objc_getClass("PXGMetalRenderer");
++    if (!cls) {
++        // PhotosUICore may not be loaded yet in this process; retry on the next device setup call.
++        sState.store(0, std::memory_order_release);
++        return;
++    }
++    SEL cbSel = sel_registerName("_setupConstantBuffers");
++    SEL ycbcrSel = sel_registerName("_setupYCbCrMatrices");
++    Method cbMethod = class_getInstanceMethod(cls, cbSel);
++    Method ycbcrMethod = class_getInstanceMethod(cls, ycbcrSel);
++    const char *cbEnc = cbMethod ? method_getTypeEncoding(cbMethod) : nullptr;
++    const char *ycbcrEnc = ycbcrMethod ? method_getTypeEncoding(ycbcrMethod) : nullptr;
++    const bool cbOk = cbEnc && strcmp(cbEnc, "v16@0:8") == 0;
++    const bool ycbcrOk = ycbcrEnc && strcmp(ycbcrEnc, "v16@0:8") == 0;
++    if (!cbOk || !ycbcrOk) {
++        os_log(OS_LOG_DEFAULT,
++               "NativeAdrenoMetalV2: PXGMetalRenderer YCbCr hook skipped: _setupConstantBuffers=%{public}s _setupYCbCrMatrices=%{public}s",
++               cbEnc ? cbEnc : "(missing)", ycbcrEnc ? ycbcrEnc : "(missing)");
++        sState.store(3, std::memory_order_release);
++        return;
++    }
++    static auto sCbOriginal = reinterpret_cast<void (*)(id, SEL)>(method_getImplementation(cbMethod));
++    static SEL sCbSel = cbSel;
++    static SEL sYcbcrSel = ycbcrSel;
++    method_setImplementation(cbMethod, imp_implementationWithBlock(^(id selfObj) {
++        if (sNmV2PxgYcbcrHookReentry) {
++            // Guard against a future/external _setupYCbCrMatrices calling back into
++            // _setupConstantBuffers: run the original once without recursing into YCbCr setup.
++            sCbOriginal(selfObj, sCbSel);
++            return;
++        }
++        sNmV2PxgYcbcrHookReentry = true;
++        sCbOriginal(selfObj, sCbSel);
++        ((void (*)(id, SEL))objc_msgSend)(selfObj, sYcbcrSel);
++        sNmV2PxgYcbcrHookReentry = false;
++    }));
++    os_log(OS_LOG_DEFAULT, "NativeAdrenoMetalV2: restored PXGMetalRenderer _setupYCbCrMatrices after _setupConstantBuffers");
++    sState.store(1, std::memory_order_release);
++}
++
+ // Marks a Metal entry point the driver does not implement or only partly honours: the first call per
+ // process and call site is logged, so the unified log shows which missing features clients reach.
+ #define NM_V2_NOTE_UNSUPPORTED(detail)                                                               \
+@@ -10635,6 +10690,12 @@ static BOOL nm_v2_struct_has_indirect_resource(MTLStructType *st, uint32_t depth
  - (NSData *)pluginReturnData { return _pluginReturnData; }
  @end
  
@@ -15,7 +77,7 @@ index 46ac004..5e9a259 100644
  @interface NMV2FunctionReflection : MTLFunctionReflection {
  @public
      NSArray<NMV2Argument *> *_bindings;
-@@ -10644,7 +10650,17 @@ static BOOL nm_v2_struct_has_indirect_resource(MTLStructType *st, uint32_t depth
+@@ -10644,7 +10705,17 @@ static BOOL nm_v2_struct_has_indirect_resource(MTLStructType *st, uint32_t depth
  - (NSArray *)bindings { return _bindings ?: @[]; }
  - (NSArray *)arguments { return _bindings ?: @[]; }
  - (NSArray *)builtInArguments { return @[]; }
@@ -34,7 +96,7 @@ index 46ac004..5e9a259 100644
  - (NSString *)userAnnotation { return nil; }
  @end
  
-@@ -11383,6 +11399,7 @@ static inline void nm_v2_note_sync_diag(std::atomic<uint64_t> &counter, bool for
+@@ -11383,6 +11454,7 @@ static inline void nm_v2_note_sync_diag(std::atomic<uint64_t> &counter, bool for
  @interface NMV2BinaryArchive : NMV2Object <MTLBinaryArchive> {
  @public
      __weak id<MTLDevice> _device;
@@ -42,7 +104,7 @@ index 46ac004..5e9a259 100644
  }
  @property(copy, nullable) NSString *label;
  @end
-@@ -17284,17 +17301,18 @@ static inline uint16_t nm_v2_heap_color_layout_for_desc(MTLTextureDescriptor *de
+@@ -17284,17 +17356,18 @@ static inline uint16_t nm_v2_heap_color_layout_for_desc(MTLTextureDescriptor *de
      // v264: Enable Adreno 750 TILE6_3 (TILE_ALL) for multi-mip, multi-slice (2DArray/Cube),
      // BC/ASTC compressed, and Private/ShaderRead heap color textures so TPL1/UCHE get full 2D
      // macrotile cache locality instead of LINEAR thrashing.
@@ -65,25 +127,52 @@ index 46ac004..5e9a259 100644
                      desc.storageMode == MTLStorageModePrivate ||
                      desc.storageMode == MTLStorageModeMemoryless ||
                      sharedRtAllowed)) {
-@@ -19252,9 +19270,9 @@ static BOOL nm_v2_extract_fc_values(NMV2Function *fn,
+@@ -19251,10 +19324,35 @@ static BOOL nm_v2_extract_fc_values(NMV2Function *fn,
+         SEL sName = NSSelectorFromString(@"name");
          SEL sType = NSSelectorFromString(@"dataType");
          SEL sData = NSSelectorFromString(@"data");
++        SEL sDeclType = NSSelectorFromString(@"type");
++        std::map<uint32_t, MTLDataType> declTypeByIndex;
++        for (MTLFunctionConstant *decl in fcDict.allValues) {
++            if (!decl || ![decl respondsToSelector:sIdx] || ![decl respondsToSelector:sDeclType]) continue;
++            const NSUInteger declIdx = ((NSUInteger (*)(id, SEL))objc_msgSend)(decl, sIdx);
++            const MTLDataType declType = ((MTLDataType (*)(id, SEL))objc_msgSend)(decl, sDeclType);
++            declTypeByIndex[(uint32_t)declIdx] = declType;
++        }
  
 -        auto recordFcEntry = [&](uint32_t idx, MTLDataType dt, const void *ptr) -> BOOL {
 +        auto recordFcEntry = [&](uint32_t idx, MTLDataType dt, id item) -> BOOL {
++            if (!item) {
++                if (error) {
++                    *error = nm_make_error(NM_V2_ERR_INVALID_ARG,
++                                           [NSString stringWithFormat:@"missing function constant value at index %u", idx]);
++                }
++                return NO;
++            }
++            const auto declIt = declTypeByIndex.find(idx);
++            if (declIt != declTypeByIndex.end() && declIt->second != dt) {
++                if (error) {
++                    *error = nm_make_error(
++                        NM_V2_ERR_UNSUPPORTED,
++                        [NSString stringWithFormat:@"function constant dataType mismatch at index %u: declared %lu, provided %lu",
++                                                   idx, (unsigned long)declIt->second, (unsigned long)dt]);
++                }
++                return NO;
++            }
              uint32_t airType = 0, airSize = 0;
 -            if (!ptr || !nm_v2_map_mtl_fc_type(dt, &airType, &airSize) || airSize == 0 ||
-+            if (!item || !nm_v2_map_mtl_fc_type(dt, &airType, &airSize) || airSize == 0 ||
++            if (!nm_v2_map_mtl_fc_type(dt, &airType, &airSize) || airSize == 0 ||
                  airSize > sizeof(((NmAirFuncConstValue *)nullptr)->data)) {
                  if (error) {
                      *error = nm_make_error(
-@@ -19268,7 +19286,30 @@ static BOOL nm_v2_extract_fc_values(NMV2Function *fn,
+@@ -19268,7 +19366,59 @@ static BOOL nm_v2_extract_fc_values(NMV2Function *fn,
              entry.index = idx;
              entry.type = airType;
              entry.size = airSize;
 -            memcpy(entry.data, ptr, airSize);
-+            // MTLFunctionConstantInternal -data returns an NSData object, not a raw pointer.
-+            // Check the method encoding so both object and legacy raw-pointer implementations work.
++            // On iOS 18.6.2 22G100, MTLNamedConstantValue/MTLIndexedConstantValue -data returns the raw
++            // value pointer (encoding ^v16@0:8); MTLFunctionConstantInternal has no -data/-dataType.
++            // Keep the encoding check so both raw-pointer and NSData/NSValue implementations work.
 +            Method dataMethod = class_getInstanceMethod(object_getClass(item), sData);
 +            const char *dataEnc = dataMethod ? method_getTypeEncoding(dataMethod) : nullptr;
 +            const BOOL returnsObject = dataEnc && (dataEnc[0] == '@' || (dataEnc[0] == 'r' && dataEnc[1] == '@'));
@@ -91,25 +180,53 @@ index 46ac004..5e9a259 100644
 +                id value = ((id (*)(id, SEL))objc_msgSend)(item, sData);
 +                if ([value isKindOfClass:[NSData class]]) {
 +                    NSData *d = (NSData *)value;
-+                    if (d.length < airSize) return NO;
++                    if (d.length < airSize) {
++                        if (error) {
++                            *error = nm_make_error(
++                                NM_V2_ERR_INVALID_ARG,
++                                [NSString stringWithFormat:@"function constant NSData too short at index %u: need %u, got %lu",
++                                                           idx, airSize, (unsigned long)d.length]);
++                        }
++                        return NO;
++                    }
 +                    memcpy(entry.data, d.bytes, airSize);
 +                } else if ([value isKindOfClass:[NSValue class]]) {
 +                    unsigned char tmp[32];
-+                    if (airSize > sizeof(tmp)) return NO;
++                    if (airSize > sizeof(tmp)) {
++                        if (error) {
++                            *error = nm_make_error(
++                                NM_V2_ERR_UNSUPPORTED,
++                                [NSString stringWithFormat:@"function constant NSValue too large at index %u (%u bytes)",
++                                                           idx, airSize]);
++                        }
++                        return NO;
++                    }
 +                    [(NSValue *)value getValue:tmp];
 +                    memcpy(entry.data, tmp, airSize);
 +                } else {
++                    if (error) {
++                        *error = nm_make_error(
++                            NM_V2_ERR_UNSUPPORTED,
++                            [NSString stringWithFormat:@"unsupported function constant value object at index %u", idx]);
++                    }
 +                    return NO;
 +                }
 +            } else {
 +                const void *ptr = ((const void *(*)(id, SEL))objc_msgSend)(item, sData);
-+                if (!ptr) return NO;
++                if (!ptr) {
++                    if (error) {
++                        *error = nm_make_error(
++                            NM_V2_ERR_INVALID_ARG,
++                            [NSString stringWithFormat:@"null function constant value pointer at index %u", idx]);
++                    }
++                    return NO;
++                }
 +                memcpy(entry.data, ptr, airSize);
 +            }
              fcByIndex[idx] = entry;
              return YES;
          };
-@@ -19289,8 +19330,7 @@ static BOOL nm_v2_extract_fc_values(NMV2Function *fn,
+@@ -19289,8 +19439,7 @@ static BOOL nm_v2_extract_fc_values(NMV2Function *fn,
                      continue;
                  }
                  const MTLDataType dt = ((MTLDataType (*)(id, SEL))objc_msgSend)(item, sType);
@@ -119,7 +236,7 @@ index 46ac004..5e9a259 100644
                      return NO;
                  }
              }
-@@ -19311,8 +19351,7 @@ static BOOL nm_v2_extract_fc_values(NMV2Function *fn,
+@@ -19311,8 +19460,7 @@ static BOOL nm_v2_extract_fc_values(NMV2Function *fn,
                      continue;
                  }
                  const MTLDataType dt = ((MTLDataType (*)(id, SEL))objc_msgSend)(item, sType);
@@ -129,7 +246,7 @@ index 46ac004..5e9a259 100644
                      return NO;
                  }
              }
-@@ -23240,12 +23279,14 @@ static id nm_v2_iosurface_listener_for(MTLSharedEventListener *listener, dispatc
+@@ -23240,12 +23388,14 @@ static id nm_v2_iosurface_listener_for(MTLSharedEventListener *listener, dispatc
  - (BOOL)addComputePipelineFunctionsWithDescriptor:(MTLComputePipelineDescriptor *)descriptor
                                              error:(NSError **)error {
      (void)descriptor;
@@ -144,7 +261,7 @@ index 46ac004..5e9a259 100644
      if (error) *error = nm_make_error(NM_V2_ERR_UNSUPPORTED, @"MTLBinaryArchive is unsupported");
      return NO;
  }
-@@ -23253,11 +23294,13 @@ static id nm_v2_iosurface_listener_for(MTLSharedEventListener *listener, dispatc
+@@ -23253,11 +23403,13 @@ static id nm_v2_iosurface_listener_for(MTLSharedEventListener *listener, dispatc
                            library:(id<MTLLibrary>)library
                              error:(NSError **)error {
      (void)descriptor; (void)library;
@@ -158,7 +275,7 @@ index 46ac004..5e9a259 100644
      if (error) *error = nm_make_error(NM_V2_ERR_UNSUPPORTED, @"MTLBinaryArchive is unsupported");
      return NO;
  }
-@@ -40206,9 +40249,9 @@ static void nm_v2_log_nil_tex(const char *method, const char *reason,
+@@ -40206,9 +40358,9 @@ static void nm_v2_log_nil_tex(const char *method, const char *reason,
          NmV2LinearMipLayout mipLayout{};
          uint16_t chosenLayout = NM_LAYOUT_LINEAR;
          int32_t mrc = NM_V2_ERR_UNSUPPORTED;
@@ -170,7 +287,7 @@ index 46ac004..5e9a259 100644
              !nm_v2_has_16bit_tiled63_view_hazard(desc, fmt)) {
              mrc = nm_v2_compute_tiled63_mip_layout((uint32_t)desc.width, (uint32_t)desc.height, fmt,
                                                     (uint32_t)mips, (uint32_t)layers, &mipLayout);
-@@ -40310,9 +40353,9 @@ static void nm_v2_log_nil_tex(const char *method, const char *reason,
+@@ -40310,9 +40462,9 @@ static void nm_v2_log_nil_tex(const char *method, const char *reason,
      // or non-UBWC Private/RT formats >= 16x16) use TILE6_3 macrotile layout. Small Shared UI glyphs
      // stay on the fast linear small-slab path below.
      const BOOL isBc = (nm_v2_is_bc_format(fmt) != 0u);
@@ -182,7 +299,7 @@ index 46ac004..5e9a259 100644
          !nm_v2_has_16bit_tiled63_view_hazard(desc, fmt) &&
          (isBc || isPrivOrMem || isSharedRtUbwc || isSharedSrTiled)) {
          NmA740Tiled63Layout tiled{};
-@@ -40695,9 +40738,13 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
+@@ -40695,9 +40847,13 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
      const uint64_t rawMtlFmt = (uint64_t)desc.pixelFormat;
      // Detect explicit bi-planar YCbCr request (invalid/Apple private YCbCr 500..505) vs explicit
      // single-plane R8/RG8 views (which AVFoundation/CoreAnimation also use on '420v' IOSurfaces).
@@ -197,7 +314,7 @@ index 46ac004..5e9a259 100644
  
      // Bracket IOSurface address queries with IOSurfaceLock/Unlock and compute tight per-plane
      // upper bounds (stopping before any higher plane!) before creating views or shadow copies (#179.4, #510).
-@@ -40730,10 +40777,11 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
+@@ -40730,10 +40886,11 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
              planeHeight = sh;
          }
      }
@@ -213,7 +330,7 @@ index 46ac004..5e9a259 100644
      if (surfFourCC == 0x26424741u /* '&BGA' */ && planeCount <= 1 && plane == 0 &&
          bpr >= 1024u && (bpr % 16u) == 0u &&
          (rawMtlFmt == (uint64_t)MTLPixelFormatBGRA8Unorm ||
-@@ -40741,12 +40789,8 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
+@@ -40741,12 +40898,8 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
          const size_t pw = IOSurfaceGetWidth(iosurface);
          const size_t linear = bpr / 16u;
          const size_t minTileRow = ((pw + 15u) & ~(size_t)15u) * 4u;
@@ -228,7 +345,7 @@ index 46ac004..5e9a259 100644
          }
      }
      uint64_t nextPlaneRel = (uint64_t)allocSize;
-@@ -40770,6 +40814,10 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
+@@ -40770,6 +40923,10 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
          }
      }
      IOSurfaceUnlock(iosurface, kIOSurfaceLockReadOnly, nullptr);
@@ -239,7 +356,15 @@ index 46ac004..5e9a259 100644
  
      if (!surfBase || !planeBase || allocSize == 0 || bpr == 0 || planeHeight == 0) {
          nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "iosurface_empty_geom", desc, 0, 0);
-@@ -42235,7 +42283,20 @@ static NSData *nm_v2_extract_air_mtlb_data(const uint8_t *bytes, size_t len, NSD
+@@ -42009,6 +42166,7 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
+ }
+ 
+ - (id<MTLCommandQueue>)newCommandQueue {
++    nm_v2_ensure_pxg_ycbcr_matrix_setup();
+     NMV2DeviceState *st = nm_v2_state(self);
+     NMV2CommandQueue *q = [[NMV2CommandQueue alloc] init];
+     if (!q) return nil;
+@@ -42235,7 +42393,20 @@ static NSData *nm_v2_extract_air_mtlb_data(const uint8_t *bytes, size_t len, NSD
  #endif
  }
  
@@ -260,7 +385,7 @@ index 46ac004..5e9a259 100644
      if (!data) {
          if (error) *error = nm_make_error(NM_V2_ERR_INVALID_ARG, @"dispatch_data_t is nil");
          return nil;
-@@ -42302,6 +42363,11 @@ static NSData *nm_v2_mmap_read_file(const char *path) {
+@@ -42302,6 +42473,11 @@ static NSData *nm_v2_mmap_read_file(const char *path) {
  }
  
  - (id<MTLLibrary>)newLibraryWithURL:(NSURL *)url error:(NSError **)error {
@@ -272,7 +397,7 @@ index 46ac004..5e9a259 100644
      if (!url) {
          if (error) *error = nm_make_error(NM_V2_ERR_INVALID_ARG, @"metallib URL is nil");
          return nil;
-@@ -42319,6 +42385,11 @@ static NSData *nm_v2_mmap_read_file(const char *path) {
+@@ -42319,6 +42495,11 @@ static NSData *nm_v2_mmap_read_file(const char *path) {
  }
  
  - (id<MTLLibrary>)newLibraryWithFile:(NSString *)filepath error:(NSError **)error {
@@ -284,7 +409,23 @@ index 46ac004..5e9a259 100644
      if (!filepath || filepath.length == 0) {
          if (error) *error = nm_make_error(NM_V2_ERR_INVALID_ARG, @"metallib filepath is empty");
          return nil;
-@@ -46596,8 +46667,40 @@ static NMV2Function *nm_v2_make_empty_depth_only_fs(id<MTLDevice> device) {
+@@ -46372,6 +46553,7 @@ static NMV2Function *nm_v2_make_empty_depth_only_fs(id<MTLDevice> device) {
+ }
+ 
+ - (id<MTLSamplerState>)newSamplerStateWithDescriptor:(MTLSamplerDescriptor *)descriptor {
++    nm_v2_ensure_pxg_ycbcr_matrix_setup();
+     NMV2SamplerState *s = [[NMV2SamplerState alloc] init];
+     s->_device = (id<MTLDevice>)self;
+     NmA740SamplerDescParams sp{};
+@@ -46415,6 +46597,7 @@ static NMV2Function *nm_v2_make_empty_depth_only_fs(id<MTLDevice> device) {
+ }
+ 
+ - (id<MTLDepthStencilState>)newDepthStencilStateWithDescriptor:(MTLDepthStencilDescriptor *)descriptor {
++    nm_v2_ensure_pxg_ycbcr_matrix_setup();
+     NMV2DepthStencilState *ds = [[NMV2DepthStencilState alloc] init];
+     ds->_device = (id<MTLDevice>)self;
+     if (descriptor) {
+@@ -46596,8 +46779,40 @@ static NMV2Function *nm_v2_make_empty_depth_only_fs(id<MTLDevice> device) {
  
  - (id<MTLBinaryArchive>)newBinaryArchiveWithDescriptor:(MTLBinaryArchiveDescriptor *)descriptor
                                                   error:(NSError **)error {
@@ -784,6 +925,156 @@ index b944f68..3ee0dfe 100644
  extern "C" void nuwa_ios18_start_backboardd_scanout(unsigned port, id<MTLDevice> device) {
      const char *prog = getprogname();
      if (!prog || strcmp(prog, "backboardd") != 0 || !port || !device) return;
+diff --git a/objc/NativeAdrenoMetalV2/tests/nmv2_objc_runtime_test.mm b/objc/NativeAdrenoMetalV2/tests/nmv2_objc_runtime_test.mm
+index 1389167..96fb11e 100644
+--- a/objc/NativeAdrenoMetalV2/tests/nmv2_objc_runtime_test.mm
++++ b/objc/NativeAdrenoMetalV2/tests/nmv2_objc_runtime_test.mm
+@@ -5344,7 +5344,9 @@ static void test_iosurface_active_ro_then_rw_shadow_fallback(id<MTLDevice> dev)
+         }
+     }
+ 
+-    // 6. Bi-planar '420v' IOSurface with CASurface::metal_texture private YCbCr format (500) + Active RO -> RW.
++    // 6. Batch13: bi-planar '420v' IOSurface with Apple private YCbCr formats 500..505 must be
++    // rejected (nil) so clients (Tungsten/PXG) fall back to explicit R8/RG8 planes instead of
++    // receiving an Adreno 2-plane raw YCbCr view without matrix conversion.
+     {
+         const NSUInteger yw = 256, yh = 128;
+         const NSUInteger uvw = yw / 2, uvh = yh / 2;
+@@ -5375,26 +5377,38 @@ static void test_iosurface_active_ro_then_rw_shadow_fallback(id<MTLDevice> dev)
+         };
+         IOSurfaceRef ySurf = IOSurfaceCreate((__bridge CFDictionaryRef)yProps);
+         assert(ySurf != nullptr);
+-        MTLTextureDescriptor *yRo = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:(MTLPixelFormat)500
+-                                                                                       width:yw
+-                                                                                      height:yh
+-                                                                                   mipmapped:NO];
+-        yRo.usage = MTLTextureUsageShaderRead;
+-        MTLTextureDescriptor *yRw = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:(MTLPixelFormat)500
+-                                                                                       width:yw
+-                                                                                      height:yh
+-                                                                                   mipmapped:NO];
+-        yRw.usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
+         @autoreleasepool {
+-            id<MTLTexture> tRo = [dev newTextureWithDescriptor:yRo iosurface:ySurf plane:0];
+-            assert(tRo != nil);
+-            id<MTLTexture> tRw = [dev newTextureWithDescriptor:yRw iosurface:ySurf plane:0];
+-            assert(tRw != nil);
+-            BOOL yShadow = NO, yRoFlag = YES;
+-            assert(nm_v2_host_test_texture_backing_info(tRw, &yShadow, &yRoFlag, nullptr));
+-            assert(yShadow && !yRoFlag);
+-            tRo = nil;
+-            tRw = nil;
++            for (uint32_t rawFmt = 500; rawFmt <= 505; ++rawFmt) {
++                MTLTextureDescriptor *yRo = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:(MTLPixelFormat)rawFmt
++                                                                                               width:yw
++                                                                                              height:yh
++                                                                                          mipmapped:NO];
++                yRo.usage = MTLTextureUsageShaderRead;
++                assert([dev newTextureWithDescriptor:yRo iosurface:ySurf plane:0] == nil);
++                MTLTextureDescriptor *yRw = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:(MTLPixelFormat)rawFmt
++                                                                                               width:yw
++                                                                                              height:yh
++                                                                                          mipmapped:NO];
++                yRw.usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
++                assert([dev newTextureWithDescriptor:yRw iosurface:ySurf plane:0] == nil);
++            }
++            // Explicit single-plane R8/RG8 views on the same bi-planar surface remain supported
++            // (this is the Tungsten/PXG 2-plane fallback path allowed by bindBiPlanarYCbCr).
++            MTLTextureDescriptor *plane0Desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR8Unorm
++                                                                                                    width:yw
++                                                                                                   height:yh
++                                                                                                mipmapped:NO];
++            plane0Desc.usage = MTLTextureUsageShaderRead;
++            MTLTextureDescriptor *plane1Desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRG8Unorm
++                                                                                                    width:uvw
++                                                                                                   height:uvh
++                                                                                                mipmapped:NO];
++            plane1Desc.usage = MTLTextureUsageShaderRead;
++            id<MTLTexture> tY = [dev newTextureWithDescriptor:plane0Desc iosurface:ySurf plane:0];
++            id<MTLTexture> tUV = [dev newTextureWithDescriptor:plane1Desc iosurface:ySurf plane:1];
++            assert(tY != nil && tUV != nil);
++            assert(tY.width == yw && tY.height == yh);
++            assert(tUV.width == uvw && tUV.height == uvh);
+         }
+         CFRelease(ySurf);
+     }
+@@ -5779,6 +5793,68 @@ static void test_tier2_null_desc_gpu_handle_and_heap_cs_only_tiled63(id<MTLDevic
+     printf("PASS: NMV2Texture::gpuHandle == gpuResourceID._impl + compute-only MTLHeap defaults to TILED_6_3\n");
+ }
+ 
++static int sNmTestPxgSetupConstantBuffersCalls = 0;
++static int sNmTestPxgSetupYCbCrMatricesCalls = 0;
++static SEL sNmTestPxgSetupConstantBuffersSel = nullptr;
++static bool sNmTestPxgReenterSetupConstantBuffers = false;
++static void nm_test_pxg_setup_constant_buffers(id selfObj, SEL _cmd) {
++    (void)selfObj;
++    (void)_cmd;
++    sNmTestPxgSetupConstantBuffersCalls++;
++}
++static void nm_test_pxg_setup_ycbcr_matrices(id selfObj, SEL _cmd) {
++    (void)selfObj;
++    (void)_cmd;
++    sNmTestPxgSetupYCbCrMatricesCalls++;
++    if (sNmTestPxgReenterSetupConstantBuffers && sNmTestPxgSetupConstantBuffersSel) {
++        // Simulate a future/external _setupYCbCrMatrices calling back into _setupConstantBuffers:
++        // the wrapper's thread_local re-entry guard must run the original without recursing.
++        sNmTestPxgReenterSetupConstantBuffers = false;
++        ((void (*)(id, SEL))objc_msgSend)(selfObj, sNmTestPxgSetupConstantBuffersSel);
++    }
++}
++static void test_pxg_ycbcr_matrix_restore_hook(id<MTLDevice> dev) {
++    assert(objc_getClass("PXGMetalRenderer") == nil);
++    Class cls = objc_allocateClassPair([NSObject class], "PXGMetalRenderer", 0);
++    assert(cls != Nil);
++    SEL cbSel = sel_registerName("_setupConstantBuffers");
++    SEL ycbcrSel = sel_registerName("_setupYCbCrMatrices");
++    sNmTestPxgSetupConstantBuffersSel = cbSel;
++    assert(class_addMethod(cls, cbSel, (IMP)nm_test_pxg_setup_constant_buffers, "v16@0:8"));
++    assert(class_addMethod(cls, ycbcrSel, (IMP)nm_test_pxg_setup_ycbcr_matrices, "v16@0:8"));
++    objc_registerClassPair(cls);
++
++    // The first MTLDevice setup call after PXGMetalRenderer is visible installs the lazy swizzle
++    // (newCommandQueue is the _setupMetalIfNeeded trigger; earlier calls retried while class was absent).
++    @autoreleasepool {
++        id<MTLCommandQueue> q = [dev newCommandQueue];
++        assert(q != nil);
++    }
++    id renderer = [[cls alloc] init];
++    assert(renderer != nil);
++    ((void (*)(id, SEL))objc_msgSend)(renderer, cbSel);
++    assert(sNmTestPxgSetupConstantBuffersCalls == 1);
++    assert(sNmTestPxgSetupYCbCrMatricesCalls == 1);
++
++    // Repeated device setup calls must not install/swizzle a second time; the original and
++    // _setupYCbCrMatrices still run exactly once per _setupConstantBuffers call.
++    @autoreleasepool {
++        id<MTLCommandQueue> q2 = [dev newCommandQueue];
++        assert(q2 != nil);
++    }
++    ((void (*)(id, SEL))objc_msgSend)(renderer, cbSel);
++    assert(sNmTestPxgSetupConstantBuffersCalls == 2);
++    assert(sNmTestPxgSetupYCbCrMatricesCalls == 2);
++
++    // Re-entrant _setupConstantBuffers from _setupYCbCrMatrices must hit the original only, without
++    // recursing back into _setupYCbCrMatrices (counts +2 cb / +1 ycbcr).
++    sNmTestPxgReenterSetupConstantBuffers = true;
++    ((void (*)(id, SEL))objc_msgSend)(renderer, cbSel);
++    assert(sNmTestPxgSetupConstantBuffersCalls == 4);
++    assert(sNmTestPxgSetupYCbCrMatricesCalls == 3);
++    printf("PASS: PXGMetalRenderer _setupConstantBuffers restores _setupYCbCrMatrices\n");
++}
++
+ int main() {
+     // Enable opt-in volatile backing purge for host purgeable-state tests unless caller overrides.
+     setenv("NATIVE_METAL_ENABLE_VOLATILE_PURGE", "1", 0);
+@@ -5788,6 +5864,7 @@ int main() {
+         id<MTLDevice> dev = nm_v2_create_host_test_device();
+         assert(dev != nil);
+         NMV2_RUN_TEST(test_device_buffer_and_empty_command_buffer, dev);
++        NMV2_RUN_TEST(test_pxg_ycbcr_matrix_restore_hook, dev);
+         NMV2_RUN_TEST(test_base_limits_table, dev);
+         NMV2_RUN_TEST(test_framebuffer_read_capability_reported, dev);
+         NMV2_RUN_TEST(test_dynamic_attribute_stride_advertised, dev);
 diff --git a/rust/native-metal-v2-ffi/src/lib.rs b/rust/native-metal-v2-ffi/src/lib.rs
 index d9db72b..09b595f 100644
 --- a/rust/native-metal-v2-ffi/src/lib.rs
