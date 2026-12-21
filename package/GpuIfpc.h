@@ -2,6 +2,7 @@
 #ifndef SHENG_GPU_IFPC_H
 #define SHENG_GPU_IFPC_H
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -205,6 +206,15 @@ static inline int sheng_gpu_ifpc_irq_poll_fence(
         ops->delay_us(cookie, 1u);
     }
     return -3;
+}
+
+/* Unified runtime IFPC gate shared by the GMU startup vote/power-up list and the
+ * HAL runtime paths (fenced CP_RB_WPTR, IRQ keepalive, load pause, MMIO rptr):
+ * opt-in gpu-ifpc=1, GPU preemption enabled (gpu-preempt=1 or 2), and gpu-perf!=1.
+ * Keeps GMU-side enable_ifpc and HAL-side IFPC handling in lockstep. */
+static inline bool sheng_gpu_ifpc_runtime_enabled(bool wanted, unsigned preempt_mode, unsigned gpu_perf)
+{
+    return wanted && (preempt_mode == 1u || preempt_mode == 2u) && gpu_perf != 1u;
 }
 
 /* Load-gated IFPC keepalive thresholds: pause IFPC (hold GMU_OOB_GPU_SET and bypass

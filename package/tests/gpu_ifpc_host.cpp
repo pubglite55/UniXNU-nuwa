@@ -253,6 +253,30 @@ static void testLoadKeepalivePolicy(void)
     CHECK(sheng_gpu_ifpc_should_pause(10u, 1u, 1000u, 1, 1, 0ull, 1) == 0);
 }
 
+static void testRuntimeEnablePolicy(void)
+{
+    /* Active: gpu-ifpc=1, gpu-preempt=1|2, gpu-perf!=1. */
+    CHECK(sheng_gpu_ifpc_runtime_enabled(true, 1u, 0u));
+    CHECK(sheng_gpu_ifpc_runtime_enabled(true, 2u, 0u));
+    CHECK(sheng_gpu_ifpc_runtime_enabled(true, 2u, 2u));
+    CHECK(sheng_gpu_ifpc_runtime_enabled(true, 2u, 8u));
+
+    /* Not requested: never enabled even with preempt/perf satisfied. */
+    CHECK(!sheng_gpu_ifpc_runtime_enabled(false, 2u, 0u));
+    CHECK(!sheng_gpu_ifpc_runtime_enabled(false, 1u, 2u));
+
+    /* gpu-ifpc=1 but gpu-preempt=0 (or invalid): GMU and HAL both stay off. */
+    CHECK(!sheng_gpu_ifpc_runtime_enabled(true, 0u, 0u));
+    CHECK(!sheng_gpu_ifpc_runtime_enabled(true, 3u, 0u));
+
+    /* gpu-ifpc=1 but gpu-perf=1: GMU and HAL both stay off. */
+    CHECK(!sheng_gpu_ifpc_runtime_enabled(true, 2u, 1u));
+    CHECK(!sheng_gpu_ifpc_runtime_enabled(true, 1u, 1u));
+
+    /* Both blockers together: off. */
+    CHECK(!sheng_gpu_ifpc_runtime_enabled(true, 0u, 1u));
+}
+
 int main(void)
 {
     testTableMatchesPinnedAdreno740();
@@ -260,6 +284,7 @@ int main(void)
     testFencedWrite();
     testIrqPollFence();
     testLoadKeepalivePolicy();
+    testRuntimeEnablePolicy();
     printf("gpu_ifpc_host: %u checks PASS\n", gChecks);
     return 0;
 }

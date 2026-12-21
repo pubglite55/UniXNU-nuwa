@@ -129,7 +129,6 @@ def main():
             'gDcvsDisplayWake = cfg.display_wake;',
             'sheng_gpu_dcvs_poll_ms(',
             'sheng_gpu_dcvs_decide(',
-            'sheng_gpu_dcvs_eligible(',
             'sheng_gpu_dcvs_apply_bright_save(',
             'sheng_gpu_sleep_quiesce()',
             'gpuVote(1u)',
@@ -150,6 +149,11 @@ def main():
             'sheng_gpu_ifpc_fenced_write',
             'sheng_gpu_ifpc_irq_poll_fence',
             'sheng_gpu_ifpc_should_pause',
+            'sheng_gpu_ifpc_runtime_enabled(',
+            'bool ifpcRuntimeEnabled()',
+            'gVoteInputs.enable_ifpc = ifpcRuntimeEnabled()',
+            'if (ifpcRuntimeEnabled())',
+            'dcvsMmioRptr && !ifpcRuntimeEnabled()',
             'gIfpcLoadKeepalive',
             'ringPendingNoMmio',
             'native_adreno_method_stats[5][0]',
@@ -178,6 +182,34 @@ def main():
         for needle in needles:
             if needle not in probe:
                 raise SystemExit(f'FAIL: GpuPowerProbe.cpp missing {needle!r}')
+            checks += 1
+
+        # Unified IFPC gate must be used at every GMU/HAL site; no stale wanted-only paths.
+        if 'gIfpcWanted && gPreemptWanted' in probe:
+            raise SystemExit('FAIL: stale wanted-only IFPC condition remains')
+        if 'if (gIfpcWanted)' in probe or '!gIfpcWanted' in probe:
+            raise SystemExit('FAIL: stale gIfpcWanted runtime gate remains')
+        if probe.count('ifpcRuntimeEnabled()') < 5:
+            raise SystemExit('FAIL: ifpcRuntimeEnabled() not used across all IFPC sites')
+        checks += 3
+
+        # Unused eligible local/assignment removed.
+        if re.search(r'\beligible\b', probe):
+            raise SystemExit('FAIL: unused eligible local/assignment remains in GpuPowerProbe.cpp')
+        checks += 1
+
+        # gpuIrq fence-timeout path must read/W1C status and wake waiters before returning.
+        try:
+            irq_start = probe.index('void gpuIrq(void *) {')
+            fence_fail = probe.index('sheng_gpu_ifpc_irq_poll_fence(&kIfpcOps, nullptr) != 0', irq_start)
+            fence_fail_end = probe.index('return;', fence_fail)
+            fail_block = probe[fence_fail:fence_fail_end]
+        except ValueError as exc:
+            raise SystemExit(f'FAIL: cannot locate gpuIrq fence-timeout block: {exc}')
+        for needle in ('native_gpu_ifpc[8]', 'A740_RBBM_INT_0_STATUS', 'A740_RBBM_INT_CLEAR_CMD',
+                       'thread_wakeup(event_t(&gIrqCount))'):
+            if needle not in fail_block:
+                raise SystemExit(f'FAIL: gpuIrq fence-timeout cleanup missing {needle!r}')
             checks += 1
 
         # heartbeat() must park while the system sleeps before touching GMU/GPU MMIO.
