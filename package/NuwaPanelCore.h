@@ -14,6 +14,7 @@ constexpr uint32_t kDsi0Bytes = 0x1000u;
 // SM8550 DSI 2.x controller registers (matches UniXNU-aston AstonPanel.cpp).
 constexpr uint32_t kDsiHwVersion = 0x000u;
 constexpr uint32_t kDsiCtrl = 0x004u;
+constexpr uint32_t kDsiStatus = 0x008u;
 constexpr uint32_t kDsiActiveV = 0x028u;
 constexpr uint32_t kDsiDmaCtrl = 0x03cu;
 constexpr uint32_t kDsiDmaLength = 0x04cu;
@@ -25,14 +26,22 @@ constexpr uint32_t kDsiIntCtrl = 0x110u;
 constexpr uint32_t kDsiTpgCtrl = 0x15cu;
 constexpr uint32_t kDsiTpgInit = 0x17cu;
 constexpr uint32_t kDsiTpgFifoReset = 0x1ecu;
+constexpr uint32_t kDsiDmaSchedule = 0x390u;
 
 constexpr uint32_t kDsiCtrlEnable = 1u << 0;
 constexpr uint32_t kDsiCtrlVideo = 1u << 1;
 constexpr uint32_t kDsiCtrlCommand = 1u << 2;
+constexpr uint32_t kDsiStatusDmaBusy = 1u << 1;
+constexpr uint32_t kDsiIntDmaDone = 1u << 0;
+constexpr uint32_t kDsiIntError = 1u << 24;
+// DSI_INT_CTRL mixes write-1-to-clear status bits with enables; mask these before writing back.
+constexpr uint32_t kDsiIntStatusBits = 0x55115501u;
 
-// Samsung E6 OLED (m2-38-0c-0a) DCS 0x51 is 12-bit linear DBV (0..0xfff, HBM above 0x7ff); cap normal slider at 0xbff (3071).
-constexpr uint32_t kPanelMaxLevel = 0xbffu;
-constexpr uint32_t kPanelDefaultLevel = 0x5ffu;
+// Samsung E6 OLED (m2-38-0c-0a) normal-mode DBV range: nuwa-sde-display-mtp.dtsi bl-min-level = <4>,
+// dsi-panel-m2-38-0c-0a-dsc-cmd.dtsi fac-bl-max-level = <2047> (~500 nits normal ceiling; above 0x7ff requires HBM).
+constexpr uint32_t kPanelMinLevel = 4u;
+constexpr uint32_t kPanelMaxLevel = 0x7ffu;
+constexpr uint32_t kPanelDefaultLevel = 0x280u;
 
 // MDSS (0xae00000) -> MDP (0xae01000) -> INTF_1 (DSI0) = 0xae36000.
 constexpr uint64_t kIntf1Base = 0x0ae36000ull;
@@ -144,7 +153,8 @@ inline unsigned packDcsWords(const DcsCmd &cmd, uint32_t *outWords, unsigned max
 // Enable backlight dimming block control (WRCTRLD 0x53 = 0x20, BCTRL=1) per panel-m2-38-0c-0a.dtsi.
 inline constexpr DcsCmd kWrctrldOn = {0x15, 2, {0x53, 0x20}};
 
-// Build Samsung E6 MIPI DCS Write Display Brightness (0x51, big-endian 12-bit DBV 0..0xbff).
+// Build Samsung E6 MIPI DCS Write Display Brightness (0x51, big-endian 12-bit DBV 0..0x7ff).
+// Preserves 0 for standby (makeBrightnessCmd(0) sends 0x51 0x00 0x00).
 inline DcsCmd makeBrightnessCmd(uint32_t level) {
     const uint32_t clamped = level > kPanelMaxLevel ? kPanelMaxLevel : level;
     return {0x39, 3, {0x51, uint8_t((clamped >> 8) & 0xffu), uint8_t(clamped & 0xffu)}};
@@ -245,6 +255,58 @@ inline constexpr DcsCmd kManual60[] = {
 // below this DBV the panel uses the 16-pulse gamma / 1920 Hz PWM path, so peak refresh is
 // gated down to 60Hz to avoid low-brightness flicker (matches FrameworkResOverlayNuwa).
 constexpr uint32_t kPeakRefreshDbvThreshold = 328u;
+constexpr uint32_t kEm16PulseEnterDbv = 325u;
+constexpr uint32_t kEm16PulseExitDbv = 336u;
+
+// M2_PANEL_PA (dsi_panel.c): clamp normal DBV to [kPanelMinLevel..kPanelMaxLevel] (preserving 0 = off)
+// and skip the Samsung E6 326..331 EM-cycle transition deadband.
+inline constexpr uint32_t sanitizeDbv(uint32_t level) {
+    if (level == 0u) return 0u;
+    if (level < kPanelMinLevel) level = kPanelMinLevel;
+    if (level > kPanelMaxLevel) level = kPanelMaxLevel;
+    if (level >= 329u && level <= 331u) return 332u;
+    if (level >= 326u && level <= 328u) return 325u;
+    return level;
+}
+
+// Hysteresis state machine for 16-pulse 1920 Hz PWM (prevState: -1 unknown, 0 = 3-pulse, 1 = 16-pulse).
+inline constexpr bool wantsEm16Pulse(int prevState, uint32_t level) {
+    if (prevState < 0) return level <= kPeakRefreshDbvThreshold;
+    if (prevState != 0) return level < kEm16PulseExitDbv;
+    return level <= kEm16PulseEnterDbv;
+}
+
+// Build atomic 12-command EM-cycle 16-pulse / 3-pulse + 0x51 DBV + F7 latch sequence
+// per dsi-panel-m2-38-0c-0a-dsc-cmd.dtsi:1033-1065 and mi_dsi_panel.c:5114-5137.
+inline unsigned buildEmCycle16PulseCmds(bool enable16, bool manualMode, uint32_t level, DcsCmd out[12]) {
+    uint32_t clamped = sanitizeDbv(level);
+    if (clamped == 0u) clamped = kPanelMinLevel;
+    const uint8_t bdMode = uint8_t((manualMode ? 0x80u : 0x00u) | (enable16 ? 0x0fu : 0x02u));
+    const uint8_t reg65 = enable16 ? 0x04u : 0x01u;
+
+    out[0] = {0x39u, 3u, {0xF0u, 0x5Au, 0x5Au}};
+    out[1] = {0x39u, 3u, {0xBDu, 0x21u, bdMode}};
+    out[2] = {0x39u, 4u, {0xB0u, 0x00u, 0x21u, 0xBDu}};
+    if (!manualMode) {
+        out[3] = {0x39u, 15u, {0xBDu, 0x01u, 0x00u, 0x02u, 0x00u, 0x03u, 0x00u, 0x04u,
+                               0x00u, 0x05u, 0x00u, 0x07u, 0x00u, 0x0Bu, 0x00u}};
+    } else if (enable16) {
+        out[3] = {0x39u, 15u, {0xBDu, 0x10u, 0x00u, 0x20u, 0x00u, 0x30u, 0x00u, 0x40u,
+                               0x00u, 0x05u, 0x00u, 0x70u, 0x00u, 0xB0u, 0x00u}};
+    } else {
+        out[3] = {0x39u, 15u, {0xBDu, 0x03u, 0x00u, 0x06u, 0x00u, 0x09u, 0x00u, 0x0Cu,
+                               0x00u, 0x01u, 0x00u, 0x15u, 0x00u, 0x21u, 0x00u}};
+    }
+    out[4] = {0x39u, 4u, {0xB0u, 0x00u, 0x0Cu, 0x63u}};
+    out[5] = {0x39u, 2u, {0x63u, 0x20u}};
+    out[6] = {0x39u, 4u, {0xB0u, 0x03u, 0x37u, 0x65u}};
+    out[7] = {0x15u, 2u, {0x65u, reg65}};
+    out[8] = {0x39u, 3u, {0xBDu, 0x21u, bdMode}};
+    out[9] = makeBrightnessCmd(clamped);
+    out[10] = {0x15u, 2u, {0xF7u, 0x0Fu}};
+    out[11] = {0x39u, 3u, {0xF0u, 0xA5u, 0xA5u}};
+    return 12u;
+}
 
 inline constexpr bool wantsPeakRefresh(uint32_t level) {
     return level > kPeakRefreshDbvThreshold;

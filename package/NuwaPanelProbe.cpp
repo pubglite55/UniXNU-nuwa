@@ -84,18 +84,42 @@ uint32_t measureTePeriodUs(volatile uint32_t *intf) {
 
 int sendPacket(volatile uint32_t *dsi, const uint32_t *words, unsigned count) {
     const uint64_t began = mach_absolute_time();
+    const uint32_t ctrl = mmioRd(dsi, nuwa_panel::kDsiCtrl);
+    if ((ctrl & nuwa_panel::kDsiCtrlEnable) == 0u) {
+        nuwa_panel_stats[9] = nuwa_panel_stats[9] + 1u;
+        return -1;
+    }
+    bool idle = false;
+    for (uint32_t waited = 0; waited < 5000u; waited += 10u) {
+        if ((mmioRd(dsi, nuwa_panel::kDsiStatus) & nuwa_panel::kDsiStatusDmaBusy) == 0u &&
+            mmioRd(dsi, nuwa_panel::kDsiTpgCtrl) == 0u) {
+            idle = true;
+            break;
+        }
+        IODelay(10);
+    }
+    if (!idle || (mmioRd(dsi, nuwa_panel::kDsiIntCtrl) & nuwa_panel::kDsiIntError) != 0u) {
+        nuwa_panel_stats[9] = nuwa_panel_stats[9] + 1u;
+        return -1;
+    }
     const uint32_t savedTrig = mmioRd(dsi, nuwa_panel::kDsiTrigCtrl);
     const uint32_t savedDma = mmioRd(dsi, nuwa_panel::kDsiDmaCtrl);
-    mmioWr(dsi, nuwa_panel::kDsiTrigCtrl,
-           (savedTrig & ~((1u << 16) | 0xfu)) | 0x4u);
-    const bool video = (mmioRd(dsi, nuwa_panel::kDsiCtrl) & nuwa_panel::kDsiCtrlVideo) != 0;
+    const uint32_t savedSchedule = mmioRd(dsi, nuwa_panel::kDsiDmaSchedule);
+    const uint32_t savedLen = mmioRd(dsi, nuwa_panel::kDsiDmaLength);
+    const uint32_t targetTrig = (savedTrig & ~((1u << 16) | 0xfu)) | 0x4u;
+    if (savedTrig != targetTrig) {
+        mmioWr(dsi, nuwa_panel::kDsiTrigCtrl, targetTrig);
+    }
+    const bool video = (ctrl & nuwa_panel::kDsiCtrlVideo) != 0u;
     if (video) {
         const uint32_t activeV = (mmioRd(dsi, nuwa_panel::kDsiActiveV) >> 16) & 0xffffu;
         mmioWr(dsi, nuwa_panel::kDsiScheduleCtrl, (1u << 28) | (activeV + 1u));
     }
-    mmioWr(dsi, nuwa_panel::kDsiCtrl, mmioRd(dsi, nuwa_panel::kDsiCtrl) | nuwa_panel::kDsiCtrlCommand);
+    if ((ctrl & nuwa_panel::kDsiCtrlCommand) == 0u) {
+        mmioWr(dsi, nuwa_panel::kDsiCtrl, ctrl | nuwa_panel::kDsiCtrlCommand);
+    }
     mmioWr(dsi, nuwa_panel::kDsiIntCtrl,
-           (mmioRd(dsi, nuwa_panel::kDsiIntCtrl) & ~((1u << 24) | (1u << 28))) | 1u);
+           (mmioRd(dsi, nuwa_panel::kDsiIntCtrl) & ~nuwa_panel::kDsiIntStatusBits) | nuwa_panel::kDsiIntDmaDone);
     mmioWr(dsi, nuwa_panel::kDsiTpgCtrl, (1u << 1) | (1u << 2) | (3u << 16));
     for (unsigned i = 0; i < count; ++i) {
         mmioWr(dsi, nuwa_panel::kDsiTpgInit, words[i]);
@@ -103,27 +127,38 @@ int sendPacket(volatile uint32_t *dsi, const uint32_t *words, unsigned count) {
     if (count & 1u) {
         mmioWr(dsi, nuwa_panel::kDsiTpgInit, 0u);
     }
-    const uint32_t dma = mmioRd(dsi, nuwa_panel::kDsiDmaCtrl) & ~((1u << 31) | (1u << 30) | (1u << 26));
+    const uint32_t dma = savedDma & ~((1u << 31) | (1u << 30) | (1u << 26));
     mmioWr(dsi, nuwa_panel::kDsiDmaCtrl, dma | (1u << 28));
+    if (!video) {
+        mmioWr(dsi, nuwa_panel::kDsiDmaSchedule, savedSchedule & ~2u);
+    }
     mmioWr(dsi, nuwa_panel::kDsiDmaLength, count * 4u);
     mmioWr(dsi, nuwa_panel::kDsiSwTrigger, 1u);
 
     int rc = -1;
-    for (uint32_t waited = 0; waited < kTimeoutUs; waited += 20u) {
-        if (mmioRd(dsi, nuwa_panel::kDsiIntCtrl) & 1u) {
+    uint32_t status = 0;
+    for (uint32_t waited = 0; waited < kTimeoutUs; waited += 10u) {
+        status = mmioRd(dsi, nuwa_panel::kDsiIntCtrl);
+        if (status & nuwa_panel::kDsiIntError) {
+            rc = -1;
+            break;
+        }
+        if (status & nuwa_panel::kDsiIntDmaDone) {
             rc = 0;
             break;
         }
-        IODelay(20);
+        IODelay(10);
     }
 
     mmioWr(dsi, nuwa_panel::kDsiIntCtrl,
-           (mmioRd(dsi, nuwa_panel::kDsiIntCtrl) & ~((1u << 24) | (1u << 28))) | 1u);
+           (status & ~nuwa_panel::kDsiIntStatusBits) | nuwa_panel::kDsiIntDmaDone);
     mmioWr(dsi, nuwa_panel::kDsiTpgCtrl, 0u);
     mmioWr(dsi, nuwa_panel::kDsiTpgFifoReset, 1u);
     IODelay(1);
     mmioWr(dsi, nuwa_panel::kDsiTpgFifoReset, 0u);
     mmioWr(dsi, nuwa_panel::kDsiDmaCtrl, savedDma);
+    mmioWr(dsi, nuwa_panel::kDsiDmaSchedule, savedSchedule);
+    mmioWr(dsi, nuwa_panel::kDsiDmaLength, savedLen);
     mmioWr(dsi, nuwa_panel::kDsiTrigCtrl, savedTrig);
     if (video) {
         mmioWr(dsi, nuwa_panel::kDsiScheduleCtrl2, 0u);
@@ -180,6 +215,7 @@ void (*volatile gVblankCb)(void *) = nullptr;
 void *volatile gVblankCtx = nullptr;
 volatile uint32_t gPanelSleeping = 0;
 volatile uint32_t gFixTeApplied = 0;
+int gEm16PulseState = -1; /* protected by gDsiLock: -1 unknown, 0 = 3-pulse, 1 = 16-pulse */
 
 int ensureDsi() {
     IOLock *lock = __atomic_load_n(&gDsiLock, __ATOMIC_ACQUIRE);
@@ -356,6 +392,7 @@ int panelSleepLocked() {
         nuwa_panel_stats[24] = 60u;
         nuwa_panel_stats[26] = 0u;
         __atomic_store_n(&gFixTeApplied, 0u, __ATOMIC_RELEASE);
+        gEm16PulseState = -1;
         __atomic_store_n(&gPanelSleeping, 1u, __ATOMIC_RELEASE);
         if (&nuwa_touch_on_display_sleep) nuwa_touch_on_display_sleep();
     }
@@ -413,6 +450,7 @@ int panelWakeLocked(uint32_t levelHint) {
         if (rc == 0) {
             gLastLevel = lvl;
             nuwa_panel_stats[26] = lvl;
+            gEm16PulseState = (mode == 120u || mode == 121u) ? 0 : -1;
             __atomic_store_n(&gPanelSleeping, 0u, __ATOMIC_RELEASE);
             __atomic_store_n(&gVblankSuspended, 0u, __ATOMIC_RELEASE);
             if (__atomic_load_n(&gVblankEnabled, __ATOMIC_ACQUIRE) != 0u) {
@@ -444,7 +482,7 @@ extern "C" int nuwa_panel_open(void) {
 extern "C" int nuwa_panel_level(uint32_t level) {
     const int err = ensureDsi();
     if (err != 0) return err;
-    const uint32_t clamped = level > nuwa_panel::kPanelMaxLevel ? nuwa_panel::kPanelMaxLevel : level;
+    const uint32_t clamped = nuwa_panel::sanitizeDbv(level);
     const uint32_t mode = nuwa_panel_stats[1];
     ensureIntf1Map();
     IOLockLock(gDsiLock);
@@ -461,8 +499,26 @@ extern "C" int nuwa_panel_level(uint32_t level) {
             return wrc;
         }
     }
-    const nuwa_panel::DcsCmd cmd = nuwa_panel::makeBrightnessCmd(clamped);
-    int rc = sendSequence(gDsi, &cmd, 1) == 0 ? 0 : -3;
+    int rc = 0;
+    bool sentBrightness = false;
+    if (mode == 120u || mode == 121u) {
+        const bool want16 = nuwa_panel::wantsEm16Pulse(gEm16PulseState, clamped);
+        if (gEm16PulseState < 0 || (want16 ? 1 : 0) != gEm16PulseState) {
+            nuwa_panel::DcsCmd emCmds[12] = {};
+            const unsigned emCount = nuwa_panel::buildEmCycle16PulseCmds(want16, mode == 120u, clamped, emCmds);
+            rc = sendSequence(gDsi, emCmds, emCount) == 0 ? 0 : -3;
+            if (rc == 0) {
+                IOSleep(8);
+                gEm16PulseState = want16 ? 1 : 0;
+                nuwa_panel_stats[25] = nuwa_panel_stats[25] + 1u;
+                sentBrightness = true;
+            }
+        }
+    }
+    if (rc == 0 && !sentBrightness) {
+        const nuwa_panel::DcsCmd cmd = nuwa_panel::makeBrightnessCmd(clamped);
+        rc = sendSequence(gDsi, &cmd, 1) == 0 ? 0 : -3;
+    }
     if (rc == 0) {
         if (!waking && mode == 122u) {
             const bool first = (gLastLevel == 0xffffffffu);
@@ -639,7 +695,10 @@ extern "C" void sheng_dpu_probe(void) {
                                   sizeof(nuwa_panel::kManual120) / sizeof(nuwa_panel::kManual120[0]));
             }
         }
-        if (rc == 0) __atomic_store_n(&gFixTeApplied, 1u, __ATOMIC_RELEASE);
+        if (rc == 0) {
+            __atomic_store_n(&gFixTeApplied, 1u, __ATOMIC_RELEASE);
+            gEm16PulseState = 0;
+        }
         IOLockUnlock(gDsiLock);
         if (rc != 0) {
             nuwa_panel_stats[0] = uint32_t(int32_t(-3));

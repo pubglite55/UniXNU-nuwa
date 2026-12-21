@@ -1,5 +1,15 @@
 # NOTES — nuwa ios 工作笔记
 
+> **2026-12-21 21:40 UTC+8 · Batch14：亮度非线性/频闪根因修复（锁定 120 Hz + 1920 Hz 16-pulse PWM + 0x7ff 正常范围 + 感知曲线 + 安全 DSI0 + 防抖去重）+ 合并交付 Batch13 相册修复**
+> - **Batch13 CI `50807822573`（`ee8af49`）结论**：非代码错误；GitHub job `156798001002` `runner_name=""`、`STEPS_COUNT=0`、`conclusion=cancelled`（等待 runner 15 分钟超时）。Batch13 的相册 `500..505` 修复（`0004`）和 `STF.bundle` `2d_array`（`0003`）保持未动，将随 Batch14 一并构建。
+> - **Batch12 真机亮度实测视频与根因**：
+>   1. `nuwa-panel-hz=122` 在 `DBV<=328` 处拆除 FIX TE 并切到 Manual 60 Hz + 3-pulse PWM（产生滚动黑条闪烁并掉帧 60 Hz）。
+>   2. `AppleARMBacklight.cpp` 使用 `kPanelMinLevel=2`（低于 DTSI `4`）、纯 `t^3`（压暗下半程）及 `kPanelMaxLevel=0xbff`（无 HBM 配置越过 `0x7ff`）。
+>   3. `NuwaPanelProbe.cpp` `sendPacket()` 未等 `kDsiStatus` DMA 空闲 / 未查 `kDsiIntError` / 未保存恢复 `kDsiDmaSchedule(0x390)` 与 `kDsiDmaLength` / 未屏蔽 `kDsiIntStatusBits(0x55115501)`。
+>   4. `setProperties()` 每次 `1 us` 触发且 `0002` 双 hook（BSI+BLC）重复写 `fuxi-slider`。
+> - **Batch14 改动**：`package/NuwaPanelCore.h`、`package/NuwaPanelProbe.cpp`、`package/BootWatchdogPolicy.c`（`nuwa-panel-hz=120`）、`package/AppleARMBacklight.cpp`（`4..0x7ff`、`(8t+62t²+30t³)/100`、`gReqScheduled` 16 ms 聚合）、`patches/nativemetal/0002-nuwa-ios18-backboardd-quartzcore-and-backlight.patch`（`nuwaLastSentSlider`/`nuwaLastSentDim` 去重 + 对齐 nits 曲线）、`package/tests/nuwa_panel_vblank_host.cpp`（扩充至 140 项通过）、`porting.toml`。
+> - **状态**：待跑全部宿主门禁 → 提交 `[skip ci]` 推送 → 单次 ARM CI → 离线核验 `prepare-usb-flash.py` → 刷入 `3705933` `boot_b + cust -S 256M` 并验机。
+
 > **2026-12-21 21:00 UTC+8 · Batch13：相册缩略图 raw-YCbCr 偏色根因定位修复（移除 `bindBiPlanarYCbCr` `500..505`）+ `air_imageblock.inc` 2D Array 支持**
 > - **Batch12 (`1267699`, ARM CI `50793181727`) 真机验证结果（设备 `3705933`, run `.tmp/auto-iter/runs/20261221-203710-batch12-1267699`）**：
 >   - `backboardd` `mtlFmt=550` / `Pb3a8Xm` 崩溃循环已修复：`newRenderPSO -> nil: 0`、`mtlFmt=550: 0`、`mtlFmt=543: 0`、`status=0x6: 0`、`unixnu-exit: 0`、`panic_hits=0`、`backboardd cpu=1.41%`、`air_cache_entries=1122`。

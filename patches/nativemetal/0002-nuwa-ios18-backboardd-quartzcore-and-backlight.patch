@@ -1,9 +1,9 @@
 diff --git a/objc/NativeAdrenoMetalV2/NuwaIos18Compat.mm b/objc/NativeAdrenoMetalV2/NuwaIos18Compat.mm
 new file mode 100644
-index 0000000..c263b38
+index 0000000..b944f68
 --- /dev/null
 +++ b/objc/NativeAdrenoMetalV2/NuwaIos18Compat.mm
-@@ -0,0 +1,1058 @@
+@@ -0,0 +1,1072 @@
 +// SPDX-License-Identifier: BSD-2-Clause-Patent
 +// Xiaomi 13 Pro (nuwa, SM8550) iOS 18.6.2 (22G100) / iOS 27 (24A446) backboardd
 +// display compatibility: QuartzCore BGRA/EDR/compression suppression (fb-bgra=1)
@@ -238,6 +238,8 @@ index 0000000..c263b38
 +}
 +
 +static double nuwaLastBrightness = 0.5;
++static uint32_t nuwaLastSentSlider = 0xffffffffu;
++static uint32_t nuwaLastSentDim = 0xffffffffu;
 +static BOOL nuwaHasBrightness = NO;
 +static BOOL nuwaDisplayOn = YES;
 +
@@ -249,7 +251,9 @@ index 0000000..c263b38
 +                    tag, keyObj, nuwaDescribeVal(result), (int)nuwaDisplayOn, nuwaLastBrightness]);
 +    }
 +    if (!nuwaHasBrightness || nuwaLastBrightness <= 0.005 || !result) return result;
-+    const double nits = 2.0 + 498.0 * nuwaLastBrightness * nuwaLastBrightness * nuwaLastBrightness;
++    const double t = nuwaLastBrightness;
++    const double blend = 0.08 * t + 0.62 * t * t + 0.30 * t * t * t;
++    const double nits = 2.0 + 498.0 * blend;
 +    if ([result isKindOfClass:[NSNumber class]]) {
 +        if ([(NSNumber *)result doubleValue] < 0.001) {
 +            nuwaBlDiag([NSString stringWithFormat:@"copy fix %@", keyObj]);
@@ -305,7 +309,10 @@ index 0000000..c263b38
 +            nuwaHasBrightness = YES;
 +            uint32_t scaled = (uint32_t)(level * 65535.0 + 0.5);
 +            if (scaled > 65535u) scaled = 65535u;
-+            nuwaSendBacklightU32(@"fuxi-slider", scaled);
++            if (scaled != nuwaLastSentSlider) {
++                nuwaLastSentSlider = scaled;
++                nuwaSendBacklightU32(@"fuxi-slider", scaled);
++            }
 +        }
 +    } else if ([key isEqualToString:@"DisplayBrightnessFactor"] || [key isEqualToString:@"DisplayBrightnessFactorWithFade"]) {
 +        double factor = -1.0;
@@ -323,13 +330,18 @@ index 0000000..c263b38
 +            if (on) {
 +                uint32_t dimScaled = factor >= 0.999 ? 65535u : (uint32_t)(factor * 65535.0 + 0.5);
 +                if (!wasOn) {
++                    nuwaLastSentSlider = 0xffffffffu;
++                    nuwaLastSentDim = 0xffffffffu;
 +                    nuwaBlDiag([NSString stringWithFormat:@"set %@=%@", key, nuwaDescribeVal(propObj)]);
 +                    nuwaSendBacklightU32(@"fuxi-display-power", 1u);
 +                }
-+                if (dimScaled < 65535u || wasOn) {
++                if ((dimScaled < 65535u || wasOn) && dimScaled != nuwaLastSentDim) {
++                    nuwaLastSentDim = dimScaled;
 +                    nuwaSendBacklightU32(@"fuxi-dim-factor", dimScaled);
 +                }
 +            } else {
++                nuwaLastSentSlider = 0xffffffffu;
++                nuwaLastSentDim = 0xffffffffu;
 +                nuwaBlDiag([NSString stringWithFormat:@"set %@=%@", key, nuwaDescribeVal(propObj)]);
 +                nuwaSendBacklightU32(@"fuxi-display-power", 0u);
 +            }
@@ -339,6 +351,8 @@ index 0000000..c263b38
 +            const long long val = [(NSNumber *)propObj longLongValue];
 +            const BOOL on = val != 0;
 +            nuwaDisplayOn = on;
++            nuwaLastSentSlider = 0xffffffffu;
++            nuwaLastSentDim = 0xffffffffu;
 +            nuwaBlDiag([NSString stringWithFormat:@"set %@=%lld", key, val]);
 +            nuwaSendBacklightU32(@"fuxi-display-power", on ? 1u : 0u);
 +        }

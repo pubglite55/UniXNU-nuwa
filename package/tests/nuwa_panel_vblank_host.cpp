@@ -34,6 +34,12 @@ static void test_registers(void)
     CHECK(kIntf1TearRdPtrBit == (1u << 2));
     CHECK(kMdssGicIntid == 32u + 83u);
     CHECK(kMdssGicIntid == 115u);
+    CHECK(kDsiStatus == 0x008u);
+    CHECK(kDsiDmaSchedule == 0x390u);
+    CHECK(kDsiIntStatusBits == 0x55115501u);
+    CHECK(kPanelMinLevel == 4u);
+    CHECK(kPanelMaxLevel == 0x7ffu);
+    CHECK(kPanelDefaultLevel == 0x280u);
     // GIC_SPI 83 -> INTID 32+83; MDP tear physical page = MDP base 0x0ae01000 + 0x35800 = 0x0ae36800.
     CHECK(kIntf1Base + kIntf1TearIntrEn == 0x0ae36800ull);
     CHECK(kMdssBase + kMdssHwIntrStatus == 0x0ae00010ull);
@@ -113,6 +119,49 @@ static void test_dcs_standby(void)
     }
     CHECK(halveVsyncCount(0x00030000u) == 0x00018000u);
     CHECK(halveVsyncCount(0x80030000u) == 0x80018000u);
+
+    // M2_PANEL_PA DBV deadband sanitization and normal-mode clamp (preserving 0 = off).
+    CHECK(sanitizeDbv(0u) == 0u);
+    CHECK(sanitizeDbv(1u) == 4u);
+    CHECK(sanitizeDbv(4u) == 4u);
+    CHECK(sanitizeDbv(325u) == 325u);
+    CHECK(sanitizeDbv(326u) == 325u);
+    CHECK(sanitizeDbv(328u) == 325u);
+    CHECK(sanitizeDbv(329u) == 332u);
+    CHECK(sanitizeDbv(331u) == 332u);
+    CHECK(sanitizeDbv(332u) == 332u);
+    CHECK(sanitizeDbv(0x7ffu) == 0x7ffu);
+    CHECK(sanitizeDbv(0xfffu) == 0x7ffu);
+
+    // 16-pulse 1920 Hz PWM hysteresis thresholds.
+    CHECK(wantsEm16Pulse(-1, 325u));
+    CHECK(wantsEm16Pulse(-1, 328u));
+    CHECK(!wantsEm16Pulse(-1, 329u));
+    CHECK(wantsEm16Pulse(1, 335u));
+    CHECK(!wantsEm16Pulse(1, 336u));
+    CHECK(!wantsEm16Pulse(0, 326u));
+    CHECK(wantsEm16Pulse(0, 325u));
+
+    // Atomic 12-command EM-cycle 16-pulse / 3-pulse builder (manual & auto modes).
+    DcsCmd em[12] = {};
+    CHECK(buildEmCycle16PulseCmds(true, true, 200u, em) == 12u);
+    for (unsigned i = 0; i < 12u; ++i) CHECK(packDcsWords(em[i], words, 8u) >= 1u);
+    CHECK(em[1].data[0] == 0xBDu && em[1].data[1] == 0x21u && em[1].data[2] == 0x8Fu);
+    CHECK(em[7].data[0] == 0x65u && em[7].data[1] == 0x04u);
+    CHECK(em[9].data[0] == 0x51u && em[9].data[1] == 0x00u && em[9].data[2] == 0xC8u);
+
+    CHECK(buildEmCycle16PulseCmds(false, true, 512u, em) == 12u);
+    for (unsigned i = 0; i < 12u; ++i) CHECK(packDcsWords(em[i], words, 8u) >= 1u);
+    CHECK(em[1].data[0] == 0xBDu && em[1].data[1] == 0x21u && em[1].data[2] == 0x82u);
+    CHECK(em[7].data[0] == 0x65u && em[7].data[1] == 0x01u);
+    CHECK(em[9].data[0] == 0x51u && em[9].data[1] == 0x02u && em[9].data[2] == 0x00u);
+
+    CHECK(buildEmCycle16PulseCmds(true, false, 200u, em) == 12u);
+    CHECK(em[1].data[0] == 0xBDu && em[1].data[1] == 0x21u && em[1].data[2] == 0x0Fu);
+    CHECK(em[7].data[0] == 0x65u && em[7].data[1] == 0x04u);
+    CHECK(buildEmCycle16PulseCmds(false, false, 512u, em) == 12u);
+    CHECK(em[1].data[0] == 0xBDu && em[1].data[1] == 0x21u && em[1].data[2] == 0x02u);
+    CHECK(em[7].data[0] == 0x65u && em[7].data[1] == 0x01u);
 }
 
 int main(void)

@@ -64,7 +64,7 @@ constexpr uint8_t kAddress = 0x11, kBrtLsb = 0x04, kBrtMsb = 0x05;
 // The range CoreBrightness works in. The top level stands for kMaxNits: the panel's luminance has not been measured, so these set the slider's
 // scale, not an absolute brightness. kMidNits is CoreBrightness's own default.
 constexpr uint32_t kMinNits = 2, kMidNits = 140, kMaxNits = 500;
-constexpr uint32_t kMaxLevel = 2047, kPanelMinLevel = 2, kPanelMaxLevel = 0xbff, kPanelDefaultLevel = 0x5ff;
+constexpr uint32_t kMaxLevel = 2047, kPanelMinLevel = 4, kPanelMaxLevel = 0x7ff, kPanelDefaultLevel = 0x280;
 constexpr uint32_t kStepMs = 16, kPollMs = 1, kStepDeadlineMs = 25, kAttachMs = 250, kAttachTries = 240, kSleepPowerDelayMs = 1500,
                    kDisplayOffFadeMs = 185;
 // CoreBrightness sender-hook keys (native AdrenoMetal plugin in backboardd). __DATA_CONST,__const keeps them out of the
@@ -78,17 +78,21 @@ bool gPanel = false;
 volatile bool gDisplayPowered = true;
 volatile bool gForceSend = false;
 volatile bool gSliderAuthoritative = false;
+volatile bool gReqScheduled = false;
 volatile uint64_t gDisplayOnTs = 0;
 volatile uint32_t gLastLit = kPanelDefaultLevel;
 
 uint32_t maxLevel() {return gPanel ? kPanelMaxLevel : kMaxLevel;}
 
-// Perceptual cubic (t^3) curve for Samsung E6 OLED: maps normalized t in [0..65536] smoothly onto [kPanelMinLevel..kPanelMaxLevel].
+// Blended perceptual curve (~gamma 2.1) for Samsung E6 OLED: maps normalized t in [0..65536]
+// monotonically onto [kPanelMinLevel..kPanelMaxLevel] (4..2047, 1..500 nits) with smooth
+// perceptual linearity from 0% to 100% and no dark dead-zone or HBM cliff.
 uint32_t curveLevel(uint32_t t) {
     if (t > 65536u) t = 65536u;
     const uint64_t t2 = ((uint64_t)t * t + 32768ull) >> 16;
     const uint64_t t3 = (t2 * t + 32768ull) >> 16;
-    const uint32_t level = kPanelMinLevel + (uint32_t)((t3 * (kPanelMaxLevel - kPanelMinLevel) + 32768ull) >> 16);
+    const uint64_t blend = (8ull * t + 62ull * t2 + 30ull * t3 + 50ull) / 100ull;
+    const uint32_t level = kPanelMinLevel + (uint32_t)((blend * (kPanelMaxLevel - kPanelMinLevel) + 32768ull) >> 16);
     return level < kPanelMinLevel ? kPanelMinLevel : level > kPanelMaxLevel ? kPanelMaxLevel : level;
 }
 
@@ -268,6 +272,7 @@ class ShengBacklight : public IOService {
         ShengBacklight *self = static_cast<ShengBacklight *>(owner);
         if (!self) return;
         native_backlight_request[2] = native_backlight_request[2] + 1;
+        __atomic_store_n(&gReqScheduled, false, __ATOMIC_RELEASE);
         const uint64_t request = __atomic_exchange_n(&gRequest, 0ull, __ATOMIC_ACQUIRE);
         if (request >> 63) {native_backlight_request[3] = native_backlight_request[3] + 1; self->beginFade((uint32_t)(request >> 16) & 0xffff, (uint32_t)request & 0xffff);}
     }
@@ -363,12 +368,14 @@ class ShengBacklight : public IOService {
             publish(restore);
             __atomic_store_n(&gForceSend, true, __ATOMIC_RELEASE);
             __atomic_store_n(&gRequest, 1ull << 63 | (uint64_t)restore << 16, __ATOMIC_RELEASE);
+            __atomic_store_n(&gReqScheduled, true, __ATOMIC_RELEASE);
             if (request) request->setTimeoutUS(1);
         } else {
             if (sleepPower) sleepPower->setTimeoutMS(kSleepPowerDelayMs);
             const uint32_t fadeMs = wasOn ? kDisplayOffFadeMs : 0u;
             __atomic_store_n(&gForceSend, true, __ATOMIC_RELEASE);
             __atomic_store_n(&gRequest, 1ull << 63 | (uint64_t)fadeMs, __ATOMIC_RELEASE);
+            __atomic_store_n(&gReqScheduled, true, __ATOMIC_RELEASE);
             if (request) request->setTimeoutUS(1);
         }
     }
@@ -688,6 +695,7 @@ public:
                 if (dimmed < kPanelMinLevel) dimmed = kPanelMinLevel;
                 const uint32_t fadeMs = factor >= 65535u ? 120u : 300u;
                 __atomic_store_n(&gRequest, 1ull << 63 | (uint64_t)dimmed << 16 | fadeMs, __ATOMIC_RELEASE);
+                __atomic_store_n(&gReqScheduled, true, __ATOMIC_RELEASE);
                 request->setTimeoutUS(1);
                 return kIOReturnSuccess;
             }
@@ -751,8 +759,15 @@ public:
         // gate; int-277 got 53 requests in the first 41 s and none after): a newer request replaces one not yet taken. The request timer, not
         // the interrupt source, carries it: int-278 signalled the interrupt source for 345 requests and wrote none.
         __atomic_store_n(&gRequest, 1ull << 63 | (uint64_t)goal << 16 | milliseconds, __ATOMIC_RELEASE);
-        request->setTimeoutUS(1);
-        publish(goal);
+        if (gPanel) {
+            if (!__atomic_exchange_n(&gReqScheduled, true, __ATOMIC_ACQ_REL)) {
+                request->setTimeoutMS(goal == 0 ? 1 : kStepMs);
+            }
+            publish(goal ? goal : __atomic_load_n(&gLastLit, __ATOMIC_ACQUIRE));
+        } else {
+            request->setTimeoutUS(1);
+            publish(goal);
+        }
         return kIOReturnSuccess;
     }
 };
