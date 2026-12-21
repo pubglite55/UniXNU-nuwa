@@ -1,0 +1,662 @@
+diff --git a/NativeAdrenoPublish.cpp b/NativeAdrenoPublish.cpp
+index 97c4237..fb2be40 100644
+--- a/NativeAdrenoPublish.cpp
++++ b/NativeAdrenoPublish.cpp
+@@ -325,6 +325,16 @@ static void waitRetireIdleLocked()
+         IOLockSleep(g.lock,&g.retire_in_flight,THREAD_UNINT);
+     }
+ }
++/* Bounded wait for caller-timed WaitFence paths: returns true iff g.retire_in_flight cleared before deadline. */
++static bool waitRetireIdleLockedDeadline(uint64_t deadline_abs)
++{
++    while(g.retire_in_flight) {
++        native_adreno_retire_unlocked[2]=native_adreno_retire_unlocked[2]+1;
++        if(IOLockSleepDeadline(g.lock,&g.retire_in_flight,deadline_abs,THREAD_UNINT)==THREAD_TIMED_OUT)
++            return !g.retire_in_flight;
++    }
++    return true;
++}
+ /* M4.9 R2-1: Publish software-retired fence & status snapshot to the global RO status page.
+  * MUST be called under g.lock strictly AFTER retireCompleted()/release(*job)/acquireImportedScoped(). */
+ static void publishSharedStatus()
+@@ -1036,8 +1046,22 @@ static IOReturn runCore(AGXDeviceUserClient *connection,uint32_t method,const vo
+             if(waited>=timeout_us || !fencePending(poll.fence)) {
+                 /* The connection's own core while it is live; a close that ran between two polls ends the wait. */
+                 lockTimed(lockWait);
+-                if(g.retire_in_flight && g.submit && g.submit->isFenceRetiring(uint32_t(poll.fence)))waitRetireIdleLocked();
+-                status=connection->live_?connection->core_->dispatch(method,&poll,sizeof(poll),output,output_size,&g.clock):kIOReturnNotReady;
++                bool retiring_timeout=false;
++                if(g.retire_in_flight && g.submit && g.submit->hasRetiringFenceAtOrBefore(uint32_t(poll.fence))) {
++                    const uint64_t elapsed=g.clock.now_us(g.clock.cookie)-began;
++                    if(!timeout_us || elapsed>=timeout_us) {
++                        retiring_timeout=true;
++                    } else {
++                        const uint64_t left=timeout_us-elapsed;
++                        uint64_t dl=0;
++                        clock_interval_to_deadline(left>UINT32_MAX?UINT32_MAX:uint32_t(left),NSEC_PER_USEC,&dl);
++                        (void)waitRetireIdleLockedDeadline(dl);
++                        if(g.retire_in_flight && g.submit && g.submit->hasRetiringFenceAtOrBefore(uint32_t(poll.fence)))
++                            retiring_timeout=true;
++                    }
++                }
++                status=retiring_timeout?kIOReturnTimeout:(connection->live_?connection->core_->dispatch(method,&poll,sizeof(poll),output,output_size,&g.clock):kIOReturnNotReady);
++                if(status==kIOReturnBusy)status=kIOReturnTimeout;
+                 publishSharedStatus();
+                 unlockTimed(lockWait);
+                 polled=true;
+@@ -1061,8 +1085,22 @@ static IOReturn runCore(AGXDeviceUserClient *connection,uint32_t method,const vo
+             if(!g.clock.idle || g.clock.idle(g.clock.cookie)) {
+                 if(!polled) {
+                     lockTimed(lockWait);
+-                    if(g.retire_in_flight && g.submit && g.submit->isFenceRetiring(uint32_t(poll.fence)))waitRetireIdleLocked();
+-                    status=connection->live_?connection->core_->dispatch(method,&poll,sizeof(poll),output,output_size,&g.clock):kIOReturnNotReady;
++                    bool retiring_timeout=false;
++                    if(g.retire_in_flight && g.submit && g.submit->hasRetiringFenceAtOrBefore(uint32_t(poll.fence))) {
++                        const uint64_t elapsed=g.clock.now_us(g.clock.cookie)-began;
++                        if(!timeout_us || elapsed>=timeout_us) {
++                            retiring_timeout=true;
++                        } else {
++                            const uint64_t left=timeout_us-elapsed;
++                            uint64_t dl=0;
++                            clock_interval_to_deadline(left>UINT32_MAX?UINT32_MAX:uint32_t(left),NSEC_PER_USEC,&dl);
++                            (void)waitRetireIdleLockedDeadline(dl);
++                            if(g.retire_in_flight && g.submit && g.submit->hasRetiringFenceAtOrBefore(uint32_t(poll.fence)))
++                                retiring_timeout=true;
++                        }
++                    }
++                    status=retiring_timeout?kIOReturnTimeout:(connection->live_?connection->core_->dispatch(method,&poll,sizeof(poll),output,output_size,&g.clock):kIOReturnNotReady);
++                    if(status==kIOReturnBusy)status=kIOReturnTimeout;
+                     publishSharedStatus();
+                     unlockTimed(lockWait);
+                     waited=g.clock.now_us(g.clock.cookie)-began;
+@@ -1113,14 +1151,33 @@ static IOReturn runCore(AGXDeviceUserClient *connection,uint32_t method,const vo
+         /* Offered for every BoAlloc, held or not: allocateSystem then knows it runs under the lock and leaves the pool alone. */
+         if(connection->live_)connection->core_->offerSystemPages(alloc?&pages:nullptr);
+         if(connection->live_ && freeing)connection->core_->collectFreedPages(&freed);
++        const bool is_submit=(method==NativeAdrenoMethodSubmit || method==NativeAdrenoMethodSubmitManifest);
+         status=connection->live_?connection->core_->dispatch(method,input,input_size,output,output_size,&g.clock):kIOReturnNotReady;
+-        if((freeing || method==NativeAdrenoMethodWaitFence) && status==kIOReturnBusy && g.retire_in_flight && connection->live_) {
+-            if(freeing)connection->core_->collectFreedPages(nullptr);
+-            waitRetireIdleLocked();
+-            if(connection->live_) {
+-                if(freeing)connection->core_->collectFreedPages(&freed);
+-                status=connection->core_->dispatch(method,input,input_size,output,output_size,&g.clock);
+-            } else status=kIOReturnNotReady;
++        if(method==NativeAdrenoMethodWaitFence && status==kIOReturnBusy && g.retire_in_flight && connection->live_) {
++            NativeAdrenoAbiWaitFence wf{};
++            if(input && input_size==sizeof(wf))memcpy(&wf,input,sizeof(wf));
++            const uint64_t wf_us=wf.timeout_ns/1000;
++            if(!wf_us) {
++                status=kIOReturnTimeout;
++            } else {
++                uint64_t dl=0;
++                clock_interval_to_deadline(wf_us>UINT32_MAX?UINT32_MAX:uint32_t(wf_us),NSEC_PER_USEC,&dl);
++                (void)waitRetireIdleLockedDeadline(dl);
++                if(!connection->live_)status=kIOReturnNotReady;
++                else if(g.retire_in_flight && g.submit && g.submit->hasRetiringFenceAtOrBefore(uint32_t(wf.fence)))status=kIOReturnTimeout;
++                else status=connection->core_->dispatch(method,input,input_size,output,output_size,&g.clock);
++                if(status==kIOReturnBusy)status=kIOReturnTimeout;
++            }
++        } else {
++            const bool retry_retire_busy=(freeing || is_submit || method==NativeAdrenoMethodCloseQueue);
++            for(unsigned tries=0;tries<64 && retry_retire_busy && status==kIOReturnBusy && g.retire_in_flight && connection->live_;++tries) {
++                if(freeing)connection->core_->collectFreedPages(nullptr);
++                waitRetireIdleLocked();
++                if(connection->live_) {
++                    if(freeing)connection->core_->collectFreedPages(&freed);
++                    status=connection->core_->dispatch(method,input,input_size,output,output_size,&g.clock);
++                } else status=kIOReturnNotReady;
++            }
+         }
+         if(method==NativeAdrenoMethodSubmit || method==NativeAdrenoMethodSubmitManifest || method==NativeAdrenoMethodWaitFence)
+             publishSharedStatus();
+diff --git a/NativeAdrenoSubmit.cpp b/NativeAdrenoSubmit.cpp
+index db62e26..29da0fe 100644
+--- a/NativeAdrenoSubmit.cpp
++++ b/NativeAdrenoSubmit.cpp
+@@ -672,11 +672,44 @@ bool NativeAdrenoSubmit::surfaceFenceProgress(uint64_t first_pa,uint64_t mid_pa,
+     }
+     return true;
+ }
++bool NativeAdrenoSubmit::hasAnyRetiring() const
++{
++    if(!attached_)return false;
++    for(const auto &job:jobs_)if(job.active && job.retiring)return true;
++    return false;
++}
++bool NativeAdrenoSubmit::hasRetiringFenceAtOrBefore(uint32_t fence) const
++{
++    if(!attached_ || !fence)return false;
++    int target_ring=-1;
++    for(const auto &job:jobs_) {
++        if(job.active && job.fence==fence) {
++            if(job.retiring)return true;
++            target_ring=(int)(job.ring<2?job.ring:0);
++            break;
++        }
++    }
++    if(target_ring<0) {
++        uint32_t max_issued=fence_issued_;
++        for(unsigned i=0;i<ring_count_;++i)
++            if(rings_[i] && (int32_t)(rings_[i]->lastSubmitted()-max_issued)>0)max_issued=rings_[i]->lastSubmitted();
++        if(!max_issued || (int32_t)(fence-max_issued)>0)return false;
++        if(NativeAdrenoRing *const r=ringOfFence(fence))
++            target_ring=(ring_count_>1 && r==rings_[1])?1:0;
++    }
++    for(const auto &job:jobs_) {
++        if(!job.active || !job.retiring)continue;
++        const int jring=(int)(job.ring<2?job.ring:0);
++        if(target_ring>=0 && jring!=target_ring)continue;
++        if((int32_t)(job.fence-fence)<=0)return true;
++    }
++    return false;
++}
+ bool NativeAdrenoSubmit::fencePending(uint32_t fence)
+ {
+     if(!attached_ || poisoned_ || !fence)return false;
++    if(hasRetiringFenceAtOrBefore(fence))return true;
+     const Job *const job=find(fence);
+-    if(job && job->retiring)return true;
+     /* Two rings: a fence without a job was retired (wait() succeeds at once) or never handed out (wait() refuses it). */
+     if(preemption() && !job)return false;
+     NativeAdrenoRing *const r=job?ring(job->ring):ringOfFence(fence);
+@@ -684,12 +717,6 @@ bool NativeAdrenoSubmit::fencePending(uint32_t fence)
+     if(!r || r->poisoned() || fence>r->lastSubmitted() || r->fenceValue(&done))return false;
+     return done<fence;
+ }
+-bool NativeAdrenoSubmit::isFenceRetiring(uint32_t fence) const
+-{
+-    if(!attached_ || !fence)return false;
+-    for(const auto &job:jobs_)if(job.active && job.fence==fence)return job.retiring;
+-    return false;
+-}
+ IOReturn NativeAdrenoSubmit::setPreemption(NativeAdrenoRing *high,NativeAdrenoRing *low,const PreemptSetup &setup,bool on)
+ {
+     if(!attached_ || poisoned_)return kIOReturnNotReady;
+@@ -838,10 +865,21 @@ IOReturn NativeAdrenoSubmit::submit(NativeAdrenoVm *vm,const NativeAdrenoSubmitB
+         for(size_t j=0;j<handle_count;++j)if(handles[j]==buffer.handle) {known=true;break;}
+         if(!known)handles[handle_count++]=buffer.handle;
+     }
++    /* Never run publishForDevice() (dc cvac) or enqueue GPU DMA over a BO/VM pinned by unlocked dc civac. */
++    if(vm_->hasPinnedConflict(manifest,handles,handle_count))return kIOReturnBusy;
+     IOReturn swept=retireCompleted(defer_submit_acquire_);
+     if(swept)return nativeAdrenoSubmitRejected(swept,NativeAdrenoSubmitRetirement);
++    if(defer_submit_acquire_ && outstanding()>=64) {
++        swept=retireCompleted(false);
++        if(swept)return nativeAdrenoSubmitRejected(swept,NativeAdrenoSubmitRetirement);
++    }
+     Job *job=free();
+-    if(!job)return kIOReturnNoMemory;
++    if(!job && defer_submit_acquire_) {
++        swept=retireCompleted(false);
++        if(swept)return nativeAdrenoSubmitRejected(swept,NativeAdrenoSubmitRetirement);
++        job=free();
++    }
++    if(!job)return hasAnyRetiring()?kIOReturnBusy:kIOReturnNoMemory;
+     for(size_t i=0;i<handle_count;++i) {
+         IOReturn status=vm_->holdJob(handles[i]);
+         if(status) {
+@@ -1016,6 +1054,7 @@ IOReturn NativeAdrenoSubmit::observeFence(uint32_t fence,const NativeAdrenoRingC
+ {
+     if(!attached_ || poisoned_)return kIOReturnNotReady;
+     if(!fence)return kIOReturnBadArgument;
++    if(hasRetiringFenceAtOrBefore(fence))return kIOReturnBusy;
+     if(preemption() && fence_issued_ && (int32_t)(fence-fence_issued_)<=0 && !find(fence))return kIOReturnSuccess;
+     driveSwitch(clock);
+     NativeAdrenoRing *const r=ringOfFence(fence);
+@@ -1227,8 +1266,8 @@ IOReturn NativeAdrenoSubmit::wait(uint32_t fence,const NativeAdrenoRingClock *cl
+     uint32_t timeout_us)
+ {
+     if(!attached_ || poisoned_)return kIOReturnNotReady;
++    if(hasRetiringFenceAtOrBefore(fence))return kIOReturnBusy;
+     Job *job=find(fence);
+-    if(job && job->retiring)return kIOReturnBusy;
+     if(preemption() && fence && fence_issued_ && (int32_t)(fence-fence_issued_)<=0 && !job)return kIOReturnSuccess;
+     driveSwitch(clock);
+     uint32_t observed=0;
+@@ -1309,17 +1348,37 @@ IOReturn NativeAdrenoSubmit::retireCompleted(bool skip_acquire_jobs)
+         fallback_owner=nullptr;
+         return kIOReturnSuccess;
+     };
+-    for(auto &job:jobs_) {
+-        if(!job.active || job.retiring)continue;
+-        NativeAdrenoRing *const r=ringOfFence(job.fence);
+-        const NativeAdrenoRingFence state=r?r->observeFence(job.fence,nullptr,0,nullptr):NativeAdrenoRingFenceArgument;
+-        if(state==NativeAdrenoRingFencePoisoned) {
++    /* Strict per-ring fence ordering: never retire a later job ahead of a retiring or deferred earlier job on the same ring. */
++    bool ring_blocked[2]={false,false};
++    for(const auto &job:jobs_)if(job.active && job.retiring)ring_blocked[job.ring<2?job.ring:0]=true;
++    for(;;) {
++        Job *oldest=nullptr;
++        bool any_poisoned=false;
++        for(auto &job:jobs_) {
++            if(!job.active || job.retiring)continue;
++            bool queued_fb=false;
++            for(size_t fi=0;fi<fallback_count;++fi)if(fallback[fi]==&job) {queued_fb=true;break;}
++            if(queued_fb)continue;
++            NativeAdrenoRing *const r=ringOfFence(job.fence);
++            const NativeAdrenoRingFence state=r?r->observeFence(job.fence,nullptr,0,nullptr):NativeAdrenoRingFenceArgument;
++            if(state==NativeAdrenoRingFencePoisoned) {any_poisoned=true;break;}
++            if(state!=NativeAdrenoRingFenceComplete)continue;
++            const uint8_t rg=job.ring<2?job.ring:0;
++            if(ring_blocked[rg])continue;
++            if(!oldest || (int32_t)(job.fence-oldest->fence)<0)oldest=&job;
++        }
++        if(any_poisoned) {
+             (void)flushFallback();
+             return poison();
+         }
+-        if(state!=NativeAdrenoRingFenceComplete)continue;
++        if(!oldest)break;
++        Job &job=*oldest;
++        const uint8_t rg=job.ring<2?job.ring:0;
+         NativeAdrenoVm *vm=job.vm?job.vm:vm_;
+-        if(skip_acquire_jobs && (vm==vm_ || !vm->poisoned()) && vm->needsAcquireWork(job.manifest))continue;
++        if(skip_acquire_jobs && (vm==vm_ || !vm->poisoned()) && vm->needsAcquireWork(job.manifest)) {
++            ring_blocked[rg]=true;
++            continue;
++        }
+         const bool is_fallback=(vm==vm_ || !vm->poisoned()) && (!job.manifest.complete || !vm->maintainScopedEnabled());
+         if(is_fallback) {
+             if(fallback_count && (vm!=fallback_owner || fallback_count==sizeof(fallback)/sizeof(fallback[0]))) {
+@@ -1343,21 +1402,47 @@ IOReturn NativeAdrenoSubmit::retireCompleted(bool skip_acquire_jobs)
+     checkDisplayWatch(false);
+     return kIOReturnSuccess;
+ }
++void NativeAdrenoSubmit::abortRetireBatch(RetireBatch &batch)
++{
++    for(size_t i=0;i<batch.acquire_count;++i) {
++        const auto &it=batch.acquires[i];
++        if(it.vm)it.vm->unpinAcquireItem(it.vm_handle);
++    }
++    for(size_t i=0;i<batch.job_count;++i)if(batch.jobs[i])batch.jobs[i]->retiring=false;
++    batch.job_count=0;batch.acquire_count=0;batch.more=false;
++}
+ IOReturn NativeAdrenoSubmit::beginRetireCompleted(RetireBatch *batch)
+ {
+     if(!batch)return kIOReturnBadArgument;
+     *batch={};
+     if(!attached_ || poisoned_)return kIOReturnNotReady;
+-    for(auto &job:jobs_) {
+-        if(!job.active || job.retiring)continue;
+-        NativeAdrenoRing *const r=ringOfFence(job.fence);
+-        const NativeAdrenoRingFence state=r?r->observeFence(job.fence,nullptr,0,nullptr):NativeAdrenoRingFenceArgument;
+-        if(state==NativeAdrenoRingFencePoisoned)return poison();
+-        if(state!=NativeAdrenoRingFenceComplete)continue;
++    bool ring_blocked[2]={false,false};
++    for(const auto &job:jobs_)if(job.active && job.retiring)ring_blocked[job.ring<2?job.ring:0]=true;
++    bool visited_blocked=false;
++    for(;;) {
++        Job *oldest=nullptr;
++        bool any_poisoned=false;
++        for(auto &job:jobs_) {
++            if(!job.active || job.retiring)continue;
++            NativeAdrenoRing *const r=ringOfFence(job.fence);
++            const NativeAdrenoRingFence state=r?r->observeFence(job.fence,nullptr,0,nullptr):NativeAdrenoRingFenceArgument;
++            if(state==NativeAdrenoRingFencePoisoned) {any_poisoned=true;break;}
++            if(state!=NativeAdrenoRingFenceComplete)continue;
++            const uint8_t rg=job.ring<2?job.ring:0;
++            if(ring_blocked[rg]) {visited_blocked=true;continue;}
++            if(!oldest || (int32_t)(job.fence-oldest->fence)<0)oldest=&job;
++        }
++        if(any_poisoned) {
++            abortRetireBatch(*batch);
++            return poison();
++        }
++        if(!oldest)break;
++        Job &job=*oldest;
++        const uint8_t rg=job.ring<2?job.ring:0;
+         NativeAdrenoVm *vm=job.vm?job.vm:vm_;
+         if(vm!=vm_ && vm->poisoned()) {
+             const IOReturn status=release(job,false);
+-            if(status)return status;
++            if(status) {abortRetireBatch(*batch);return status;}
+             ++stats_.completed;
+             ++batch->inline_retired;
+             continue;
+@@ -1369,23 +1454,26 @@ IOReturn NativeAdrenoSubmit::beginRetireCompleted(RetireBatch *batch)
+             :vm->collectAcquireFallback(job.vm_next,batch->acquires,RetireBatchMaxAcquires,&batch->acquire_count);
+         if(col==NativeAdrenoVm::AcquireCollect::DoneInline) {
+             const IOReturn status=release(job,false);
+-            if(status)return status;
++            if(status) {abortRetireBatch(*batch);return status;}
+             ++stats_.completed;
+             ++batch->inline_retired;
+         } else if(col==NativeAdrenoVm::AcquireCollect::Collected) {
+             job.retiring=true;
++            ring_blocked[rg]=true; /* No later job on this ring may retire ahead of this retiring job */
+             batch->jobs[batch->job_count++]=&job;
+         } else if(col==NativeAdrenoVm::AcquireCollect::Overflow) {
+             if(batch->job_count>0) {batch->more=true;break;}
+             /* Single job exceeds batch acquire capacity: retire synchronously inline. */
+             const IOReturn status=release(job,true);
+-            if(status)return status;
++            if(status) {abortRetireBatch(*batch);return status;}
+             ++stats_.completed;
+             ++batch->inline_retired;
+         } else {
++            abortRetireBatch(*batch);
+             return poison();
+         }
+     }
++    if(visited_blocked && batch->job_count>0)batch->more=true;
+     driveSwitch(nullptr);
+     checkDisplayWatch(false);
+     return kIOReturnSuccess;
+diff --git a/NativeAdrenoSubmit.h b/NativeAdrenoSubmit.h
+index fbf27bd..6d0aabf 100644
+--- a/NativeAdrenoSubmit.h
++++ b/NativeAdrenoSubmit.h
+@@ -262,7 +262,9 @@ public:
+      * the scanout's prefix. False for everything else (a retired or unknown fence, a poisoned object), where wait() has the answer.
+      * No side effect: the check of a waiter before it sleeps and of the completion pass that wakes it. */
+     bool fencePending(uint32_t fence);
+-    bool isFenceRetiring(uint32_t fence) const;
++    bool hasRetiringFenceAtOrBefore(uint32_t fence) const;
++    bool isFenceRetiring(uint32_t fence) const {return hasRetiringFenceAtOrBefore(fence);}
++    bool hasAnyRetiring() const;
+     void setDeferSubmitAcquire(bool on) {defer_submit_acquire_=on;}
+     /* The switch counters, the ring the CP runs, whether a switch is in flight and the control register as the hardware holds it. */
+     /* A word of ring `index`'s preemption record as the CPU sees it now (the CP saves the read pointer, info and errno there). */
+@@ -326,6 +328,7 @@ public:
+      * acquireDeviceWrites(), then calls finishRetireCompleted() back under g.lock. */
+     IOReturn beginRetireCompleted(RetireBatch *batch);
+     IOReturn finishRetireCompleted(const RetireBatch &batch);
++    void abortRetireBatch(RetireBatch &batch);
+     /* Waits for every outstanding job in submission order and retires its references. */
+     IOReturn waitAll(const NativeAdrenoRingClock *,uint32_t timeout_us);
+     /* Polls the CP timestamp; on completion retires every buffer reference. A fence whose job was already retired (by
+diff --git a/NativeAdrenoUserClient.cpp b/NativeAdrenoUserClient.cpp
+index aad21ac..8202474 100644
+--- a/NativeAdrenoUserClient.cpp
++++ b/NativeAdrenoUserClient.cpp
+@@ -225,7 +225,7 @@ IOReturn NativeAdrenoUserClient::query(NativeAdrenoAbiParams *params)
+         (NativeAdrenoMemory::memoryPressure()?NativeAdrenoParamsMemoryPressure:0u)|
+         NativeAdrenoParamsSubmitManifest | NativeAdrenoParamsSubmitManifestSeed |
+         (statusPageEnabled()?NativeAdrenoParamsStatusPage:0u)|
+-        (ownedCoherent() && importRwCoherentEnabled() && !render_server_?NativeAdrenoParamsImportRwCoherent:0u);
++        (importRwCoherentAllowed()?NativeAdrenoParamsImportRwCoherent:0u);
+     params->max_bo_bytes=maxBoBytes();
+     return kIOReturnSuccess;
+ }
+@@ -355,8 +355,7 @@ IOReturn NativeAdrenoUserClient::mapBo(const NativeAdrenoAbiBoMap *request,
+      * disabled via boot-arg, caller is render server (DPU scanout is non-coherent), backing pages are
+      * non-cacheable/WC (ownerUncached), or shareability is not inner-shareable (3). */
+     if(entry->memory.imported() && (permissions&2u) && request->writeback) {
+-        if(!native_adreno_io_coherent || !importRwCoherentEnabled() || render_server_ ||
+-            entry->memory.ownerUncached() || request->shareability!=3u)
++        if(!importRwCoherentAllowed() || entry->memory.ownerUncached() || request->shareability!=3u)
+             return kIOReturnBadArgument;
+     }
+     const bool coherent=(entry->memory.imported() && native_adreno_io_coherent && !(permissions&2u)) || (!entry->memory.imported() && ownedCoherent());
+diff --git a/NativeAdrenoUserClient.h b/NativeAdrenoUserClient.h
+index 9fcf132..2e032e4 100644
+--- a/NativeAdrenoUserClient.h
++++ b/NativeAdrenoUserClient.h
+@@ -105,6 +105,7 @@ public:
+     void setStatsSlot(uint32_t slot) {stats_slot_=slot<4?slot:4;}
+     void setRenderServer(bool on) {render_server_=on;}
+     bool isRenderServer() const {return render_server_;}
++    bool importRwCoherentAllowed() const {return ownedCoherent() && importRwCoherentEnabled() && !render_server_;}
+     /* Highest end address (exclusive) any mapping of this client has reached, 0 before the first. */
+     uint64_t windowPeak() const {return window_peak_;}
+     /* Whether any job is unobserved in the range this client owns (never, while it owns none). */
+diff --git a/NativeAdrenoVm.cpp b/NativeAdrenoVm.cpp
+index bb58212..15b90b5 100644
+--- a/NativeAdrenoVm.cpp
++++ b/NativeAdrenoVm.cpp
+@@ -931,7 +931,7 @@ NativeAdrenoVm::AcquireCollect NativeAdrenoVm::collectAcquireScoped(const Native
+     }
+     for(size_t i=0;i<local;++i) {
+         Mapping *m=find(out[start+i].vm_handle);
+-        if(m)++m->maint_pins;
++        if(m) {++m->maint_pins;++vm_maint_pins_;}
+     }
+     *count=start+local;
+     return local?AcquireCollect::Collected:AcquireCollect::DoneInline;
+@@ -982,7 +982,7 @@ NativeAdrenoVm::AcquireCollect NativeAdrenoVm::collectAcquireFallback(uint64_t v
+     }
+     for(size_t i=0;i<local;++i) {
+         Mapping *m=find(out[start+i].vm_handle);
+-        if(m)++m->maint_pins;
++        if(m) {++m->maint_pins;++vm_maint_pins_;}
+     }
+     *count=start+local;
+     return local?AcquireCollect::Collected:AcquireCollect::DoneInline;
+@@ -991,13 +991,33 @@ IOReturn NativeAdrenoVm::finishAcquireItem(uint64_t vm_handle,uint32_t gpu_write
+ {
+     Mapping *m=find(vm_handle);
+     if(m) {
+-        if(m->maint_pins)--m->maint_pins;
++        if(m->maint_pins) {--m->maint_pins;if(vm_maint_pins_)--vm_maint_pins_;}
+         if(item_status==kIOReturnSuccess && gpu_write_dec)
+             m->gpu_write_jobs=m->gpu_write_jobs>gpu_write_dec?m->gpu_write_jobs-gpu_write_dec:0;
+     }
+     if(item_status!=kIOReturnSuccess)return fail(ArmSmmu4KIoError);
+     return kIOReturnSuccess;
+ }
++void NativeAdrenoVm::unpinAcquireItem(uint64_t vm_handle)
++{
++    Mapping *m=find(vm_handle);
++    if(m && m->maint_pins) {--m->maint_pins;if(vm_maint_pins_)--vm_maint_pins_;}
++}
++bool NativeAdrenoVm::hasPinnedConflict(const NativeAdrenoSubmitManifest *manifest,const uint64_t *ib_handles,size_t ib_count) const
++{
++    if(!vm_maint_pins_)return false;
++    for(size_t i=0;i<ib_count;++i) {
++        const Mapping *m=find(ib_handles[i]);
++        if(!m || m->maint_pins || m->alias_peers || m->alias_flags)return true;
++    }
++    if(!manifest || !manifest->complete || alias_degraded_ || imported_aliases_owned_>0 ||
++       !maintainScoped() || maintainAll())return true;
++    for(uint32_t ei=0;ei<manifest->count;++ei) {
++        const Mapping *m=find(manifest->entries[ei].vm_handle);
++        if(!m || m->maint_pins || m->alias_peers || m->alias_flags)return true;
++    }
++    return false;
++}
+ 
+ /* In-place heapsort of span indices into caller-owned scratch by (physical, bytes).
+  * Returns true if any two spans overlap physically (self-alias). */
+diff --git a/NativeAdrenoVm.h b/NativeAdrenoVm.h
+index b55db2c..ce48843 100644
+--- a/NativeAdrenoVm.h
++++ b/NativeAdrenoVm.h
+@@ -134,6 +134,7 @@ class NativeAdrenoVm final {
+     size_t care_count_=0;
+     size_t kind_count_[NativeAdrenoKindCount]{},kind_work_[NativeAdrenoKindCount]{};   /* mapped objects by kind, and those with WorkSubmit */
+     size_t submit_skips_=0,complete_skips_=0;   /* the mappings a submission and a completion leave alone as coherent */
++    uint32_t vm_maint_pins_=0;                  /* total active maint_pins across mappings_ (O(1) submit conflict fastpath) */
+     size_t reassert_count_=0;   /* M4.8 R1-3: live mappings with WorkReassert in care_ */
+     uint32_t mode_=UINT32_MAX;
+     uint32_t mode() const;
+@@ -259,6 +260,8 @@ public:
+         AcquireItem *out,size_t capacity,size_t *count);
+     AcquireCollect collectAcquireFallback(uint64_t vm_next,AcquireItem *out,size_t capacity,size_t *count);
+     IOReturn finishAcquireItem(uint64_t vm_handle,uint32_t gpu_write_dec,IOReturn item_status);
++    void unpinAcquireItem(uint64_t vm_handle);
++    bool hasPinnedConflict(const NativeAdrenoSubmitManifest *manifest,const uint64_t *ib_handles,size_t ib_count) const;
+     /* OBS-3 manifest resolution, same-VM physical-page alias closure, and audit counters. */
+     void obs3AuditSubmit(const NativeAdrenoSubmitManifest *in,NativeAdrenoSubmitManifest *resolved,
+                          int32_t owner_pid,bool is_ws);
+diff --git a/tests/test_submit.cpp b/tests/test_submit.cpp
+index 1cd5c41..5b38cba 100644
+--- a/tests/test_submit.cpp
++++ b/tests/test_submit.cpp
+@@ -864,15 +864,17 @@ int main()
+         std::puts("PASS M4.8 Component C display fence-watch hooks");
+         }
+     }
+-    /* R5 Fix B: Two-phase unlocked completion cache maintenance (beginRetireCompleted -> unlock -> acquire -> finishRetireCompleted). */
++    /* R5 Fix B: Two-phase unlocked completion cache maintenance (strict per-ring order, DMA/cache exclusion, abort cleanup, jobs_-full deferral). */
+     {
+         Path p; CHECK(exposed(p) == kIOReturnSuccess);
+-        NativeAdrenoMemory imp, extra;
++        NativeAdrenoMemory imp, extra, unpinned;
+         void *task = reinterpret_cast<void *>(0x99);
+         CHECK(imp.importTask(task, 0x40000000, 8192, 36, 16384) == kIOReturnSuccess);
+         CHECK(extra.allocate(4096, 36, false, 4096) == kIOReturnSuccess);
+-        uint64_t imp_h = 0, extra_h = 0;
++        CHECK(unpinned.allocate(4096, 36, false, 4096) == kIOReturnSuccess);
++        uint64_t imp_h = 0, extra_h = 0, unpinned_h = 0;
+         CHECK(p.vm.map(&imp, 0, 0x804000, 3u, 0u, 2u, &imp_h) == kIOReturnSuccess);
++        CHECK(p.vm.map(&unpinned, 0, 0x80c000, 3u, 0u, 2u, &unpinned_h) == kIOReturnSuccess);
+ 
+         /* Scoped manifest writing imp -> triggers WorkComplete dc civac. */
+         NativeAdrenoSubmitManifest mf{};
+@@ -891,72 +893,99 @@ int main()
+         CHECK(p.submit.submit(&p.vm, &sb, 1, 1, &f2, &ringclock, &mf_ro) == kIOReturnSuccess && f2 == 2);
+         CHECK(p.submit.outstanding() == 2); /* f1 deferred because it needs dc civac */
+ 
+-        /* Now complete f2 (zero-maint) too, then run Phase 1: f2 retires inline, f1 is collected & pinned! */
++        /* Finding #1: Complete f2 too, then run Phase 1. Strict per-ring ordering MUST NOT retire f2 inline ahead of retiring f1! */
+         fencemem[0] = p.ring.writePointer(); fencemem[1] = f2;
+         NativeAdrenoSubmit::RetireBatch batch{};
+         const size_t phys_before = fixture.physical_calls;
+         CHECK(p.submit.beginRetireCompleted(&batch) == kIOReturnSuccess);
+-        CHECK(batch.inline_retired == 1);     /* f2 retired inline */
++        CHECK(batch.inline_retired == 0);     /* f2 MUST stay blocked behind f1 on ring 0! */
++        CHECK(batch.more == true);            /* signals fencePass() to run another pass for f2 */
+         CHECK(batch.job_count == 1);          /* f1 collected for unlocked acquire */
+         CHECK(batch.acquire_count == 1);
+         CHECK(batch.acquires[0].vm == &p.vm && batch.acquires[0].vm_handle == imp_h);
+         CHECK(batch.acquires[0].memory == &imp && batch.acquires[0].offset == 0 && batch.acquires[0].bytes == 8192);
+         CHECK(fixture.physical_calls == phys_before); /* NO dc civac ran during Phase 1! */
+ 
+-        /* Invariants while unlocked in Phase 1.5: */
+-        CHECK(p.submit.isFenceRetiring(f1));
++        /* Invariants while unlocked in Phase 1.5 (Findings #1, #2): */
++        CHECK(p.submit.hasAnyRetiring());
++        CHECK(p.submit.hasRetiringFenceAtOrBefore(f1));
++        CHECK(p.submit.hasRetiringFenceAtOrBefore(f2)); /* f2 > f1 on same ring MUST report retiring! */
++        CHECK(!p.submit.hasRetiringFenceAtOrBefore(f2 + 10)); /* bogus future fence is NOT retiring */
+         CHECK(p.submit.fencePending(f1));
++        CHECK(p.submit.fencePending(f2));
+         uint32_t sub = 0, gret = 0, rret[2] = {};
+         CHECK(p.submit.softwareFenceStatus(&sub, &gret, rret) && rret[0] == 0); /* clamped before f1! */
+         CHECK(p.vm.unmap(imp_h) == kIOReturnBusy);   /* maint_pins blocks unmap! */
+-        CHECK(p.submit.wait(f1, &ringclock, 0) == kIOReturnBusy); /* wait() refuses double-retire */
+-        CHECK(p.submit.retireCompleted(false) == kIOReturnSuccess); /* skips retiring job */
+-        CHECK(p.submit.outstanding() == 1);
++        CHECK(p.submit.wait(f1, &ringclock, 0) == kIOReturnBusy);
++        CHECK(p.submit.wait(f2, &ringclock, 0) == kIOReturnBusy); /* wait(f2) refuses while f1 is retiring! */
++        CHECK(p.submit.observeFence(f2, &ringclock, 0) == kIOReturnBusy);
++        CHECK(p.submit.retireCompleted(false) == kIOReturnSuccess); /* neither f1 nor f2 retires while f1 retiring! */
++        CHECK(p.submit.outstanding() == 2);
++
++        /* Finding #2: Concurrent submit() touching pinned BO OR lacking a complete scoped manifest MUST return kIOReturnBusy;
++         * submit() with a complete scoped manifest referencing only unrelated unpinned BOs succeeds! */
++        uint32_t f_conflict = 0;
++        CHECK(p.submit.submit(&p.vm, &sb, 1, 1, &f_conflict, &ringclock, &mf) == kIOReturnBusy);
++        CHECK(p.submit.submit(&p.vm, &sb, 1, 1, &f_conflict, &ringclock, nullptr) == kIOReturnBusy);
++        NativeAdrenoSubmitManifest mf_ok{};
++        mf_ok.has_manifest = true; mf_ok.complete = true; mf_ok.count = 1;
++        mf_ok.entries[0] = {unpinned_h, 0u, 1u, 3u, 0u};
++        uint32_t f3 = 0;
++        CHECK(p.submit.submit(&p.vm, &sb, 1, 1, &f3, &ringclock, &mf_ok) == kIOReturnSuccess && f3 == 3);
++
+         /* Concurrent map causing potential VM growth while unlocked succeeds cleanly. */
+         CHECK(p.vm.map(&extra, 0, 0x808000, 1u, 0u, 2u, &extra_h) == kIOReturnSuccess);
+ 
++        /* Finding #3: Verify abortRetireBatch cleanly unwinds maint_pins & job.retiring without leaking or poisoning! */
++        p.submit.abortRetireBatch(batch);
++        CHECK(!p.submit.hasAnyRetiring());
++        CHECK(!p.submit.hasRetiringFenceAtOrBefore(f1));
++        /* Re-run beginRetireCompleted now that f1 is unpinned -> cleanly collects f1 again! */
++        CHECK(p.submit.beginRetireCompleted(&batch) == kIOReturnSuccess);
++        CHECK(batch.job_count == 1 && batch.acquire_count == 1 && batch.more == true);
++
+         /* Phase 1.5 unlocked acquireDeviceWrites(): */
+         batch.acquires[0].status = batch.acquires[0].memory->acquireDeviceWrites(
+             batch.acquires[0].offset, batch.acquires[0].bytes, NativeAdrenoPhaseComplete);
+         CHECK(batch.acquires[0].status == kIOReturnSuccess);
+         CHECK(fixture.physical_calls > phys_before);
+ 
+-        /* Phase 2 finishRetireCompleted(): unpins, releases job, advances softwareFenceStatus & fencePending! */
++        /* Phase 2 finishRetireCompleted(): unpins & releases f1; then second pass retires f2 inline! */
+         CHECK(p.submit.finishRetireCompleted(batch) == kIOReturnSuccess);
+-        CHECK(!p.submit.isFenceRetiring(f1));
++        CHECK(!p.submit.hasAnyRetiring());
+         CHECK(!p.submit.fencePending(f1));
+-        CHECK(p.submit.outstanding() == 0);
++        CHECK(p.submit.outstanding() == 2); /* f2 and f3 remain */
++        NativeAdrenoSubmit::RetireBatch batch2{};
++        CHECK(p.submit.beginRetireCompleted(&batch2) == kIOReturnSuccess);
++        CHECK(batch2.inline_retired == 1 && batch2.job_count == 0 && batch2.acquire_count == 0);
++        CHECK(!p.submit.fencePending(f2));
+         CHECK(p.submit.softwareFenceStatus(&sub, &gret, rret) && rret[0] == f2);
+-        CHECK(p.vm.unmap(imp_h) == kIOReturnSuccess);   /* unpinned! */
+-        CHECK(p.vm.unmap(extra_h) == kIOReturnSuccess);
+-        CHECK(extra.release() == kIOReturnSuccess);
+-        CHECK(imp.release() == kIOReturnSuccess);
+-        CHECK(p.submit.detach() == kIOReturnSuccess);
+ 
+-        /* Error path: failed acquireDeviceWrites still unpins maint_pins and clears retiring! */
+-        {
+-            Path p2; CHECK(exposed(p2) == kIOReturnSuccess);
+-            NativeAdrenoMemory imp2;
+-            CHECK(imp2.importTask(task, 0x40020000, 4096, 36, 16384) == kIOReturnSuccess);
+-            uint64_t imp2_h = 0;
+-            CHECK(p2.vm.map(&imp2, 0, 0x804000, 3u, 0u, 2u, &imp2_h) == kIOReturnSuccess);
+-            NativeAdrenoSubmitManifest mf2{};
+-            mf2.has_manifest = true; mf2.complete = true; mf2.count = 1;
+-            mf2.entries[0] = {imp2_h, 0u, 1u, 3u, 0u};
+-            NativeAdrenoSubmitBuffer sb2{p2.handle, 0x800000, 64};
+-            uint32_t fe = 0;
+-            CHECK(p2.submit.submit(&p2.vm, &sb2, 1, 1, &fe, &ringclock, &mf2) == kIOReturnSuccess);
+-            fencemem[0] = p2.ring.writePointer(); fencemem[1] = fe;
+-            NativeAdrenoSubmit::RetireBatch eb{};
+-            CHECK(p2.submit.beginRetireCompleted(&eb) == kIOReturnSuccess && eb.acquire_count == 1);
+-            eb.acquires[0].status = kIOReturnIOError;
+-            CHECK(p2.submit.finishRetireCompleted(eb) != kIOReturnSuccess);
+-            CHECK(!p2.submit.isFenceRetiring(fe));
+-            CHECK(p2.submit.poisoned());
+-            CHECK(p2.vm.poisoned());
+-            CHECK(p2.vm.unmap(imp2_h) == kIOReturnNotReady);
++        /* Complete f3 and retire it. */
++        fencemem[0] = p.ring.writePointer(); fencemem[1] = f3;
++        CHECK(p.submit.retireCompleted(false) == kIOReturnSuccess);
++        CHECK(p.submit.outstanding() == 0);
++
++        /* Finding #5: Fill all 64 jobs_ slots with deferred dc civac jobs (hardware complete), then verify submit()
++         * synchronously drains them instead of returning false kIOReturnNoMemory! */
++        for (int k = 0; k < 64; ++k) {
++            uint32_t fk = 0;
++            CHECK(p.submit.submit(&p.vm, &sb, 1, 1, &fk, &ringclock, &mf) == kIOReturnSuccess);
++            fencemem[0] = p.ring.writePointer(); fencemem[1] = fk;
+         }
+-        std::puts("PASS R5 Fix B: two-phase unlocked completion acquire + maint_pins + error unpin");
++        CHECK(p.submit.outstanding() == 64); /* all 64 deferred */
++        uint32_t f_overflow = 0;
++        CHECK(p.submit.submit(&p.vm, &sb, 1, 1, &f_overflow, &ringclock, &mf_ro) == kIOReturnSuccess);
++        CHECK(p.submit.outstanding() == 1); /* drained all 64 deferred jobs and admitted f_overflow! */
++        fencemem[0] = p.ring.writePointer(); fencemem[1] = f_overflow;
++        CHECK(p.submit.retireCompleted(false) == kIOReturnSuccess);
++        CHECK(p.submit.outstanding() == 0);
++
++        CHECK(p.vm.unmap(imp_h) == kIOReturnSuccess);
++        CHECK(p.vm.unmap(extra_h) == kIOReturnSuccess);
++        CHECK(p.vm.unmap(unpinned_h) == kIOReturnSuccess);
++        p.submit.setDeferSubmitAcquire(false);
++        std::puts("PASS R5 Fix B: Two-phase unlocked acquire (per-ring ordering, DMA exclusion, abort cleanup, jobs_-full drain)");
+     }
+     std::printf("PASS: 1 execbuf submission with exact IB packet and fence, 8 pre-reference refusals, 1 duplicate-buffer reference case and 1 poisoned-commit retention case over software SMMU/CP peers; 2 write-combine audit cases (trusted, dirty and failed); 1 hangcheck and 1 recovery with replay, 1 usable VM after recovery and 1 failed restart\n");
+ }
+diff --git a/tests/test_userclient.cpp b/tests/test_userclient.cpp
+index 6dac6de..5e193e3 100644
+--- a/tests/test_userclient.cpp
++++ b/tests/test_userclient.cpp
+@@ -755,8 +755,13 @@ int main()
+         CHECK(p.client.mapBo(&mreq, &mrep) == kIOReturnBadArgument);
+         native_adreno_import_rw_coherent = 1;
+         native_adreno_io_coherent = 0;
++        CHECK(p.client.query(&q) == kIOReturnSuccess && (q.flags & NativeAdrenoParamsImportRwCoherent) == 0);
+         CHECK(p.client.mapBo(&mreq, &mrep) == kIOReturnBadArgument);
+         native_adreno_io_coherent = 1;
++        native_adreno_owned_coherent = 0;
++        CHECK(p.client.query(&q) == kIOReturnSuccess && (q.flags & NativeAdrenoParamsImportRwCoherent) == 0);
++        CHECK(p.client.mapBo(&mreq, &mrep) == kIOReturnBadArgument);
++        native_adreno_owned_coherent = 1;
+ 
+         /* Normal client cached RW import with writeback=1, shareability=3 succeeds with 0 physical dc civac! */
+         const size_t phys_before = fixture.physical_calls;

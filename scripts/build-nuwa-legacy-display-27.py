@@ -855,6 +855,7 @@ sources = [
     ROOT / 'drivers/GopFramebuffer/NativeScanReturn.h',
     ROOT / 'drivers/GopFramebuffer/NativeSnapshotPin.h',
     ROOT / 'drivers/GopFramebuffer/NativeTimedPresent.h',
+    ROOT / 'drivers/GopFramebuffer/NativeDpuBackend.h',
     KITS / 'LegacyDisplayProbe.cpp',
     ABI_PATH,
     KITS / 'KeyStoreProbe.cpp',

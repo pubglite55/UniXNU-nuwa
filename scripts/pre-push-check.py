@@ -526,6 +526,8 @@ def check_host_tests():
     print(f'  {board_overrides}')
     nm_mig = run_cmd([sys.executable, str(DEVICE / 'scripts/check-nativemetal-migration.py')]).strip().splitlines()[-1]
     print(f'  {nm_mig}')
+    backport = run_cmd([sys.executable, str(DEVICE / 'scripts/check-gop-adreno-backport.py')]).strip().splitlines()[-1]
+    print(f'  {backport}')
 
 
 def check_symbol_hygiene():

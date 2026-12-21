@@ -142,6 +142,35 @@ static void test_dcs_standby(void)
     CHECK(!wantsEm16Pulse(0, 326u));
     CHECK(wantsEm16Pulse(0, 325u));
 
+    // Wake-path awake DBV clamp and EM pulse state restoration after timing switch.
+    CHECK(sanitizeAwakeDbv(0u) == kPanelMinLevel);
+    CHECK(sanitizeAwakeDbv(1u) == kPanelMinLevel);
+    CHECK(sanitizeAwakeDbv(326u) == 325u);
+    CHECK(sanitizeAwakeDbv(330u) == 332u);
+    CHECK(sanitizeAwakeDbv(0x7ffu) == 0x7ffu);
+    CHECK(panelModeUsesEm16(120u));
+    CHECK(panelModeUsesEm16(121u));
+    CHECK(!panelModeUsesEm16(122u));
+    CHECK(!panelModeUsesEm16(1u));
+    CHECK(em16PulseStateAfterWake(120u, 325u) == 1);
+    CHECK(em16PulseStateAfterWake(120u, 326u) == 0);
+    CHECK(em16PulseStateAfterWake(121u, kPanelMinLevel) == 1);
+    CHECK(em16PulseStateAfterWake(121u, 336u) == 0);
+    CHECK(em16PulseStateAfterWake(122u, 100u) == -1);
+    CHECK(em16PulseStateAfterWake(1u, 100u) == -1);
+
+    // Probe-failure / missed FIX TE timing retry predicates.
+    CHECK(shouldRetryPanelTiming(0u, 120u, false));
+    CHECK(shouldRetryPanelTiming(0u, 121u, false));
+    CHECK(shouldRetryPanelTiming(0u, 122u, false));
+    CHECK(!shouldRetryPanelTiming(0u, 1u, false));
+    CHECK(!shouldRetryPanelTiming(0u, 120u, true));
+    CHECK(shouldRetryPanelTiming(120u, 120u, false));
+    CHECK(shouldRetryPanelTiming(121u, 121u, false));
+    CHECK(!shouldRetryPanelTiming(120u, 120u, true));
+    CHECK(!shouldRetryPanelTiming(122u, 122u, false));
+    CHECK(!shouldRetryPanelTiming(121u, 120u, false));
+
     // Atomic 12-command EM-cycle 16-pulse / 3-pulse builder (manual & auto modes).
     DcsCmd em[12] = {};
     CHECK(buildEmCycle16PulseCmds(true, true, 200u, em) == 12u);
@@ -164,11 +193,33 @@ static void test_dcs_standby(void)
     CHECK(em[7].data[0] == 0x65u && em[7].data[1] == 0x01u);
 }
 
+static void test_dsi_int_w1c(void)
+{
+    using namespace nuwa_panel;
+    CHECK((kDsiIntStatusBits & kDsiIntError) != 0u);
+    CHECK((kDsiIntStatusBits & kDsiIntDmaDone) != 0u);
+    CHECK(!dsiIntHasError(0u));
+    CHECK(!dsiIntHasError(kDsiIntDmaDone));
+    CHECK(dsiIntHasError(kDsiIntError));
+    CHECK(dsiIntHasError(kDsiIntError | kDsiIntDmaDone));
+
+    // W1C ack writes set status bits back as 1 (clear) and preserves enable bits.
+    CHECK(dsiIntW1cAck(0u) == 0u);
+    CHECK(dsiIntW1cAck(kDsiIntError) == kDsiIntError);
+    CHECK(dsiIntW1cAck(kDsiIntError | kDsiIntDmaDone) == (kDsiIntError | kDsiIntDmaDone));
+    const uint32_t enableOnly = 0x00000002u;
+    const uint32_t withError = enableOnly | kDsiIntError | kDsiIntDmaDone;
+    CHECK(dsiIntW1cAck(withError) == withError);
+    CHECK((dsiIntW1cAck(withError) & ~kDsiIntStatusBits) == enableOnly);
+    CHECK((dsiIntW1cAck(withError) & kDsiIntStatusBits) == (kDsiIntError | kDsiIntDmaDone));
+}
+
 int main(void)
 {
     test_registers();
     test_irq_helpers();
     test_dcs_standby();
+    test_dsi_int_w1c();
     std::printf("PASS: nuwa_panel_vblank_host (%u checks)\n", checks);
     return 0;
 }

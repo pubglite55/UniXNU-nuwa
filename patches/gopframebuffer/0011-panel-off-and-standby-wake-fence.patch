@@ -1,0 +1,77 @@
+diff --git a/NativeLegacyDisplay.cpp b/NativeLegacyDisplay.cpp
+index 0ff5369..c4162ad 100644
+--- a/NativeLegacyDisplay.cpp
++++ b/NativeLegacyDisplay.cpp
+@@ -327,6 +327,11 @@ extern "C" bool native_adreno_surface_fence(uint64_t first_pa,uint64_t mid_pa,ui
+ extern "C" void native_adreno_register_display_wake(void (*cb)(void *ctx),void *ctx) __attribute__((weak_import));
+ extern "C" void native_adreno_arm_display_watch(uint32_t r0Target,uint32_t r1Target,uint32_t globalTarget,bool useSurface) __attribute__((weak_import));
+ extern "C" void native_adreno_disarm_display_watch(void) __attribute__((weak_import));
++// Panel power/blank state exported for TouchProbe: 0 = panel on, 1 = panel off or blanked.
++extern "C" {volatile uint32_t native_legacy_panel_off=0;}
++static bool gPanelBlanked=false;
++extern "C" void sheng_display_standby_notify(bool off) __attribute__((weak_import));
++extern "C" void sheng_display_standby_wait_awake(void) __attribute__((weak_import));
+ // The swap lifecycle: native_legacy_ring holds the newest native_legacy_ring_cap events (allocated at start: a static array of this size no longer fits the kernel's data segment), {[0] microseconds since boot (64 bit), [1] event << 56 | slot + 1 << 48 |
+ // swaps validated and not retired << 40 | GPU fences outstanding << 24 | the request's tag (24 bits)}. Events: 1 swap validated, 2 fence wait
+ // begun, 3 fence passed, 4 flipped to a slot, 5 latched, 6 retired, 7 offered to the GPU copy, 8 blank frame. native_legacy_snap is the 64
+@@ -1666,7 +1671,7 @@ public:
+         if(fenceTimer){fenceTimer->cancelTimeout();if(IOWorkLoop *loop=getWorkLoop())loop->removeEventSource(fenceTimer);OSSafeReleaseNULL(fenceTimer);}
+         if(latchTimer){latchTimer->cancelTimeout();if(IOWorkLoop *loop=getWorkLoop())loop->removeEventSource(latchTimer);OSSafeReleaseNULL(latchTimer);}
+         vsyncPllAnchor=0;latchCoarseWake=false;
+-        directOn=false;
++        directOn=false;gPanelBlanked=false;
+         if(directPages){IOFreeData(directPages,8192*sizeof(uint64_t));directPages=nullptr;}
+         mdp=nullptr;OSSafeReleaseNULL(mdpMap);
+         if(logicalPM){PMstop();logicalPM=false;}
+@@ -1719,6 +1724,7 @@ public:
+             if(memory) {native_legacy_ring=memory;native_legacy_ring_cap=cap;}
+         }
+         if(primary && bootMapping)announcePoweredByFirmware();
++        gPanelBlanked=false;__atomic_store_n(&native_legacy_panel_off,0u,__ATOMIC_RELEASE);
+         unsigned enabled=0;PE_parse_boot_argn("offline-legacy-pm",&enabled,sizeof(enabled));
+         if(!enabled)return true;
+         unsigned phase=0;PE_parse_boot_argn("offline-legacy-phase",&phase,sizeof(phase));
+@@ -1744,6 +1750,10 @@ public:
+         if(ordinal>1 || !bootMapping){native_legacy_pm_observed(3,kIOReturnUnsupported,ordinal);return kIOReturnUnsupported;}
+         native_legacy_pm_observed(3,kIOReturnSuccess,ordinal);
+         IOReturn status=IOMobileFramebufferLegacy::setPowerState(ordinal,device);
++        if(status==kIOReturnSuccess) {
++            if(ordinal==0){__atomic_store_n(&native_legacy_panel_off,1u,__ATOMIC_RELEASE);if(&sheng_display_standby_notify)sheng_display_standby_notify(true);}
++            else if(ordinal==1 && !gPanelBlanked){__atomic_store_n(&native_legacy_panel_off,0u,__ATOMIC_RELEASE);if(&sheng_display_standby_notify)sheng_display_standby_notify(false);}
++        }
+         native_legacy_pm_observed(4,status,ordinal);return status;
+     }
+     // The explicit offline system-client experiment publishes only the real
+@@ -1854,6 +1864,7 @@ public:
+             {const uint32_t colors[4]={0xff000000U,0,0,0};const uint64_t counts[4]={(uint64_t)bw*bh,0,0,0};native_legacy_frame_colors_observed(colors,counts,0);}
+             native_legacy_transfer_observed(kIOReturnSuccess,request,blankLength);
+             finishTransfer(request,false,mach_absolute_time());
++            if(&sheng_display_standby_notify)sheng_display_standby_notify(true);
+             return;
+         }
+         if(!surface->metaCast("IOSurface"))return;
+@@ -1935,6 +1946,7 @@ public:
+                 }
+                 noteScanTaken(request,directSlots[slot].memory);
+                 native_legacy_swap_stage(1);
++                if(&sheng_display_standby_wait_awake)sheng_display_standby_wait_awake();
+                 if(dpuScaled) {
+                     flipScaled(directSlots[slot].iova,uint32_t(sourceStride),srcW,srcH);
+                     native_legacy_direct[25]=native_legacy_direct[25]+1;
+@@ -1961,6 +1973,7 @@ public:
+             if(!gpuWrote(request,nullptr,&pendingE1)) {transferred=true;return;}
+         }
+         if(snapshotPin.deferFallbackKickIfActive())return;
++        if(&sheng_display_standby_wait_awake)sheng_display_standby_wait_awake();
+         directToBoot();
+         if(bootFlushPending)return;
+         noteScanTaken(request,&scanBlank);
+@@ -2347,6 +2360,8 @@ public:
+ #if defined(NATIVE_LEGACY_MACOS) && NATIVE_LEGACY_MACOS
+             handOffConsole();
+ #endif
++            if(reason==5){gPanelBlanked=true;__atomic_store_n(&native_legacy_panel_off,1u,__ATOMIC_RELEASE);}
++            else if(reason==0){const bool wasBlanked=gPanelBlanked;gPanelBlanked=false;__atomic_store_n(&native_legacy_panel_off,0u,__ATOMIC_RELEASE);if(wasBlanked && &sheng_display_standby_notify)sheng_display_standby_notify(false);}
+             addValidated(request);stat(0);note(1,-1,request);const unsigned depth=validatedCount();if(depth>native_legacy_swapstat[15])native_legacy_swapstat[15]=depth;}
+         else removeValidated(request);
+         native_legacy_swap_validation_observed(accepted,reason,request,surface);return accepted;
