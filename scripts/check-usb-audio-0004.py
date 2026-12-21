@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""0004 baseline + 0006/0007/0008 USB/audio/touch/usb-debug gates; no devices or termios."""
+"""0004 baseline + 0006/0007/0008/0009 USB/audio/touch/usb-debug gates; no devices or termios."""
 import argparse
 import ast
 import struct
@@ -14,7 +14,7 @@ import tomllib
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--qcom', type=Path, required=True, help='QcomDwc3 tree after all six patches')
+    p.add_argument('--qcom', type=Path, required=True, help='QcomDwc3 tree after all patches')
     p.add_argument('--work-dir', type=Path, required=True)
     p.add_argument('--cc', default='cc')
     p.add_argument('--cxx', default='c++')
@@ -116,6 +116,16 @@ def main():
     assert '#include "NuwaUsbHotplugCore.h"' in cpp and 'native_usb_apsd[8]' in cpp
     assert 'usb-apsd' in cpp and 'nuwa-usb-force' in cpp
     assert 'apsdReadSample' in cpp and 'apsdGateStep' in cpp and 'nuwa_usb_hp_step(&gApsd.hp' in cpp
+    patch9 = root/'patches/qcomdwc3/0009-nuwa-usb-retimer-board-gate.patch'
+    assert patch9.exists()
+    assert '#include "NuwaUsbRetimerCore.h"' in cpp
+    assert 'ps5169RetimerAllowed()' in cpp and 'nuwa_usb_retimer_decision(&signals)' in cpp
+    assert 'usb-retimer' in cpp and 'qcom,sn-nci' in cpp and 'sbu_uart_en_ctrl' in cpp
+    patch9_text = patch9.read_text()
+    assert '+    if (!ps5169RetimerAllowed()) return false;' in patch9_text
+    assert '+    if (!ps5169RetimerAllowed()) return;' in patch9_text
+    assert (root/'package/NuwaUsbRetimerCore.h').is_file()
+    assert 'nuwa_usb_retimer_decision' in (root/'package/NuwaUsbRetimerCore.h').read_text()
     assert 'role-suppressed=' in (root/'package/BootLog.c').read_text()
     assert '[usb apsd]' in (root/'package/BootLog.c').read_text() and '[usb mtbf]' in (root/'package/BootLog.c').read_text()
     assert 'sheng_battmgr_keepalive' in (root/'package/tests/battmgr_host.c').read_text()
@@ -227,7 +237,7 @@ int main(void) {
 }
 '''
     build_run('nuwa_cs35l41_test', cs35_test, a.cc, 'c11', '.c')
-    print('0001-0004/0006/0007/0008 hashes, 105 XDCI private-slot diversities, NuwaCs35l41 host test, actual audio failure function (C++17 + gnu++2b) and board args PASS')
+    print('0001-0004/0006/0007/0008/0009 hashes, 105 XDCI private-slot diversities, NuwaCs35l41 host test, actual audio failure function (C++17 + gnu++2b) and board args PASS')
 
 
 if __name__ == '__main__':
