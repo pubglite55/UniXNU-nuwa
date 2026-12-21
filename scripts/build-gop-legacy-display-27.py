@@ -661,7 +661,7 @@ for i in range(xhci_abi.get('base_slots', 168), len(xhci_slots)):
     xhci_header += f' virtual {m["returns"]} {m["name"]}({m["parameters"]});\n'
 xhci_header += f'}};\nstatic_assert(sizeof(AppleUSBXHCI)=={xhci_abi["instance_size"]},"Original controller instance size");\n'
 (USB_OUT / 'OriginalUsbXhciABI.h').write_text(xhci_header)
-usb_flags = ('-I', str(USB_OUT), '-I', str(USB), '-I', str(KITS))
+usb_flags = ('-I', str(USB_OUT), '-I', str(USB), '-I', str(KITS), '-DNUWA_USB2_ONLY=1')
 compile_cpp(USB / 'QcomDwc3.cpp', USB_OUT / 'QcomDwc3.o', usb_flags)
 compile_cpp(KITS / 'UsbProbe.cpp', USB_OUT / 'UsbProbe.o', usb_flags)
 usb_raw = (USB_OUT / 'QcomDwc3.o').read_bytes()
