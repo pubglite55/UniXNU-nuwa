@@ -104,6 +104,9 @@ jobs:
         working-directory: device/package
         run: |
           python3 ../scripts/check-geni-i2c-host.py
+          python3 ../scripts/check-geni-spi-host.py
+          python3 ../scripts/check-nuwa-ir-host.py
+          python3 ../scripts/check-nuwa-audio-gaps-host.py --cc clang --cxx clang++
           python3 ../scripts/check-nuwa-audio-clock.py --work-dir "$RUNNER_TEMP/nuwa-audio-clock" --cc clang --cxx clang++
           python3 ../scripts/check-nuwa-audio-pd.py --work-dir "$RUNNER_TEMP/nuwa-audio-pd" --cc clang --cxx clang++
           python3 ../scripts/check-audio-init-flow.py --work-dir "$RUNNER_TEMP/nuwa-audio-init" --cxx clang++
@@ -165,6 +168,9 @@ jobs:
           "$RUNNER_TEMP/nuwa_ftm5_host"
           python3 scripts/check-union-root-checkdirs-host.py
           python3 scripts/check-nativemetal-migration.py
+          python3 scripts/check-nuwa-sensors-host.py --cc clang
+          python3 scripts/check-nuwa-nfc-host.py --cc clang
+          python3 scripts/check-qcomcamera.py --cc clang --cxx clang++ --no-sanitize
       - name: test device cust and root image tooling
         working-directory: device
         run: |

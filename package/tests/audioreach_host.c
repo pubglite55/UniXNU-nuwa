@@ -115,6 +115,16 @@ int main(void)
     CHECK(n && blocks(b, n, iid, id, off, 8) == 4 && id[2] == 0x08001063 && le32(b + off[2]) == 1 && le32(b + off[2] + 4) == 4 && le32(b + off[2] + 8) == 1);
     n = ar_config_capture_stream(b, sizeof b, 1, 18, &mono);
     CHECK(n && blocks(b, n, iid, id, off, 8) == 2 && iid[1] == AR_IID_CAP_ENC);
+    /* Opt-in stereo capture: 2ch media format plus channel_mask 3 (both codec DMA channels). */
+    n = ar_config_mic_device(b, sizeof b, 1, 23, &stereo, 3);
+    CHECK(n && blocks(b, n, iid, id, off, 8) == 4 && id[2] == 0x08001063);
+    CHECK(le16(b + off[0] + 6) == 2 && le32(b + off[2]) == 1 && le32(b + off[2] + 4) == 4 && le32(b + off[2] + 8) == 3);
+    n = ar_config_capture_stream(b, sizeof b, 1, 24, &stereo);
+    CHECK(n && blocks(b, n, iid, id, off, 8) == 2);
+    for (int i = 0; i < 2; ++i) {
+        CHECK(le32(b + off[i] - 8) == 32 && le16(b + off[i] + 12) == 16 && le16(b + off[i] + 26) == 2);
+        CHECK(b[off[i] + 28] == 1 && b[off[i] + 29] == 2);
+    }
     n = ar_read(b, sizeof b, 1, 19, 0xa000ull, 0x56, 1920);
     CHECK(n == 24 + 32 && gpr_decode(b, n, &p) == GprOk && p.dst_port == AR_IID_CAP_SHMEM);
 

@@ -481,6 +481,16 @@ def check_host_tests():
             ([cc, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
               '-I', str(DEVICE / 'package'), str(DEVICE / 'package/AudioI2cDiagTests.c'), str(DEVICE / 'package/GeniI2c.c'), '-o', str(out / ('t_i2c' + suffix))],
              out / ('t_i2c' + suffix)),
+            ([cc, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', *san,
+              '-I', str(DEVICE / 'package'), '-I', str(DEVICE / 'drivers/QcomGeniSpi'),
+              str(DEVICE / 'package/tests/nuwa_ir_host.c'), str(DEVICE / 'drivers/QcomGeniSpi/GeniSpi.c'),
+              '-o', str(out / ('t_ir' + suffix))],
+             out / ('t_ir' + suffix)),
+            ([cc, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', *san,
+              '-I', str(DEVICE / 'drivers/QcomGeniSpi'),
+              str(DEVICE / 'drivers/QcomGeniSpi/Test/geni-spi.c'), str(DEVICE / 'drivers/QcomGeniSpi/GeniSpi.c'),
+              '-o', str(out / ('t_gspi' + suffix))],
+             out / ('t_gspi' + suffix)),
         ]
         soc = DEVICE.parent / 'UniXNU-sm8550-common/kits/Sm8550Platform'
         if (soc / 'Sm8550VideoCc.c').is_file() and (soc / 'Sm8550AppsSmmu.c').is_file():
@@ -514,6 +524,13 @@ def check_host_tests():
                                  '--cc', cc, '--cxx', cxx])
             for line in audio_dsp.strip().splitlines():
                 print(f'  {line}')
+            audio_gaps = run_cmd([sys.executable, str(DEVICE / 'scripts/check-nuwa-audio-gaps-host.py'),
+                                  '--cc', cc, '--cxx', cxx])
+            for line in audio_gaps.strip().splitlines():
+                print(f'  {line}')
+            qcam = run_cmd([sys.executable, str(DEVICE / 'scripts/check-qcomcamera.py'),
+                            '--cc', cc, '--cxx', cxx, '--no-sanitize']).strip().splitlines()[-1]
+            print(f'  {qcam}')
     batt_cmd = [sys.executable, str(DEVICE / 'scripts/check-battery-host.py'), '--cc', cc]
     if not san:
         batt_cmd.append('--no-sanitize')
@@ -524,6 +541,16 @@ def check_host_tests():
         hotplug_cmd.append('--no-sanitize')
     hotplug = run_cmd(hotplug_cmd).strip().splitlines()[-1]
     print(f'  {hotplug}')
+    sensors_cmd = [sys.executable, str(DEVICE / 'scripts/check-nuwa-sensors-host.py'), '--cc', cc]
+    if not san:
+        sensors_cmd.append('--no-sanitize')
+    sensors = run_cmd(sensors_cmd).strip().splitlines()[-1]
+    print(f'  {sensors}')
+    nfc_cmd = [sys.executable, str(DEVICE / 'scripts/check-nuwa-nfc-host.py'), '--cc', cc]
+    if not san:
+        nfc_cmd.append('--no-sanitize')
+    for line in run_cmd(nfc_cmd).strip().splitlines():
+        print(f'  {line}')
     san = run_cmd([sys.executable, str(DEVICE / 'scripts/sanitize-camera-d64.py'), '--self-test']).strip().splitlines()[-1]
     print(f'  {san}')
     appsync = run_cmd([sys.executable, str(DEVICE / 'scripts/check-appsync-host.py')]).strip().splitlines()[-1]

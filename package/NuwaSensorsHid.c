@@ -1,0 +1,186 @@
+/* SPDX-License-Identifier: BSD-2-Clause-Patent */
+/* Portable HID policy: see NuwaSensorsHid.h. No floating point, no C library. */
+#include "NuwaSensorsHid.h"
+
+static const NuwaHidKind kKinds[NSH_KIND_COUNT] = {
+    {0xff00, 0x03, 0x0020, 0x73, "Nuwa Accelerometer", "ADSP", 0},
+    {0xff00, 0x09, 0x0020, 0x7a, "Nuwa Gyroscope", "ADSP", 0},
+    {0x0020, 0x8a, 0x0020, 0x8a, "Nuwa Device Orientation", "ADSP", 0},
+    {0xff00, 0x04, 0xff00, 0x04, "Nuwa Ambient Light", "ADSP", 0},
+    {0xff00, 0x08, 0xff00, 0x08, "Nuwa Proximity", "ADSP", 1},
+};
+
+const NuwaHidKind *nsh_kind(unsigned kind)
+{
+    return kind < NSH_KIND_COUNT ? &kKinds[kind] : 0;
+}
+
+/* Keyboard application collection, reports 1 and 2 (never sent): gives the generic keyboard personality a match. */
+static const uint8_t kKeyboard[] = {
+    0x05,0x01,0x09,0x06,0xa1,0x01,0x85,0x01,
+    0x05,0x07,0x19,0xe0,0x29,0xe7,0x15,0x00,0x25,0x01,
+    0x75,0x01,0x95,0x08,0x81,0x02,
+    0x75,0x08,0x95,0x01,0x81,0x03,
+    0x19,0x00,0x29,0x65,0x15,0x00,0x25,0x65,
+    0x75,0x08,0x95,0x06,0x81,0x00,
+    0x85,0x02,0x05,0x0c,0x09,0x40,0x09,0x30,0x09,0xe9,0x09,0xea,0x15,0x00,0x25,0x01,
+    0x75,0x01,0x95,0x04,0x81,0x02,
+    0x75,0x04,0x95,0x01,0x81,0x03,0xc0
+};
+
+/* Accelerometer 0x20/0x73, report 4: Data Field Acceleration Axis X/Y/Z (0x453..0x455), int16 mg, unit exponent -3. */
+static const uint8_t kAccel[] = {
+    0x05,0x20,0x09,0x73,0xa1,0x01,0x85,0x04,
+    0x0a,0x53,0x04,0x0a,0x54,0x04,0x0a,0x55,0x04,
+    0x16,0x00,0x80,0x26,0xff,0x7f,0x36,0x00,0x80,0x46,0xff,0x7f,0x55,0x0d,
+    0x75,0x10,0x95,0x03,0x81,0x02,0xc0
+};
+
+/* Gyrometer 0x20/0x7a, report 6: Data Field Angular Velocity about X/Y/Z (0x457..0x459), int16 mrad/s, exponent -3. */
+static const uint8_t kGyro[] = {
+    0x05,0x20,0x09,0x7a,0xa1,0x01,0x85,0x06,
+    0x0a,0x57,0x04,0x0a,0x58,0x04,0x0a,0x59,0x04,
+    0x16,0x00,0x80,0x26,0xff,0x7f,0x36,0x00,0x80,0x46,0xff,0x7f,0x55,0x0d,
+    0x75,0x10,0x95,0x03,0x81,0x02,0xc0
+};
+
+/* Device orientation 0x20/0x8a, report 5: seven one-bit flags (0xff0c usages 0x64..0x6a) and an AppleVendor Message
+ * collection (0xff00/0x23) holding one 64-bit 0xff15/2 timestamp element (locationd's sample time child). */
+static const uint8_t kOrient[] = {
+    0x05,0x20,0x09,0x8a,0xa1,0x01,0x85,0x05,
+    0x06,0x0c,0xff,0x19,0x64,0x29,0x6a,0x15,0x00,0x25,0x01,0x75,0x01,0x95,0x07,0x81,0x02,
+    0x75,0x01,0x95,0x01,0x81,0x03,
+    0x06,0x00,0xff,0x09,0x23,0xa1,0x00,
+    0x06,0x15,0xff,0x09,0x02,0x15,0x00,0x26,0xff,0x00,0x75,0x40,0x95,0x01,0x81,0x02,
+    0xc0,0xc0
+};
+
+/* Sensor-page property feature report 1: report interval (0x30e) and report latency (0x31b), two 32-bit values. */
+#define NSH_PROPERTIES \
+    0x85,0x01,0x05,0x20,0x0a,0x0e,0x03,0x0a,0x1b,0x03,0x15,0x00,0x27,0xff,0xff,0xff,0x7f,0x55,0x00,0x75,0x20, \
+    0x95,0x02,0xb1,0x02
+
+/* Vendor-page application collections (PaganiSensors policy): 0xff00/0x04 light, 0xff00/0x08 proximity. */
+static const uint8_t kLight[] = {0x06,0x00,0xff,0x09,0x04,0xa1,0x01, NSH_PROPERTIES, 0xc0};
+static const uint8_t kProx[] = {0x06,0x00,0xff,0x09,0x08,0xa1,0x01, NSH_PROPERTIES, 0xc0};
+#undef NSH_PROPERTIES
+
+const uint8_t *nsh_keyboard_descriptor(uint32_t *length)
+{
+    if (length) *length = (uint32_t)sizeof kKeyboard;
+    return kKeyboard;
+}
+
+const uint8_t *nsh_kind_descriptor(unsigned kind, uint32_t *length)
+{
+    const uint8_t *bytes = 0;
+    uint32_t size = 0;
+    switch (kind) {
+    case NSH_KIND_ACCEL: bytes = kAccel; size = (uint32_t)sizeof kAccel; break;
+    case NSH_KIND_GYRO: bytes = kGyro; size = (uint32_t)sizeof kGyro; break;
+    case NSH_KIND_ORIENT: bytes = kOrient; size = (uint32_t)sizeof kOrient; break;
+    case NSH_KIND_LIGHT: bytes = kLight; size = (uint32_t)sizeof kLight; break;
+    case NSH_KIND_PROX: bytes = kProx; size = (uint32_t)sizeof kProx; break;
+    default: break;
+    }
+    if (length) *length = size;
+    return bytes;
+}
+
+int nsh_combined_descriptor(unsigned kind, int sensor_only, uint8_t *out, uint32_t capacity, uint32_t *length)
+{
+    uint32_t motion_length = 0, keyboard_length = 0;
+    const uint8_t *motion = nsh_kind_descriptor(kind, &motion_length);
+    const uint8_t *keyboard = nsh_keyboard_descriptor(&keyboard_length);
+    if (!out || !motion) return -1;
+    const uint32_t total = motion_length + (sensor_only ? 0u : keyboard_length);
+    if (total > capacity) return -1;
+    uint32_t at = 0;
+    if (!sensor_only) {
+        for (uint32_t i = 0; i < keyboard_length; ++i) out[at++] = keyboard[i];
+    }
+    for (uint32_t i = 0; i < motion_length; ++i) out[at++] = motion[i];
+    if (length) *length = total;
+    return 0;
+}
+
+unsigned nsh_stamp_pairs(unsigned kind, uint16_t pairs[2][2])
+{
+    if (!pairs) return 0;
+    if (kind == NSH_KIND_ACCEL) {
+        pairs[0][0] = 0xff00; pairs[0][1] = 0x03;
+        pairs[1][0] = 0x0020; pairs[1][1] = 0x73;
+        return 2;
+    }
+    if (kind == NSH_KIND_GYRO) {
+        pairs[0][0] = 0xff00; pairs[0][1] = 0x09;
+        pairs[1][0] = 0x0020; pairs[1][1] = 0x7a;
+        return 2;
+    }
+    return 0;
+}
+
+int16_t nsh_fixed16_milli(int32_t fixed16)
+{
+    int64_t scaled = (int64_t)fixed16 * 1000;
+    scaled += scaled >= 0 ? 32768 : -32768;
+    scaled /= 65536;
+    if (scaled > 32767) scaled = 32767;
+    if (scaled < -32768) scaled = -32768;
+    return (int16_t)scaled;
+}
+
+int nsh_pack_motion_report(unsigned kind, int32_t x, int32_t y, int32_t z, uint8_t out[7])
+{
+    if (!out || (kind != NSH_KIND_ACCEL && kind != NSH_KIND_GYRO)) return 0;
+    const int16_t values[3] = {nsh_fixed16_milli(x), nsh_fixed16_milli(y), nsh_fixed16_milli(z)};
+    out[0] = (uint8_t)(kind == NSH_KIND_ACCEL ? NSH_ACCEL_REPORT : NSH_GYRO_REPORT);
+    for (unsigned i = 0; i < 3; ++i) {
+        const uint16_t bits = (uint16_t)values[i];
+        out[1 + 2 * i] = (uint8_t)bits;
+        out[2 + 2 * i] = (uint8_t)(bits >> 8);
+    }
+    return 7;
+}
+
+int nsh_orient_report(int state, uint64_t timestamp, uint8_t out[10])
+{
+    if (!out || state < 0 || state > 6) return 0;
+    out[0] = (uint8_t)NSH_ORIENT_REPORT;
+    out[1] = (uint8_t)(1u << state);
+    for (unsigned i = 0; i < 8; ++i) out[2 + i] = (uint8_t)(timestamp >> (8 * i));
+    return 10;
+}
+
+uint32_t nsh_light_lux(int32_t fixed_lux)
+{
+    return fixed_lux > 0 ? (uint32_t)fixed_lux : 0;
+}
+
+uint16_t nsh_prox_mask(int near)
+{
+    return near ? (uint16_t)NSH_PROXIMITY_NEAR : 0;
+}
+
+uint32_t nsh_prox_level(int32_t raw_adc)
+{
+    return raw_adc > 0 ? (uint32_t)raw_adc : 0;
+}
+
+int nsh_demand(unsigned kind, unsigned key, uint64_t value, uint32_t *demand)
+{
+    if (!demand) return 0;
+    switch (kind) {
+    case NSH_KIND_ACCEL:
+    case NSH_KIND_GYRO:
+        if (key != NSH_KEY_REPORT_INTERVAL) return 0;
+        *demand = value > 0xffffffffu ? 0xffffffffu : (uint32_t)value;
+        return 1;
+    case NSH_KIND_PROX:
+        if (key != NSH_KEY_DETECTION_MODE) return 0;
+        *demand = value ? 1u : 0u;
+        return 1;
+    default:
+        return 0;   /* ambient light: always on; orientation: computed from the accelerometer */
+    }
+}

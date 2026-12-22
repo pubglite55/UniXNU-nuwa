@@ -2909,6 +2909,7 @@ static int gFuxiVcpRegisterBusy = 0;
 static int gFuxiVcpRetryScheduled = 0;
 static int gFuxiVcpHooksInstalled = 0;
 static int gFuxiVcpInstallLogged = 0;
+static os_unfair_lock gFuxiVcpInstallLock = OS_UNFAIR_LOCK_INIT;
 
 /* Locked CFPrefs callbacks and dyld image-added callbacks must never swizzle,
  * dlopen or VTRegister inline. Mark work pending and hand it to a serial
@@ -2937,6 +2938,11 @@ static void fuxi_vcp_schedule_retry(void) {
 
 static void fuxi_install_vcphevc_config_hooks(void) {
     if (__atomic_load_n(&gFuxiVcpHooksInstalled, __ATOMIC_ACQUIRE) > 0) return;
+    os_unfair_lock_lock(&gFuxiVcpInstallLock);
+    if (__atomic_load_n(&gFuxiVcpHooksInstalled, __ATOMIC_ACQUIRE) > 0) {
+        os_unfair_lock_unlock(&gFuxiVcpInstallLock);
+        return;
+    }
     static int sSrcHooked[2][3];
     static int sXprefsHooked[2];
     static int sPartialLogged = 0;
@@ -3055,6 +3061,7 @@ static void fuxi_install_vcphevc_config_hooks(void) {
             os_log_error(gLog, "FuxiAppleID: VCPHEVC preference hooks partial (%u/%u; will retry in safe context)",
                          hooked, (unsigned)kFuxiVcpExpectedHooks);
         }
+        os_unfair_lock_unlock(&gFuxiVcpInstallLock);
         return;
     }
     if (__atomic_exchange_n(&gFuxiVcpInstallLogged, 1, __ATOMIC_RELAXED) == 0) {
@@ -3065,6 +3072,7 @@ static void fuxi_install_vcphevc_config_hooks(void) {
                          hooked, FUXI_VCP_HEVC_CFG_PATH);
         }
     }
+    os_unfair_lock_unlock(&gFuxiVcpInstallLock);
 }
 
 static void fuxi_register_vcphevc_encoder(void) {

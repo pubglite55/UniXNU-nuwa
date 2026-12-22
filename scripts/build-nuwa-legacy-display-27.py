@@ -416,6 +416,10 @@ compile_cpp(DEVICE / 'drivers/ShengHidInput/NativeHidInput.cpp', OUT / 'NativeHi
             extra=('-DNATIVE_HID_SOURCE_API=1',),
             includes=('-I', str(hid_inc), '-idirafter', str(mac_kernel_hdrs)))
 compile_cpp(KITS / 'HidInputProbe.cpp', OUT / 'HidInputProbe.o')
+compile_cpp(KITS / 'NuwaSensorHid.cpp', OUT / 'NuwaSensorHid.o',
+            extra=('-DNATIVE_HID_SOURCE_API=1',),
+            includes=('-I', str(hid_inc), '-idirafter', str(mac_kernel_hdrs)))
+compile_cpp(KITS / 'NuwaSensorsProbe.cpp', OUT / 'NuwaSensorsProbe.o', ('-I', str(KITS)))
 compile_cpp(KITS / 'ButtonProbe.cpp', OUT / 'ButtonProbe.o', ('-I', str(KITS)))
 compile_cpp(KITS / 'NuwaFtm5Touch.cpp', OUT / 'NuwaFtm5Touch.o', ('-I', str(KITS)))
 compile_cpp(KITS / 'CpuFreqProbe.cpp', OUT / 'CpuFreqProbe.o', ('-I', str(KITS)))
@@ -423,6 +427,7 @@ compile_cpp(KITS / 'ThermalProbe.cpp', OUT / 'ThermalProbe.o', ('-I', str(KITS))
 compile_cpp(KITS / 'NuwaPanelProbe.cpp', OUT / 'NuwaPanelProbe.o', ('-I', str(KITS)))
 compile_cpp(KITS / 'NuwaHapticsProbe.cpp', OUT / 'NuwaHapticsProbe.o', ('-I', str(KITS)))
 compile_cpp(KITS / 'NuwaFlashProbe.cpp', OUT / 'NuwaFlashProbe.o', ('-I', str(KITS)))
+compile_cpp(KITS / 'NuwaNfcProbe.cpp', OUT / 'NuwaNfcProbe.o', ('-I', str(KITS)))
 gpu_includes = tuple(
     x for d in (
         'kits/sheng',
@@ -464,7 +469,8 @@ def compile_c(src, dst, recipe='osfmk/DEVELOPMENT/startup.o.json', extra=()):
 # ShengChargeAuth the charger handshake. BatteryProbe starts the battery when the DSP runs (adsp=2).
 adsp_cpp = ('AdspProbe', 'BatteryProbe', 'ShengBattery')
 adsp_c = ('AdspFirmware', 'FatVolume', 'QcomMdt', 'QcomQrtr', 'ShengQrtr', 'QcomSmem', 'QcomSmp2p',
-          'QcomGlink', 'QcomQmp', 'QcomRpmh', 'ShengBattmgr', 'ShengChargeAuth')
+          'QcomGlink', 'QcomQmp', 'QcomRpmh', 'ShengBattmgr', 'ShengChargeAuth',
+          'NuwaSensorsProto', 'NuwaSensorsCore', 'NuwaSensorsHid', 'NuwaSensorsPack', 'NuwaSensorsRpc')
 for stem in adsp_cpp:
     compile_cpp(KITS / (stem + '.cpp'), OUT / (stem + '.o'))
 for stem in adsp_c:
@@ -503,6 +509,13 @@ for stem, extra in (
 for stem in ('GeniI2c', 'MhiBoot', 'ShengGpr', 'ShengAudioReach', 'NuwaCs35l41'):
     compile_c(KITS / (stem + '.c'), OUT / (stem + '.o'))
     hw_objects.append(OUT / (stem + '.o'))
+# IR blaster: the ported GENI SPI master (drivers/QcomGeniSpi, UniXNU/QcomGeniSpi eac47ba) and the nuwa board probe.
+GENI_SPI = DEVICE / 'drivers/QcomGeniSpi'
+require((GENI_SPI / 'GeniSpi.c').is_file(), 'QcomGeniSpi module directory (drivers/QcomGeniSpi)')
+compile_c(GENI_SPI / 'GeniSpi.c', OUT / 'GeniSpi.o', extra=('-I', str(GENI_SPI)))
+compile_cpp(KITS / 'NuwaIrProbe.cpp', OUT / 'NuwaIrProbe.o',
+            ('-I', str(KITS), '-I', str(GENI_SPI)))
+hw_objects += [OUT / 'GeniSpi.o', OUT / 'NuwaIrProbe.o']
 wifi_objects = [
     Path(line.split(' ', 1)[1])
     for line in run(['python3', ROOT / 'scripts/build-ath12k-wifi.py', WIFI, OUT / 'ath12k-wifi'], text=True).splitlines()
@@ -591,6 +604,23 @@ if BUILD == '22G100':
                       DEVICE / 'package/NuwaVcpCfgReady.h',
                       DEVICE / 'camera/vcp_hevc.cfg']
 
+    # Camera Phase 2B (iOS 18.6.2 22G100 / D64AP): SM8550 QcomCamera pure-kernel
+    # CAMSS core (nuwa default 4-stream / sheng reference) + Darwin IOKit bridge.
+    qcam = DEVICE / 'drivers/QcomCamera'
+    qcam_out = OUT / 'qcom-camera'
+    qcam_objects = [Path(line.split(' ', 1)[1]) for line in run([
+        sys.executable, ROOT / 'scripts/build-qcom-camera.py', qcam, qcam_out, '--tree', ROOT],
+        text=True, timeout=3600).splitlines() if line.startswith('OBJ ')]
+    require(len(qcam_objects) >= 10, 'QcomCamera core object set')
+    compile_cpp(qcam / 'kernel/QcomCameraDarwin.cpp', OUT / 'QcomCameraDarwin.o',
+                ('-Os', '-I', str(qcam / 'include'), '-I', str(qcam / 'kernel')))
+    video_objects += qcam_objects + [OUT / 'QcomCameraDarwin.o']
+    video_sources += [ROOT / 'scripts/build-qcom-camera.py',
+                      qcam / 'kernel/QcomCameraDarwin.cpp', qcam / 'kernel/QcomCameraDarwin.h']
+    for qdir in ('include', 'src'):
+        video_sources += sorted((qcam / qdir).glob('*.h'))
+    video_sources += sorted((qcam / 'src').glob('*.c'))
+
 compile_cpp(KITS / 'NuwaStage1Stubs.cpp', OUT / 'NuwaStage1Stubs.o', stub_flags)
 
 hid_abi = json.loads(abi_fixture('hid-device').read_text())
@@ -641,6 +671,9 @@ for stem in ('hid-bindings', 'hid-addresses'):
 hid_late = OUT / 'NativeHidInput.late.o'
 run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func', '--globalize-symbol=__GLOBAL__sub_I_NativeHidInput.cpp',
      OUT / 'NativeHidInput.o', hid_late])
+nuwa_sensor_hid_late = OUT / 'NuwaSensorHid.late.o'
+run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func', '--globalize-symbol=__GLOBAL__sub_I_NuwaSensorHid.cpp',
+     OUT / 'NuwaSensorHid.o', nuwa_sensor_hid_late])
 
 # USB device & host mode: native SM8550 subclasses of AppleUSBXDCI & AppleUSBXHCI (USB 2.0 high-speed on nuwa).
 compile_c(ROOT / 'kits/Sm8550Platform/Sm8550Gcc.c', OUT / 'Sm8550Gcc.o',
@@ -834,15 +867,16 @@ run(['xcrun', 'ar', 'rcs', archive, late, OUT / 'original-bindings.o', OUT / 'or
      OUT / 'LegacyDisplayProbe.o', OUT / 'LegacyDisplaySupport27.o', gop_late,
      OUT / 'KeyStoreProbe.o', keyevents_late,
      hid_late, OUT / 'hid-bindings.o', OUT / 'hid-addresses.o', OUT / 'HidInputProbe.o',
+     nuwa_sensor_hid_late, OUT / 'NuwaSensorsProbe.o',
      OUT / 'ButtonProbe.o', OUT / 'NuwaFtm5Touch.o', OUT / 'CpuFreqProbe.o',
-     OUT / 'ThermalProbe.o', OUT / 'NuwaPanelProbe.o', OUT / 'NuwaHapticsProbe.o', OUT / 'NuwaFlashProbe.o', *rtc_objects, OUT / 'GpuPowerProbe.o', OUT / 'NuwaStage1Stubs.o', *adsp_objects, *hw_objects, *video_objects, *usb_objects])
+     OUT / 'ThermalProbe.o', OUT / 'NuwaPanelProbe.o', OUT / 'NuwaHapticsProbe.o', OUT / 'NuwaFlashProbe.o', OUT / 'NuwaNfcProbe.o', *rtc_objects, OUT / 'GpuPowerProbe.o', OUT / 'NuwaStage1Stubs.o', *adsp_objects, *hw_objects, *video_objects, *usb_objects])
 
 if BUILD == '22G100':
     symbols = run(['xcrun', 'nm', '-gU', archive], text=True).splitlines()
     for symbol in ('_sheng_bluetooth_probe', '_qbt_boot', '_qbt_transport_init', '_qbt_geni_prepare',
                    '_sm8550_geni_uart14_source', '_sm8550_gcc_update32', '_sm8550_qup_dma_attach',
                    '_sheng_video_probe', '_qcom_iris_video_publish', '_vt_paravirt_attach',
-                   '_nuwa_camera_probe', '_nuwa_camera_service_start', '_nuwa_flash_probe'):
+                   '_nuwa_camera_probe', '_nuwa_camera_service_start', '_nuwa_flash_probe', '_nuwa_ir_probe', '_nuwa_nfc_probe'):
         require(sum(line.split()[-2:] == ['T', symbol] for line in symbols) == 1,
                 f'missing or duplicate Bluetooth archive definition: {symbol}')
 
@@ -867,6 +901,21 @@ sources = [
     abi_fixture('hid-device'),
     DEVICE / 'drivers/ShengHidInput/NativeHidInput.cpp',
     KITS / 'HidInputProbe.cpp',
+    KITS / 'NuwaSensorHid.cpp',
+    KITS / 'NuwaSensorHid.h',
+    KITS / 'NuwaSensorsProbe.cpp',
+    KITS / 'NuwaSensorsProbe.h',
+    KITS / 'NuwaSensorsRing.h',
+    KITS / 'NuwaSensorsProto.c',
+    KITS / 'NuwaSensorsProto.h',
+    KITS / 'NuwaSensorsCore.c',
+    KITS / 'NuwaSensorsCore.h',
+    KITS / 'NuwaSensorsHid.c',
+    KITS / 'NuwaSensorsHid.h',
+    KITS / 'NuwaSensorsPack.c',
+    KITS / 'NuwaSensorsPack.h',
+    KITS / 'NuwaSensorsRpc.c',
+    KITS / 'NuwaSensorsRpc.h',
     KITS / 'ButtonProbe.cpp',
     KITS / 'NuwaFtm5Touch.cpp',
     KITS / 'NuwaFtm5Core.h',
@@ -884,6 +933,8 @@ sources = [
     KITS / 'NuwaHapticsCore.h',
     KITS / 'NuwaFlashProbe.cpp',
     KITS / 'NuwaFlashCore.h',
+    KITS / 'NuwaNfcProbe.cpp',
+    KITS / 'NuwaNfcCore.h',
     *rtc_sources,
     KITS / 'GpuPowerProbe.cpp',
     KITS / 'GpuPowerBoard.h',
@@ -926,6 +977,13 @@ sources = [
     KITS / 'AudioProbe.cpp',
     KITS / 'NuwaAudioDsp.h',
     KITS / 'NuwaCs35l41.h',
+    KITS / 'NuwaMicRoute.h',
+    KITS / 'NuwaWcd938xMic.h',
+    KITS / 'NuwaAmpRoute.h',
+    KITS / 'NuwaHeadsetCore.h',
+    KITS / 'tests/nuwa_mic_route_host.c',
+    KITS / 'tests/nuwa_amp_route_host.c',
+    KITS / 'tests/nuwa_headset_host.c',
     KITS / 'AudioI2cDiag.h',
     KITS / 'NuwaAudioI2cClock.h',
     KITS / 'NuwaAudioRetry.h',
@@ -940,6 +998,10 @@ sources = [
     KITS / 'NuwaCs35l41.c',
     KITS / 'GeniI2c.c',
     KITS / 'GeniI2c.h',
+    KITS / 'NuwaIrProbe.cpp',
+    KITS / 'NuwaIrCore.h',
+    DEVICE / 'drivers/QcomGeniSpi/GeniSpi.c',
+    DEVICE / 'drivers/QcomGeniSpi/GeniSpi.h',
     USB / 'QcomDwc3.cpp',
     USB / 'QcomDwc3Pm.h',
     USB / 'QcomEusb2Phy.h',
