@@ -2086,8 +2086,9 @@ void gpuStart() {
 // GPU frequency governor (`gpu-dcvs=1`, after the Metal service is published): the GMU's XO power counter 0 counts 19.2 MHz
 // ticks while the GPU is busy (a6xx_gpu.c hw_init: GPU_GMU_AO_GPU_CX_BUSY_MASK 0xff000000, countable 5 on counter 0, enable).
 // Policy, floors, active-min and thermal headroom live in GpuDcvsPolicy.h (shared with host tests): nuwa defaults are
-// floor L1 (220 MHz), active floor L2 (295 MHz), 400 ms idle, 80 C max / 8 C warm ramp (matching the nuwa 72/76/80 C
-// handheld GPU die envelope), display-wake OFF unless gpu-dcvs-display-wake=1|2 or gpu-dcvs-display-top=1, and IFPC opt-in
+// floor L1 (220 MHz), active floor L2 (295 MHz), 400 ms idle, 95 C max / 5 C warm ramp (GpuDcvsPolicy defaults; the
+// previous 80 C/8 C override hard-dropped to thermal_floor L1 until 72 C, causing a 220 MHz cliff under warm 120 Hz
+// display load), display-wake OFF unless gpu-dcvs-display-wake=1|2 or gpu-dcvs-display-top=1, and IFPC opt-in
 // via gpu-ifpc=1. All runtime values remain boot-arg overridable; board.toml/kernel_args win over PE_builtin_boot_args.
 constexpr uint32_t kGpuMHz[9] = {0, 220, 295, 348, 401, 475, 550, 615, 680};
 constexpr unsigned kGpuTop = 8;
@@ -2209,8 +2210,8 @@ void gpuDcvsThread(void *, wait_result_t) {
         bootArg("gpu-dcvs-active-min", 2),
         bootArg("gpu-dcvs-idle-ms", 400),
         displayWakeMode != SHENG_GPU_DISPLAY_WAKE_OFF,
-        bootArg("gpu-dcvs-max-c", 80),
-        bootArg("gpu-dcvs-hyst-c", 8));
+        bootArg("gpu-dcvs-max-c", 95),
+        bootArg("gpu-dcvs-hyst-c", 5));
     sheng_gpu_dcvs_set_display_wake_mode(&baseCfg, displayWakeMode);
     static const char kArgCpussCap[] GP_RO_CONST = "gpu-dcvs-cpuss-cap";
     sheng_gpu_dcvs_set_cpuss_thermal_cap(&baseCfg, bootArg(kArgCpussCap, 0) != 0);
