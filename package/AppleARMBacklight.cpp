@@ -12,7 +12,8 @@
 // this file's classes are registered (int-229); the service answers user space's conformance query for it instead (publishFirst). Whether
 // CoreBrightness drives ShengBacklight is what native_backlight_stats[1] (brightness sets) shows. CoreBrightness (backboardd) looks for a backlight service with backlight-control = true, reads min and max from
 // IODisplayParameters brightness and sets {brightness, FadePeriod (16.16 seconds)} through setProperties. A fade is stepped every 16 ms by a
-// timer on the service's own work loop. iPadOS 27 reads a nits range and sets brightness-nits (signed 16.16) instead, and ramps by itself.
+// timer on the service's own work loop. Slider updates forwarded as fuxi-slider are coalesced for 2 ms and mapped linearly onto DBV (see
+// NuwaBacklightMath.h) so 100+ Hz drags follow CoreBrightness's own linear slider * maxLevel deviceBrightness. iPadOS 27 reads a nits range and sets brightness-nits (signed 16.16) instead, and ramps by itself.
 #include <IOKit/IOService.h>
 #include <IOKit/IOLib.h>
 #include <IOKit/IODeviceMemory.h>
@@ -28,6 +29,7 @@
 #include <pexpert/pexpert.h>
 #include "GeniI2c.h"
 #include "LidClamshell.h"
+#include "NuwaBacklightMath.h"
 #if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
 #include <IOKit/IOMessage.h>
 #include <IOKit/pwr_mgt/RootDomain.h>
@@ -61,14 +63,10 @@ constexpr uint32_t kGccVote = 0x52008;
 constexpr uint32_t kVoteBits = (1u << 18) | (1u << 19) | (1u << 20) | (1u << 21) | (1u << 23) | (1u << 7) | (1u << 8) | (1u << 12);
 constexpr uint32_t kHalt[] = {0x23294, 0x23284, 0x2327c, 0x23280, 0x1813c, 0x23140, 0x23144, 0x1703c};
 constexpr uint8_t kAddress = 0x11, kBrtLsb = 0x04, kBrtMsb = 0x05;
-// The range CoreBrightness works in. The top level stands for kMaxNits: the panel's luminance has not been measured, so these set the slider's
-// scale, not an absolute brightness. The mid sample is derived from the slider curve (midCurveNits()) so the marketing table, calibration
-// parameters and the panel scale below agree instead of assuming CoreBrightness's 140-nit default.
-constexpr uint32_t kMinNits = 2, kMaxNits = 500;
-constexpr uint32_t kMaxLevel = 2047, kPanelMinLevel = 4, kPanelMaxLevel = 0x7ff, kPanelDefaultLevel = 0x280;
-constexpr uint32_t kPanelLevels = kPanelMaxLevel - kPanelMinLevel, kPanelNitRange = kMaxNits - kMinNits;
-constexpr uint32_t kStepMs = 16, kPollMs = 1, kStepDeadlineMs = 25, kAttachMs = 250, kAttachTries = 240, kSleepPowerDelayMs = 1500,
-                   kDisplayOffFadeMs = 185;
+// kMinNits/kMaxNits, panel DBV bounds and the linear slider/nits mapping live in NuwaBacklightMath.h
+// (shared with package/tests/nuwa_backlight_host.cpp).
+constexpr uint32_t kStepMs = 16, kSliderRequestMs = 2, kSliderAuthorityMs = 150, kPollMs = 1, kStepDeadlineMs = 25, kAttachMs = 250,
+                   kAttachTries = 240, kSleepPowerDelayMs = 1500, kDisplayOffFadeMs = 185;
 // CoreBrightness sender-hook keys (native AdrenoMetal plugin in backboardd). __DATA_CONST,__const keeps them out of the
 // 22G100 native __TEXT __cstring allowance (24 B at baseline).
 #define SHENG_BACKLIGHT_RO_CONST __attribute__((section("__DATA_CONST,__const")))
@@ -80,59 +78,9 @@ bool gPanel = false;
 volatile bool gDisplayPowered = true;
 volatile bool gForceSend = false;
 volatile bool gReqScheduled = false;
+volatile uint64_t gSliderAuthorityUntil = 0;
 volatile uint64_t gDisplayOnTs = 0;
 volatile uint32_t gLastLit = kPanelDefaultLevel;
-
-uint32_t maxLevel() {return gPanel ? kPanelMaxLevel : kMaxLevel;}
-
-// Blended perceptual curve (~gamma 2.1) for Samsung E6 OLED: maps normalized t in [0..65536]
-// monotonically onto [kPanelMinLevel..kPanelMaxLevel] (4..2047, 2..500 nits) with smooth
-// perceptual linearity from 0% to 100% and no dark dead-zone or HBM cliff.
-uint32_t curveLevel(uint32_t t) {
-    if (t > 65536u) t = 65536u;
-    const uint64_t t2 = ((uint64_t)t * t + 32768ull) >> 16;
-    const uint64_t t3 = (t2 * t + 32768ull) >> 16;
-    const uint64_t blend = (8ull * t + 62ull * t2 + 30ull * t3 + 50ull) / 100ull;
-    const uint32_t level = kPanelMinLevel + (uint32_t)((blend * (kPanelMaxLevel - kPanelMinLevel) + 32768ull) >> 16);
-    return level < kPanelMinLevel ? kPanelMinLevel : level > kPanelMaxLevel ? kPanelMaxLevel : level;
-}
-
-// CoreBrightness slider position (0..65535) to the same panel level range.
-uint32_t levelForSlider(uint32_t position) {
-    if (position > 65535u) position = 65535u;
-    const uint32_t t = (uint32_t)(((uint64_t)position * 65536ull + 0x7fffu) / 0xffffu);
-    return curveLevel(t);
-}
-
-// Linear gPanel luminance scale shared by publish() and levelForNits(): levels [kPanelMinLevel..kPanelMaxLevel]
-// (4..2047) map onto [kMinNits..kMaxNits] (2..500 nits), clamped at both ends. KTZ8866 keeps its own 0..kMaxNits scale.
-uint32_t panelMilliNits(uint32_t value) {
-    if (value <= kPanelMinLevel) return kMinNits * 1000u;
-    if (value >= kPanelMaxLevel) return kMaxNits * 1000u;
-    const uint64_t num = (uint64_t)(value - kPanelMinLevel) * kPanelNitRange * 1000ull;
-    return kMinNits * 1000u + (uint32_t)((2ull * num + kPanelLevels) / (2ull * kPanelLevels));
-}
-uint32_t panelNitsFixed(uint32_t value) {
-    if (value <= kPanelMinLevel) return kMinNits << 16;
-    if (value >= kPanelMaxLevel) return kMaxNits << 16;
-    const uint64_t num = (uint64_t)(value - kPanelMinLevel) * kPanelNitRange * 65536ull;
-    return (uint32_t)(kMinNits << 16) + (uint32_t)((2ull * num + kPanelLevels) / (2ull * kPanelLevels));
-}
-// Inverse of panelMilliNits()/publish() for signed 16.16 nits.
-uint32_t panelLevelForNits(int32_t fixed) {
-    if (fixed <= 0) return 0;
-    const int64_t minFixed = (int64_t)kMinNits << 16;
-    const int64_t maxFixed = (int64_t)kMaxNits << 16;
-    if (fixed <= minFixed) return kPanelMinLevel;
-    if (fixed >= maxFixed) return kPanelMaxLevel;
-    const uint64_t num = (uint64_t)(fixed - minFixed) * kPanelLevels;
-    const uint64_t den = (uint64_t)(maxFixed - minFixed);
-    const uint32_t level = kPanelMinLevel + (uint32_t)((2ull * num + den) / (2ull * den));
-    return level > kPanelMaxLevel ? kPanelMaxLevel : level;
-}
-// The slider curve's midpoint (t = 0.5) on that scale, for the marketing table and calibration keys.
-uint32_t midCurveNitsFixed() {return panelNitsFixed(curveLevel(32768u));}
-uint32_t midCurveNits() {return (midCurveNitsFixed() + 32768u) >> 16;}
 
 struct Window {IOMemoryMap *map; volatile uint32_t *va;};
 Window gGcc, gSe[2];
@@ -485,7 +433,7 @@ class ShengBacklight : public IOService {
         return kIOReturnSuccess;
     }
     void publish(uint32_t value) {
-        const uint32_t top = maxLevel();
+        const uint32_t top = maxLevel(gPanel);
         OSDictionary *brightness = OSDictionary::withCapacity(3), *milliNits = OSDictionary::withCapacity(3), *parameters = OSDictionary::withCapacity(2);
         OSNumber *min = OSNumber::withNumber(0ULL, 32), *max = OSNumber::withNumber(top, 32), *current = OSNumber::withNumber(value, 32);
         OSNumber *minMilli = OSNumber::withNumber(kMinNits * 1000ULL, 32), *maxMilli = OSNumber::withNumber(kMaxNits * 1000ULL, 32);
@@ -670,13 +618,7 @@ public:
     }
     // Level for signed 16.16 nits: exact inverse of publish()/panelMilliNits() on the panel's linear scale (the slider
     // curve is levelForSlider), proportional LED current on KTZ8866.
-    static uint32_t levelForNits(int32_t fixed) {
-        if (gPanel) return panelLevelForNits(fixed);
-        if (fixed <= 0) return 0;
-        const uint64_t scale = (uint64_t)kMaxNits << 16;
-        const uint64_t scaled = ((uint64_t)fixed * kMaxLevel + scale / 2) / scale;
-        return scaled < 1 ? 1 : scaled > kMaxLevel ? kMaxLevel : (uint32_t)scaled;
-    }
+    static uint32_t levelForNits(int32_t fixed) {return levelFromNits(gPanel, fixed);}
     using IOService::copyProperty;
     OSObject *copyDisplayTimestamp() const {
         uint64_t ts = __atomic_load_n(&gDisplayOnTs, __ATOMIC_ACQUIRE);
@@ -724,17 +666,22 @@ public:
         }
         // iPadOS 27 / iOS 18 sends signed 16.16 nits and ramps them itself (zero or less is the display going dark); iPadOS 17 sends a level and a
         // fade period in 16.16 seconds.
-        const uint32_t top = maxLevel();
+        const uint32_t top = maxLevel(gPanel);
         uint32_t goal = 0;
         uint64_t milliseconds = 0;
         bool haveGoal = false;
         if (gPanel) {
             if (OSNumber *slider = OSDynamicCast(OSNumber, dictionary->getObject(kFuxiSliderKey))) {
                 // CoreBrightness slider position (0..65535) from the backboardd hook wins over brightness-nits/brightness
-                // in the same call; across calls the newest writer wins so auto-brightness and restores keep working.
+                // in the same call; a short authority window keeps CoreBrightness's own legacy brightness write from
+                // overwriting the latest slider goal with a stale/lagged value while the drag is still active.
                 goal = levelForSlider(slider->unsigned32BitValue());
+                if (goal > 0) __atomic_store_n(&gSliderAuthorityUntil, after(kSliderAuthorityMs), __ATOMIC_RELEASE);
                 haveGoal = true;
             }
+        }
+        if (!haveGoal && gPanel && __atomic_load_n(&gSliderAuthorityUntil, __ATOMIC_ACQUIRE) > now()) {
+            return kIOReturnSuccess;
         }
         if (!haveGoal) {
             if (OSNumber *nits = OSDynamicCast(OSNumber, dictionary->getObject("brightness-nits"))) {
@@ -780,7 +727,7 @@ public:
         __atomic_store_n(&gRequest, 1ull << 63 | (uint64_t)goal << 16 | milliseconds, __ATOMIC_RELEASE);
         if (gPanel) {
             if (!__atomic_exchange_n(&gReqScheduled, true, __ATOMIC_ACQ_REL)) {
-                request->setTimeoutMS(goal == 0 ? 1 : kStepMs);
+                request->setTimeoutMS(goal == 0 ? 1 : kSliderRequestMs);
             }
             publish(goal ? goal : __atomic_load_n(&gLastLit, __ATOMIC_ACQUIRE));
         } else {
