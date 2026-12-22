@@ -50,6 +50,27 @@ static void checkYcbcrMatrixPolicy(const std::string &source) {
     CHECK(!has(epba, "YCbCrMatrix"));
 }
 
+static void checkCopyFrameCacheSync(const std::string &source) {
+    /* The copy path writes decoded luma/chroma through the CPU cache into the guest's pool surface: flush the lines
+       after unmapping and before complete() so non-coherent readers (GPU/display) see the copied frame. */
+    const std::string copy = between(source, "void copyFrame(Session *s, const Mapped &from, const SurfaceView &to) {",
+                                     "\nvoid handOverDropped");
+    CHECK(!copy.empty());
+    const size_t released = copy.find("OSSafeReleaseNULL(map);");
+    const size_t flushed = copy.find("memory->performOperation(kIOMemoryIncoherentIOFlush, 0, to.size);");
+    const size_t completed = copy.find("memory->complete();");
+    CHECK(released != std::string::npos && flushed != std::string::npos && completed != std::string::npos);
+    CHECK(released < flushed && flushed < completed);
+
+    /* emitFrame still drops the CPU's stale lines over the VPU's OUTPUT buffer before copyFrame reads it. */
+    const std::string emit = between(source, "bool emitFrame(Session *s, unsigned index, int64_t frame, uint32_t bytesused) {",
+                                     "\nvoid forgetFrame");
+    CHECK(!emit.empty());
+    const size_t vpuFlush = emit.find("if (buffer.buffer) buffer.buffer->performOperation(kIOMemoryIncoherentIOFlush, 0, bytesused);");
+    const size_t copyCall = emit.find("copyFrame(s, buffer, surface);");
+    CHECK(vpuFlush != std::string::npos && copyCall != std::string::npos && vpuFlush < copyCall);
+}
+
 static void checkPlistFits() {
     /* The Dpba plist with the HD BT.709 IOSurfaceProperties fits the 512-byte buffer and carries its strings. */
     using namespace vtwire;
@@ -136,8 +157,9 @@ int main(int argc, char **argv) {
     CHECK(!has(dsup, "encoderSessionReply") && !has(dsup, "InvalidSession"));
 
     checkYcbcrMatrixPolicy(source);
+    checkCopyFrameCacheSync(source);
     checkPlistFits();
 
-    std::printf("vt_host_policy: encoder-session refusal (eset/emul/epfr/ecfr -> -12903), decoder switch guards, HD 420v IOSurfaceYCbCrMatrix default and 512-byte Plist fit: ok\n");
+    std::printf("vt_host_policy: encoder-session refusal (eset/emul/epfr/ecfr -> -12903), decoder switch guards, HD 420v IOSurfaceYCbCrMatrix default, copyFrame cache flush and 512-byte Plist fit: ok\n");
     return 0;
 }
