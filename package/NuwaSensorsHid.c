@@ -132,6 +132,14 @@ unsigned nsh_stamp_pairs(unsigned kind, uint16_t pairs[2][2])
         pairs[0][0] = 0xff00; pairs[0][1] = 0x0a;
         return 1;
     }
+    if (kind == NSH_KIND_LIGHT) {
+        pairs[0][0] = 0xff00; pairs[0][1] = 0x04;
+        return 1;
+    }
+    if (kind == NSH_KIND_PROX) {
+        pairs[0][0] = 0xff00; pairs[0][1] = 0x08;
+        return 1;
+    }
     return 0;
 }
 
@@ -209,6 +217,55 @@ unsigned nsh_gestalt_nodes(unsigned mode, uint32_t published)
 uint32_t nsh_prox_level(int32_t raw_adc)
 {
     return raw_adc > 0 ? (uint32_t)raw_adc : 0;
+}
+
+uint32_t nsh_event_type(unsigned kind)
+{
+    if (kind == NSH_KIND_LIGHT) return NSH_EVENT_AMBIENT_LIGHT;
+    if (kind == NSH_KIND_PROX) return NSH_EVENT_PROXIMITY;
+    return 0;
+}
+
+int nsh_event_matches(unsigned kind, uint32_t type)
+{
+    const uint32_t expected = nsh_event_type(kind);
+    return expected && type == expected ? 1 : 0;
+}
+
+int nsh_event_replay(unsigned kind, uint32_t type, int32_t cache0, int32_t cache1, uint32_t *level, uint16_t *mask)
+{
+    if (!level || !mask) return 0;
+    if (kind == NSH_KIND_LIGHT) {
+        if (type != NSH_EVENT_AMBIENT_LIGHT || cache0 < 0) return 0;
+        *level = (uint32_t)cache0;
+        *mask = 0;
+        return 1;
+    }
+    if (kind == NSH_KIND_PROX) {
+        if (type != NSH_EVENT_PROXIMITY || cache0 < 0) return 0;
+        *mask = (uint16_t)cache0;
+        *level = cache1 > 0 ? (uint32_t)cache1 : 0;
+        return 1;
+    }
+    return 0;
+}
+
+int nsh_core_kind(unsigned hid_kind, unsigned *core_kind)
+{
+    if (!core_kind) return 0;
+    switch (hid_kind) {
+    case NSH_KIND_ACCEL: *core_kind = NSK_ACCEL; return 1;
+    case NSH_KIND_GYRO: *core_kind = NSK_GYRO; return 1;
+    case NSH_KIND_MAG: *core_kind = NSK_MAG; return 1;
+    case NSH_KIND_LIGHT: *core_kind = NSK_LIGHT; return 1;
+    case NSH_KIND_PROX: *core_kind = NSK_PROX; return 1;
+    default: return 0;
+    }
+}
+
+int nsh_gestalt_als_match(unsigned page, unsigned usage)
+{
+    return page == 0xff00u && usage == 0x04u ? 1 : 0;
 }
 
 int nsh_demand(unsigned kind, unsigned key, uint64_t value, uint32_t *demand)

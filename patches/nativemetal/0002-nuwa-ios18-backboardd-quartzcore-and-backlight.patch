@@ -3,7 +3,7 @@ new file mode 100644
 index 0000000..b944f68
 --- /dev/null
 +++ b/objc/NativeAdrenoMetalV2/NuwaIos18Compat.mm
-@@ -0,0 +1,1180 @@
+@@ -0,0 +1,1186 @@
 +// SPDX-License-Identifier: BSD-2-Clause-Patent
 +// Xiaomi 13 Pro (nuwa, SM8550) iOS 18.6.2 (22G100) / iOS 27 (24A446) backboardd
 +// display compatibility: QuartzCore BGRA/EDR/compression suppression (fb-bgra=1)
@@ -238,6 +238,7 @@ index 0000000..b944f68
 +}
 +
 +static double nuwaLastBrightness = 0.5;
++static double nuwaLastCommit = 1.0;
 +static uint32_t nuwaLastSentSlider = 0xffffffffu;
 +static uint32_t nuwaLastSentDim = 0xffffffffu;
 +static BOOL nuwaHasBrightness = NO;
@@ -246,8 +247,8 @@ index 0000000..b944f68
 +static double nuwaNitsForBrightness(double t) {
 +    if (!(t > 0.0)) t = 0.0;
 +    if (t > 1.0) t = 1.0;
-+    const double blend = 0.08 * t + 0.62 * t * t + 0.30 * t * t * t;
-+    return 2.0 + 498.0 * blend;
++    // Linear slider-to-nits mapping matching AppleARMBacklight's linear DBV scale (2..500 nits).
++    return 2.0 + 498.0 * t;
 +}
 +
 +static double nuwaDictBrightnessFraction(NSDictionary *dict) {
@@ -352,7 +353,7 @@ index 0000000..b944f68
 +    NSMutableDictionary *dict = [NSMutableDictionary dictionaryWithCapacity:5];
 +    dict[@"Brightness"] = [NSNumber numberWithDouble:t];
 +    dict[@"NitsPhysical"] = [NSNumber numberWithDouble:nuwaNitsForBrightness(t)];
-+    dict[@"Commit"] = [NSNumber numberWithInt:1];
++    dict[@"Commit"] = [NSNumber numberWithDouble:nuwaLastCommit];
 +    dict[@"AuroraFactor"] = [NSNumber numberWithDouble:0.0];
 +    dict[@"EDRHeadroom"] = [NSNumber numberWithDouble:1.0];
 +    static int wrapLogs = 0;
@@ -375,6 +376,11 @@ index 0000000..b944f68
 +            NSDictionary *dict = (NSDictionary *)propObj;
 +            id b = dict[@"Brightness"] ?: dict[@"DisplayBrightness"];
 +            if ([b isKindOfClass:[NSNumber class]]) level = [(NSNumber *)b doubleValue];
++            id c = dict[@"Commit"];
++            if ([c isKindOfClass:[NSNumber class]]) {
++                const double commit = [(NSNumber *)c doubleValue];
++                nuwaLastCommit = (commit > 0.5) ? 1.0 : 0.0;
++            }
 +        }
 +        if (level >= 0.0 && level <= 1.0) {
 +            nuwaLastBrightness = level;
