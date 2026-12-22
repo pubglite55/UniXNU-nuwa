@@ -39,6 +39,83 @@ static void test_board_and_clock_plan(void) {
     CHECK(nuwa_ir_clock_plan(19200000u, 38000u, 1u, NULL, &div, &actual) == -1);
 }
 
+static void test_rcg_source_choice(void) {
+    /* Parent map 0: 0=BI_TCXO 19.2 MHz, 1=GPLL0 main 600 MHz, 6=GPLL0 even 300 MHz. */
+    CHECK(nuwa_ir_rcg_src_hz(0u) == 19200000u);
+    CHECK(nuwa_ir_rcg_src_hz(1u << 8) == 600000000u);
+    CHECK(nuwa_ir_rcg_src_hz(6u << 8) == 300000000u);
+    CHECK(nuwa_ir_rcg_src_hz(2u << 8) == 0u && nuwa_ir_rcg_src_hz(7u << 8) == 0u);
+
+    const uint32_t cfg100 = (1u << 8) | (2u << 12);   /* GPLL0 main / 6 = 100 MHz */
+    const uint32_t cfg75 = (6u << 8) | (2u << 12);    /* GPLL0 even / 4 = 75 MHz */
+    const uint32_t cfg300 = (6u << 8) | (2u << 12);   /* GPLL0 even / 1 = 300 MHz */
+    const uint32_t cfg600 = (1u << 8) | (2u << 12);   /* GPLL0 main / 1 = 600 MHz */
+    CHECK(nuwa_ir_rcg_hz(0u, 0u, 0u) == 19200000u);
+    CHECK(nuwa_ir_rcg_hz(cfg100, 1u, 0xfffau) == 100000000u);
+    CHECK(nuwa_ir_rcg_hz(cfg75, 1u, 0xfffcu) == 75000000u);
+    CHECK(nuwa_ir_rcg_hz(cfg300, 1u, 0xffffu) == 300000000u);
+    CHECK(nuwa_ir_rcg_hz(cfg600, 1u, 0xffffu) == 600000000u);
+    CHECK(nuwa_ir_rcg_hz(2u << 8, 1u, 0xffffu) == 0u);
+
+    nuwa_ir_rcg_level_t levels[NUWA_IR_DFS_LEVELS];
+    memset(levels, 0, sizeof levels);
+    levels[0].cfg = 0u; /* exact 19.2 MHz from BI_TCXO */
+    levels[1].cfg = cfg100; levels[1].m = 1u; levels[1].n = 0xfffau;
+    levels[2].cfg = cfg300; levels[2].m = 1u; levels[2].n = 0xffffu;
+    levels[3].cfg = cfg600; levels[3].m = 1u; levels[3].n = 0xffffu;
+
+    nuwa_ir_clock_source_t c;
+    CHECK(nuwa_ir_choose_rcg_source(1u | (2u << 1), levels, NUWA_IR_DFS_LEVELS, 0u, 0u, 0u,
+                                    38000u, 1u, &c) == 0);
+    CHECK(c.found == 1u && c.dfs == 1u && c.sel == 0u && c.active == 2u);
+    CHECK(c.src_hz == 19200000u && c.divider == 32u && c.actual_carrier_hz == 37500u);
+
+    /* Exact 19.2 MHz at a non-zero DFS level and oversampling 2. */
+    nuwa_ir_rcg_level_t shifted[NUWA_IR_DFS_LEVELS];
+    memset(shifted, 0, sizeof shifted);
+    for (unsigned i = 0; i < NUWA_IR_DFS_LEVELS; ++i) shifted[i].cfg = 2u << 8;
+    shifted[3].cfg = 0u;
+    CHECK(nuwa_ir_choose_rcg_source(1u | (3u << 1), shifted, NUWA_IR_DFS_LEVELS, 0u, 0u, 0u,
+                                    38000u, 2u, &c) == 0);
+    CHECK(c.dfs == 1u && c.sel == 3u && c.active == 3u && c.src_hz == 19200000u &&
+          c.divider == 16u && c.actual_carrier_hz == 37500u);
+
+    /* No 19.2 MHz level: fall back to the valid level with the closest carrier (600 MHz). */
+    nuwa_ir_rcg_level_t fallback[NUWA_IR_DFS_LEVELS];
+    memset(fallback, 0, sizeof fallback);
+    for (unsigned i = 0; i < NUWA_IR_DFS_LEVELS; ++i) fallback[i].cfg = 2u << 8;
+    fallback[1] = levels[1];
+    fallback[2] = levels[2];
+    fallback[3] = levels[3];
+    CHECK(nuwa_ir_choose_rcg_source(1u, fallback, NUWA_IR_DFS_LEVELS, 0u, 0u, 0u,
+                                    38000u, 1u, &c) == 0);
+    CHECK(c.dfs == 1u && c.sel == 3u && c.src_hz == 600000000u &&
+          c.divider == 987u && c.actual_carrier_hz == 37993u);
+
+    /* DFS disabled: use direct CFG/M/N at +4/+8/+0xc (not the stale DFS table). */
+    CHECK(nuwa_ir_choose_rcg_source(0u, levels, NUWA_IR_DFS_LEVELS, 0u, 0u, 0u,
+                                    38000u, 1u, &c) == 0);
+    CHECK(c.found == 1u && c.dfs == 0u && c.sel == 0u && c.active == 0u &&
+          c.src_hz == 19200000u && c.divider == 32u && c.actual_carrier_hz == 37500u);
+    CHECK(nuwa_ir_choose_rcg_source(0u, levels, NUWA_IR_DFS_LEVELS, cfg100, 1u, 0xfffau,
+                                    38000u, 1u, &c) == 0);
+    CHECK(c.dfs == 0u && c.sel == 0u && c.src_hz == 100000000u &&
+          c.divider == 165u && c.actual_carrier_hz == 37878u);
+    CHECK(nuwa_ir_choose_rcg_source(0u, levels, NUWA_IR_DFS_LEVELS, 2u << 8, 1u, 0xffffu,
+                                    38000u, 1u, &c) == -1);
+
+    /* Invalid arguments / no usable source. */
+    nuwa_ir_rcg_level_t unknown[NUWA_IR_DFS_LEVELS];
+    memset(unknown, 0, sizeof unknown);
+    for (unsigned i = 0; i < NUWA_IR_DFS_LEVELS; ++i) unknown[i].cfg = 2u << 8;
+    CHECK(nuwa_ir_choose_rcg_source(1u, unknown, NUWA_IR_DFS_LEVELS, 0u, 0u, 0u, 38000u, 1u, &c) == -1);
+    CHECK(nuwa_ir_choose_rcg_source(1u, NULL, NUWA_IR_DFS_LEVELS, 0u, 0u, 0u, 38000u, 1u, &c) == -1);
+    CHECK(nuwa_ir_choose_rcg_source(1u, levels, 0u, 0u, 0u, 0u, 38000u, 1u, &c) == -1);
+    CHECK(nuwa_ir_choose_rcg_source(1u, levels, NUWA_IR_DFS_LEVELS + 1u, 0u, 0u, 0u, 38000u, 1u, &c) == -1);
+    CHECK(nuwa_ir_choose_rcg_source(1u, levels, NUWA_IR_DFS_LEVELS, 0u, 0u, 0u, 38000u, 1u, NULL) == -1);
+    CHECK(nuwa_ir_choose_rcg_source(1u, levels, NUWA_IR_DFS_LEVELS, 0u, 0u, 0u, 19999u, 1u, &c) == -1);
+}
+
 static void test_carrier_words(void) {
     uint16_t pulse = 0, space = 1;
     CHECK(nuwa_ir_carrier_words(50u, &pulse, &space) == 0 && pulse == 0x00ffu && space == 0u);
@@ -529,6 +606,7 @@ static void test_geni_spi_integration(void) {
 
 int main(void) {
     test_board_and_clock_plan();
+    test_rcg_source_choice();
     test_carrier_words();
     test_nec_encoder();
     test_encode_pulses();

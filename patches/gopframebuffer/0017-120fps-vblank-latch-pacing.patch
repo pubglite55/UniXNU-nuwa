@@ -1,0 +1,14 @@
+diff --git a/NativeLegacyDisplay.cpp b/NativeLegacyDisplay.cpp
+index 6957a73..224183a 100644
+--- a/NativeLegacyDisplay.cpp
++++ b/NativeLegacyDisplay.cpp
+@@ -1639,6 +1639,9 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
+         const uint64_t hwTs=(&sheng_dpu_vblank_last_abs)?sheng_dpu_vblank_last_abs():0;
+         const uint64_t now=hwTs?hwTs:mach_absolute_time();
+         if(gopVsyncPll)vsyncPllAnchor=now;
++        // Hardware VBlank is an exact latch reference: clear any pending coarse-wake flag so
++        // finishLatch() re-anchors vsyncPllAnchor to this edge instead of forcing CoarseOvershoot.
++        latchCoarseWake=false;
+         if(latchRequest){if(latchTimer)latchTimer->cancelTimeout();latchTick();}
+         if(vsyncArmed && vsyncWanted() && vsyncTimer) {
+             native_legacy_vsync_notify(this,now,mach_continuous_time(),vsyncInterval);

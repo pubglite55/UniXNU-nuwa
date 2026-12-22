@@ -1742,7 +1742,7 @@ void ipiSelfTest() {
 void startHeartbeatThread();
 void startGpuDcvs();
 // SM8550 GPU LLCC (SCID 9 Graphics 3,096 KiB + SCID 11 HTW 512 KiB + GBIF_SCACHE_CNTL0/1).
-// Boot-arg `gpu-llcc=1` (default ON; `gpu-llcc=0` rollback disables all LLCC/GBIF writes).
+// Boot-arg `gpu-llcc=1` (default OFF for Batch19 Photos video artifacts; `gpu-llcc=1` re-enables LLCC/GBIF writes, `gpu-llcc=0` keeps them disabled).
 extern "C" {
 volatile uint32_t native_gpu_llcc[SHENG_LLCC_TEL_COUNT];
 }
@@ -1802,7 +1802,7 @@ void llccBarrier(void *) { __asm__ volatile("dsb sy" ::: "memory"); }
 void llccDelayUs(void *, unsigned us) { IODelay(us); }
 void gpuConfigureLlcc(bool restarting) {
     static const char kArgGpuLlcc[] GP_RO_CONST = "gpu-llcc";
-    const bool enabled = bootArg(kArgGpuLlcc, 1) != 0;
+    const bool enabled = bootArg(kArgGpuLlcc, 0) != 0;
     if (restarting) {
         const ShengGpuLlccIo io{nullptr, nullptr, nullptr, llccGpuRead32, llccGpuWrite32, llccBarrier, llccDelayUs};
         (void)sheng_gpu_llcc_reprogram_on_restart(&io, enabled, &gLlccGpuState, &gLlccHtwState,
@@ -2086,8 +2086,9 @@ void gpuStart() {
 // GPU frequency governor (`gpu-dcvs=1`, after the Metal service is published): the GMU's XO power counter 0 counts 19.2 MHz
 // ticks while the GPU is busy (a6xx_gpu.c hw_init: GPU_GMU_AO_GPU_CX_BUSY_MASK 0xff000000, countable 5 on counter 0, enable).
 // Policy, floors, active-min and thermal headroom live in GpuDcvsPolicy.h (shared with host tests): nuwa defaults are
-// floor L1 (220 MHz), active floor L2 (295 MHz), 400 ms idle, 80 C max / 8 C warm ramp (matching the nuwa 72/76/80 C
-// handheld GPU die envelope), display-wake OFF unless gpu-dcvs-display-wake=1|2 or gpu-dcvs-display-top=1, and IFPC opt-in
+// floor L1 (220 MHz), active floor L2 (295 MHz), 400 ms idle, 95 C max / 5 C warm ramp (GpuDcvsPolicy defaults; the
+// previous 80 C/8 C override hard-dropped to thermal_floor L1 until 72 C, causing a 220 MHz cliff under warm 120 Hz
+// display load), display-wake OFF unless gpu-dcvs-display-wake=1|2 or gpu-dcvs-display-top=1, and IFPC opt-in
 // via gpu-ifpc=1. All runtime values remain boot-arg overridable; board.toml/kernel_args win over PE_builtin_boot_args.
 constexpr uint32_t kGpuMHz[9] = {0, 220, 295, 348, 401, 475, 550, 615, 680};
 constexpr unsigned kGpuTop = 8;
@@ -2209,8 +2210,8 @@ void gpuDcvsThread(void *, wait_result_t) {
         bootArg("gpu-dcvs-active-min", 2),
         bootArg("gpu-dcvs-idle-ms", 400),
         displayWakeMode != SHENG_GPU_DISPLAY_WAKE_OFF,
-        bootArg("gpu-dcvs-max-c", 80),
-        bootArg("gpu-dcvs-hyst-c", 8));
+        bootArg("gpu-dcvs-max-c", 95),
+        bootArg("gpu-dcvs-hyst-c", 5));
     sheng_gpu_dcvs_set_display_wake_mode(&baseCfg, displayWakeMode);
     static const char kArgCpussCap[] GP_RO_CONST = "gpu-dcvs-cpuss-cap";
     sheng_gpu_dcvs_set_cpuss_thermal_cap(&baseCfg, bootArg(kArgCpussCap, 0) != 0);

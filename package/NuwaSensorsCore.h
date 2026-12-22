@@ -46,6 +46,11 @@ typedef struct {
 } NuwaSnsOps;
 
 typedef struct {
+    uint32_t mode;                        /* lowest two bits, with 0 coerced to 1 (NSC_MODE_SERVICES) */
+    uint32_t orient, light, prox, sensor_only;   /* decoded sensors= argument flags */
+} NuwaSnsMode;
+
+typedef struct {
     uint32_t mode;                        /* NSC_MODE_SERVICES / LOOKUP / STREAM */
     NspAxes axes[3];                      /* accelerometer, gyroscope, magnetometer */
     uint32_t als_permille;                /* ambient light scale, 1000 = identity */
@@ -103,6 +108,9 @@ typedef struct {
 } NuwaSnsCore;
 
 void nuwa_sns_config_defaults(NuwaSnsConfig *cfg);
+/* Decodes the sensors= bitmask: low 2 bits 1 services / 2 lookup / 3 streams (0 coerces to 1);
+ * 0x10 orientation, 0x20 ambient light, 0x40 proximity, 0x80 sensor-only descriptor. */
+void nuwa_sns_mode_decode(unsigned mode, NuwaSnsMode *out);
 const char *nuwa_sns_kind_name(unsigned kind);
 void nuwa_sns_core_init(NuwaSnsCore *c, const NuwaSnsOps *ops, const NuwaSnsConfig *cfg);
 /* Service state from the router (service 0x190 up/down, its address and port generation). */

@@ -647,6 +647,19 @@ for name in sorted({n for n, _, k in hid_found if k == 1 and '11IOHIDDevice' in 
         slot = matches[0]
     require(slot not in hid_pure, f'{name}: concrete original slot')
     hid_bindings[name] = hid_slots[slot][0] + slide
+
+# NuwaSensorHid overrides newUserClient (the orientation 'ashd' user client) and may reference IOHIDDevice
+# methods NativeHidInput does not; bind any additional concrete slots before the archive symbol check.
+nuwa_hid_found = object_symbols((OUT / 'NuwaSensorHid.o').read_bytes())
+for name in sorted({n for n, _, k in nuwa_hid_found if k == 1 and '11IOHIDDevice' in n} - set(hid_bindings)):
+    if name in slot_of:
+        slot = slot_of[name]
+    else:
+        matches = by_diversity.get(discriminator(name[1:]), [])
+        require(len(matches) == 1, f'{name}: unique IOHIDDevice slot for discriminator')
+        slot = matches[0]
+    require(slot not in hid_pure, f'{name}: concrete original slot')
+    hid_bindings[name] = hid_slots[slot][0] + slide
 for vt_name in vtables:
     entries = object_vtable(hid_raw, hid_found, vt_name, len(hid_slots))
     require(all(entries), f'{vt_name}: complete IOHIDDevice vtable')

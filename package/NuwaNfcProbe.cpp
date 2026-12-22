@@ -172,7 +172,9 @@ bool dtPathCompatible(const char *path, const char *compatible)
 }
 
 /* Uses the same DT facts and NuwaUsbRetimerCore decision as USB patch 0009:
- * on nuwa the PS5169 retimer is denied, so 0x28 belongs exclusively to NFC. */
+ * on nuwa the PS5169 retimer is denied, so 0x28 belongs exclusively to NFC.
+ * The stock nuwa ABL DTB exposes i2c@a80000 (qcom,geni-i2c) but no nq@28
+ * child; accept that SE0 I2C node on nuwa while keeping the retimer gate. */
 int nfcGate(int request)
 {
     NuwaUsbRetimerSignals usb = {};
@@ -181,6 +183,8 @@ int nfcGate(int request)
                     dtPathToken("/product", "model", "xiaomi,nuwa");
     usb.hasNfcAt0x28 = dtPathCompatible("/soc/qcom,qupv3_1_geni_se@ac0000/i2c@a80000/nq@28", "qcom,sn-nci") ||
                        dtPathCompatible("/soc@0/geniqup@ac0000/i2c@a80000/nq@28", "qcom,sn-nci");
+    const bool hasSe0I2c = dtPathCompatible("/soc/qcom,qupv3_1_geni_se@ac0000/i2c@a80000", "qcom,geni-i2c") ||
+                            dtPathCompatible("/soc@0/geniqup@ac0000/i2c@a80000", "qcom,geni-i2c");
     usb.hasSbuUartGpio7 = dtPathToken("/soc/pinctrl@f000000/sbu_uart_en_ctrl/uart_audio_en_active/config", "pins", "gpio7") ||
                           dtPathToken("/soc/pinctrl@f000000/sbu_uart_en_ctrl/uart_audio_en_idle/config", "pins", "gpio7");
     uint32_t retimer = 0;
@@ -190,9 +194,16 @@ int nfcGate(int request)
     NuwaNfcGateSignals signals = {};
     signals.boardNuwa = usb.boardNuwa;
     signals.hasSnNciAt0x28 = usb.hasNfcAt0x28;
+    signals.hasSe0I2c = hasSe0I2c;
     signals.usbRetimerAllowed = usbAllowed;
     signals.request = request;
-    return nuwa_nfc_gate_decision(&signals);
+    const int decision = nuwa_nfc_gate_decision(&signals);
+    if (decision != kNuwaNfcGateAllow) {
+        IOLog("nuwa-nfc: gate decision=%d board=%d sn_nci=%d se0=%d usb=%d req=%d\n",
+              decision, usb.boardNuwa ? 1 : 0, usb.hasNfcAt0x28 ? 1 : 0, hasSe0I2c ? 1 : 0,
+              usbAllowed ? 1 : 0, request);
+    }
+    return decision;
 }
 
 uint32_t gccRead(uint32_t reg)
@@ -220,11 +231,17 @@ bool setupClocks()
     if (!mapRegion(kGcc, 0x1000, gHw.gccLow) ||
         !mapRegion(kGcc + 0x18000, 0x1000, gHw.gcc18) ||
         !mapRegion(kGcc + 0x23000, 0x1000, gHw.gcc23) ||
-        !mapRegion(kGcc + 0x52000, 0x1000, gHw.gccVote))
+        !mapRegion(kGcc + 0x52000, 0x1000, gHw.gccVote)) {
+        IOLog("nuwa-nfc: gcc map failed low=%d 18=%d 23=%d vote=%d\n",
+              gHw.gccLow.va ? 1 : 0, gHw.gcc18.va ? 1 : 0, gHw.gcc23.va ? 1 : 0, gHw.gccVote.va ? 1 : 0);
         return false;
+    }
     if (!gHw.gpllEnabled) {
-        if (!gccUpdate(NUWA_NFC_GCC_GPLL0_ENABLE, 0, 1u))
+        if (!gccUpdate(NUWA_NFC_GCC_GPLL0_ENABLE, 0, 1u)) {
+            IOLog("nuwa-nfc: gpll0 vote failed en=%#x\n",
+                  gHw.gccVote.va ? rd32(gHw.gccVote.va, NUWA_NFC_GCC_GPLL0_ENABLE & 0xfffu) : 0u);
             return false;
+        }
         bool gpllReady = false;
         for (unsigned i = 0; i < 10000u; ++i) {
             if (rd32(gHw.gccLow.va, NUWA_NFC_GCC_GPLL0_MODE) & (1u << 31)) {
@@ -233,29 +250,41 @@ bool setupClocks()
             }
             IODelay(10);
         }
-        if (!gpllReady)
+        if (!gpllReady) {
+            IOLog("nuwa-nfc: gpll0 unlock mode=%#x en=%#x\n",
+                  rd32(gHw.gccLow.va, NUWA_NFC_GCC_GPLL0_MODE),
+                  rd32(gHw.gccVote.va, NUWA_NFC_GCC_GPLL0_ENABLE & 0xfffu));
             return false;
+        }
         gHw.gpllEnabled = true;
     }
 
     const uint32_t origVote = rd32(gHw.gccVote.va, NUWA_NFC_GCC_VOTE & 0xfffu);
     if ((origVote & (1u << 22)) == 0)
         gHw.se0BitAdded = true;
-    if (!gccUpdate(NUWA_NFC_GCC_VOTE, 0, NUWA_NFC_GCC_VOTE_BITS))
+    if (!gccUpdate(NUWA_NFC_GCC_VOTE, 0, NUWA_NFC_GCC_VOTE_BITS)) {
+        IOLog("nuwa-nfc: wrap1 vote failed vote=%#x\n", rd32(gHw.gccVote.va, NUWA_NFC_GCC_VOTE & 0xfffu));
         return false;
+    }
     const uint32_t halts[] = {NUWA_NFC_HALT_CORE_2X, NUWA_NFC_HALT_CORE, NUWA_NFC_HALT_M_AHB,
                               NUWA_NFC_HALT_S_AHB, NUWA_NFC_HALT_S0};
+    uint32_t stuckReg = 0u, stuckVal = 0u;
     for (unsigned i = 0; i < 2000u; ++i) {
         bool running = true;
         for (uint32_t reg : halts) {
             const uint32_t v = gccRead(reg);
-            if ((v & TB_CBCR_CLK_OFF) && !(v & 2u))
+            if ((v & TB_CBCR_CLK_OFF) && !(v & 2u)) {
                 running = false;
+                stuckReg = reg;
+                stuckVal = v;
+            }
         }
         if (running)
             return true;
         IODelay(10);
     }
+    IOLog("nuwa-nfc: gcc halt timeout reg=%#x val=%#x vote=%#x\n",
+          stuckReg, stuckVal, rd32(gHw.gccVote.va, NUWA_NFC_GCC_VOTE & 0xfffu));
     return false;
 }
 
@@ -724,7 +753,9 @@ int runDiagnostic(int mode)
         const int hw = setupHardware();
         if (hw) {
             error = hw;
-            IOLog("nuwa-nfc: hardware setup failed (%d)\n", hw);
+            const char *hwName = hw == -1 ? "pins" : hw == -2 ? "clocks" : hw == -3 ? "rail" :
+                                 hw == -4 ? "bus" : hw == -5 ? "irq" : "lock";
+            IOLog("nuwa-nfc: hardware setup failed (%d %s)\n", hw, hwName);
             break;
         }
 

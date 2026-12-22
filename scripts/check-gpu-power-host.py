@@ -284,7 +284,7 @@ def main():
             'static char PE_builtin_boot_args[] =' + init + ';\n'
             'int main(void) {\n'
             '    const char *need[] = {"owner-staged-apps=1", "log-video=1", "log-display=1",\n'
-            '        "armcpu-psci-idle=2", "gpu-dcvs-min=1", "gpu-dcvs-active-min=2"};\n'
+            '        "armcpu-psci-idle=1", "gpu-dcvs-min=1", "gpu-dcvs-active-min=2"};\n'
             '    for (unsigned i = 0; i < sizeof(need) / sizeof(need[0]); ++i) {\n'
             '        if (!strstr(PE_builtin_boot_args, need[i])) {\n'
             '            fprintf(stderr, "missing %s\\n", need[i]);\n'

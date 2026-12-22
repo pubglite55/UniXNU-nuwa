@@ -144,6 +144,9 @@ void opsSample(void *, const NuwaSnsSample *sample)
     case NSK_GYRO:
         nuwa_sensor_hid_dispatch_sample(NSH_KIND_GYRO, sample->value[0], sample->value[1], sample->value[2]);
         break;
+    case NSK_MAG:
+        nuwa_sensor_hid_dispatch_sample(NSH_KIND_MAG, sample->value[0], sample->value[1], sample->value[2]);
+        break;
     case NSK_LIGHT:
         native_sensors_stats[11] = sample->value[0] > 0 ? sample->value[0] : 0;
         break;
@@ -257,12 +260,13 @@ extern "C" void nuwa_sensors_probe_start(void *resource, unsigned mode)
     if (gStarted || !resource || !mode) return;
     gStarted = 1;
     nuwa_sns_config_defaults(&gCfg);
-    const unsigned base = (mode & 3u) ? (mode & 3u) : 1u;
-    gCfg.mode = base;
-    const unsigned wantOrient = (mode & 0x10u) ? 1u : 0u;
-    const unsigned wantLight = (mode & 0x20u) ? 1u : 0u;
-    const unsigned wantProx = (mode & 0x40u) ? 1u : 0u;
-    const unsigned sensorOnly = (mode & 0x80u) ? 1u : 0u;
+    NuwaSnsMode decoded;
+    nuwa_sns_mode_decode(mode, &decoded);
+    gCfg.mode = decoded.mode;
+    const unsigned wantOrient = decoded.orient;
+    const unsigned wantLight = decoded.light;
+    const unsigned wantProx = decoded.prox;
+    const unsigned sensorOnly = decoded.sensor_only;
 
     unsigned hz = 25;
     if (PE_parse_boot_argn("sensors-hz", &hz, sizeof hz)) {
@@ -290,7 +294,9 @@ extern "C" void nuwa_sensors_probe_start(void *resource, unsigned mode)
         }
     }
     gCfg.orient = wantOrient ? 1u : 0u;
-    gCfg.hid_mask = NSH_BIT_ACCEL | NSH_BIT_GYRO;
+    gCfg.hid_mask = NSH_BIT_ACCEL | NSH_BIT_GYRO | NSH_BIT_MAG;
+    copyArg("sensors-mag", gCfg.type[NSK_MAG], NSP_TYPE_MAX, "mag");
+    if (gCfg.type[NSK_MAG][0] == '-' && !gCfg.type[NSK_MAG][1]) gCfg.type[NSK_MAG][0] = 0;
     if (wantLight) {
         copyArg("sensors-als", gCfg.type[NSK_LIGHT], NSP_TYPE_MAX, "ambient_light");
         gCfg.hid_mask |= NSH_BIT_LIGHT;
@@ -306,8 +312,8 @@ extern "C" void nuwa_sensors_probe_start(void *resource, unsigned mode)
 
     unsigned published = 0;
     const struct {unsigned kind; unsigned flag;} devices[] = {
-        {NSH_KIND_ACCEL, 1}, {NSH_KIND_GYRO, 1}, {NSH_KIND_ORIENT, wantOrient}, {NSH_KIND_LIGHT, wantLight},
-        {NSH_KIND_PROX, wantProx},
+        {NSH_KIND_ACCEL, 1}, {NSH_KIND_GYRO, 1}, {NSH_KIND_MAG, 1}, {NSH_KIND_ORIENT, wantOrient},
+        {NSH_KIND_LIGHT, wantLight}, {NSH_KIND_PROX, wantProx},
     };
     for (unsigned i = 0; i < sizeof devices / sizeof devices[0]; ++i) {
         if (!devices[i].flag) continue;
@@ -337,4 +343,6 @@ extern "C" void nuwa_sensors_probe_start(void *resource, unsigned mode)
     }
     thread_deallocate(thread);
     native_sensors_stats[0] = 2;
+    const unsigned nodes = nsh_gestalt_nodes(gCfg.mode, published);
+    if (nodes) nuwa_sensor_hid_publish_gestalt(nodes);
 }

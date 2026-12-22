@@ -106,6 +106,7 @@ enum NuwaNfcGateDecision {
 struct NuwaNfcGateSignals {
     bool boardNuwa;           /* DT compatible/model identifies xiaomi,nuwa */
     bool hasSnNciAt0x28;      /* DT qcom,sn-nci at i2c@a80000@0x28 */
+    bool hasSe0I2c;           /* DT qcom,geni-i2c at qupv3_se0 i2c@a80000 (stock nuwa ABL DTB has no nq@28 child) */
     bool usbRetimerAllowed;   /* NuwaUsbRetimerCore decision; must be false on nuwa+NFC */
     int request;              /* 0 none, 1 RESET+INIT, 2 +RF_DISCOVERY */
 };
@@ -116,7 +117,7 @@ static inline int nuwa_nfc_gate_decision(const struct NuwaNfcGateSignals *signal
         return kNuwaNfcGateDenyNoRequest;
     if (!signals->boardNuwa)
         return kNuwaNfcGateDenyNotNuwa;
-    if (!signals->hasSnNciAt0x28)
+    if (!signals->hasSnNciAt0x28 && !(signals->boardNuwa && signals->hasSe0I2c))
         return kNuwaNfcGateDenyNoSnNci;
     if (signals->usbRetimerAllowed)
         return kNuwaNfcGateDenyUsbRetimerConflict;

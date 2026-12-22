@@ -64,6 +64,7 @@ static nw_bss_info gConnectedBss;
 static uint64_t continuous_ms() { return mock_now_ms; }
 static constexpr uint32_t kScanReq = 10, kScanTypeCached = 3;
 static bool gPower = true, gLinkSuppressed, gAssocModern, gAssoc900, gJoinPending;
+static uint32_t gAssociateRequested;
 static int gAssocResult, calls, connect_error;
 static uint32_t gAuthLower, gAuthUpper, gLastAuthLower, gLastAuthUpper;
 static int map_state(unsigned s) { switch (s) {case NW_STA_SCANNING:return 1;case NW_STA_AUTH:return 2;case NW_STA_ASSOC:case NW_STA_KEYS:return 3;case NW_STA_UP:return 4;default:return 0;} }
@@ -205,7 +206,7 @@ static void check_22g100() {
         if (!fixed) memset(wire + 0x34, 0, 6);
         memcpy(wire + 0x4c, "fixture!", 8);
         memset(wire + 0x8c, 0xee, sizeof wire - 0x8c);
-        assert(associate(rq) == 0 && calls == 1 && gJoinPending && gAssocModern);
+        assert(associate(rq) == 0 && calls == 1 && gJoinPending && gAssocModern && gAssociateRequested == 1u);
         assert(gAuthLower == 0x12340001 && gAuthUpper == 0x56780010);
         assert(seen_ssid_length == 3 && !memcmp(seen_ssid, "902", 3));
         assert(had_bssid == fixed && (!fixed || !memcmp(seen_bssid, wire + 0x34, 6)));
@@ -336,7 +337,7 @@ int main() {
     // Power-off publishes a voluntary link-down and hides the asynchronous old snapshot.
     physical.state = NW_STA_UP;
     uint32_t off[6] = {1, 1, 0}; apple80211req pr = {sizeof off, reinterpret_cast<user_addr_t>(off)};
-    assert(power(pr) == 0 && disconnects == 1 && !gPower && gLinkSuppressed);
+    assert(power(pr) == 0 && disconnects == 1 && !gPower && gLinkSuppressed && gAssociateRequested == 0u);
     assert(power_calls == 1 && last_power == 0);
     assert(!(if_flags & IFF_RUNNING) && sent.size() == 6);
     assert(sent[0].cls == 1 && sent[0].code == KEV_DL_LINK_OFF);
@@ -348,10 +349,10 @@ int main() {
     sent.clear(); on_connect_done(NW_RES_OK);
     assert(sent.empty() && !(if_flags & IFF_RUNNING));
     assert(associate(rq) == ENETDOWN && calls == queued);
-    off[2] = 1; assert(power(pr) == 0 && gPower);
+    off[2] = 1; assert(power(pr) == 0 && gPower && gAssociateRequested == 0u);
     assert(power_calls == 2 && last_power == 1);
     visible_status(visible); assert(visible.state == NW_STA_IDLE);
-    assert(associate(rq) == 0 && calls == queued + 1 && !gLinkSuppressed); // drain, then rejoin
+    assert(associate(rq) == 0 && calls == queued + 1 && !gLinkSuppressed && gAssociateRequested == 1u); // drain, then rejoin
     physical.state = NW_STA_UP; on_connect_done(NW_RES_OK);
     sent.clear(); disconnect_user(); assert(!(if_flags & IFF_RUNNING) && sent.size() == 4);
     gLinkSuppressed = false; sent.clear(); on_link_lost(16);

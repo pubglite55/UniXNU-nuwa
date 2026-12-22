@@ -28,6 +28,10 @@ def main():
     p.add_argument('--wifi-source', type=Path, default=ROOT/'package/WifiNet.cpp')
     a = p.parse_args()
     source = a.wifi_source.read_text(encoding='utf-8')
+    # Auto-join compatibility surface: wifid needs RSSI bounds (106) and property sets (383), and
+    # gets a kEvPowerChanged nudge when the radio is ready but no join request has arrived.
+    for marker in ('kRssiBounds = 106', 'kSetProperty = 383', 'auto-join nudge at %us'):
+        assert marker in source, marker
     # Reuse only the existing substitute declarations, never execute its runner.
     tree = ast.parse((ROOT/'scripts/check-wifi-association.py').read_text(encoding='utf-8'))
     prefix = next(ast.literal_eval(n.value) for n in tree.body if isinstance(n, ast.Assign)
@@ -196,9 +200,22 @@ int main(){
    auto epg=request(kExternalPowerState,nullptr,0); checked(false,epg); assert(epg.req_val==1);
    ep=0; eps=request(kExternalPowerState,&ep,1); checked(true,eps);
    epg=request(kExternalPowerState,nullptr,0); checked(false,epg); assert(epg.req_val==0);
+   // kRssiBounds (106): {version, rssi_min, rssi_max, rssi_threshold} in dBm. Without this 22G100 wifid
+   // keeps threshold=+7 and rejects every auto-join candidate as "Below minimum RSSI threshold".
+   int32_t rb[4]={};
+   auto rbr=request(kRssiBounds,rb,sizeof rb); checked(false,rbr);
+   assert(rb[0]==1 && rb[1]==-100 && rb[2]==-10 && rb[3]==-85);
+   int32_t rbk[4]={};
+   auto rbkr=request(kRssiBounds,rbk,sizeof rbk,true); checked(false,rbkr);
+   assert(rbk[0]==1 && rbk[1]==-100 && rbk[2]==-10 && rbk[3]==-85);
+   // kSetProperty (383): wifid's XML property plist is accepted; the first <key> value is logged once.
+   const char prop[]="<plist version=\"1.0\"><dict><key>WifidEnumeratedInfra</key><true/></dict></plist>";
+   char propbuf[sizeof prop]; std::memcpy(propbuf,prop,sizeof prop);
+   auto setprop=request(kSetProperty,propbuf,sizeof prop-1); checked(true,setprop);
+   auto setprop2=request(kSetProperty,propbuf,sizeof prop-1); checked(true,setprop2);
   }
  }
- std::printf("PASS: %u production dispatcher cases; locale, country, channels, channels_info, heartbeat/ext-power, reply ABI, errors, simulated legacy and 900-byte joins with result GET, 11ax phy, and fallback current-network (hardware substituted)\n",cases);
+ std::printf("PASS: %u production dispatcher cases; locale, country, channels, channels_info, heartbeat/ext-power, rssi_bounds/set-property, reply ABI, errors, simulated legacy and 900-byte joins with result GET, 11ax phy, and fallback current-network (hardware substituted)\n",cases);
 }
 '''
     unit = prefix + types + substitutes + notifications + callbacks + helpers + dispatch + test
