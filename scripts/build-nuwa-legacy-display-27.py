@@ -434,8 +434,8 @@ if hid_event:
     require(ev_methods == {'setProperties': 44, 'dispatchEvent': 198, 'copyEvent': 201},
             'hid-event driver method slots')
     ev_bindings = {n: int(v, 16) + ev_slide for n, v in hid_event['bindings'].items()}
-    for slot, name in ((44, 'nuwa_hid_driver_set_properties'), (198, 'nuwa_hid_driver_dispatch_event'),
-                       (201, 'nuwa_hid_driver_copy_event')):
+    for slot, name in ((44, '_nuwa_hid_driver_set_properties'), (198, '_nuwa_hid_driver_dispatch_event'),
+                       (201, '_nuwa_hid_driver_copy_event')):
         require(ev_bindings.get(name) == ev_driver_slots[slot][0],
                 f'hid-event {name} matches driver slot {slot}')
     HID_EVENT_HEADER.write_text(
@@ -731,6 +731,9 @@ if hid_event:
     (OUT / 'hid-event-addresses.S').write_text(ev_addresses)
     for stem in ('hid-event-bindings', 'hid-event-addresses'):
         run(['xcrun', 'clang', '-target', TRIPLE, '-isysroot', sdk, '-c', OUT / f'{stem}.S', '-o', OUT / f'{stem}.o'])
+    ev_defined = {n for n, _, k in object_symbols((OUT / 'hid-event-bindings.o').read_bytes()) if k == 0xf}
+    require(set(ev_bindings) <= ev_defined,
+            'hid-event trampolines define Mach-O symbols: ' + ', '.join(sorted(set(ev_bindings) - ev_defined)))
     hid_event_objects = [OUT / 'hid-event-bindings.o', OUT / 'hid-event-addresses.o']
 hid_late = OUT / 'NativeHidInput.late.o'
 run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func', '--globalize-symbol=__GLOBAL__sub_I_NativeHidInput.cpp',
@@ -937,12 +940,16 @@ run(['xcrun', 'ar', 'rcs', archive, late, OUT / 'original-bindings.o', OUT / 'or
 
 if BUILD == '22G100':
     symbols = run(['xcrun', 'nm', '-gU', archive], text=True).splitlines()
-    for symbol in ('_sheng_bluetooth_probe', '_qbt_boot', '_qbt_transport_init', '_qbt_geni_prepare',
-                   '_sm8550_geni_uart14_source', '_sm8550_gcc_update32', '_sm8550_qup_dma_attach',
-                   '_sheng_video_probe', '_qcom_iris_video_publish', '_vt_paravirt_attach',
-                   '_nuwa_camera_probe', '_nuwa_camera_service_start', '_nuwa_flash_probe', '_nuwa_ir_probe', '_nuwa_nfc_probe'):
+    required = ['_sheng_bluetooth_probe', '_qbt_boot', '_qbt_transport_init', '_qbt_geni_prepare',
+                '_sm8550_geni_uart14_source', '_sm8550_gcc_update32', '_sm8550_qup_dma_attach',
+                '_sheng_video_probe', '_qcom_iris_video_publish', '_vt_paravirt_attach',
+                '_nuwa_camera_probe', '_nuwa_camera_service_start', '_nuwa_flash_probe', '_nuwa_ir_probe', '_nuwa_nfc_probe']
+    if hid_event:
+        required += ['_nuwa_event_ambient_light', '_nuwa_event_proximity', '_nuwa_hid_driver_set_properties',
+                     '_nuwa_hid_driver_dispatch_event', '_nuwa_hid_driver_copy_event']
+    for symbol in required:
         require(sum(line.split()[-2:] == ['T', symbol] for line in symbols) == 1,
-                f'missing or duplicate Bluetooth archive definition: {symbol}')
+                f'missing or duplicate archive definition: {symbol}')
 
 sources = [
     *bt_sources,

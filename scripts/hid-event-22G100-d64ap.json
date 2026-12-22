@@ -891,11 +891,11 @@
   ]
  ],
  "bindings": {
-  "nuwa_event_ambient_light": "0xfffffff009c90a1c",
-  "nuwa_event_proximity": "0xfffffff009c90c38",
-  "nuwa_hid_driver_set_properties": "0xfffffff009cb8e5c",
-  "nuwa_hid_driver_dispatch_event": "0xfffffff009c8f6dc",
-  "nuwa_hid_driver_copy_event": "0xfffffff009cb956c"
+  "_nuwa_event_ambient_light": "0xfffffff009c90a1c",
+  "_nuwa_event_proximity": "0xfffffff009c90c38",
+  "_nuwa_hid_driver_set_properties": "0xfffffff009cb8e5c",
+  "_nuwa_hid_driver_dispatch_event": "0xfffffff009c8f6dc",
+  "_nuwa_hid_driver_copy_event": "0xfffffff009cb956c"
  },
  "qualification": {
   "ambient_light": {

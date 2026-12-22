@@ -7,6 +7,7 @@ slot and the two IOHIDEvent constructor bodies against the original 22G100 kerne
 import argparse
 import hashlib
 import json
+import re
 from pathlib import Path
 import sys
 
@@ -53,13 +54,24 @@ def check_fixture(fixture, raw=None, image_cls=None):
     if methods != {'setProperties': 44, 'dispatchEvent': 198, 'copyEvent': 201}:
         errors.append(f'unexpected driver_methods {methods}')
     bindings = {k: int(v, 16) for k, v in fixture['bindings'].items()}
-    for slot, name in ((44, 'nuwa_hid_driver_set_properties'), (198, 'nuwa_hid_driver_dispatch_event'),
-                       (201, 'nuwa_hid_driver_copy_event')):
+    for name in bindings:
+        if not re.fullmatch(r'_[A-Za-z_][A-Za-z0-9_]*', name):
+            errors.append(f'binding {name!r} is not a Mach-O symbol (leading underscore + identifier)')
+    for slot, name in ((44, '_nuwa_hid_driver_set_properties'), (198, '_nuwa_hid_driver_dispatch_event'),
+                       (201, '_nuwa_hid_driver_copy_event')):
         if slot < len(slots) and bindings.get(name) != int(slots[slot][0], 16):
             errors.append(f'{name} does not match slot {slot}')
-    for name in ('nuwa_event_ambient_light', 'nuwa_event_proximity'):
+    for name in ('_nuwa_event_ambient_light', '_nuwa_event_proximity'):
         if not bindings.get(name):
             errors.append(f'missing binding {name}')
+    source_path = ROOT / 'package/NuwaSensorHid.cpp'
+    if source_path.is_file():
+        source = source_path.read_text(encoding='utf-8')
+        for name in sorted(set(re.findall(r'\b(nuwa_(?:event|hid_driver)_[A-Za-z0-9_]+)\s*\(', source))):
+            if f'_{name}' not in bindings:
+                errors.append(f'package/NuwaSensorHid.cpp references {name} but fixture has no _{name} binding')
+    else:
+        errors.append('missing package/NuwaSensorHid.cpp')
     qualification = fixture['qualification']
     for name in ('ambient_light', 'proximity'):
         body = qualification.get(name, {})
@@ -96,8 +108,8 @@ def check_fixture(fixture, raw=None, image_cls=None):
         data = image.read(va, size)
         if len(data) != size or hashlib.sha256(data).hexdigest() != body['sha256']:
             errors.append(f'qualification.{name}: constructor bytes differ from {body["sha256"]}')
-    for name, key, binding in (('set_properties_prefix', 'set_properties_prefix', 'nuwa_hid_driver_set_properties'),
-                               ('copy_event_prefix', 'copy_event_prefix', 'nuwa_hid_driver_copy_event')):
+    for name, key, binding in (('set_properties_prefix', 'set_properties_prefix', '_nuwa_hid_driver_set_properties'),
+                               ('copy_event_prefix', 'copy_event_prefix', '_nuwa_hid_driver_copy_event')):
         prefix = bytes.fromhex(qualification[key])
         data = image.read(bindings[binding], len(prefix))
         if data != prefix:

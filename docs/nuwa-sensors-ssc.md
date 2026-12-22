@@ -167,7 +167,10 @@ addresses with the original per-slot diversities, replacing slots 44 and 201 wit
 re-signed for those slots. Before swapping, `qualifyDriver` checks the original vptr and, for all 220 slots, both the
 stripped target and that re-signing with the recorded diversity reproduces the original signed entry. On unbind the
 original vptr is restored with the same DA modifier. Original methods and constructors are reached through
-`bti c; b <target>` trampolines emitted into `hid-event-bindings.S` by the build script from the fixture.
+`bti c; b <target>` trampolines emitted into `hid-event-bindings.S` by the build script from the fixture. Fixture
+`bindings` keys are Darwin Mach-O symbol names (leading `_` for the C `nuwa_*` trampolines) matching
+`NuwaSensorHid.cpp`'s `extern "C"` declarations; the build script also asserts the generated object defines every
+binding symbol before adding it to the archive.
 `scripts/check-nuwa-sensors-22g100-abi.py --kernelcache … --kc-image …` re-verifies the fixture against the pinned
 kernelcache (all 220 fixups, constructor body hashes, method prefixes).
 
