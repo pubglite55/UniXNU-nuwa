@@ -389,7 +389,7 @@ index c45f250..aad21ac 100644
 +bool NativeAdrenoUserClient::importRwCoherentEnabled()
 +{
 +    if(native_adreno_import_rw_coherent==~0u) {
-+        uint32_t on=1;
++        uint32_t on=0;
 +        PE_parse_boot_argn("gpu-import-rw-coherent",&on,sizeof on);
 +        native_adreno_import_rw_coherent=on?1u:0u;
 +    }
@@ -413,7 +413,7 @@ index c45f250..aad21ac 100644
       * non-cacheable: their CPU view is write-combined, and a snoop could find a stale line of the kernel's cacheable alias. */
      /* Only memory the GPU never writes is mapped coherent: sysmem passes written through write-back inner-shareable mappings stopped
       * the GPU inside its end-of-pass cache clean (BR and BV idle at the clean events), while non-coherent mappings never did. */
-+    /* Opt-in WB-IS coherence for non-compositor VM_WIMG_DEFAULT RW imports: reject if IO coherence is off,
++    /* Opt-in (default OFF; gpu-import-rw-coherent=1 enables) WB-IS coherence for non-compositor VM_WIMG_DEFAULT RW imports: reject if IO coherence is off,
 +     * disabled via boot-arg, caller is render server (DPU scanout is non-coherent), backing pages are
 +     * non-cacheable/WC (ownerUncached), or shareability is not inner-shareable (3). */
 +    if(entry->memory.imported() && (permissions&2u) && request->writeback) {
