@@ -83,8 +83,8 @@ enum {
   kSsid = 1, kAuthType = 2, kCipherKey = 3, kChannel = 4, kPowerSave = 5, kTxPower = 7, kRate = 8, kBssid = 9, kScanReq = 10, kScanResult = 11,
   kCardCaps = 12, kState = 13, kPhyMode = 14, kOpMode = 15, kRssi = 16, kNoise = 17, kPower = 19, kAssociate = 20, kAssociateResult = 21,
   kDisassociate = 22, kSupportedChannels = 27, kLocale = 28, kDeauth = 29, kDriverVersion = 43, kHardwareVersion = 44, kCountryCode = 51,
-  kRadioInfo = 54, kScanReqMultiple = 86, kScanCacheClear = 90, kCurrentNetwork = 103, kChannelsInfo = 207, kHwSupportedChannels = 254,
-  kAbortScan = 382, kHeartbeat = 481, kExternalPowerState = 483,
+  kRadioInfo = 54, kScanReqMultiple = 86, kScanCacheClear = 90, kCurrentNetwork = 103, kRssiBounds = 106, kChannelsInfo = 207, kHwSupportedChannels = 254,
+  kAbortScan = 382, kSetProperty = 383, kHeartbeat = 481, kExternalPowerState = 483,
 };
 // The scan request's type field (offset 0x34): 3 asks for the results already held; the framework reads them at once, without waiting
 // for the scan-done event.
@@ -214,6 +214,7 @@ bool gConnectedBssValid;
 char gLastCountry[3];
 uint64_t continuous_ms() { uint64_t ns = 0; absolutetime_to_nanoseconds(mach_continuous_time(), &ns); return ns / 1000000; }
 bool gUserJoin;  // the wireless daemon joined, left or switched the radio itself: the unattended test join steps aside
+uint32_t gAssociateRequested;  // atomic: the wireless daemon asked for a join since the last power-on; gates the boot auto-join nudge
 uint32_t gLogged[256 / 32];
 
 void log(int level, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
@@ -847,6 +848,7 @@ int apple80211(bool set, apple80211req &rq) {
         return 0;
       }
       gUserJoin = true; gPower = requested;
+      __atomic_store_n(&gAssociateRequested, 0u, __ATOMIC_RELEASE);
       memset(&gAir, 0, sizeof gAir);
       gLastHwScanDoneMs = 0;
       gHwScanActive = false;
@@ -951,6 +953,7 @@ int apple80211(bool set, apple80211req &rq) {
       __atomic_store_n(&gLastAuthLower, 0u, __ATOMIC_RELEASE);
       __atomic_store_n(&gLastAuthUpper, 0u, __ATOMIC_RELEASE);
       gUserJoin = true; gLinkSuppressed = false;
+      __atomic_store_n(&gAssociateRequested, 1u, __ATOMIC_RELEASE);
       __atomic_store_n(&gAuthLower, authLower ? authLower : 1u, __ATOMIC_RELEASE);
       __atomic_store_n(&gAuthUpper, authUpper ? authUpper : (hasKey ? 0x10u : 0u), __ATOMIC_RELEASE);
       __atomic_store_n(&gJoinPending, true, __ATOMIC_RELEASE);
@@ -982,6 +985,23 @@ int apple80211(bool set, apple80211req &rq) {
     }
     case kLocale: case kPowerSave: case kAuthType: case kCipherKey: return 0;
     case kAbortScan: return 0;   // accepted; a running scan still runs to its end (seconds) and reports it
+    case kSetProperty: {
+      // Apple80211SetProperty (383): wifid sends XML property plists; accept them so its state machine advances.
+      uint8_t head[512];
+      if (copy_in(rq, head, sizeof head)) return EFAULT;
+      char key[64] = "?";
+      for (size_t i = 8; i + 6 < sizeof head && head[i]; i++) {
+        if (!memcmp(head + i, "<key>", 5)) {
+          size_t k = 0; i += 5;
+          while (i < sizeof head && head[i] != '<' && head[i] != '\0' && k + 1 < sizeof key) key[k++] = static_cast<char>(head[i++]);
+          key[k] = 0; break;
+        }
+      }
+      static char seen[16][64]; static unsigned seenCount; bool known = false;
+      for (unsigned i = 0; i < seenCount; i++) if (!strcmp(seen[i], key)) known = true;
+      if (!known) { if (seenCount < 16) strlcpy(seen[seenCount++], key, sizeof seen[0]); log(6, "wifi-net: property %s set (accepted)", key); }
+      return 0;
+    }
     case kHeartbeat: return 0;
     case kExternalPowerState: {
       uint8_t ext = 0;
@@ -1031,6 +1051,9 @@ int apple80211(bool set, apple80211req &rq) {
     out.chans.version = 1; unsigned n = 0;
     for (uint16_t f : kKnownChannelFreqs) { fill_channel(*reinterpret_cast<channel *>(&out.chans.list[n]), f); out.chans.list[n].flags |= 0x80; n++; }
     out.chans.count = n; return copy_out(rq, &out.chans, sizeof out.chans); }
+  case kRssiBounds: {   // {version, rssi_min, rssi_max, rssi_threshold} in dBm; without this 22G100 wifid keeps threshold=+7 and rejects all auto-join candidates
+    const int32_t bounds[4] = { 1, -100, -10, -85 };
+    return copy_out(rq, bounds, sizeof bounds); }
   case kChannelsInfo: {
     channels_info_native *ci = static_cast<channels_info_native *>(IOMallocData(sizeof(channels_info_native)));
     if (!ci) return ENOMEM;
@@ -1301,12 +1324,24 @@ void log_busy() {
 // While joined, every 10 s: the address, the packet counts and the kinds of traffic (whoever made the join).
 void trafficLog(void *, wait_result_t) {
   uint32_t diagnostics = 0; PE_parse_boot_argn("log-wifi", &diagnostics, sizeof diagnostics);
+  unsigned readySec = 0;
   for (unsigned second = 1;; ++second) {
     IOSleep(1000); nw_wifi_status st; nw_wifi_status_get(&st);
     age_rx_spares();
 #if SHENG_WIFI_ETHERNET
     if (!gIf) { gIf = sheng_ethernet_ifnet(); if (!gIf) continue; }
 #endif
+    // Nudge wifid's auto-join at 2 s / 8 s / 15 s once en0, the radio and the supplicant are up, if it has not asked for a join yet.
+    if (gIf && gPower && st.state >= NW_STA_IDLE && st.state < NW_STA_AUTH &&
+        __atomic_load_n(&gAssociateRequested, __ATOMIC_ACQUIRE) == 0u) {
+      ++readySec;
+      if (readySec == 2u || readySec == 8u || readySec == 15u) {
+        log(6, "wifi-net: auto-join nudge at %us (no join request yet)", readySec);
+        post_event(kEvPowerChanged, nullptr, 0);
+      }
+    } else {
+      readySec = 0;
+    }
     if (diagnostics && second % 10 == 0) {
       nw_control_stats control{}; nw_wifi_control_stats_get(&control);
       log(6, "wifi-net: control session %llu opened %llu closed %llu", static_cast<unsigned long long>(control.active_session),
