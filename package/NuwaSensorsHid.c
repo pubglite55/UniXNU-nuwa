@@ -8,12 +8,22 @@ static const NuwaHidKind kKinds[NSH_KIND_COUNT] = {
     {0x0020, 0x8a, 0x0020, 0x8a, "Nuwa Device Orientation", "ADSP", 0},
     {0xff00, 0x04, 0xff00, 0x04, "Nuwa Ambient Light", "ADSP", 0},
     {0xff00, 0x08, 0xff00, 0x08, "Nuwa Proximity", "ADSP", 1},
+    {0xff00, 0x0a, 0xff00, 0x0a, "Nuwa Magnetometer", "ADSP", 0},
 };
 
 const NuwaHidKind *nsh_kind(unsigned kind)
 {
     return kind < NSH_KIND_COUNT ? &kKinds[kind] : 0;
 }
+
+/* Magnetometer 0xff00/0x0a, report 7: Data Field Magnetic Flux X/Y/Z (0x485..0x487) on Sensor page 0x20,
+ * int16 mG, unit exponent -3 (the shape IOHIDEventDriver's compass parser takes; event 21, 16.16 uT). */
+static const uint8_t kMag[] = {
+    0x06,0x00,0xff,0x09,0x0a,0xa1,0x01,0x85,0x07,
+    0x05,0x20,0x0a,0x85,0x04,0x0a,0x86,0x04,0x0a,0x87,0x04,
+    0x16,0x01,0x80,0x26,0xff,0x7f,0x55,0x0d,
+    0x75,0x10,0x95,0x03,0x81,0x02,0xc0
+};
 
 /* Keyboard application collection, reports 1 and 2 (never sent): gives the generic keyboard personality a match. */
 static const uint8_t kKeyboard[] = {
@@ -81,6 +91,7 @@ const uint8_t *nsh_kind_descriptor(unsigned kind, uint32_t *length)
     case NSH_KIND_ORIENT: bytes = kOrient; size = (uint32_t)sizeof kOrient; break;
     case NSH_KIND_LIGHT: bytes = kLight; size = (uint32_t)sizeof kLight; break;
     case NSH_KIND_PROX: bytes = kProx; size = (uint32_t)sizeof kProx; break;
+    case NSH_KIND_MAG: bytes = kMag; size = (uint32_t)sizeof kMag; break;
     default: break;
     }
     if (length) *length = size;
@@ -117,6 +128,10 @@ unsigned nsh_stamp_pairs(unsigned kind, uint16_t pairs[2][2])
         pairs[1][0] = 0x0020; pairs[1][1] = 0x7a;
         return 2;
     }
+    if (kind == NSH_KIND_MAG) {
+        pairs[0][0] = 0xff00; pairs[0][1] = 0x0a;
+        return 1;
+    }
     return 0;
 }
 
@@ -130,11 +145,31 @@ int16_t nsh_fixed16_milli(int32_t fixed16)
     return (int16_t)scaled;
 }
 
+int16_t nsh_fixed16_ut_milligauss(int32_t fixed16_ut)
+{
+    /* The HID magnetic-flux elements are mG (0.1 uT): uT * 10. */
+    int64_t scaled = (int64_t)fixed16_ut * 10;
+    scaled += scaled >= 0 ? 32768 : -32768;
+    scaled /= 65536;
+    if (scaled > 32767) scaled = 32767;
+    if (scaled < -32768) scaled = -32768;
+    return (int16_t)scaled;
+}
+
 int nsh_pack_motion_report(unsigned kind, int32_t x, int32_t y, int32_t z, uint8_t out[7])
 {
-    if (!out || (kind != NSH_KIND_ACCEL && kind != NSH_KIND_GYRO)) return 0;
-    const int16_t values[3] = {nsh_fixed16_milli(x), nsh_fixed16_milli(y), nsh_fixed16_milli(z)};
-    out[0] = (uint8_t)(kind == NSH_KIND_ACCEL ? NSH_ACCEL_REPORT : NSH_GYRO_REPORT);
+    if (!out || (kind != NSH_KIND_ACCEL && kind != NSH_KIND_GYRO && kind != NSH_KIND_MAG)) return 0;
+    int16_t values[3];
+    if (kind == NSH_KIND_MAG) {
+        values[0] = nsh_fixed16_ut_milligauss(x);
+        values[1] = nsh_fixed16_ut_milligauss(y);
+        values[2] = nsh_fixed16_ut_milligauss(z);
+    } else {
+        values[0] = nsh_fixed16_milli(x);
+        values[1] = nsh_fixed16_milli(y);
+        values[2] = nsh_fixed16_milli(z);
+    }
+    out[0] = (uint8_t)(kind == NSH_KIND_ACCEL ? NSH_ACCEL_REPORT : kind == NSH_KIND_GYRO ? NSH_GYRO_REPORT : NSH_MAG_REPORT);
     for (unsigned i = 0; i < 3; ++i) {
         const uint16_t bits = (uint16_t)values[i];
         out[1 + 2 * i] = (uint8_t)bits;
@@ -162,6 +197,15 @@ uint16_t nsh_prox_mask(int near)
     return near ? (uint16_t)NSH_PROXIMITY_NEAR : 0;
 }
 
+unsigned nsh_gestalt_nodes(unsigned mode, uint32_t published)
+{
+    if ((mode & 3u) != 3u) return 0;
+    unsigned nodes = 0;
+    if (published & NSH_BIT(NSH_KIND_ACCEL)) nodes |= NSH_NODE_ACCEL;
+    if (published & NSH_BIT(NSH_KIND_GYRO)) nodes |= NSH_NODE_GYRO;
+    return nodes;
+}
+
 uint32_t nsh_prox_level(int32_t raw_adc)
 {
     return raw_adc > 0 ? (uint32_t)raw_adc : 0;
@@ -173,6 +217,7 @@ int nsh_demand(unsigned kind, unsigned key, uint64_t value, uint32_t *demand)
     switch (kind) {
     case NSH_KIND_ACCEL:
     case NSH_KIND_GYRO:
+    case NSH_KIND_MAG:
         if (key != NSH_KEY_REPORT_INTERVAL) return 0;
         *demand = value > 0xffffffffu ? 0xffffffffu : (uint32_t)value;
         return 1;

@@ -86,7 +86,6 @@
 "panic_screen" = true
 # Stage 1 bring-up: no wired UART on nuwa (omit serial=3); defer touch/gpu/wifi/bt/audio/usb until display + storage boot.
 "kernel_args" = [
-  "-v",
   "debug=0x14e",
   "kt_fixed_zones=120",
   "-no_slto_panic",
@@ -107,6 +106,8 @@
   "aks-sls=3",
   "offline-hid-input=1",
   "offline-hid-home=1",
+  # SSC sensors: mode 3 streams + 0x10 orientation + 0x20 light + 0x40 proximity (0x73 = 115).
+  "sensors=115",
   "touch=4",
   "touch-hid=1",
   "buttons=1",
@@ -425,7 +426,6 @@ QcaBluetooth = "build-nuwa-legacy-display-27.py"
 
 ["os_overrides"."ios-27.0.1-24A446"."payload"]
 "kernel_args" = [
-  "-v",
   "debug=0x14e",
   "kt_fixed_zones=120",
   "-no_slto_panic",
@@ -446,6 +446,8 @@ QcaBluetooth = "build-nuwa-legacy-display-27.py"
   "aks=1",
   "offline-hid-input=1",
   "offline-hid-home=1",
+  # SSC sensors: mode 3 streams + 0x10 orientation + 0x20 light + 0x40 proximity (0x73 = 115).
+  "sensors=115",
   "touch=4",
   "touch-hid=1",
   "buttons=1",

@@ -1,16 +1,21 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
 /* The iOS side of the nuwa SSC sensors: one IOHIDDevice per sensor kind with the descriptor and report shape the HID event
- * stack parses (accelerometer 0x20/0x73 report 4, gyro 0x20/0x7a report 6, device orientation 0x20/0x8a report 5 with the
- * 0xff15/2 timestamp child). The keyboard collection comes first so the generic HID event personality takes the service; once
- * IOHIDEventDriver has attached, its primary usage is stamped to the Apple identity clients look up (0xff00/3 accel,
- * 0xff00/9 gyro, 0x20/0x8a orientation). Ambient light/proximity services carry the PaganiSensors policy descriptors but are
- * published only when asked: their event delivery needs original IOHIDEventDriver constructors not qualified for 22G100. */
+ * stack parses (accelerometer 0x20/0x73 report 4, gyro 0x20/0x7a report 6, magnetometer 0xff00/0x0a report 7, device
+ * orientation 0x20/0x8a report 5 with the 0xff15/2 timestamp child). The keyboard collection comes first so the generic HID
+ * event personality takes the service; once IOHIDEventDriver has attached, its primary usage is stamped to the Apple
+ * identity clients look up (0xff00/3 accel, 0xff00/9 gyro, 0xff00/0x0a magnetometer, 0x20/0x8a orientation). Ambient
+ * light/proximity services carry the PaganiSensors policy descriptors but are published only when asked: their event
+ * delivery needs original IOHIDEventDriver constructors not qualified for 22G100. HIDDefaultBehavior=true is set before
+ * start; the orientation device also publishes the 'ashd' IOUserClient, IOCFPlugInTypes and sandbox grant it needs. */
 #include <IOKit/hid/IOHIDDevice.h>
 #include <IOKit/IOBufferMemoryDescriptor.h>
+#include <IOKit/IODeviceTreeSupport.h>
 #include <IOKit/IOLib.h>
+#include <IOKit/IOUserClient.h>
 #include <IOKit/IOWorkLoop.h>
 #include <libkern/c++/OSArray.h>
 #include <libkern/c++/OSBoolean.h>
+#include <libkern/c++/OSData.h>
 #include <libkern/c++/OSDictionary.h>
 #include <libkern/c++/OSIterator.h>
 #include <libkern/c++/OSNumber.h>
@@ -21,7 +26,7 @@
 #include "NuwaSensorHid.h"
 
 extern "C" {
-volatile uint32_t native_sensor_hid[5][5];
+volatile uint32_t native_sensor_hid[6][5];
 }
 
 namespace {
@@ -29,9 +34,43 @@ IOWorkLoop *gLoop;
 volatile uint32_t gUnboundMask;
 volatile uint32_t gLiveDevices;
 volatile int gOrientPending;
+constexpr UInt32 kSpuUserClientType = 0x61736864u;   /* 'ashd' */
+constexpr const char *kSpuPluginType = "7ACF5332-1A35-4893-87CB-BA64E1887FAE";
+constexpr const char *kSpuPluginPath = "AppleSPU.kext/PlugIns/AppleSPULib.plugin";
 }
 
 void maybeReleaseLoop();
+
+/* The AppleSPULib plug-in's user client that CoreMotion's CLOrientationNotifier opens on the orientation
+ * service's grandparent (slot selector 4 open, 5 close, 6 command). It acknowledges the configuration without
+ * inventing orientation data; the orientation state still comes from the hub's accelerometer. */
+class NuwaSensorSpuClient : public IOUserClient {
+    OSDeclareDefaultStructors(NuwaSensorSpuClient)
+public:
+    IOReturn clientClose() override
+    {
+        terminate();
+        return kIOReturnSuccess;
+    }
+    IOReturn externalMethod(uint32_t selector, IOExternalMethodArguments *arguments,
+                            IOExternalMethodDispatch *, OSObject *, void *) override
+    {
+        if (!arguments) return kIOReturnBadArgument;
+        if (selector == 4u || selector == 5u) {
+            arguments->scalarOutputCount = 0;
+            arguments->structureOutputSize = 0;
+            return kIOReturnSuccess;
+        }
+        if (selector == 6u) {
+            if (!arguments->scalarInputCount || arguments->scalarInput[0] > 0xffffffffull) return kIOReturnUnsupported;
+            arguments->scalarOutputCount = 0;
+            arguments->structureOutputSize = 0;
+            return kIOReturnSuccess;
+        }
+        return kIOReturnUnsupported;
+    }
+};
+OSDefineMetaClassAndStructors(NuwaSensorSpuClient, IOUserClient)
 
 class NuwaSensorHid : public IOHIDDevice {
     OSDeclareDefaultStructors(NuwaSensorHid)
@@ -116,7 +155,7 @@ class NuwaSensorHid : public IOHIDDevice {
 
     void sendMotion(unsigned motion_kind, int32_t x, int32_t y, int32_t z)
     {
-        if (motion_kind != kind || (kind != NSH_KIND_ACCEL && kind != NSH_KIND_GYRO)) return;
+        if (motion_kind != kind || (kind != NSH_KIND_ACCEL && kind != NSH_KIND_GYRO && kind != NSH_KIND_MAG)) return;
         if (!ensureDriver()) {if (kind < NSH_KIND_COUNT) native_sensor_hid[kind][3] = native_sensor_hid[kind][3] + 1u; return;}
         uint8_t report[7];
         if (nsh_pack_motion_report(kind, x, y, z, report) != 7) return;
@@ -183,6 +222,26 @@ public:
     void setSensorOnly(bool only) {sensorOnly = only;}
     void markLive() {counted = true;}
 
+    IOReturn newUserClient(task_t owner, void *security, UInt32 type, OSDictionary *properties,
+                           IOUserClient **handler) override
+    {
+        if (kind != NSH_KIND_ORIENT || type != kSpuUserClientType || !handler)
+            return IOHIDDevice::newUserClient(owner, security, type, properties, handler);
+        NuwaSensorSpuClient *client = new NuwaSensorSpuClient;
+        if (!client) return kIOReturnNoMemory;
+        if (!client->initWithTask(owner, security, type, properties) || !client->attach(this)) {
+            client->release();
+            return kIOReturnError;
+        }
+        if (!client->start(this)) {
+            client->detach(this);
+            client->release();
+            return kIOReturnError;
+        }
+        *handler = client;
+        return kIOReturnSuccess;
+    }
+
     IOWorkLoop *getWorkLoop() const override {return gLoop;}
     OSString *newTransportString() const override
     {
@@ -209,6 +268,17 @@ public:
         if (!k || !gLoop) return false;
         setProperty("Built-In", kOSBooleanTrue);
         if (k->placement) setProperty("Placement", (unsigned long long)k->placement, 32);
+        if (kind == NSH_KIND_ORIENT) {
+            OSDictionary *types = OSDictionary::withCapacity(1);
+            OSString *path = OSString::withCString(kSpuPluginPath);
+            const bool ready = types && path && types->setObject(kSpuPluginType, path) &&
+                               setProperty("IOCFPlugInTypes", types) &&
+                               setProperty("NativeSandboxGrantProcess", "backboardd,locationd");
+            OSSafeReleaseNULL(types);
+            OSSafeReleaseNULL(path);
+            if (!ready) return false;
+        }
+        if (!setProperty("HIDDefaultBehavior", kOSBooleanTrue)) return false;
         if (!IOHIDDevice::start(provider)) return false;
         if (kind < NSH_KIND_COUNT) native_sensor_hid[kind][0] = 1;
         return true;
@@ -335,4 +405,48 @@ extern "C" void nuwa_sensor_hid_poll(void)
 extern "C" int nuwa_sensor_hid_poll_pending(void)
 {
     return (__atomic_load_n(&gUnboundMask, __ATOMIC_ACQUIRE) || __atomic_load_n(&gOrientPending, __ATOMIC_ACQUIRE)) ? 1 : 0;
+}
+
+namespace {
+int addDeviceTreeNode(const char *name)
+{
+    IORegistryEntry *product = IORegistryEntry::fromPath("/product", gIODTPlane);
+    if (!product) return -2;
+    IORegistryEntry *existing = product->childFromPath(name, gIODTPlane);
+    if (existing) {
+        existing->release();
+        product->release();
+        return 1;
+    }
+    IOService *node = new IOService;
+    if (node && !node->init()) {
+        node->release();
+        node = nullptr;
+    }
+    if (!node) {
+        product->release();
+        return -12;
+    }
+    uint32_t length = 0;
+    while (name[length]) length++;
+    OSData *bytes = OSData::withBytes(name, length + 1);
+    bool ok = bytes && node->setProperty("name", bytes);
+    OSSafeReleaseNULL(bytes);
+    node->setName(name);
+    ok = ok && node->attachToParent(product, gIODTPlane);
+    node->release();
+    product->release();
+    return ok ? 0 : -5;
+}
+}
+
+extern "C" int nuwa_sensor_hid_publish_gestalt(unsigned nodes)
+{
+    int result = 0;
+    if (nodes & NSH_NODE_ACCEL) result = addDeviceTreeNode("accel");
+    if (nodes & NSH_NODE_GYRO) {
+        const int rc = addDeviceTreeNode("gyro");
+        if (!result) result = rc;
+    }
+    return result;
 }

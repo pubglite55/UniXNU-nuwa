@@ -137,6 +137,16 @@ void nuwa_sns_config_defaults(NuwaSnsConfig *cfg)
     cfg->log = 1;
 }
 
+void nuwa_sns_mode_decode(unsigned mode, NuwaSnsMode *out)
+{
+    if (!out) return;
+    out->mode = (mode & 3u) ? (mode & 3u) : NSC_MODE_SERVICES;
+    out->orient = (mode & 0x10u) ? 1u : 0u;
+    out->light = (mode & 0x20u) ? 1u : 0u;
+    out->prox = (mode & 0x40u) ? 1u : 0u;
+    out->sensor_only = (mode & 0x80u) ? 1u : 0u;
+}
+
 void nuwa_sns_core_stage(NuwaSnsCore *c, int32_t stage, int32_t error)
 {
     if (!c) return;
