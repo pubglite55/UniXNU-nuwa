@@ -691,8 +691,8 @@ void publishStats(int stage, int mode, const NuwaNfcSm *sm, const NuwaNfcReassem
         native_nfc_stats[8] = static_cast<int32_t>(sm->timeouts);
     }
     native_nfc_stats[7] = reasm ? static_cast<int32_t>(reasm->rx_fragments) : 0;
-    native_nfc_stats[9] += i2cErrors;
-    native_nfc_stats[10] += protoErrors;
+    native_nfc_stats[9] = native_nfc_stats[9] + i2cErrors;
+    native_nfc_stats[10] = native_nfc_stats[10] + protoErrors;
     native_nfc_stats[11] = pinSnapshot;
     native_nfc_stats[14] = (gHw.railResult & 0xff) |
                            static_cast<int32_t>((__atomic_load_n(&gNfcIrqs, __ATOMIC_ACQUIRE) & 0xffffffu) << 8);

@@ -127,7 +127,7 @@ typedef struct {
     uint32_t delay_ms;
 } NuwaHeadsetActions;
 
-static inline const char *nuwa_headset_state_name(NuwaHeadsetState state)
+static inline const char *nuwa_headset_state_name(unsigned state)
 {
     switch (state) {
     case NuwaHeadsetStateBlocked: return "blocked";

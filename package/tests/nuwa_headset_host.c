@@ -43,7 +43,7 @@ int main(void)
     CHECK(strcmp(nuwa_headset_state_name(NuwaHeadsetStateBlocked), "blocked") == 0);
     CHECK(strcmp(nuwa_headset_state_name(NuwaHeadsetStatePresentHeadphone), "present-headphone") == 0);
     CHECK(strcmp(nuwa_headset_state_name(NuwaHeadsetStatePresentHeadset), "present-headset") == 0);
-    CHECK(nuwa_headset_state_name((NuwaHeadsetState)99) != NULL);
+    CHECK(nuwa_headset_state_name((unsigned)99) != NULL);
 
     /* Default opts = 0: blocked, no I2C probe, no GPIO7, no RX macro action, regardless of events. */
     NuwaHeadsetStateMachine sm;

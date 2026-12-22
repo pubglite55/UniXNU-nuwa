@@ -117,29 +117,29 @@ class NuwaSensorHid : public IOHIDDevice {
     void sendMotion(unsigned motion_kind, int32_t x, int32_t y, int32_t z)
     {
         if (motion_kind != kind || (kind != NSH_KIND_ACCEL && kind != NSH_KIND_GYRO)) return;
-        if (!ensureDriver()) {if (kind < NSH_KIND_COUNT) native_sensor_hid[kind][3]++; return;}
+        if (!ensureDriver()) {if (kind < NSH_KIND_COUNT) native_sensor_hid[kind][3] = native_sensor_hid[kind][3] + 1u; return;}
         uint8_t report[7];
         if (nsh_pack_motion_report(kind, x, y, z, report) != 7) return;
         const IOReturn result = submitReport(report, sizeof report);
-        if (result == kIOReturnSuccess) native_sensor_hid[kind][1]++;
-        else native_sensor_hid[kind][2]++;
+        if (result == kIOReturnSuccess) native_sensor_hid[kind][1] = native_sensor_hid[kind][1] + 1u;
+        else native_sensor_hid[kind][2] = native_sensor_hid[kind][2] + 1u;
         native_sensor_hid[kind][4] = (uint32_t)result;
     }
 
     void sendOrientation()
     {
         if (kind != NSH_KIND_ORIENT || !hasOrient) return;
-        if (!ensureDriver()) {native_sensor_hid[kind][3]++; return;}
+        if (!ensureDriver()) {native_sensor_hid[kind][3] = native_sensor_hid[kind][3] + 1u; return;}
         uint8_t report[10];
         const int length = nsh_orient_report(lastOrient, mach_absolute_time(), report);
         if (length != 10) return;
         const IOReturn result = submitReport(report, (uint32_t)length);
         if (result == kIOReturnSuccess) {
             orientDelivered = true;
-            native_sensor_hid[kind][1]++;
+            native_sensor_hid[kind][1] = native_sensor_hid[kind][1] + 1u;
             __atomic_store_n(&gOrientPending, 0, __ATOMIC_RELEASE);
         } else {
-            native_sensor_hid[kind][2]++;
+            native_sensor_hid[kind][2] = native_sensor_hid[kind][2] + 1u;
         }
         native_sensor_hid[kind][4] = (uint32_t)result;
     }
