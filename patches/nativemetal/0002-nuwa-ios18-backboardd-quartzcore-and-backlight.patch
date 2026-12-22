@@ -3,7 +3,7 @@ new file mode 100644
 index 0000000..b944f68
 --- /dev/null
 +++ b/objc/NativeAdrenoMetalV2/NuwaIos18Compat.mm
-@@ -0,0 +1,1072 @@
+@@ -0,0 +1,1180 @@
 +// SPDX-License-Identifier: BSD-2-Clause-Patent
 +// Xiaomi 13 Pro (nuwa, SM8550) iOS 18.6.2 (22G100) / iOS 27 (24A446) backboardd
 +// display compatibility: QuartzCore BGRA/EDR/compression suppression (fb-bgra=1)
@@ -243,6 +243,28 @@ index 0000000..b944f68
 +static BOOL nuwaHasBrightness = NO;
 +static BOOL nuwaDisplayOn = YES;
 +
++static double nuwaNitsForBrightness(double t) {
++    if (!(t > 0.0)) t = 0.0;
++    if (t > 1.0) t = 1.0;
++    const double blend = 0.08 * t + 0.62 * t * t + 0.30 * t * t * t;
++    return 2.0 + 498.0 * blend;
++}
++
++static double nuwaDictBrightnessFraction(NSDictionary *dict) {
++    if (!dict) return -1.0;
++    id b = dict[@"Brightness"] ?: dict[@"DisplayBrightness"] ?: dict[@"DisplayBrightnessSliderPosition"] ?: dict[@"BrightnessLevel"];
++    if (![b isKindOfClass:[NSNumber class]]) return -1.0;
++    const double v = [(NSNumber *)b doubleValue];
++    return (v >= 0.0 && v <= 1.0) ? v : -1.0;
++}
++
++static BOOL nuwaIsDisplayBrightnessDictKey(id keyObj) {
++    if (![keyObj isKindOfClass:[NSString class]]) return NO;
++    NSString *key = (NSString *)keyObj;
++    return [key isEqualToString:@"DisplayBrightness"] || [key isEqualToString:@"DisplayBrightness2"] ||
++           [key isEqualToString:@"DisplayBrightnessTarget"] || [key isEqualToString:@"DisplayNitsKey"];
++}
++
 +static id nuwaPatchBrightnessResult(id keyObj, id result, const char *tag) {
 +    if (!nuwaIsBrightnessKey(keyObj)) return result;
 +    static int postLogs = 0;
@@ -250,36 +272,49 @@ index 0000000..b944f68
 +        nuwaBlDiag([NSString stringWithFormat:@"%s %@=%@ on=%d last=%.3f",
 +                    tag, keyObj, nuwaDescribeVal(result), (int)nuwaDisplayOn, nuwaLastBrightness]);
 +    }
-+    if (!nuwaHasBrightness || nuwaLastBrightness <= 0.005 || !result) return result;
-+    const double t = nuwaLastBrightness;
-+    const double blend = 0.08 * t + 0.62 * t * t + 0.30 * t * t * t;
-+    const double nits = 2.0 + 498.0 * blend;
++    if (!result) return result;
++    const BOOL hasLive = nuwaHasBrightness && nuwaLastBrightness > 0.005;
++    const double liveNits = nuwaNitsForBrightness(hasLive ? nuwaLastBrightness : 0.0);
 +    if ([result isKindOfClass:[NSNumber class]]) {
++        if (!hasLive) return result;
 +        if ([(NSNumber *)result doubleValue] < 0.001) {
 +            nuwaBlDiag([NSString stringWithFormat:@"copy fix %@", keyObj]);
 +            NSString *k = (NSString *)keyObj;
-+            if ([k containsString:@"Nits"]) return [NSNumber numberWithDouble:nits];
++            if ([k containsString:@"Nits"]) return [NSNumber numberWithDouble:liveNits];
 +            return [NSNumber numberWithDouble:nuwaLastBrightness];
 +        }
 +    } else if ([result isKindOfClass:[NSDictionary class]]) {
 +        NSDictionary *dict = (NSDictionary *)result;
 +        NSArray *fracKeys = @[@"Brightness", @"DisplayBrightness", @"DisplayBrightnessSliderPosition", @"BrightnessLevel"];
 +        NSArray *nitsKeys = @[@"NitsPhysical", @"Nits", @"DisplayBrightnessNits"];
++        const double dictT = nuwaDictBrightnessFraction(dict);
++        const double effectiveT = hasLive ? nuwaLastBrightness : (dictT >= 0.0 ? dictT : 0.0);
++        const double nits = nuwaNitsForBrightness(effectiveT);
 +        BOOL changed = NO;
 +        NSMutableDictionary *patched = nil;
-+        for (NSString *fk in fracKeys) {
-+            id v = dict[fk];
-+            if ([v isKindOfClass:[NSNumber class]] && [(NSNumber *)v doubleValue] < 0.001) {
-+                if (!patched) patched = [dict mutableCopy];
-+                patched[fk] = [NSNumber numberWithDouble:nuwaLastBrightness];
-+                changed = YES;
++        if (hasLive) {
++            for (NSString *fk in fracKeys) {
++                id v = dict[fk];
++                if ([v isKindOfClass:[NSNumber class]] && [(NSNumber *)v doubleValue] < 0.001) {
++                    if (!patched) patched = [dict mutableCopy];
++                    patched[fk] = [NSNumber numberWithDouble:nuwaLastBrightness];
++                    changed = YES;
++                }
++            }
++            for (NSString *nk in nitsKeys) {
++                id v = dict[nk];
++                if ([v isKindOfClass:[NSNumber class]] && [(NSNumber *)v doubleValue] < 0.001) {
++                    if (!patched) patched = [dict mutableCopy];
++                    patched[nk] = [NSNumber numberWithDouble:nits];
++                    changed = YES;
++                }
 +            }
 +        }
-+        for (NSString *nk in nitsKeys) {
-+            id v = dict[nk];
-+            if ([v isKindOfClass:[NSNumber class]] && [(NSNumber *)v doubleValue] < 0.001) {
++        if (nuwaIsDisplayBrightnessDictKey(keyObj)) {
++            id np = dict[@"NitsPhysical"];
++            if (![np isKindOfClass:[NSNumber class]] || !([(NSNumber *)np doubleValue] >= 0.001)) {
 +                if (!patched) patched = [dict mutableCopy];
-+                patched[nk] = [NSNumber numberWithDouble:nits];
++                patched[@"NitsPhysical"] = [NSNumber numberWithDouble:nits];
 +                changed = YES;
 +            }
 +        }
@@ -289,6 +324,43 @@ index 0000000..b944f68
 +        }
 +    }
 +    return result;
++}
++
++// __DisplayCreate seeds displayInternal["DisplayBrightness"] as an NSNumber level fraction when the
++// CoreBrightness callback never replaces it (missing new-backlight-architecture / nil _brtCtl on nuwa).
++// CBSliderCommitTelemetry -fillEntry: then calls objectForKey:@"NitsPhysical" on that NSNumber and crashes.
++static id nuwaEnsureDisplayBrightnessDict(id keyObj, id result) {
++    if (![keyObj isKindOfClass:[NSString class]]) return result;
++    if (![(NSString *)keyObj isEqualToString:@"DisplayBrightness"]) return result;
++    if (!result) return result;
++    if ([result isKindOfClass:[NSDictionary class]]) {
++        NSDictionary *dict = (NSDictionary *)result;
++        id np = dict[@"NitsPhysical"];
++        if ([np isKindOfClass:[NSNumber class]] && [(NSNumber *)np doubleValue] >= 0.001) return result;
++        double t = nuwaDictBrightnessFraction(dict);
++        if (!(t >= 0.0)) t = (nuwaHasBrightness && nuwaDisplayOn) ? nuwaLastBrightness : 0.0;
++        NSMutableDictionary *patched = [dict mutableCopy];
++        patched[@"NitsPhysical"] = [NSNumber numberWithDouble:nuwaNitsForBrightness(t)];
++        return patched;
++    }
++    if (![result isKindOfClass:[NSNumber class]]) return result;
++    double t = [(NSNumber *)result doubleValue];
++    if (!(t >= 0.0 && t <= 1.0)) t = 0.0;
++    if (nuwaHasBrightness && nuwaDisplayOn && nuwaLastBrightness > 0.001) t = nuwaLastBrightness;
++    if (t < 0.0) t = 0.0;
++    if (t > 1.0) t = 1.0;
++    NSMutableDictionary *dict = [NSMutableDictionary dictionaryWithCapacity:5];
++    dict[@"Brightness"] = [NSNumber numberWithDouble:t];
++    dict[@"NitsPhysical"] = [NSNumber numberWithDouble:nuwaNitsForBrightness(t)];
++    dict[@"Commit"] = [NSNumber numberWithInt:1];
++    dict[@"AuroraFactor"] = [NSNumber numberWithDouble:0.0];
++    dict[@"EDRHeadroom"] = [NSNumber numberWithDouble:1.0];
++    static int wrapLogs = 0;
++    if (__atomic_fetch_add(&wrapLogs, 1, __ATOMIC_RELAXED) < 8) {
++        nuwaBlDiag([NSString stringWithFormat:@"wrap DisplayBrightness num(%.3f) -> dict t=%.3f nits=%.2f",
++                    [(NSNumber *)result doubleValue], t, nuwaNitsForBrightness(t)]);
++    }
++    return dict;
 +}
 +
 +static void nuwaObserveBrightnessProp(id keyObj, id propObj) {
@@ -429,7 +501,7 @@ index 0000000..b944f68
 +    free(list);
 +}
 +
-+static BOOL nuwaHookedBSI, nuwaHookedBLC, nuwaHookedModules;
++static BOOL nuwaHookedBSI, nuwaHookedBLC, nuwaHookedModules, nuwaHookedContainerCopy, nuwaHookedModuleCopy;
 +
 +static void nuwaHookBrightnessProps(void) {
 +    Class bsi = objc_getClass("BrightnessSystemInternal");
@@ -510,6 +582,42 @@ index 0000000..b944f68
 +            if (cbd) nuwaHookNotifyMethods(cbd, "CBD");
 +            if (cbdisp) nuwaHookNotifyMethods(cbdisp, "CBDisp");
 +            if (cbm) nuwaHookNotifyMethods(cbm, "CBM");
++        }
++    }
++    if (!nuwaHookedModuleCopy) {
++        Class cbd = objc_getClass("CBDisplayModuleiOS");
++        if (cbd) {
++            nuwaHookedModuleCopy = YES;
++            SEL sel = sel_registerName("copyPropertyInternalForKey:");
++            Method m = class_getInstanceMethod(cbd, sel);
++            if (m && method_getNumberOfArguments(m) == 3) {
++                __block void *(*orig)(id, SEL, id) = (void *(*)(id, SEL, id))method_getImplementation(m);
++                method_setImplementation(m, imp_implementationWithBlock(^void *(id selfObj, id key) {
++                    id obj = (__bridge_transfer id)orig(selfObj, sel, key);
++                    id patched = nuwaIsDisplayBrightnessDictKey(key) ? nuwaPatchBrightnessResult(key, obj, "mod-copy") : obj;
++                    id wrapped = nuwaEnsureDisplayBrightnessDict(key, patched);
++                    return (__bridge_retained void *)wrapped;
++                }));
++                nuwaBlDiag(@"CBD copyPropertyInternalForKey hook installed");
++            }
++        }
++    }
++    if (!nuwaHookedContainerCopy) {
++        Class cbcont = objc_getClass("CBDisplayContaineriOS");
++        if (cbcont) {
++            nuwaHookedContainerCopy = YES;
++            SEL sel = sel_registerName("copyPropertyForKey:");
++            Method m = class_getInstanceMethod(cbcont, sel);
++            if (m && method_getNumberOfArguments(m) == 3) {
++                __block void *(*orig)(id, SEL, id) = (void *(*)(id, SEL, id))method_getImplementation(m);
++                method_setImplementation(m, imp_implementationWithBlock(^void *(id selfObj, id key) {
++                    id obj = (__bridge_transfer id)orig(selfObj, sel, key);
++                    id patched = nuwaIsDisplayBrightnessDictKey(key) ? nuwaPatchBrightnessResult(key, obj, "cont-copy") : obj;
++                    id wrapped = nuwaEnsureDisplayBrightnessDict(key, patched);
++                    return (__bridge_retained void *)wrapped;
++                }));
++                nuwaBlDiag(@"CBDContainer copyPropertyForKey hook installed");
++            }
 +        }
 +    }
 +}
