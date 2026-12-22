@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
 /* Portable manager for the ADSP sensor protection domain: see NuwaSensorsCore.h. */
+#include <stddef.h>
 #include "NuwaSensorsCore.h"
 
 enum {
