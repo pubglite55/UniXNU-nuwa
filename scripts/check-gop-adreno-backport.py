@@ -65,6 +65,7 @@ ADRENO_MARKERS = (
     'IOSurfaceSendRight',
     'NativeAdrenoParamsImportRwCoherent',
     'gpu-import-rw-coherent',
+    'uint32_t on=0;',
     'RetireBatch',
     'beginRetireCompleted',
     'finishRetireCompleted',
@@ -116,6 +117,8 @@ def main():
         require(marker in adreno, f'Adreno740 series missing marker {marker!r}')
     require('PreemptMinSliceDefaultUs' not in adreno,
             'Adreno740 series must not include 1b48524 PreemptMinSliceDefaultUs dependency')
+    require('uint32_t on=1;' not in adreno,
+            'Adreno740 importRwCoherentEnabled default must stay OFF (uint32_t on=0) for Batch20 Photos/UI magenta rollback')
 
     panel = (ROOT / 'package/NuwaPanelProbe.cpp').read_text(encoding='utf-8')
     for symbol in ('sheng_display_standby_notify', 'sheng_display_standby_wait_awake'):
