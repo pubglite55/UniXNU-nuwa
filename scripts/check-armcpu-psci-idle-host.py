@@ -128,17 +128,26 @@ def main():
         raise SystemExit(f'FAIL: kernel_args too long: {len(cmdline)}')
     checks += 2
 
-    # Weak_import symbols referenced by the ArmCpu patch must have linked weak defaults in
+    # Weak_import symbols referenced by the ArmCpu patch must have linked definitions in
     # CpuFreqProbe.cpp (sheng_bright_save, sheng_sched_has_active_gpu_render) or ThermalLevel.cpp
     # (sheng_system_sleeping); otherwise the static kernel link fails on undefined weak imports.
+    # CpuFreqProbe definitions must be strong (non-weak) so Apple ld -fixup_chains does not emit
+    # a chained import rejected by XnuPrelink/kc_image.py.
     cpu = (DEVICE / 'package/CpuFreqProbe.cpp').read_text(encoding='utf-8')
     thermal = (DEVICE / 'package/ThermalLevel.cpp').read_text(encoding='utf-8')
     for needle in (
-        'volatile uint32_t sheng_bright_save __attribute__((weak)) = 1u;',
-        '__attribute__((weak)) bool sheng_sched_has_active_gpu_render(void) { return false; }',
+        'volatile uint32_t sheng_bright_save = 1u;',
+        'bool sheng_sched_has_active_gpu_render(void) { return false; }',
     ):
         if needle not in cpu:
-            raise SystemExit(f'FAIL: CpuFreqProbe.cpp missing weak default {needle!r}')
+            raise SystemExit(f'FAIL: CpuFreqProbe.cpp missing strong default {needle!r}')
+        checks += 1
+    for forbidden in (
+        'sheng_bright_save __attribute__((weak))',
+        '__attribute__((weak)) bool sheng_sched_has_active_gpu_render',
+    ):
+        if forbidden in cpu:
+            raise SystemExit(f'FAIL: CpuFreqProbe.cpp weak definition would emit chained import: {forbidden!r}')
         checks += 1
     if 'volatile uint32_t sheng_system_sleeping __attribute__((weak)) = 0;' not in thermal:
         raise SystemExit('FAIL: ThermalLevel.cpp missing weak sheng_system_sleeping default')
