@@ -41,14 +41,14 @@ bool sheng_thermal_boost_snapshot(ShengThermalBoostSnapshot *out);
 extern volatile uint32_t armcpu_cpu_init_completed;
 void sched_perfcontrol_update_recommended_cores(uint32_t recommended_cores);
 uint64_t sheng_cpu_idle_mach(int cpu);
-// Weak defaults for sheng hooks referenced weak_import by GpuPowerProbe.cpp and the ArmCpu
+// Strong defaults for sheng hooks referenced weak_import by GpuPowerProbe.cpp and the ArmCpu
 // PSCI idle patch. The XNU sheng-edge-prime-cpu patch in nuwa does not export
 // sheng_sched_has_active_gpu_render and CpuFreqProbe had no sheng_bright_save definition, so
-// the static kernel link failed on undefined weak imports. The weak defaults keep the nuwa
-// behavior (bright-save on with floor L1 already, no active-render detection) and can be
-// overridden by a future strong XNU definition.
-volatile uint32_t sheng_bright_save __attribute__((weak)) = 1u;
-__attribute__((weak)) bool sheng_sched_has_active_gpu_render(void) { return false; }
+// the static kernel link failed on undefined weak imports. Strong definitions (matching the
+// sheng reference sheng_bright_save = 1u) also prevent Apple ld -fixup_chains from emitting
+// DYLD_CHAINED_IMPORT entries for weak definitions, which XnuPrelink/kc_image.py rejects.
+volatile uint32_t sheng_bright_save = 1u;
+bool sheng_sched_has_active_gpu_render(void) { return false; }
 }
 static_assert(sizeof(native_cpufreq_rec) == 32, "cpufreq record");
 enum {kCpuFreqRing = 32768};   // BootDiagExport.c CpuFreqRing
