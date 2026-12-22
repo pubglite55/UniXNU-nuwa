@@ -264,6 +264,101 @@ static inline int nuwa_ir_clock_plan(uint32_t sclk_hz, uint32_t carrier_hz, uint
     return 0;
 }
 
+/* SM8550 QUP RCG clock source/DFS selection (matches package/TouchBoard.h
+ * tb_src_hz()/tb_dfs_level_hz() and Linux clk-rcg2.c DFS register layout).
+ * Parent map 0: 0=BI_TCXO 19.2 MHz, 1=GPLL0 main 600 MHz, 6=GPLL0 even 300 MHz.
+ * CFG: src [10:8], mode [13:12], hid [4:0]; M/N are 16-bit, N stored as
+ * (~N & 0xffff) + M. SE_CMD_DFSR bit 0 enables DFS; bits [4:1] are the active
+ * level. When DFS is disabled the direct CFG/M/N registers (+4/+8/+0xc) apply. */
+#define NUWA_IR_DFS_LEVELS 8u
+
+typedef struct {
+    uint32_t cfg;
+    uint32_t m;
+    uint32_t n;
+} nuwa_ir_rcg_level_t;
+
+typedef struct {
+    uint8_t found;              /* 1 when a usable source/level was chosen */
+    uint8_t dfs;                /* 1 DFS level, 0 direct RCG */
+    uint8_t sel;                /* SE_GENI_CLK_SEL: DFS level or 0 direct */
+    uint8_t active;             /* active DFS level from DFSR bits [3:1] */
+    uint32_t cfg;
+    uint32_t m;
+    uint32_t n;
+    uint32_t src_hz;
+    uint32_t divider;
+    uint32_t actual_carrier_hz;
+} nuwa_ir_clock_source_t;
+
+static inline uint32_t nuwa_ir_rcg_src_hz(uint32_t cfg) {
+    const uint32_t src = (cfg >> 8) & 7u;
+    return src == 0u ? 19200000u : src == 1u ? 600000000u : src == 6u ? 300000000u : 0u;
+}
+
+static inline uint64_t nuwa_ir_rcg_hz(uint32_t cfg, uint32_t mreg, uint32_t nreg) {
+    uint64_t prate = nuwa_ir_rcg_src_hz(cfg);
+    if (!prate) return 0u;
+    const uint32_t mode = (cfg >> 12) & 3u;
+    const uint32_t hid = cfg & 0x1fu;
+    if (hid) {
+        prate *= 2u;
+        prate /= hid + 1u;
+    }
+    if (mode) {
+        const uint32_t m = mreg & 0xffffu;
+        const uint32_t n = ((~nreg) & 0xffffu) + m;
+        if (n) {
+            prate *= m;
+            prate /= n;
+        }
+    }
+    return prate;
+}
+
+/* Pick a usable RCG source for the IR carrier. Prefer an exact 19.2 MHz DFS
+ * level (preserving the DTS spi-max-frequency / 37.5 kHz@38 kHz plan); if DFS
+ * has no exact 19.2 MHz level, fall back to the valid level with the smallest
+ * actual-carrier error. With DFS disabled, use the direct CFG/M/N source. */
+static inline int nuwa_ir_choose_rcg_source(uint32_t dfsr_cmd,
+                                            const nuwa_ir_rcg_level_t *levels, uint32_t level_count,
+                                            uint32_t direct_cfg, uint32_t direct_m, uint32_t direct_n,
+                                            uint32_t carrier_hz, uint32_t oversampling,
+                                            nuwa_ir_clock_source_t *out) {
+    if (!out) return -1;
+    out->found = 0u; out->dfs = 0u; out->sel = 0u; out->active = (uint8_t)((dfsr_cmd >> 1) & 7u);
+    out->cfg = 0u; out->m = 0u; out->n = 0u; out->src_hz = 0u; out->divider = 0u; out->actual_carrier_hz = 0u;
+    if (dfsr_cmd & 1u) {
+        if (!levels || level_count == 0u || level_count > NUWA_IR_DFS_LEVELS) return -1;
+        uint64_t best_err = 0u;
+        for (uint32_t l = 0u; l < level_count; ++l) {
+            const uint64_t hz64 = nuwa_ir_rcg_hz(levels[l].cfg, levels[l].m, levels[l].n);
+            if (!hz64 || hz64 > 0xffffffffULL) continue;
+            const uint32_t hz = (uint32_t)hz64;
+            uint32_t speed = 0u, div = 0u, actual = 0u;
+            if (nuwa_ir_clock_plan(hz, carrier_hz, oversampling, &speed, &div, &actual)) continue;
+            const uint64_t err = actual > carrier_hz ? (uint64_t)(actual - carrier_hz) : (uint64_t)(carrier_hz - actual);
+            if (hz == NUWA_IR_SRC_HZ || !out->found || err < best_err) {
+                if (hz != NUWA_IR_SRC_HZ) best_err = err;
+                out->found = 1u; out->dfs = 1u; out->sel = (uint8_t)l;
+                out->cfg = levels[l].cfg; out->m = levels[l].m; out->n = levels[l].n;
+                out->src_hz = hz; out->divider = div; out->actual_carrier_hz = actual;
+                if (hz == NUWA_IR_SRC_HZ) return 0;
+            }
+        }
+        return out->found ? 0 : -1;
+    }
+    const uint64_t hz64 = nuwa_ir_rcg_hz(direct_cfg, direct_m, direct_n);
+    if (!hz64 || hz64 > 0xffffffffULL) return -1;
+    const uint32_t hz = (uint32_t)hz64;
+    uint32_t speed = 0u, div = 0u, actual = 0u;
+    if (nuwa_ir_clock_plan(hz, carrier_hz, oversampling, &speed, &div, &actual)) return -1;
+    out->found = 1u; out->dfs = 0u; out->sel = 0u;
+    out->cfg = direct_cfg; out->m = direct_m; out->n = direct_n;
+    out->src_hz = hz; out->divider = div; out->actual_carrier_hz = actual;
+    return 0;
+}
+
 /* Convert alternating mark/space microsecond durations into 16-bit carrier-period words.
  * Returns the word count (>= 1), or -1 on invalid input / overflow. */
 static inline int nuwa_ir_encode_pulses(const uint32_t *durations_us, uint32_t count,

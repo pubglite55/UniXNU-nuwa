@@ -81,6 +81,23 @@ static void test_gate(void)
     CHECK(nuwa_nfc_gate_decision(&s) == kNuwaNfcGateDenyNoSnNci);
     s.hasSnNciAt0x28 = true;
     CHECK(nuwa_nfc_gate_decision(&s) == kNuwaNfcGateDenyUsbRetimerConflict);
+
+    /* Stock nuwa ABL DTB has i2c@a80000 (qcom,geni-i2c) but no nq@28/sn-nci child.
+     * The nuwa board + SE0 I2C node allow the NFC gate while the PS5169 retimer
+     * remains denied; non-nuwa boards still require the explicit sn-nci node. */
+    memset(&s, 0, sizeof s);
+    s.boardNuwa = true;
+    s.hasSe0I2c = true;
+    s.request = 2;
+    CHECK(nuwa_nfc_gate_decision(&s) == kNuwaNfcGateAllow && nuwa_nfc_request_allowed(&s));
+    s.usbRetimerAllowed = true;
+    CHECK(nuwa_nfc_gate_decision(&s) == kNuwaNfcGateDenyUsbRetimerConflict);
+    s.usbRetimerAllowed = false;
+    s.boardNuwa = false;
+    CHECK(nuwa_nfc_gate_decision(&s) == kNuwaNfcGateDenyNotNuwa);
+    s.boardNuwa = true;
+    s.hasSe0I2c = false;
+    CHECK(nuwa_nfc_gate_decision(&s) == kNuwaNfcGateDenyNoSnNci);
 }
 
 struct FakeClock {
