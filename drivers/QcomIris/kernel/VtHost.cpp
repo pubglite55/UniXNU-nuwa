@@ -961,6 +961,11 @@ void copyFrame(Session *s, const Mapped &from, const SurfaceView &to) {
         }
     }
     OSSafeReleaseNULL(map);
+    if (surface) {
+        // The copies went through this CPU's cache into a surface the guest's GPU/display may read past it: write the
+        // lines back and drop them before the surface is handed over (as emitFrame does for the device's own writes).
+        memory->performOperation(kIOMemoryIncoherentIOFlush, 0, to.size);
+    }
     memory->complete();
     memory->release();
 }
