@@ -25,9 +25,14 @@ Notes:
 - `nuwa` currently has no `KeyboardProbe.cpp` in the 22G100 archive (its I2C setup on
   the same SE was only gated by `keyboard=1`), so `qup2_se1` is unused before this driver.
 - `gcc_qupv3_wrap2_s1_clk_src` is DFS-managed (`DEFINE_RCG_DFS` in `gcc-sm8550.c:3294`).
-  The driver scans the hardware DFS table via `tb_dfs_level_hz()` (same logic as
-  `KeyboardProbe.cpp`/`AudioProbe.cpp`) for a 19.2 MHz level and writes that level
-  index to `SE_GENI_CLK_SEL` (0x7c).
+  The driver checks `SE_CMD_DFSR` (0x14) bit 0: with DFS enabled it scans the
+  hardware DFS table (`nuwa_ir_choose_rcg_source()` in `NuwaIrCore.h`, same
+  `tb_src_hz()`/`tb_dfs_level_hz()` math) for a 19.2 MHz level and writes that
+  level index to `SE_GENI_CLK_SEL` (0x7c); if no exact 19.2 MHz level exists it
+  falls back to the valid level with the closest actual carrier (e.g. 600 MHz
+  GPLL0 main / 987 -> 37.993 kHz at 38 kHz). With DFS disabled it reads the
+  direct RCG CFG/M/N registers (+0x4/+0x8/+0xc) and uses that source rate
+  (`SE_GENI_CLK_SEL=0`), rather than trusting a stale DFS table.
 
 ## Software layout
 
@@ -78,11 +83,18 @@ Notes:
   (21 s).
 - Boot wiring: `package/LegacyDisplayProbe.cpp` weak-imports `nuwa_ir_probe()` and
   calls it after `nuwa_camera_probe()`; `package/BootLog.c` weak-imports
-  `nuwa_ir_row()` and emits the `[ir]` row (no new boot args). `porting.toml` adds
-  the `ir` structured area and Batch 17 findings for display/packaging/diagnostics.
+  `nuwa_ir_row()` and emits the `[ir]` row even on init failure (`fail()` now
+  snapshots `native_ir_stats` before cleanup, and includes `src=`/`dfs=`). The
+  auto boot-test args `nuwa-ir=3 nuwa-nfc=2` are appended to
+  `package/BootWatchdogPolicy.c` `PE_builtin_boot_args` (0 command-line bytes;
+  `kernel_args` stays 976/1000 B; the builtin string is 477 B < 1024 B).
+  `porting.toml` adds the `ir` structured area and Batch 17 findings for
+  display/packaging/diagnostics.
 - `scripts/build-nuwa-legacy-display-27.py` — compiles `GeniSpi.c` and `NuwaIrProbe.cpp`,
   adds them to the late archive and `sources` hash list, requires `_nuwa_ir_probe`.
-- `package/tests/nuwa_ir_host.c` — 52253-check host suite: board/clock plan, duty words,
+- `package/tests/nuwa_ir_host.c` — 52281-check host suite: board/clock plan, RCG
+  source/DFS selection (exact 19.2 MHz, nonzero level, no-19.2-MHz closest-carrier
+  fallback, DFS-disabled direct CFG/M/N, invalid inputs), duty words,
   NEC bit layout, raw/encode limits, parser, request builder, pre-enqueue word-count
   and fits checks (`nuwa_ir_request_words`/`nuwa_ir_request_fits` for every kind,
   carrier and boundary including 4096/4097-word bursts and NEC at 60 kHz), and a GENI
@@ -126,16 +138,49 @@ two host suites after the I2C gate:
 - `kern.nuwa_ir_duty` (int, default 50, range 1..100 %)
 - Boot args: `nuwa-ir=0` disables; `nuwa-ir=1` (default) probe + sysctls; `nuwa-ir=2`
   sends NEC `0x00/0x00` after init; `nuwa-ir=3` sends a 100 ms 38 kHz burst after init.
-  None are appended to `board.toml`; `kernel_args` stays unchanged (< 1000 B).
+  The next-build auto-test appends `nuwa-ir=3 nuwa-nfc=2` to
+  `PE_builtin_boot_args` (`package/BootWatchdogPolicy.c`) so no userspace sysctl or
+  shell tool is needed; command-line args still win (`nuwa-ir=0 nuwa-nfc=0`).
+  `board.toml` `kernel_args` is unchanged at 976/1000 B.
+
+### Boot auto-test budget (why `PE_builtin_boot_args`, not `kernel_args`)
+
+`board.toml` default `kernel_args` has 24 B headroom (976 -> 1000 B). Adding
+`nuwa-ir=3` (9 B) + `nuwa-nfc=2` (10 B) + 2 spaces adds 21 B:
+- default: 976 + 21 = **997 B** (< 1000)
+- default + `install.confirm_args=["data-reset=1"]`: 989 + 21 = **1010 B** (FAIL)
+- `xnu-usb-debug`: 973 + 21 = **994 B** (< 1000)
+- `xnu-ids`: 987 + 21 = **1008 B** (FAIL)
+- iOS 27 override: 971 + 21 = **992 B**, +confirm 984 + 21 = **1005 B** (FAIL),
+  `/xnu-usb-debug` 974 + 21 = **995 B**.
+
+Moving `disable-watchdogd=1` (19 B + space = 20 B) out of `kernel_args` would make
+all entries fit, but it changes tested board budgets and hard-coded
+`scripts/check-board-overrides.py` sizes. `PE_parse_boot_argn()` has a builtin-args
+fallback (`patches/xnu-11417/zzzz-sheng-ipados27-bringup.patch`), and the builtin
+string is only 477 B (< 1024 B), so `PE_builtin_boot_args` gives 0 command-line bytes
+and applies to every boot entry while keeping command-line override semantics.
+
+### NFC boot-test gate fix
+
+The stock nuwa ABL DTB (and the 212e711 `boot.img` DTB, which only adds
+`/reserved-memory/splash_region`) has `/soc@0/geniqup@ac0000/i2c@a80000`
+(`compatible="qcom,geni-i2c"`, `status="disabled"`) but **no `nq@28` child and no
+`qcom,sn-nci` token**. The old `nfcGate()` required `qcom,sn-nci`, so `nuwa-nfc=2`
+was denied with `kNuwaNfcGateDenyNoSnNci` before touching hardware. `NuwaNfcGateSignals`
+now carries `hasSe0I2c`; on the nuwa board that SE0 I2C node satisfies the NFC bus
+gate while the PS5169 USB retimer remains denied. `NuwaNfcProbe.cpp` also logs gate
+signals and GCC failure details, and `BootLog.c` emits a persistent `[nfc]` row when
+NFC stats are non-zero (stage/mode/state/error/last RX counters/pins/clock/rail).
 
 ## Host verification (run in this worktree)
 
 ```sh
 python scripts/check-geni-spi-host.py
 python scripts/check-nuwa-ir-host.py
-python scripts/pre-push-check.py --base 7bb030e --unixnu "C:\Users\L1872\Desktop\nuwa ios\.tmp\UniXNU-13774047"
+python scripts/pre-push-check.py --base 212e711 --unixnu "C:\Users\L1872\Desktop\nuwa ios\.tmp\UniXNU-13774047"
 # or without porting-record when only steps 1-6 are wanted:
-python scripts/pre-push-check.py --base 7bb030e --skip-porting-record
+python scripts/pre-push-check.py --base 212e711 --skip-porting-record
 ```
 
 Results are recorded in the commit message / handoff. Note that the Windows host
@@ -146,14 +191,22 @@ toolchain is MinGW gcc (no ASan/UBSan runtime libraries); CI uses clang on macOS
 Do these only after coordinator merges and CI builds a flashable image, with explicit
 user approval; never flash automatically.
 
-1. Boot with `nuwa-ir=3` (or `sysctl -w kern.nuwa_ir="burst 100000"` after ready).
-   Check kernel log / BootLog:
-   - `[nuwa-ir] ready: se=0x884000 wrapper=0x8c0000 level=<l> carrier=38000->37500
+1. Boot with the builtin `nuwa-ir=3 nuwa-nfc=2` (override on the command line with
+   `nuwa-ir=0 nuwa-nfc=0` to disable). Check live serial/syslog or the persistent
+   BootLog SHLOG rows:
+   - `[nuwa-ir] ready: se=0x884000 wrapper=0x8c0000 level=<l> src=19200000 dfs=1 carrier=38000->37500
      div=32 fw=0x... qup=0x... fifo_dis=0|1`
-   - `[nuwa-ir] boot test mode=3 rc=0` and BootLog `[ir] st=3 ... tx=1 err=0
-     car=38000->37500 div=32 lvl=<l> ...`
+   - `[nuwa-ir] boot test mode=3 rc=0` and BootLog `[ir] st=3 rc=0 ... tx=1 err=0
+     car=38000->37500 div=32 lvl=<l> ... src=19200000 dfs=1`
    - If init fails: `st=-1` pins, `st=-2` clocks, `st=-3` SE/wrapper/DFS level,
-     `st=-4` buffer alloc; `rc` records the failing step detail.
+     `st=-4` buffer alloc; `rc` records the failing detail, `[ir]` still carries the
+     snapshot (fw/hp/qup/fl/lvl/src/dfs) and the unified log prints the failing
+     step/register (`gpll0 unlock`, `gcc halt timeout`, `geni_spi_init failed`,
+     `no usable RCG source` + DFS table).
+   - NFC: `nuwa-nfc: mode=2 stage=<1..4> state=<n> error=<rc> tx=... rx=...` and BootLog
+     `[nfc] st=... mode=2 sm=... err=... tx=... rx=... frag=... i2c=... proto=... pins=...
+     clk=... rail=... cnt=...`. `stage=4, error=0` means RESET+INIT+RF_DISCOVERY
+     completed; gate denial prints `nuwa-nfc: gate decision=<d> board=1 sn_nci=0 se0=1 usb=0 req=2`.
 2. Verify LED emission with a phone camera (IR appears purple/white during the 100 ms
    burst) and measure carrier on GPIO61/MOSI or at the IR LED with a photodiode +
    oscilloscope / logic analyzer: expect 37.5 kHz (26.67 us period, 16 SPI clocks per
@@ -170,6 +223,14 @@ user approval; never flash automatically.
 6. Error-path check: invalid commands return `EINVAL`; a second command while
    `EBUSY` returns busy; `nuwa-ir=0` leaves the SE untouched; ensure the GIC line for
    SPI 583 stays quiet (polled mode, no unhandled interrupt).
+7. NFC boot auto-test (no userspace tools): with `nuwa-nfc=2` in `PE_builtin_boot_args`,
+   `nuwa_nfc_probe()` -> `nfcGate()` should accept `board=1 se0=1` (stock DTB lacks
+   `nq@28`/`sn-nci`) and log `nuwa-nfc: mode=2 stage=4 state=<n> error=0 tx=... rx=...`;
+   place an NFC tag near the back to exercise RF_DISCOVERY (without a tag expect an
+   NCI/RF timeout but transport/power/clock still logged). Capture the unified log
+   early (serial/live syslog) if needed: the unified ring retains only the last few
+   seconds, so the persistent BootLog `[ir]`/`[nfc]` SHLOG rows are the primary
+   zero-tool evidence.
 
 ## Open items / limits
 

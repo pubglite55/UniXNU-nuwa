@@ -274,6 +274,7 @@ extern volatile int32_t native_haptics_stats[10] __attribute__((weak_import));
 extern volatile int32_t native_flash_stats[16] __attribute__((weak_import));
 extern volatile int32_t native_camera_service[4] __attribute__((weak_import));
 extern unsigned nuwa_ir_row(char *row, unsigned size) __attribute__((weak_import));
+extern volatile int32_t native_nfc_stats[16] __attribute__((weak_import));
 extern volatile uint64_t native_audio_clock[4] __attribute__((weak_import));
 extern volatile int32_t native_audio_sync[5] __attribute__((weak_import));
 extern volatile uint64_t native_audio_requests[17] __attribute__((weak_import));
@@ -2428,6 +2429,18 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
   if (&nuwa_ir_row) {
     char row[220];
     if (nuwa_ir_row(row, sizeof row)) at = put(out, at, cap, row, sizeof row);
+  }
+  if (&native_nfc_stats &&
+      (native_nfc_stats[0] || native_nfc_stats[1] || native_nfc_stats[3])) {
+    char row[220];
+    snprintf(row, sizeof row,
+             "[nfc] st=%d mode=%d sm=%d err=%d lastrx=%x tx=%d rx=%d frag=%d tmo=%d i2c=%d proto=%d pins=%x clk=%x scl=%x rail=%x cnt=%x",
+             native_nfc_stats[0], native_nfc_stats[1], native_nfc_stats[2], native_nfc_stats[3],
+             (unsigned)native_nfc_stats[4], native_nfc_stats[5], native_nfc_stats[6],
+             native_nfc_stats[7], native_nfc_stats[8], native_nfc_stats[9], native_nfc_stats[10],
+             (unsigned)native_nfc_stats[11], (unsigned)native_nfc_stats[12], (unsigned)native_nfc_stats[13],
+             (unsigned)native_nfc_stats[14], (unsigned)native_nfc_stats[15]);
+    at = put(out, at, cap, row, sizeof row);
   }
   if (&native_camera_service && (native_camera_service[0] || native_camera_service[1])) {
     char row[160];
