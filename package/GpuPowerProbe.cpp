@@ -1742,7 +1742,7 @@ void ipiSelfTest() {
 void startHeartbeatThread();
 void startGpuDcvs();
 // SM8550 GPU LLCC (SCID 9 Graphics 3,096 KiB + SCID 11 HTW 512 KiB + GBIF_SCACHE_CNTL0/1).
-// Boot-arg `gpu-llcc=1` (default ON; `gpu-llcc=0` rollback disables all LLCC/GBIF writes).
+// Boot-arg `gpu-llcc=1` (default OFF for Batch19 Photos video artifacts; `gpu-llcc=1` re-enables LLCC/GBIF writes, `gpu-llcc=0` keeps them disabled).
 extern "C" {
 volatile uint32_t native_gpu_llcc[SHENG_LLCC_TEL_COUNT];
 }
@@ -1802,7 +1802,7 @@ void llccBarrier(void *) { __asm__ volatile("dsb sy" ::: "memory"); }
 void llccDelayUs(void *, unsigned us) { IODelay(us); }
 void gpuConfigureLlcc(bool restarting) {
     static const char kArgGpuLlcc[] GP_RO_CONST = "gpu-llcc";
-    const bool enabled = bootArg(kArgGpuLlcc, 1) != 0;
+    const bool enabled = bootArg(kArgGpuLlcc, 0) != 0;
     if (restarting) {
         const ShengGpuLlccIo io{nullptr, nullptr, nullptr, llccGpuRead32, llccGpuWrite32, llccBarrier, llccDelayUs};
         (void)sheng_gpu_llcc_reprogram_on_restart(&io, enabled, &gLlccGpuState, &gLlccHtwState,
