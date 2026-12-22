@@ -692,6 +692,9 @@ void governorThread(void *, wait_result_t) {
     uint32_t hidCount = hidActivity();
     uint64_t frameAbs = 0, frameEnd = 0;
     nanoseconds_to_absolutetime((uint64_t)gFrameMs * 1000000, &frameAbs);
+    unsigned framingMemMin = 0;
+    PE_parse_boot_argn("cpufreq-mem-tier-framing-min", &framingMemMin, sizeof(framingMemMin));
+    if (framingMemMin > 2u) framingMemMin = 2u;
     uint32_t submits = gpuSubmitCount();
     uint64_t lastSubmitNs = 0;
     bool haveSubmit = false;
@@ -970,9 +973,11 @@ void governorThread(void *, wait_result_t) {
             rec.state_mhz[d] = (uint16_t)(gSnapshot.domain[d].stateKHz / 1000);
             rec.busy_pm[d] = (uint16_t)busy[d];
         }
-        const uint32_t wantTier = sheng_cpufreq_mem_tier(
-            displayOn ? 1 : 0, heavyFraming ? 1 : 0, boost ? 1 : 0,
-            (uint32_t)busy[0], (uint32_t)busy[1], (uint32_t)busy[2], sumBusy);
+        const uint32_t wantTier = sheng_cpufreq_mem_tier_framing_floor(
+            sheng_cpufreq_mem_tier(
+                displayOn ? 1 : 0, heavyFraming ? 1 : 0, boost ? 1 : 0,
+                (uint32_t)busy[0], (uint32_t)busy[1], (uint32_t)busy[2], sumBusy),
+            displayOn ? 1 : 0, framing ? 1 : 0, framingMemMin);
         if (gL3.va && gMode >= 4) voteL3Tier(wantTier);
         else if (gL3.va && gMode >= 3 && gL3.voted < 0 && (rd32(gL3.va, kRegEnable) & 1)) voteL3();
         snapshotL3();

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Static checks for the batch7 GopFramebuffer/Adreno740 P1 correctness backport.
 
-Verifies the GopFramebuffer 0011-0015/0017 and Adreno740 0001-0010 patch series are
+Verifies the GopFramebuffer 0011-0015/0017-0018 and Adreno740 0001-0010 patch series are
 present with their required feature markers, that the strong standby fence
 hooks exist in package/NuwaPanelProbe.cpp, that CI applies patches/adreno740,
 that the display build manifests track NativeDpuBackend.h, and that board.toml
@@ -19,6 +19,7 @@ GOP_PATCHES = (
     '0014-dpu-backend-dual-ring-fences-and-relbuf-notify.patch',
     '0015-adreno-scanout-busy-released-bridge.patch',
     '0017-120fps-vblank-latch-pacing.patch',
+    '0018-surface-fence-unmatched-global-fallback.patch',
 )
 GOP_MARKERS = (
     'native_legacy_panel_off=0',
@@ -41,6 +42,8 @@ GOP_MARKERS = (
     '__DATA_CONST,__const',
     'Hardware VBlank is an exact latch reference',
     'latchCoarseWake=false;',
+    'gop-fence-missed-global',
+    'gopFenceMissedGlobal',
 )
 
 ADRENO_PATCHES = (
@@ -151,7 +154,7 @@ def main():
         require('gpu-preempt=1' not in args and 'gpu-dcvs-min=8' not in args,
                 f'{name} override must not pin gpu-preempt=1 or gpu-dcvs-min=8')
 
-    print('PASS: GopFramebuffer 0011-0015/0017 and Adreno740 0001-0010 backport static checks')
+    print('PASS: GopFramebuffer 0011-0015/0017-0018 and Adreno740 0001-0010 backport static checks')
 
 
 if __name__ == '__main__':

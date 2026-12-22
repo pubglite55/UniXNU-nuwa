@@ -247,6 +247,14 @@ static void test_idle_framing_and_mem_tier(void)
     assert(sheng_cpufreq_mem_tier(1, 1, 0, 200u, 350u, 400u, 1200u) == 2u);
 
     assert(sheng_cpufreq_mem_tier(0, 1, 1, 900u, 900u, 900u, 5000u) == 0u);
+
+    assert(sheng_cpufreq_mem_tier_framing_floor(0u, 1, 1, 0u) == 0u);
+    assert(sheng_cpufreq_mem_tier_framing_floor(0u, 1, 1, 1u) == 1u);
+    assert(sheng_cpufreq_mem_tier_framing_floor(0u, 1, 0, 1u) == 0u);
+    assert(sheng_cpufreq_mem_tier_framing_floor(0u, 0, 1, 2u) == 0u);
+    assert(sheng_cpufreq_mem_tier_framing_floor(1u, 1, 1, 2u) == 2u);
+    assert(sheng_cpufreq_mem_tier_framing_floor(2u, 1, 1, 1u) == 2u);
+    assert(sheng_cpufreq_mem_tier_framing_floor(0u, 1, 1, 9u) == 2u);
 }
 
 int main(void)
