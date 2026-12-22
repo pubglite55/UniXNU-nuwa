@@ -120,8 +120,8 @@ def main():
         checks += 1
 
     boot = BOOTPOL.read_text(encoding='utf-8')
-    if 'armcpu-psci-idle=2' not in boot or 'PE_builtin_boot_args' not in boot:
-        raise SystemExit('FAIL: armcpu-psci-idle=2 missing from PE_builtin_boot_args')
+    if 'armcpu-psci-idle=1' not in boot or 'PE_builtin_boot_args' not in boot:
+        raise SystemExit('FAIL: armcpu-psci-idle=1 missing from PE_builtin_boot_args')
     board = tomllib.loads(BOARD.read_text(encoding='utf-8'))
     cmdline = ' '.join(board['payload']['kernel_args'])
     if len(cmdline) >= 1000:

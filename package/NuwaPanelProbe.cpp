@@ -399,7 +399,14 @@ void ensureVblankInit() {
         __atomic_store_n(&gVblankInitTried, 2u, __ATOMIC_RELEASE);
         return;
     }
-    if (armcpu_spi_attach(nuwa_panel::kMdssGicIntid, false, nuwaMdssVblankIrq, nullptr, nullptr, nullptr) == 0) {
+    int attachRc = -1;
+    for (unsigned attempt = 0; attempt < 8u; ++attempt) {
+        attachRc = armcpu_spi_attach(nuwa_panel::kMdssGicIntid, false, nuwaMdssVblankIrq, nullptr, nullptr, nullptr);
+        if (attachRc == 0) break;
+        /* GIC SPI sharing can return kIOReturnNotReady while early boot finishes; retry briefly. */
+        IOSleep(1);
+    }
+    if (attachRc == 0) {
         __atomic_store_n(&gVblankEnabled, 1u, __ATOMIC_RELEASE);
         IOLog(kVblankAttachLog, nuwa_panel::kMdssGicIntid);
     }
