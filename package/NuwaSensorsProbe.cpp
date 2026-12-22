@@ -236,7 +236,10 @@ void cleanupFailedStart(void)
         IOSimpleLockFree(gRingLock);
         gRingLock = nullptr;
     }
-    gServiceNode = gServicePort = gServiceInstance = gServiceGeneration = 0;
+    gServiceNode = 0;
+    gServicePort = 0;
+    gServiceInstance = 0;
+    gServiceGeneration = 0;
     gServiceUp = 0;
     gSeenGeneration = 0;
     gSeenUp = 0;
