@@ -87,7 +87,7 @@ def main():
         subprocess.run([args.cxx, '-std=c++17', '-O2', '-Wall', '-Wextra', '-Werror', *san,
                         '-I', str(pkg), '-x', 'c++', '-c', str(pkg / 'tests' / test_name),
                         '-o', str(test_obj)], check=True)
-        subprocess.run([args.cxx, str(test_obj), *[str(o) for o in objs], '-o', str(cpp_exe)], check=True)
+        subprocess.run([args.cxx, *san, str(test_obj), *[str(o) for o in objs], '-o', str(cpp_exe)], check=True)
         res = subprocess.run([str(cpp_exe.resolve())], capture_output=True, text=True)
         sys.stderr.write(res.stderr)
         if res.returncode or not res.stdout.startswith('PASS'):
