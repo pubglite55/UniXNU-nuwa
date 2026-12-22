@@ -22,6 +22,15 @@ void nuwa_sensor_hid_unpublish(void);
 void nuwa_sensor_hid_dispatch_sample(unsigned kind, int32_t x, int32_t y, int32_t z);
 /* Feed one device-orientation state change (1..6, UIDeviceOrientation order). */
 void nuwa_sensor_hid_dispatch_orientation(int state);
+/* Feed one converted ambient-light sample (integer lux, clamped to >= 0). Caches the value for copyEvent replay and,
+ * on the qualified 22G100 build, dispatches IOHIDEvent type 12 through the hooked IOHIDEventDriver. */
+void nuwa_sensor_hid_dispatch_light(int32_t lux);
+/* Feed one converted proximity sample (near != 0, raw ADC count). Caches the near mask (0x40) and raw level for
+ * copyEvent replay and, on the qualified 22G100 build, dispatches IOHIDEvent type 14. */
+void nuwa_sensor_hid_dispatch_proximity(int near, int32_t raw_adc);
+/* Callback for iOS demand keys parsed from IOHIDEventDriver::setProperties (ReportInterval/DetectionMode). */
+typedef void (*NuwaSensorHidDemandFn)(unsigned kind, uint32_t value);
+void nuwa_sensor_hid_set_demand(NuwaSensorHidDemandFn fn);
 /* Creates the MobileGestalt accel/gyro IODeviceTree nodes (NSH_NODE_* bits) when the services are published. */
 int nuwa_sensor_hid_publish_gestalt(unsigned nodes);
 /* Stamp event drivers that attached and replay a pending orientation state; called from the sensor thread. */
@@ -29,7 +38,9 @@ void nuwa_sensor_hid_poll(void);
 /* 1 while a published device has no event driver yet or an orientation state has not been delivered. */
 int nuwa_sensor_hid_poll_pending(void);
 
-/* [kind][0] status (1 started, 2 refused, 3 bound), [1] reports accepted, [2] refused, [3] dropped (no driver), [4] last result. */
+/* [kind][0] status (1 started, 2 refused, 3 bound, 4 bound with IOHIDEvent hooks for light/prox), [1] reports accepted
+ * (light/prox: events dispatched), [2] refused (light/prox: hook qualification or event errors), [3] dropped (no driver),
+ * [4] last result. */
 extern volatile uint32_t native_sensor_hid[6][5];
 
 #ifdef __cplusplus

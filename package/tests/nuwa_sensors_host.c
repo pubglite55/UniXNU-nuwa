@@ -828,8 +828,11 @@ static void test_hid(void)
     CHECK_EQ(nsh_stamp_pairs(NSH_KIND_GYRO, pairs), 2);
     CHECK_EQ(pairs[0][1], 9); CHECK_EQ(pairs[1][1], 0x7a);
     CHECK_EQ(nsh_stamp_pairs(NSH_KIND_ORIENT, pairs), 0);
-    CHECK_EQ(nsh_stamp_pairs(NSH_KIND_LIGHT, pairs), 0);
+    CHECK_EQ(nsh_stamp_pairs(NSH_KIND_LIGHT, pairs), 1);
+    CHECK_EQ(pairs[0][0], 0xff00); CHECK_EQ(pairs[0][1], 4);
     CHECK_EQ(nsh_stamp_pairs(NSH_KIND_LIGHT, 0), 0);
+    CHECK_EQ(nsh_stamp_pairs(NSH_KIND_PROX, pairs), 1);
+    CHECK_EQ(pairs[0][0], 0xff00); CHECK_EQ(pairs[0][1], 8);
     CHECK_EQ(nsh_stamp_pairs(NSH_KIND_MAG, pairs), 1);
     CHECK_EQ(pairs[0][0], 0xff00); CHECK_EQ(pairs[0][1], 0x0a);
 
@@ -875,11 +878,61 @@ static void test_hid(void)
     CHECK_EQ(nsh_orient_report(1, 0, 0), 0);
 
     CHECK_EQ(nsh_light_lux(123), 123);
+    CHECK_EQ(nsh_light_lux(0), 0);
     CHECK_EQ(nsh_light_lux(-1), 0);
     CHECK_EQ(nsh_prox_mask(1), 0x40);
     CHECK_EQ(nsh_prox_mask(0), 0);
     CHECK_EQ(nsh_prox_level(500), 500);
     CHECK_EQ(nsh_prox_level(-5), 0);
+
+    CHECK_EQ(nsh_event_type(NSH_KIND_LIGHT), NSH_EVENT_AMBIENT_LIGHT);
+    CHECK_EQ(nsh_event_type(NSH_KIND_PROX), NSH_EVENT_PROXIMITY);
+    CHECK_EQ(nsh_event_type(NSH_KIND_ACCEL), 0);
+    CHECK_EQ(nsh_event_type(NSH_KIND_ORIENT), 0);
+    CHECK_EQ(nsh_event_type(NSH_KIND_COUNT), 0);
+    CHECK_EQ(NSH_EVENT_AMBIENT_LIGHT, 12u);
+    CHECK_EQ(NSH_EVENT_PROXIMITY, 14u);
+    CHECK(nsh_event_matches(NSH_KIND_LIGHT, 12));
+    CHECK(!nsh_event_matches(NSH_KIND_LIGHT, 14));
+    CHECK(nsh_event_matches(NSH_KIND_PROX, 14));
+    CHECK(!nsh_event_matches(NSH_KIND_PROX, 12));
+    CHECK(!nsh_event_matches(NSH_KIND_ACCEL, 12));
+
+    uint32_t replay_level = 0xdeadbeefu;
+    uint16_t replay_mask = 0xbeefu;
+    /* No sample yet (-1) must not fabricate lux 0 or a proximity state. */
+    CHECK(!nsh_event_replay(NSH_KIND_LIGHT, 12, -1, 0, &replay_level, &replay_mask));
+    CHECK(!nsh_event_replay(NSH_KIND_PROX, 14, -1, 500, &replay_level, &replay_mask));
+    /* A real zero-lux reading is a valid cached sample. */
+    CHECK(nsh_event_replay(NSH_KIND_LIGHT, 12, 0, 0, &replay_level, &replay_mask));
+    CHECK_EQ(replay_level, 0); CHECK_EQ(replay_mask, 0);
+    CHECK(nsh_event_replay(NSH_KIND_LIGHT, 12, 123, 0, &replay_level, &replay_mask));
+    CHECK_EQ(replay_level, 123); CHECK_EQ(replay_mask, 0);
+    CHECK(!nsh_event_replay(NSH_KIND_LIGHT, 14, 123, 0, &replay_level, &replay_mask));
+    CHECK(nsh_event_replay(NSH_KIND_PROX, 14, 0x40, 500, &replay_level, &replay_mask));
+    CHECK_EQ(replay_level, 500); CHECK_EQ(replay_mask, 0x40);
+    CHECK(nsh_event_replay(NSH_KIND_PROX, 14, 0, -5, &replay_level, &replay_mask));
+    CHECK_EQ(replay_level, 0); CHECK_EQ(replay_mask, 0);
+    CHECK(!nsh_event_replay(NSH_KIND_PROX, 12, 0x40, 500, &replay_level, &replay_mask));
+    CHECK(!nsh_event_replay(NSH_KIND_LIGHT, 12, 10, 0, 0, &replay_mask));
+    CHECK(!nsh_event_replay(NSH_KIND_LIGHT, 12, 10, 0, &replay_level, 0));
+
+    unsigned core_kind = 99;
+    CHECK(nsh_core_kind(NSH_KIND_ACCEL, &core_kind) && core_kind == NSK_ACCEL);
+    CHECK(nsh_core_kind(NSH_KIND_GYRO, &core_kind) && core_kind == NSK_GYRO);
+    CHECK(nsh_core_kind(NSH_KIND_MAG, &core_kind) && core_kind == NSK_MAG);
+    CHECK(nsh_core_kind(NSH_KIND_LIGHT, &core_kind) && core_kind == NSK_LIGHT);
+    CHECK(nsh_core_kind(NSH_KIND_PROX, &core_kind) && core_kind == NSK_PROX);
+    CHECK(!nsh_core_kind(NSH_KIND_ORIENT, &core_kind));
+    CHECK(!nsh_core_kind(NSH_KIND_COUNT, &core_kind));
+    CHECK(!nsh_core_kind(NSH_KIND_ACCEL, 0));
+
+    /* 22G100 MobileGestalt ambient-light-sensor IOPropertyMatch. */
+    CHECK(nsh_gestalt_als_match(0xff00, 4));
+    CHECK(nsh_gestalt_als_match(light->page, light->usage));
+    CHECK(!nsh_gestalt_als_match(0xff00, 8));
+    CHECK(!nsh_gestalt_als_match(0x20, 0x73));
+    CHECK(!nsh_gestalt_als_match(0xff00, 0));
 
     uint32_t demand = 0;
     CHECK(nsh_demand(NSH_KIND_ACCEL, NSH_KEY_REPORT_INTERVAL, 40000, &demand) && demand == 40000);

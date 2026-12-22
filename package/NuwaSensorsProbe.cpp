@@ -39,6 +39,19 @@ NuwaSnsCore gCore;
 NuwaSnsConfig gCfg;
 int gStarted;
 uint32_t gTraceLines;
+volatile uint32_t gDemandValue[NSH_KIND_COUNT];
+volatile uint32_t gDemandPendingMask;
+
+/* Called from the IOHIDEventDriver::setProperties hook on whatever thread sets the property; the owner sensor
+ * thread applies the demand to gCore. One slot per HID kind so concurrent properties cannot overwrite each other. */
+void probeHidDemand(unsigned kind, uint32_t value)
+{
+    if (kind >= NSH_KIND_COUNT) return;
+    __atomic_store_n(&gDemandValue[kind], value, __ATOMIC_RELAXED);
+    __atomic_fetch_or(&gDemandPendingMask, 1u << kind, __ATOMIC_RELEASE);
+    __atomic_fetch_or(&gWakePending, 1u, __ATOMIC_RELEASE);
+    thread_wakeup((event_t)&gWakePending);
+}
 
 uint64_t nowMs()
 {
@@ -149,10 +162,12 @@ void opsSample(void *, const NuwaSnsSample *sample)
         break;
     case NSK_LIGHT:
         native_sensors_stats[11] = sample->value[0] > 0 ? sample->value[0] : 0;
+        nuwa_sensor_hid_dispatch_light(sample->value[0]);
         break;
     case NSK_PROX:
         native_sensors_stats[12] = sample->value[0] ? 1 : 0;
         native_sensors_stats[13] = sample->value[1];
+        nuwa_sensor_hid_dispatch_proximity(sample->value[0] ? 1 : 0, sample->value[1]);
         break;
     default:
         break;
@@ -204,6 +219,13 @@ void sensorThread(void *, wait_result_t)
             native_sensors_stats[1] = native_sensors_stats[1] + 1;
             if (up) native_sensors_stats[0] = 3;
         }
+        const uint32_t demand_mask = __atomic_exchange_n(&gDemandPendingMask, 0u, __ATOMIC_ACQ_REL);
+        for (unsigned k = 0; demand_mask && k < NSH_KIND_COUNT; ++k) {
+            if (!(demand_mask & (1u << k))) continue;
+            const uint32_t value = __atomic_load_n(&gDemandValue[k], __ATOMIC_RELAXED);
+            unsigned core_kind = 0;
+            if (nsh_core_kind(k, &core_kind)) nuwa_sns_core_demand(&gCore, core_kind, value);
+        }
         for (;;) {
             uint8_t packet[NSRING_PACKET];
             uint32_t length = 0;
@@ -234,6 +256,9 @@ void cleanupFailedStart(void)
     __atomic_store_n(&gCallbacksOff, 1, __ATOMIC_RELEASE);
     sheng_qrtr_sensor_bind(nullptr);
     while (__atomic_load_n(&gCallbacksActive, __ATOMIC_ACQUIRE)) {}
+    nuwa_sensor_hid_set_demand(nullptr);
+    __atomic_store_n(&gDemandPendingMask, 0u, __ATOMIC_RELEASE);
+    for (unsigned k = 0; k < NSH_KIND_COUNT; ++k) __atomic_store_n(&gDemandValue[k], 0u, __ATOMIC_RELAXED);
     nuwa_sensor_hid_unpublish();
     if (gRingLock) {
         IOSimpleLockFree(gRingLock);
@@ -310,6 +335,7 @@ extern "C" void nuwa_sensors_probe_start(void *resource, unsigned mode)
         gCfg.type[NSK_PROX][0] = 0;
     }
 
+    nuwa_sensor_hid_set_demand(probeHidDemand);
     unsigned published = 0;
     const struct {unsigned kind; unsigned flag;} devices[] = {
         {NSH_KIND_ACCEL, 1}, {NSH_KIND_GYRO, 1}, {NSH_KIND_MAG, 1}, {NSH_KIND_ORIENT, wantOrient},
