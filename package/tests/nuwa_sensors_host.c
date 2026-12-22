@@ -765,7 +765,8 @@ static void test_hid(void)
     const NuwaHidKind *orient = nsh_kind(NSH_KIND_ORIENT);
     const NuwaHidKind *light = nsh_kind(NSH_KIND_LIGHT);
     const NuwaHidKind *prox = nsh_kind(NSH_KIND_PROX);
-    CHECK(accel && gyro && orient && light && prox);
+    const NuwaHidKind *mag = nsh_kind(NSH_KIND_MAG);
+    CHECK(accel && gyro && orient && light && prox && mag);
     CHECK(nsh_kind(NSH_KIND_COUNT) == 0);
     CHECK_EQ(accel->page, 0xff00); CHECK_EQ(accel->usage, 3);
     CHECK_EQ(gyro->page, 0xff00); CHECK_EQ(gyro->usage, 9);
@@ -773,16 +774,18 @@ static void test_hid(void)
     CHECK_EQ(light->page, 0xff00); CHECK_EQ(light->usage, 4);
     CHECK_EQ(prox->page, 0xff00); CHECK_EQ(prox->usage, 8);
     CHECK_EQ(prox->placement, 1);
+    CHECK_EQ(mag->page, 0xff00); CHECK_EQ(mag->usage, 0x0a);
     CHECK(strcmp(accel->transport, "ADSP") == 0);
 
-    uint32_t klen = 0, alen = 0, glen = 0, olen = 0, llen = 0, plen = 0;
+    uint32_t klen = 0, alen = 0, glen = 0, olen = 0, llen = 0, plen = 0, mlen = 0;
     const uint8_t *kbd = nsh_keyboard_descriptor(&klen);
     const uint8_t *ad = nsh_kind_descriptor(NSH_KIND_ACCEL, &alen);
     const uint8_t *gd = nsh_kind_descriptor(NSH_KIND_GYRO, &glen);
     const uint8_t *od = nsh_kind_descriptor(NSH_KIND_ORIENT, &olen);
     const uint8_t *ld = nsh_kind_descriptor(NSH_KIND_LIGHT, &llen);
     const uint8_t *pd = nsh_kind_descriptor(NSH_KIND_PROX, &plen);
-    CHECK(kbd && ad && gd && od && ld && pd);
+    const uint8_t *md = nsh_kind_descriptor(NSH_KIND_MAG, &mlen);
+    CHECK(kbd && ad && gd && od && ld && pd && md);
     CHECK_EQ(klen, 73);
     CHECK_EQ(kbd[0], 0x05); CHECK_EQ(kbd[1], 0x01); CHECK_EQ(kbd[2], 0x09); CHECK_EQ(kbd[3], 0x06);
     CHECK_EQ(kbd[klen - 1], 0xc0);
@@ -796,6 +799,8 @@ static void test_hid(void)
     CHECK(saw_ts_page);
     CHECK_EQ(llen, 33); CHECK_EQ(ld[4], 0x04);
     CHECK_EQ(plen, 33); CHECK_EQ(pd[4], 0x08);
+    CHECK_EQ(mlen, 35); CHECK_EQ(md[2], 0xff); CHECK_EQ(md[4], 0x0a);
+    CHECK_EQ(md[8], NSH_MAG_REPORT); CHECK_EQ(md[34], 0xc0);
     uint32_t bad_len = 123;
     CHECK(nsh_kind_descriptor(NSH_KIND_COUNT, &bad_len) == 0);
     CHECK_EQ(bad_len, 0);
@@ -812,6 +817,9 @@ static void test_hid(void)
     CHECK_EQ(nsh_combined_descriptor(NSH_KIND_ACCEL, 0, comb, 10, &clen), -1);
     CHECK_EQ(nsh_combined_descriptor(NSH_KIND_COUNT, 0, comb, sizeof comb, &clen), -1);
     CHECK_EQ(nsh_combined_descriptor(NSH_KIND_PROX, 0, comb, sizeof comb, &clen), 0);
+    CHECK_EQ(nsh_combined_descriptor(NSH_KIND_MAG, 0, comb, sizeof comb, &clen), 0);
+    CHECK_EQ(clen, klen + mlen);
+    CHECK(memcmp(comb + klen, md, mlen) == 0);
 
     uint16_t pairs[2][2];
     CHECK_EQ(nsh_stamp_pairs(NSH_KIND_ACCEL, pairs), 2);
@@ -822,6 +830,8 @@ static void test_hid(void)
     CHECK_EQ(nsh_stamp_pairs(NSH_KIND_ORIENT, pairs), 0);
     CHECK_EQ(nsh_stamp_pairs(NSH_KIND_LIGHT, pairs), 0);
     CHECK_EQ(nsh_stamp_pairs(NSH_KIND_LIGHT, 0), 0);
+    CHECK_EQ(nsh_stamp_pairs(NSH_KIND_MAG, pairs), 1);
+    CHECK_EQ(pairs[0][0], 0xff00); CHECK_EQ(pairs[0][1], 0x0a);
 
     CHECK_EQ(nsh_fixed16_milli(65536), 1000);
     CHECK_EQ(nsh_fixed16_milli(-65536), -1000);
@@ -830,6 +840,11 @@ static void test_hid(void)
     CHECK_EQ(nsh_fixed16_milli(33), 1);
     CHECK_EQ(nsh_fixed16_milli(100000000), 32767);
     CHECK_EQ(nsh_fixed16_milli(-100000000), -32768);
+    CHECK_EQ(nsh_fixed16_ut_milligauss(50 * 65536), 500);
+    CHECK_EQ(nsh_fixed16_ut_milligauss(-25 * 65536), -250);
+    CHECK_EQ(nsh_fixed16_ut_milligauss(0), 0);
+    CHECK_EQ(nsh_fixed16_ut_milligauss(4000 * 65536), 32767);
+    CHECK_EQ(nsh_fixed16_ut_milligauss(-4000 * 65536), -32768);
 
     uint8_t report[10];
     memset(report, 0, sizeof report);
@@ -842,6 +857,12 @@ static void test_hid(void)
     CHECK_EQ(report[5], 0xe8); CHECK_EQ(report[6], 0x03);
     CHECK_EQ(nsh_pack_motion_report(NSH_KIND_ORIENT, 0, 0, 0, report), 0);
     CHECK_EQ(nsh_pack_motion_report(NSH_KIND_ACCEL, 1, 2, 3, 0), 0);
+    memset(report, 0, sizeof report);
+    CHECK_EQ(nsh_pack_motion_report(NSH_KIND_MAG, 50 * 65536, -25 * 65536, 0, report), 7);
+    CHECK_EQ(report[0], NSH_MAG_REPORT);
+    CHECK_EQ(report[1], 0xf4); CHECK_EQ(report[2], 0x01);
+    CHECK_EQ(report[3], 0x06); CHECK_EQ(report[4], 0xff);
+    CHECK_EQ(report[5], 0x00); CHECK_EQ(report[6], 0x00);
 
     CHECK_EQ(nsh_orient_report(1, 0x0102030405060708ull, report), 10);
     CHECK_EQ(report[0], 5);
@@ -870,6 +891,46 @@ static void test_hid(void)
     CHECK(!nsh_demand(NSH_KIND_LIGHT, NSH_KEY_REPORT_INTERVAL, 1000, &demand));
     CHECK(!nsh_demand(NSH_KIND_ORIENT, NSH_KEY_REPORT_INTERVAL, 1000, &demand));
     CHECK(!nsh_demand(NSH_KIND_ACCEL, NSH_KEY_REPORT_INTERVAL, 1, 0));
+    CHECK(nsh_demand(NSH_KIND_MAG, NSH_KEY_REPORT_INTERVAL, 40000, &demand) && demand == 40000);
+    CHECK(!nsh_demand(NSH_KIND_MAG, NSH_KEY_DETECTION_MODE, 1, &demand));
+
+    CHECK_EQ(nsh_gestalt_nodes(3, NSH_BIT(NSH_KIND_ACCEL) | NSH_BIT(NSH_KIND_GYRO)),
+             NSH_NODE_ACCEL | NSH_NODE_GYRO);
+    CHECK_EQ(nsh_gestalt_nodes(115, NSH_BIT(NSH_KIND_ACCEL) | NSH_BIT(NSH_KIND_GYRO) | NSH_BIT(NSH_KIND_MAG)),
+             NSH_NODE_ACCEL | NSH_NODE_GYRO);
+    CHECK_EQ(nsh_gestalt_nodes(2, NSH_BIT(NSH_KIND_ACCEL) | NSH_BIT(NSH_KIND_GYRO)), 0);
+    CHECK_EQ(nsh_gestalt_nodes(1, NSH_BIT(NSH_KIND_ACCEL) | NSH_BIT(NSH_KIND_GYRO)), 0);
+    CHECK_EQ(nsh_gestalt_nodes(3, NSH_BIT(NSH_KIND_ACCEL) | NSH_BIT(NSH_KIND_MAG)), NSH_NODE_ACCEL);
+    CHECK_EQ(nsh_gestalt_nodes(3, 0), 0);
+}
+
+static void test_mode_decode(void)
+{
+    NuwaSnsMode m;
+    nuwa_sns_mode_decode(0, &m);
+    CHECK_EQ(m.mode, NSC_MODE_SERVICES); CHECK_EQ(m.orient, 0); CHECK_EQ(m.light, 0);
+    CHECK_EQ(m.prox, 0); CHECK_EQ(m.sensor_only, 0);
+    nuwa_sns_mode_decode(1, &m);
+    CHECK_EQ(m.mode, 1);
+    nuwa_sns_mode_decode(2, &m);
+    CHECK_EQ(m.mode, 2);
+    nuwa_sns_mode_decode(3, &m);
+    CHECK_EQ(m.mode, 3);
+    /* 113 = 0x71: flags only, low two bits are 1 (services only, no SUID lookup/streams). */
+    nuwa_sns_mode_decode(113, &m);
+    CHECK_EQ(m.mode, 1); CHECK_EQ(m.orient, 1); CHECK_EQ(m.light, 1); CHECK_EQ(m.prox, 1);
+    CHECK_EQ(m.sensor_only, 0);
+    /* 115 = 0x73: streams + orientation + ambient light + proximity. */
+    nuwa_sns_mode_decode(115, &m);
+    CHECK_EQ(m.mode, 3); CHECK_EQ(m.orient, 1); CHECK_EQ(m.light, 1); CHECK_EQ(m.prox, 1);
+    CHECK_EQ(m.sensor_only, 0);
+    /* 99 = 0x63: streams + ambient light + proximity, no orientation service. */
+    nuwa_sns_mode_decode(99, &m);
+    CHECK_EQ(m.mode, 3); CHECK_EQ(m.orient, 0); CHECK_EQ(m.light, 1); CHECK_EQ(m.prox, 1);
+    nuwa_sns_mode_decode(0x83, &m);
+    CHECK_EQ(m.mode, 3); CHECK_EQ(m.light, 0); CHECK_EQ(m.prox, 0); CHECK_EQ(m.sensor_only, 1);
+    nuwa_sns_mode_decode(0x80, &m);
+    CHECK_EQ(m.mode, 1); CHECK_EQ(m.sensor_only, 1);
 }
 
 /* ============================== pack + FastRPC tests ============================== */
@@ -1528,6 +1589,46 @@ static void test_core_modes_and_demands(void)
     CHECK_EQ(h.core.sensor[NSK_ACCEL].active, NSC_OFF);
 }
 
+static void test_core_magnetometer(void)
+{
+    NuwaSnsConfig cfg;
+    nuwa_sns_config_defaults(&cfg);
+    cfg.mode = NSC_MODE_STREAM;
+    cfg.motion_hz = 25;
+    cfg.log = 0;
+    cfg.hid_mask = NSH_BIT_MAG;
+    cfg.type[NSK_ACCEL][0] = 0;
+    cfg.type[NSK_GYRO][0] = 0;
+    strcpy(cfg.type[NSK_MAG], "mag");
+    cfg.type[NSK_LIGHT][0] = 0;
+    cfg.type[NSK_PROX][0] = 0;
+    Hub h;
+    hub_init(&h, &cfg);
+    nuwa_sns_core_server(&h.core, 1, 3, 0x100, 0x11, 1);
+    const NspSuid sm = {0x5555555555555555ull, 0xeeeeeeeeeeeeeeeeull};
+    reply_lookup(&h, "mag");
+    hub_suid_event(&h, "mag", &sm);
+    CHECK(h.found[NSK_MAG]);
+    uint16_t txn = expect_request(&h, &sm, NSP_MSG_ATTR_REQ);
+    hub_reply(&h, txn, 0, 0);
+    const uint32_t rates[] = {fb(25.0f)};
+    send_attr_event(&h, &sm, "ak0991x_mag", 1, NSP_STREAM_STREAMING, rates, 1);
+    txn = expect_request(&h, &sm, NSP_MSG_SENSOR_CONFIG);
+    hub_reply(&h, txn, 0, 0);
+    CHECK_EQ(h.core.sensor[NSK_MAG].active, NSC_STREAMING);
+    CHECK_EQ(h.core.sensor[NSK_MAG].active_rate, fb(25.0f));
+    const uint32_t values[] = {fb(50.0f), fb(-25.0f), fb(0.0f)};
+    hub_sensor_event(&h, &sm, values, 3, 0, 0);
+    CHECK_EQ(h.sample_count, 1);
+    if (h.sample_count >= 1) {
+        CHECK_EQ(h.samples[0].kind, NSK_MAG);
+        CHECK_EQ(h.samples[0].value[0], 50 * 65536);
+        CHECK_EQ(h.samples[0].value[1], -25 * 65536);
+        CHECK_EQ(h.samples[0].value[2], 0);
+        CHECK_EQ(h.samples[0].milli[0], 50000);
+    }
+}
+
 static void test_core_errors(void)
 {
     NuwaSnsConfig cfg;
@@ -2018,10 +2119,12 @@ int main(void)
 {
     test_proto();
     test_hid();
+    test_mode_decode();
     test_pack_rpc();
     test_ring();
     test_orientation();
     test_core_basic();
+    test_core_magnetometer();
     test_core_modes_and_demands();
     test_core_errors();
     test_report_without_suid();

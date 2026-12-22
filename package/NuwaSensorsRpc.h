@@ -2,10 +2,12 @@
 /* FastRPC reverse-file-service scaffolding for the ADSP sensor protection domain (msm/adsp/sensor_pd). The sensor PD reads its
  * registry, configs, calibration and /sys/devices/soc0 from the AP through the "fastrpcglink-apps-dsp" GLINK channel (on
  * Android /vendor/bin/sensors.qti, the adsp_default_listener daemon). This header holds the portable wire helpers and policy:
- * the 40-byte invoke frame, the 12-byte reply prefix, the buffer metadata layout and the read-only path policy. The kernel
- * glue (channel sharing with AudioProbe, SMMU pass-through streams, arena) is intentionally not wired yet: see
- * docs/nuwa-sensors-ssc.md for the device-only dependencies (sensor PD compute CB/streams, arena below 4 GiB) and the
- * suggested integration diff. Host-tested; no vendor blobs. */
+ * the 40-byte invoke frame, the 12-byte reply prefix, the buffer metadata layout and the read-only path policy. SM8550
+ * kalama.dtsi facts: fastrpcglink-apps-dsp intents <0x64 64>; ADSP compute CBs cb10..cb14 use streams 0x1003/0x1063,
+ * 0x1004/0x1064, 0x1005/0x1065 (shared-cb 8), 0x1006/0x1066, 0x1007/0x1067; qcom,fastrpc-adsp-sensors-pdr is present and
+ * QRTR qcom,no-wake-svc = <0x190>. The kernel glue (channel sharing with AudioProbe, SMMU pass-through streams, arena)
+ * is intentionally not wired yet: see docs/nuwa-sensors-ssc.md for the device-only dependencies (sensor PD compute CB/streams,
+ * arena below 4 GiB) and the suggested integration diff. Host-tested; no vendor blobs. */
 #ifndef NUWA_SENSORS_RPC_H
 #define NUWA_SENSORS_RPC_H
 #include <stdint.h>

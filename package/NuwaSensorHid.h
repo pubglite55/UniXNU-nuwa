@@ -18,17 +18,19 @@ int nuwa_sensor_hid_publish(void *provider, unsigned kind, unsigned flags);
  * after the last live device has completed IOHIDDevice::free(). Used on probe failure cleanup; publish can be called again
  * afterwards. The exact IOHIDDevice stop/detach/free order is host-syntax-checked only and needs ARM CI/device validation. */
 void nuwa_sensor_hid_unpublish(void);
-/* Feed one converted sample from the sensor thread (accelerometer/gyroscope: 16.16 g / rad/s). */
+/* Feed one converted sample from the sensor thread (accelerometer/gyroscope/magnetometer: 16.16 g / rad/s / uT). */
 void nuwa_sensor_hid_dispatch_sample(unsigned kind, int32_t x, int32_t y, int32_t z);
 /* Feed one device-orientation state change (1..6, UIDeviceOrientation order). */
 void nuwa_sensor_hid_dispatch_orientation(int state);
+/* Creates the MobileGestalt accel/gyro IODeviceTree nodes (NSH_NODE_* bits) when the services are published. */
+int nuwa_sensor_hid_publish_gestalt(unsigned nodes);
 /* Stamp event drivers that attached and replay a pending orientation state; called from the sensor thread. */
 void nuwa_sensor_hid_poll(void);
 /* 1 while a published device has no event driver yet or an orientation state has not been delivered. */
 int nuwa_sensor_hid_poll_pending(void);
 
 /* [kind][0] status (1 started, 2 refused, 3 bound), [1] reports accepted, [2] refused, [3] dropped (no driver), [4] last result. */
-extern volatile uint32_t native_sensor_hid[5][5];
+extern volatile uint32_t native_sensor_hid[6][5];
 
 #ifdef __cplusplus
 }
