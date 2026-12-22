@@ -72,6 +72,21 @@ static inline uint32_t sheng_cpufreq_mem_tier(
     return 0u;
 }
 
+/* Optional display-on framing floor for the shared memory tier (0 = historical policy).
+ * `cpufreq-mem-tier-framing-min=1` keeps the L3/LPDDR5X/ACV BCM vote at mid tier while GPU frames
+ * are in flight, so DPU direct scanout fetch is not starved by a minimum-tier memory vote when
+ * the GPU is the only heavy client (e.g. LLCC disabled). Values clamp to 0..2. */
+static inline uint32_t sheng_cpufreq_mem_tier_framing_floor(
+    uint32_t tier,
+    int display_on,
+    int framing,
+    uint32_t min_tier)
+{
+    if (!display_on || !framing || min_tier == 0u) return tier;
+    if (min_tier > 2u) min_tier = 2u;
+    return tier < min_tier ? min_tier : tier;
+}
+
 /* Domain-aware active thermal cap (% of non-turbo max), tuned for Xiaomi 13 Pro (nuwa) handheld chassis:
  * - Board safety overrides always win: SLEEPING (4) -> E floor / P 50%; TRAPPING (3) -> E floor / P 65%.
  * - E-cluster (d0, 3xA510) sheds power FIRST (72/76/80 C domain or 78/82/86 C p_hot), freeing SoC thermal

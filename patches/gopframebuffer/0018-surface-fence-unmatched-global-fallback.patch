@@ -1,0 +1,112 @@
+diff --git a/NativeLegacyDisplay.cpp b/NativeLegacyDisplay.cpp
+index 224183a..7ce2150 100644
+--- a/NativeLegacyDisplay.cpp
++++ b/NativeLegacyDisplay.cpp
+@@ -686,6 +686,7 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
+     bool hasBackendLayout=false;
+     bool backendActive=false;
+     bool gopSurfaceFence=false,gopDirectPipeline=false,gopFenceIrq=false,gopTimedPresent=false,timedKickDeferred=false;
++    bool gopFenceMissedGlobal=false;  // Opt-in: unmatched surface query with outstanding GPU work waits for global fence
+     bool e1HaveSurf=false,fenceWatchArmed=false;
+     uint32_t e1SurfTarget[2]={0,0},e1SurfEpoch=0;
+     uint64_t e1StartUs=0,e1SurfReadyUs=0,e1GlobalReadyUs=0;
+@@ -812,6 +813,8 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
+         }
+         unsigned sfMode=1;PE_parse_boot_argn("gop-surface-fence",&sfMode,sizeof(sfMode));
+         gopSurfaceFence=(sfMode!=0);
++        unsigned missedGlobal=0;PE_parse_boot_argn("gop-fence-missed-global",&missedGlobal,sizeof(missedGlobal));
++        gopFenceMissedGlobal=(missedGlobal!=0);
+         unsigned pipeMode=1;PE_parse_boot_argn("gop-direct-pipeline",&pipeMode,sizeof(pipeMode));
+         gopDirectPipeline=(pipeMode!=0);
+         unsigned irqMode=1;PE_parse_boot_argn("gop-fence-irq",&irqMode,sizeof(irqMode));
+@@ -1194,6 +1197,9 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
+                 const bool r0=(e1SurfTarget[0]==0) || (int32_t(sfi.ring_done[0]-e1SurfTarget[0])>=0);
+                 const bool r1=(e1SurfTarget[1]==0) || (int32_t(sfi.ring_done[1]-e1SurfTarget[1])>=0);
+                 surfDone=r0 && r1;
++                if(gopFenceMissedGlobal && (e1Flags&7u)==0 && e1SurfTarget[0]==0 && e1SurfTarget[1]==0 &&
++                   int32_t(sfi.global_submitted-sfi.global_retired)>0)
++                    surfDone=globalDone;
+             }
+             const uint64_t now=nowUs();
+             if(surfDone && !e1SurfReadyUs)e1SurfReadyUs=now;
+diff --git a/Test/test_direct_pipeline_fsm.cpp b/Test/test_direct_pipeline_fsm.cpp
+index d2bc6a0..4176faa 100644
+--- a/Test/test_direct_pipeline_fsm.cpp
++++ b/Test/test_direct_pipeline_fsm.cpp
+@@ -153,6 +153,7 @@ struct PipelineDisplay {
+     int shownSlot = -1, pendingSlot = -1, stagedSlot = -1;
+     bool directOn = true, directBoot = true, transferred = false;
+     bool gopDirectPipeline = true, gopFenceIrq = true, gopSurfaceFence = true, gopVsyncPll = true, gopTimedPresent = false;
++    bool gopFenceMissedGlobal = false;
+     bool timedKickDeferred = false;
+ 
+     const FakeSwapRequest *latchRequest = nullptr;
+@@ -393,6 +394,9 @@ struct PipelineDisplay {
+                 const bool r0 = (e1SurfTarget[0] == 0) || (static_cast<int32_t>(sfi.ring_done[0] - e1SurfTarget[0]) >= 0);
+                 const bool r1 = (e1SurfTarget[1] == 0) || (static_cast<int32_t>(sfi.ring_done[1] - e1SurfTarget[1]) >= 0);
+                 surfDone = r0 && r1;
++                if (gopFenceMissedGlobal && !(e1Flags & 7u) && e1SurfTarget[0] == 0 && e1SurfTarget[1] == 0 &&
++                    static_cast<int32_t>(sfi.global_submitted - sfi.global_retired) > 0)
++                    surfDone = globalDone;
+             }
+             if (surfDone && !e1SurfReadyUs) e1SurfReadyUs = nowAbs / 1000;
+             if (globalDone && !e1GlobalReadyUs) e1GlobalReadyUs = nowAbs / 1000;
+@@ -965,6 +969,49 @@ void testVsyncPllRegression()
+     assert(phaseErr < 50000);  // locked within 50 us!
+ }
+ 
++void testMissedSurfaceManifestFallback()
++{
++    FakeMemory mem{0x1000, 0x2000, 0x3000, 0};
++    FakeSurface surf{&mem};
++    // Outstanding global work (submitted 5, retired 4) with no per-surface write match:
++    // flags bits 0..2 clear and surf_target zeroes, i.e. the fence query could not attribute
++    // an active producer to this surface.
++    FakeGpu gpu;
++    gpu.nextInfo = {5, 4, {4, 0}, {0, 0}, 0, 0};
++    PipelineDisplay d;
++    d.gpu = &gpu;
++    d.gopFenceMissedGlobal = true;
++    FakeSwapRequest r{&surf, 0, nullptr, 1};
++    d.enqueueAndValidate(&r);
++    d.kickOnce();
++    assert(d.fenceFor == &r && d.latchRequest == nullptr);  // conservative wait
++    gpu.nextInfo.global_retired = 5;
++    gpu.nextInfo.ring_done[0] = 5;
++    d.fenceTick(false);
++    assert(d.latchRequest == &r);  // global fence completed -> flip proceeds
++
++    // Default switch value preserves the prior zero-target fast path.
++    FakeGpu fastGpu;
++    fastGpu.nextInfo = {5, 4, {4, 0}, {0, 0}, 0, 0};
++    PipelineDisplay fast;
++    fast.gpu = &fastGpu;
++    FakeSwapRequest r2{&surf, 0, nullptr, 2};
++    fast.enqueueAndValidate(&r2);
++    fast.kickOnce();
++    assert(fast.latchRequest == &r2);
++
++    // Switch on but GPU idle (retired == submitted): no outstanding work, zero targets mean done.
++    FakeGpu idleGpu;
++    idleGpu.nextInfo = {5, 5, {5, 0}, {0, 0}, 0, 0};
++    PipelineDisplay idle;
++    idle.gpu = &idleGpu;
++    idle.gopFenceMissedGlobal = true;
++    FakeSwapRequest r3{&surf, 0, nullptr, 3};
++    idle.enqueueAndValidate(&r3);
++    idle.kickOnce();
++    assert(idle.latchRequest == &r3);
++}
++
+ }  // namespace
+ 
+ int main()
+@@ -974,6 +1021,7 @@ int main()
+     testNonDirectDeferralAndEvictionProtection();
+     testCancelTimeoutStopAndKillSwitches();
+     testVsyncPllRegression();
+-    std::puts("PASS test_direct_pipeline_fsm: 5-state pipeline + 0 us handoff + ScanReturn ovl=0 + latch-before-fence target preservation + non-direct deferral + 4-slot eviction guard + timeout/stop teardown + IRQ/timer fallback + kill-switches + PLL lock");
++    testMissedSurfaceManifestFallback();
++    std::puts("PASS test_direct_pipeline_fsm: 5-state pipeline + 0 us handoff + ScanReturn ovl=0 + latch-before-fence target preservation + non-direct deferral + 4-slot eviction guard + timeout/stop teardown + IRQ/timer fallback + kill-switches + PLL lock + missed-manifest global fallback");
+     return 0;
+ }
