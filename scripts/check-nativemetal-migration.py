@@ -138,6 +138,62 @@ def main():
         'sNilTexOverflow',
     ):
         require(needle in t5, f'0005 missing expected token: {needle}')
+    t5_added = '\n'.join(
+        ln[1:] for ln in t5.splitlines()
+        if ln.startswith('+') and not ln.startswith('+++')
+    )
+    nil_tex_calls = []
+    pos = 0
+    marker = 'nm_v2_log_nil_tex('
+    while True:
+        idx = t5_added.find(marker, pos)
+        if idx < 0:
+            break
+        depth = 1
+        i = idx + len(marker)
+        in_str = False
+        while i < len(t5_added) and depth > 0:
+            ch = t5_added[i]
+            if ch == '"' and (i == 0 or t5_added[i - 1] != '\\'):
+                in_str = not in_str
+            elif not in_str:
+                if ch == '(':
+                    depth += 1
+                elif ch == ')':
+                    depth -= 1
+            i += 1
+        require(depth == 0, '0005 has unterminated nm_v2_log_nil_tex(...) call')
+        arg_str = t5_added[idx + len(marker):i - 1]
+        if 'const char *' not in arg_str and 'NmV2Device *' not in arg_str:
+            args_list = []
+            cur = []
+            d = 0
+            s = False
+            for j, ch in enumerate(arg_str):
+                if ch == '"' and (j == 0 or arg_str[j - 1] != '\\'):
+                    s = not s
+                elif not s:
+                    if ch == '(':
+                        d += 1
+                    elif ch == ')':
+                        d -= 1
+                    elif ch == ',' and d == 0:
+                        args_list.append(''.join(cur).strip())
+                        cur = []
+                        continue
+                cur.append(ch)
+            if cur:
+                args_list.append(''.join(cur).strip())
+            nil_tex_calls.append(args_list)
+        pos = i
+    require(len(nil_tex_calls) >= 27,
+            f'0005 expected >= 27 nm_v2_log_nil_tex calls, found {len(nil_tex_calls)}')
+    for call_args in nil_tex_calls:
+        if any('surfFourCC' in a for a in call_args):
+            require(len(call_args) == 9,
+                    f'0005 nm_v2_log_nil_tex call with surfFourCC must pass 9 args (got {len(call_args)}): {call_args}')
+            require(call_args[5] in ('nullptr', 'st->_dev'),
+                    f'0005 nm_v2_log_nil_tex 6th arg (dev) must be nullptr or st->_dev (got {call_args[5]!r}): {call_args}')
 
     board = tomllib.loads((ROOT / 'board.toml').read_text(encoding='utf-8'))
     require(board['payload']['runtime'].get('gpu_backend') == 'native',

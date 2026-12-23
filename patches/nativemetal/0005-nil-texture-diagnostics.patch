@@ -198,7 +198,7 @@ index ecd4e7b..4e213cd 100644
      const IOReturn lockRc = IOSurfaceLock(iosurface, kIOSurfaceLockReadOnly, nullptr);
      if (lockRc != kIOReturnSuccess) {
 -        nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "iosurface_lock_err", desc, 0, (int32_t)lockRc);
-+        nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "iosurface_lock_err", desc, 0, (int32_t)lockRc, surfFourCC, (uint32_t)plane, (uint32_t)planeCount);
++        nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "iosurface_lock_err", desc, 0, (int32_t)lockRc, nullptr, (uint32_t)surfFourCC, (uint32_t)plane, (uint32_t)planeCount);
          return nil;
      }
      void *surfBase = IOSurfaceGetBaseAddress(iosurface);
@@ -207,31 +207,31 @@ index ecd4e7b..4e213cd 100644
      IOSurfaceUnlock(iosurface, kIOSurfaceLockReadOnly, nullptr);
      if (rejectAppleBga) {
 -        nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "apple_bga_tiled_compressed", desc, 0, -1);
-+        nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "apple_bga_tiled_compressed", desc, 0, -1, surfFourCC, (uint32_t)plane, (uint32_t)planeCount);
++        nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "apple_bga_tiled_compressed", desc, 0, -1, nullptr, (uint32_t)surfFourCC, (uint32_t)plane, (uint32_t)planeCount);
          return nil;
      }
  
      if (!surfBase || !planeBase || allocSize == 0 || bpr == 0 || planeHeight == 0) {
 -        nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "iosurface_empty_geom", desc, 0, 0);
-+        nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "iosurface_empty_geom", desc, 0, 0, surfFourCC, (uint32_t)plane, (uint32_t)planeCount);
++        nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "iosurface_empty_geom", desc, 0, 0, nullptr, (uint32_t)surfFourCC, (uint32_t)plane, (uint32_t)planeCount);
          return nil;
      }
      const uintptr_t surfAddr = (uintptr_t)surfBase;
      const uintptr_t planeAddr = (uintptr_t)planeBase;
      if (planeAddr < surfAddr) {
 -        nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "plane_before_surf", desc, 0, 0);
-+        nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "plane_before_surf", desc, 0, 0, surfFourCC, (uint32_t)plane, (uint32_t)planeCount);
++        nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "plane_before_surf", desc, 0, 0, nullptr, (uint32_t)surfFourCC, (uint32_t)plane, (uint32_t)planeCount);
          return nil;
      }
      const uint64_t planeRelToSurf = (uint64_t)(planeAddr - surfAddr);
      if (planeRelToSurf >= (uint64_t)allocSize || planeRelToSurf >= nextPlaneRel) {
 -        nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "plane_past_alloc", desc, 0, 0);
-+        nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "plane_past_alloc", desc, 0, 0, surfFourCC, (uint32_t)plane, (uint32_t)planeCount);
++        nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "plane_past_alloc", desc, 0, 0, nullptr, (uint32_t)surfFourCC, (uint32_t)plane, (uint32_t)planeCount);
          return nil;
      }
      if ((uint64_t)bpr > UINT64_MAX / (uint64_t)planeHeight) {
 -        nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "plane_geom_overflow", desc, 0, 0);
-+        nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "plane_geom_overflow", desc, 0, 0, surfFourCC, (uint32_t)plane, (uint32_t)planeCount);
++        nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "plane_geom_overflow", desc, 0, 0, nullptr, (uint32_t)surfFourCC, (uint32_t)plane, (uint32_t)planeCount);
          return nil;
      }
  
@@ -240,13 +240,13 @@ index ecd4e7b..4e213cd 100644
      const uint64_t headSlack = (uint64_t)surfAddr - pageAlignedBase;
      if ((uint64_t)allocSize > UINT64_MAX - headSlack - pageMask) {
 -        nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "pin_size_overflow", desc, 0, 0);
-+        nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "pin_size_overflow", desc, 0, 0, surfFourCC, (uint32_t)plane, (uint32_t)planeCount);
++        nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "pin_size_overflow", desc, 0, 0, nullptr, (uint32_t)surfFourCC, (uint32_t)plane, (uint32_t)planeCount);
          return nil;
      }
      const uint64_t totalPinBytes = (headSlack + (uint64_t)allocSize + pageMask) & ~pageMask;
      if (totalPinBytes == 0ULL || totalPinBytes > UINT64_MAX - pageAlignedBase) {
 -        nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "pin_range_overflow", desc, 0, 0);
-+        nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "pin_range_overflow", desc, 0, 0, surfFourCC, (uint32_t)plane, (uint32_t)planeCount);
++        nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "pin_range_overflow", desc, 0, 0, nullptr, (uint32_t)surfFourCC, (uint32_t)plane, (uint32_t)planeCount);
          return nil;
      }
      const uint64_t planeOffsetFromPage = (uint64_t)planeAddr - pageAlignedBase;
@@ -255,7 +255,7 @@ index ecd4e7b..4e213cd 100644
      const uint64_t planeBytes = (rawPlaneBytes <= planeRegionLimit) ? rawPlaneBytes : planeRegionLimit;
      if (planeBytes == 0) {
 -        nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "zero_plane_bytes", desc, 0, 0);
-+        nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "zero_plane_bytes", desc, 0, 0, surfFourCC, (uint32_t)plane, (uint32_t)planeCount);
++        nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "zero_plane_bytes", desc, 0, 0, nullptr, (uint32_t)surfFourCC, (uint32_t)plane, (uint32_t)planeCount);
          return nil;
      }
  
@@ -264,13 +264,13 @@ index ecd4e7b..4e213cd 100644
              (uintptr_t)plane1Base < surfAddr ||
              (uint64_t)plane1Bpr > UINT64_MAX / (uint64_t)plane1Height) {
 -            nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "ycbcr_plane1_geom_err", desc, fmt, -1);
-+            nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "ycbcr_plane1_geom_err", desc, fmt, -1, surfFourCC, (uint32_t)plane, (uint32_t)planeCount);
++            nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "ycbcr_plane1_geom_err", desc, fmt, -1, nullptr, (uint32_t)surfFourCC, (uint32_t)plane, (uint32_t)planeCount);
              return nil;
          }
          p1Rel = (uint64_t)((uintptr_t)plane1Base - surfAddr);
          if (p1Rel >= (uint64_t)allocSize || p1Rel >= p1NextPlaneRel) {
 -            nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "ycbcr_plane1_oob", desc, fmt, -1);
-+            nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "ycbcr_plane1_oob", desc, fmt, -1, surfFourCC, (uint32_t)plane, (uint32_t)planeCount);
++            nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "ycbcr_plane1_oob", desc, fmt, -1, nullptr, (uint32_t)surfFourCC, (uint32_t)plane, (uint32_t)planeCount);
              return nil;
          }
          p1OffPage = (uint64_t)((uintptr_t)plane1Base) - pageAlignedBase;
@@ -279,7 +279,7 @@ index ecd4e7b..4e213cd 100644
          p1Bytes = (p1Raw <= p1Limit) ? p1Raw : p1Limit;
          if (p1Bytes == 0ULL) {
 -            nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "ycbcr_plane1_zero", desc, fmt, -1);
-+            nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "ycbcr_plane1_zero", desc, fmt, -1, surfFourCC, (uint32_t)plane, (uint32_t)planeCount);
++            nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "ycbcr_plane1_zero", desc, fmt, -1, nullptr, (uint32_t)surfFourCC, (uint32_t)plane, (uint32_t)planeCount);
              return nil;
          }
          uvW = (uint32_t)((desc.width + 1u) / 2u);
@@ -288,7 +288,7 @@ index ecd4e7b..4e213cd 100644
              st->_diagShadowImportFails.fetch_add(1ULL, std::memory_order_relaxed);
          }
 -        nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "iosurface_unsupported_fmt_or_dims", desc, fmt, -1);
-+        nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "iosurface_unsupported_fmt_or_dims", desc, fmt, -1, surfFourCC, (uint32_t)plane, (uint32_t)planeCount);
++        nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "iosurface_unsupported_fmt_or_dims", desc, fmt, -1, nullptr, (uint32_t)surfFourCC, (uint32_t)plane, (uint32_t)planeCount);
          return nil;
      }
      size_t p0LastRowBytes = bpr;
@@ -297,7 +297,7 @@ index ecd4e7b..4e213cd 100644
                  st->_diagShadowImportFails.fetch_add(1ULL, std::memory_order_relaxed);
              }
 -            nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "iosurface_p0_bounds_err", desc, fmt, -1);
-+            nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "iosurface_p0_bounds_err", desc, fmt, -1, surfFourCC, (uint32_t)plane, (uint32_t)planeCount);
++            nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "iosurface_p0_bounds_err", desc, fmt, -1, nullptr, (uint32_t)surfFourCC, (uint32_t)plane, (uint32_t)planeCount);
              return nil;
          }
      }
@@ -306,7 +306,7 @@ index ecd4e7b..4e213cd 100644
                  st->_diagShadowImportFails.fetch_add(1ULL, std::memory_order_relaxed);
              }
 -            nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "iosurface_p1_bounds_err", desc, fmt, -1);
-+            nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "iosurface_p1_bounds_err", desc, fmt, -1, surfFourCC, (uint32_t)plane, (uint32_t)planeCount);
++            nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "iosurface_p1_bounds_err", desc, fmt, -1, nullptr, (uint32_t)surfFourCC, (uint32_t)plane, (uint32_t)planeCount);
              return nil;
          }
          effUvH = (uint32_t)reqUvH;
@@ -333,7 +333,7 @@ index ecd4e7b..4e213cd 100644
                                                 &plane1Info) != NM_V2_OK ||
                      plane1Info.token_id == 0 || plane1Info.gpu_va == 0ULL) {
 -                    nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "ycbcr_plane1_err", desc, fmt, -1);
-+                    nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "ycbcr_plane1_err", desc, fmt, -1, surfFourCC, (uint32_t)plane, (uint32_t)planeCount);
++                    nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "ycbcr_plane1_err", desc, fmt, -1, st->_dev, (uint32_t)surfFourCC, (uint32_t)plane, (uint32_t)planeCount);
                      nm_v2_resource_destroy(st->_dev, activeInfo.token_id, activeInfo.token_generation,
                                             activeInfo.token_kind, activeInfo.token_flags);
                      [st _releaseIoSurfaceRoot:root];
