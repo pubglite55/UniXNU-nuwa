@@ -2,7 +2,7 @@ diff --git a/bsd/vm/vm_unix.c b/bsd/vm/vm_unix.c
 index 2620af5..d272d89 100644
 --- a/bsd/vm/vm_unix.c
 +++ b/bsd/vm/vm_unix.c
-@@ -1070,6 +1070,65 @@ static void shared_region_map_and_slide_cleanup(
+@@ -1070,6 +1070,63 @@ static void shared_region_map_and_slide_cleanup(
  	struct _sr_file_mappings *sr_file_mappings,
  	struct vm_shared_region  *shared_region);
  
@@ -40,12 +40,10 @@ index 2620af5..d272d89 100644
 +	device_vnode = vfs_devvp(root_mount);
 +	if (device_vnode) {
 +		root_device = vnode_specrdev(device_vnode);
-+		vnode_put(device_vnode);
 +	}
 +	device_vnode = vfs_devvp(cache_mount);
 +	if (device_vnode) {
 +		cache_device = vnode_specrdev(device_vnode);
-+		vnode_put(device_vnode);
 +	}
 +	if (root_device == NODEV || cache_device == NODEV ||
 +	    !native_verified_block_volume_device(root_uuid, &expected, device_path, sizeof(device_path)) ||

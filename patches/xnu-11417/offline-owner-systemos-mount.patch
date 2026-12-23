@@ -2,7 +2,7 @@ diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
 index 65fc72c..fe42892 100644
 --- a/bsd/kern/kern_exec.c
 +++ b/bsd/kern/kern_exec.c
-@@ -7132,8 +7132,256 @@ create_unix_stack(vm_map_t map, load_result_t* load_result,
+@@ -7132,8 +7132,253 @@ create_unix_stack(vm_map_t map, load_result_t* load_result,
   *		word width of the kernel. Once the self-exec completes, the
   *		initproc might be different.
   */
@@ -86,7 +86,6 @@ index 65fc72c..fe42892 100644
 +#if defined(XNU_OWNER_UNION_SYSTEMOS) && XNU_OWNER_UNION_SYSTEMOS
 +	request.flags |= MNT_UNION;
 +#endif
-+	if (device_vnode) vnode_put(device_vnode);
 +	root_authorized = (vfs_flags(root_mount) & MNT_RDONLY) && root_device != NODEV &&
 +	    native_verified_block_root_authorized(root_device);
 +	if (!root_authorized) goto done;
@@ -116,7 +115,6 @@ index 65fc72c..fe42892 100644
 +	mount_t cache_mount = vnode_mount(mounted_root);
 +	device_vnode = vfs_devvp(cache_mount);
 +	dev_t actual = device_vnode ? vnode_specrdev(device_vnode) : NODEV;
-+	if (device_vnode) vnode_put(device_vnode);
 +	native_owner_cache_mounted_device = actual;
 +	int readonly = (vfs_flags(cache_mount) & MNT_RDONLY) != 0;
 +	native_owner_cache_readonly = readonly;
@@ -242,7 +240,6 @@ index 65fc72c..fe42892 100644
 +	mount_t data_mount = vnode_mount(data_root);
 +	vnode_t device_node = vfs_devvp(data_mount);
 +	dev_t actual = device_node ? vnode_specrdev(device_node) : NODEV;
-+	if (device_node) vnode_put(device_node);
 +	native_owner_data_device = actual;
 +	native_owner_data_readonly = (vfs_flags(data_mount) & MNT_RDONLY) != 0;
 +	if (actual != device || (vfs_flags(data_mount) & MNT_RDONLY) ||

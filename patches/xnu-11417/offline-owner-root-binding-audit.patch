@@ -2,7 +2,7 @@ diff --git a/bsd/kern/bsd_init.c b/bsd/kern/bsd_init.c
 index 2b621d3..a6b0fc9 100644
 --- a/bsd/kern/bsd_init.c
 +++ b/bsd/kern/bsd_init.c
-@@ -1052,9 +1052,41 @@ bsd_init(void)
+@@ -1052,9 +1052,40 @@ bsd_init(void)
  		if (require_rootauth) {
  			/* enforce sealedness */
  			int autherr = VNOP_IOCTL(rootvnode, FSIOC_KERNEL_ROOTAUTH, NULL, 0, vfs_context_kernel());
@@ -19,7 +19,6 @@ index 2b621d3..a6b0fc9 100644
 +				dev_t device = device_vnode ? vnode_specrdev(device_vnode) : NODEV;
 +				int readonly = (vfs_flags(root_mount) & MNT_RDONLY) != 0;
 +				int owner = readonly && device_vnode && native_verified_block_root_authorized(device);
-+				if (device_vnode) vnode_put(device_vnode);
 +				native_owner_root_mount_device = device;
 +				native_owner_root_selected_device = rootdev;
 +				native_owner_root_apple_autherr = autherr;

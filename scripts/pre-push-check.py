@@ -577,6 +577,8 @@ def check_host_tests():
     print(f'  {nm_mig}')
     backport = run_cmd([sys.executable, str(DEVICE / 'scripts/check-gop-adreno-backport.py')]).strip().splitlines()[-1]
     print(f'  {backport}')
+    devvp_put = run_cmd([sys.executable, str(DEVICE / 'scripts/check-offline-owner-devvp-put.py')]).strip().splitlines()[-1]
+    print(f'  {devvp_put}')
 
 
 def check_symbol_hygiene():
