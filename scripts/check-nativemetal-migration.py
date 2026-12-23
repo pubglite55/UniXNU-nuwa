@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """Static and patch-apply validation for UniXNU/NativeMetal iOS 18.6.2 (22G100) migration."""
 import argparse
+import io
 from pathlib import Path
 import subprocess
+import tarfile
+import tempfile
 import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -12,6 +15,7 @@ EXPECTED_PATCHES = (
     '0002-nuwa-ios18-backboardd-quartzcore-and-backlight.patch',
     '0003-air-to-nir-legacy-store-old-and-inline-inttoptr-sampler.patch',
     '0004-ios18-camera-photos-xr10-and-compressed-fixes.patch',
+    '0005-nil-texture-diagnostics.patch',
 )
 
 
@@ -123,6 +127,18 @@ def main():
     require('500u && rawMtlFmt <= 505u' not in t4_added,
             '0004 must not add 500..505 back into bindBiPlanarYCbCr')
 
+    t5 = patch_texts[EXPECTED_PATCHES[4]]
+    for needle in (
+        'if (seq >= 2048u || !fmt) return;',
+        'nm_v2_note_nil_tex',
+        'nm_v2_format_nil_tex_stats',
+        'nmv2-niltex total=%llu ovf=%u',
+        'niltex=%llu niltex_ovf=%u',
+        'fourcc=0x%08x plane=%u/%u',
+        'sNilTexOverflow',
+    ):
+        require(needle in t5, f'0005 missing expected token: {needle}')
+
     board = tomllib.loads((ROOT / 'board.toml').read_text(encoding='utf-8'))
     require(board['payload']['runtime'].get('gpu_backend') == 'native',
             'board.toml [payload.runtime].gpu_backend must be "native"')
@@ -158,10 +174,23 @@ def main():
             require('[e textureBarrier]' not in v2_code,
                     'applied NativeAdrenoMetalV2.mm still calls API_UNAVAILABLE(ios) [e textureBarrier]')
         else:
-            for name in EXPECTED_PATCHES:
-                res = subprocess.run(['git', '-C', str(nm_src), 'apply', '--check', str((nm_dir / name).resolve())],
-                                     text=True, capture_output=True)
-                require(res.returncode == 0, f'{name} failed git apply --check on {nm_src}:\n{res.stdout}{res.stderr}')
+            # Patches are applied sequentially by CI; later patches may depend on
+            # context introduced by earlier ones (e.g. 0005 diagnostics after 0004).
+            archive = subprocess.run(['git', '-C', str(nm_src), 'archive', 'HEAD'],
+                                     check=True, stdout=subprocess.PIPE)
+            with tempfile.TemporaryDirectory(prefix='nm-patch-seq-') as tmp:
+                with tarfile.open(fileobj=io.BytesIO(archive.stdout)) as tf:
+                    tf.extractall(tmp)
+                for name in EXPECTED_PATCHES:
+                    patch = str((nm_dir / name).resolve())
+                    res = subprocess.run(['git', 'apply', '--check', patch], cwd=tmp,
+                                         text=True, capture_output=True)
+                    require(res.returncode == 0,
+                            f'{name} failed sequential git apply --check:\n{res.stdout}{res.stderr}')
+                    res = subprocess.run(['git', 'apply', patch], cwd=tmp,
+                                         text=True, capture_output=True)
+                    require(res.returncode == 0,
+                            f'{name} failed sequential git apply:\n{res.stdout}{res.stderr}')
 
     print(f'PASS: NativeMetal iOS 18 migration checks ({len(EXPECTED_PATCHES)} patches, 0014, board.toml, package.yml, zero @synchronized/@try)')
 
