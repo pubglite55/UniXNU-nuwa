@@ -39,14 +39,17 @@ def static_checks():
     backlight = (ROOT / 'package/AppleARMBacklight.cpp').read_text(encoding='utf-8')
     for marker in ('#include "NuwaBacklightMath.h"', 'kSliderRequestMs = 2', 'kSliderAuthorityMs = 150',
                    'gSliderAuthorityUntil', 'request->setTimeoutMS(goal == 0 ? 1 : kSliderRequestMs)',
-                   'levelFromNits(gPanel, fixed)'):
+                   'levelFromNits(gPanel, fixed)', 'em16DebouncedTarget(target, __atomic_load_n(&gEm16Shadow',
+                   'em16ShadowAfterSend(emShadow, target)', 'after(kEm16MinDwellMs)'):
         if marker not in backlight:
             raise SystemExit(f'AppleARMBacklight.cpp: missing {marker!r}')
     for old in ('62ull * t2', '30ull * t3', 'const uint32_t t = (uint32_t)(((uint64_t)position'):
         if old in backlight:
             raise SystemExit(f'AppleARMBacklight.cpp: old nonlinear slider code still present: {old!r}')
     header = (ROOT / 'package/NuwaBacklightMath.h').read_text(encoding='utf-8')
-    for marker in ('levelForSlider', 'panelMilliNits', 'panelNitsFixed', 'panelLevelForNits', 'levelFromNits'):
+    for marker in ('levelForSlider', 'panelMilliNits', 'panelNitsFixed', 'panelLevelForNits', 'levelFromNits',
+                   'em16ShadowAfterSend', 'em16DebouncedTarget', 'em16MirrorSanitizeDbv',
+                   'kEm16PulseEnterDbv = 325u', 'kEm16PulseExitDbv = 336u', 'kEm16MinDwellMs = 2000u'):
         if marker not in header:
             raise SystemExit(f'NuwaBacklightMath.h: missing {marker!r}')
     patch = PATCH.read_text(encoding='utf-8')

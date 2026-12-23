@@ -80,6 +80,10 @@ volatile bool gForceSend = false;
 volatile bool gReqScheduled = false;
 volatile uint64_t gSliderAuthorityUntil = 0;
 volatile uint64_t gDisplayOnTs = 0;
+// EM-cycle hysteresis shadow/dwell for the debounce in NuwaBacklightMath.h (em16DebouncedTarget()):
+// -1 unknown, 0 settled 3-pulse, 1 settled 16-pulse; gEm16DwellUntil is only armed on an actual flip.
+volatile int gEm16Shadow = -1;
+volatile uint64_t gEm16DwellUntil = 0;
 volatile uint32_t gLastLit = kPanelDefaultLevel;
 
 struct Window {IOMemoryMap *map; volatile uint32_t *va;};
@@ -365,6 +369,14 @@ class ShengBacklight : public IOService {
         }
         target = lid_backlight_level(value, lid_backlight_dark(__atomic_load_n(&gLidClosed, __ATOMIC_ACQUIRE) != 0,
                                                               __atomic_load_n(&gSystemAsleep, __ATOMIC_ACQUIRE) != 0));
+        if (gPanel) {
+            // Hold target on its current side of the panel's EM-cycle hysteresis band while a recent
+            // flip is still within its dwell window, so noisy auto-brightness near ~80 nits cannot
+            // retrigger the panel's blocking 12-command/8 ms EM cycle on every update (see
+            // NuwaBacklightMath.h::em16DebouncedTarget).
+            target = em16DebouncedTarget(target, __atomic_load_n(&gEm16Shadow, __ATOMIC_ACQUIRE),
+                                          now(), __atomic_load_n(&gEm16DwellUntil, __ATOMIC_ACQUIRE));
+        }
         const bool force = __atomic_exchange_n(&gForceSend, false, __ATOMIC_ACQ_REL);
         if (gPanel) {
             if (!force && target == lastSent) return;
@@ -377,6 +389,12 @@ class ShengBacklight : public IOService {
             }
             if (ok) {
                 lastSent = target;
+                const int emShadow = __atomic_load_n(&gEm16Shadow, __ATOMIC_ACQUIRE);
+                const int emNext = em16ShadowAfterSend(emShadow, target);
+                if (emShadow >= 0 && emNext != emShadow) {
+                    __atomic_store_n(&gEm16DwellUntil, after(kEm16MinDwellMs), __ATOMIC_RELEASE);
+                }
+                __atomic_store_n(&gEm16Shadow, emNext, __ATOMIC_RELEASE);
                 native_backlight_stats[2] = (int32_t)target;
                 bump(15);
             } else {

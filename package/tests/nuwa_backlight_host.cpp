@@ -83,10 +83,72 @@ int main() {
     check(levelFromNits(false, 500 << 16) == kMaxLevel, "ktz 500 nits", (int)levelFromNits(false, 500 << 16));
     check(levelFromNits(false, 1000 << 16) == kMaxLevel, "ktz clamp high");
 
+    // --- EM-cycle debounce (em16ShadowAfterSend/em16DebouncedTarget) ---
+    // Shadow tracking mirrors NuwaPanelCore.h's wantsEm16Pulse() hysteresis exactly.
+    check(em16ShadowAfterSend(-1, 400) == 0, "em16 shadow unknown above threshold -> 3-pulse");
+    check(em16ShadowAfterSend(-1, 300) == 1, "em16 shadow unknown below threshold -> 16-pulse");
+    check(em16ShadowAfterSend(-1, kEm16PeakRefreshDbvThreshold) == 1, "em16 shadow unknown at threshold -> 16-pulse");
+    check(em16ShadowAfterSend(0, kEm16PulseEnterDbv) == 1, "em16 shadow 3-pulse enters at <=325");
+    check(em16ShadowAfterSend(0, kEm16HoldAboveEnter) == 0, "em16 shadow 3-pulse stays above 325 (outside deadband)");
+    check(em16ShadowAfterSend(1, kEm16PulseExitDbv) == 0, "em16 shadow 16-pulse exits at >=336");
+    check(em16ShadowAfterSend(1, kEm16PulseExitDbv - 1u) == 1, "em16 shadow 16-pulse stays below 336");
+    check(em16ShadowAfterSend(0, 0) == 0, "em16 shadow untouched when target is 0 (sleep)");
+    check(em16ShadowAfterSend(1, 0) == 1, "em16 shadow untouched when target is 0 (sleep), 16-pulse side");
+    // sanitizeDbv's deadband (326..328->325, 329..331->332) must be mirrored, not bypassed.
+    check(em16ShadowAfterSend(0, 327u) == 1, "em16 shadow deadband 327 snaps to 325 -> enters 16-pulse");
+    check(em16ShadowAfterSend(1, 330u) == 1, "em16 shadow deadband 330 snaps to 332 but stays < 336");
+
+    // Debounce: shadow unknown (-1) or target 0 always pass through unchanged, regardless of dwell.
+    check(em16DebouncedTarget(325u, -1, 1000, 5000) == 325u, "em16 debounce bypass when shadow unknown");
+    check(em16DebouncedTarget(0u, 0, 1000, 5000) == 0u, "em16 debounce bypass for target 0");
+    // Outside the dwell window (now >= dwellUntil), every target passes through unchanged.
+    check(em16DebouncedTarget(325u, 0, 5000, 5000) == 325u, "em16 debounce passthrough at dwell boundary");
+    check(em16DebouncedTarget(336u, 1, 9999, 5000) == 336u, "em16 debounce passthrough after dwell expires");
+    // Inside the dwell window, a target that would flip the shadow is held on the current side.
+    check(em16DebouncedTarget(325u, 0, 1000, 5000) == kEm16HoldAboveEnter, "em16 debounce holds 3-pulse side");
+    check(em16DebouncedTarget(320u, 0, 1000, 5000) == kEm16HoldAboveEnter, "em16 debounce holds 3-pulse side (lower)");
+    check(em16DebouncedTarget(327u, 0, 1000, 5000) == kEm16HoldAboveEnter, "em16 debounce holds 3-pulse side (deadband)");
+    check(em16DebouncedTarget(336u, 1, 1000, 5000) == kEm16HoldBelowExit, "em16 debounce holds 16-pulse side");
+    check(em16DebouncedTarget(400u, 1, 1000, 5000) == kEm16HoldBelowExit, "em16 debounce holds 16-pulse side (higher)");
+    // Inside the dwell window, a target that stays on the already-settled side passes through unchanged.
+    check(em16DebouncedTarget(400u, 0, 1000, 5000) == 400u, "em16 debounce no-op staying 3-pulse side");
+    check(em16DebouncedTarget(300u, 1, 1000, 5000) == 300u, "em16 debounce no-op staying 16-pulse side");
+    // The held values must themselves be stable: re-applying sanitizeDbv's deadband must not undo them.
+    check(em16MirrorSanitizeDbv(kEm16HoldAboveEnter) == kEm16HoldAboveEnter, "em16 hold-above survives sanitizeDbv mirror");
+    check(em16MirrorSanitizeDbv(kEm16HoldBelowExit) == kEm16HoldBelowExit, "em16 hold-below survives sanitizeDbv mirror");
+    check(kEm16HoldAboveEnter > kEm16PulseEnterDbv, "em16 hold-above stays out of 16-pulse side");
+    check(kEm16HoldBelowExit < kEm16PulseExitDbv, "em16 hold-below stays out of 3-pulse side");
+
+    // Simulated noisy ALS flapping across the band for 3 seconds (1 update per 16 ms, alternating
+    // 320/340) must not re-send more than one real flip per kEm16MinDwellMs: drive the same state
+    // machine AppleARMBacklight.cpp::setLevel() does and count how many real flips occur.
+    {
+        int shadow = -1;
+        uint64_t dwellUntil = 0;
+        int flips = 0;
+        const int totalSteps = 3000 / 16;  // ~3 s at a 16 ms fade step
+        for (int i = 0; i < totalSteps; ++i) {
+            const uint32_t raw = (i % 2 == 0) ? 320u : 340u;  // noisy ALS alternating across the band
+            const uint64_t nowAbs = (uint64_t)i * 16u;
+            const uint32_t sent = em16DebouncedTarget(raw, shadow, nowAbs, dwellUntil);
+            const int next = em16ShadowAfterSend(shadow, sent);
+            if (shadow >= 0 && next != shadow) {
+                ++flips;
+                dwellUntil = nowAbs + kEm16MinDwellMs;
+            }
+            shadow = next;
+        }
+        // Without debouncing, alternating 320/340 every 16 ms would flip on every single step
+        // (totalSteps - 1, since the first observation only sets the shadow). With a 2 s dwell over
+        // a 3 s window, at most 2 real flips can occur (one to start, one after the dwell elapses).
+        check(flips <= 2, "em16 debounce caps flips under noisy ALS", flips);
+        check(totalSteps - 1 > 50, "em16 debounce test actually simulates many raw crossings", totalSteps - 1);
+    }
+
     if (failures) {
         std::printf("FAIL: nuwa backlight host: %d/%d checks failed\n", failures, checks);
         return 1;
     }
-    std::printf("PASS: nuwa backlight host: %d checks (linear slider->DBV/nits, mid=251 nits, round-trips, KTZ unchanged)\n", checks);
+    std::printf("PASS: nuwa backlight host: %d checks (linear slider->DBV/nits, mid=251 nits, round-trips, KTZ unchanged, EM-cycle debounce)\n", checks);
     return 0;
 }
