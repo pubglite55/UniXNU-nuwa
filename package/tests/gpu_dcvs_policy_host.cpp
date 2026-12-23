@@ -268,7 +268,9 @@ void testNuwaDefaultsAndPowerModes() {
     auto t4 = sheng_gpu_dcvs_effective_config_ex(&base, SHENG_GPU_PM_AUTO, false, 4, false);
     CHECK(t4.floor == 1 && t4.active_floor == 1 && t4.max_level == 1 && !t4.allow_boost);
 
-    // Display wake mode opt-in: DESKTOP wakes only on AUTO bright nominal desktop, suppressed while gaming.
+    // Display wake mode opt-in: DESKTOP wakes on AUTO bright desktop through Moderate thermal pressure (board
+    // #722: Moderate alone is routinely crossed by CPU-die heat during ordinary 120Hz UI scroll and must not
+    // suppress the boost), suppressed while gaming or from Heavy pressure up.
     auto dispCfg = base;
     sheng_gpu_dcvs_set_display_wake_mode(&dispCfg, SHENG_GPU_DISPLAY_WAKE_DESKTOP);
     CHECK(dispCfg.display_wake);
@@ -276,8 +278,10 @@ void testNuwaDefaultsAndPowerModes() {
     CHECK(dDesk.display_wake);
     auto dGame = sheng_gpu_dcvs_effective_config_ex(&dispCfg, SHENG_GPU_PM_AUTO, false, 0, true);
     CHECK(!dGame.display_wake);
-    auto dTherm = sheng_gpu_dcvs_effective_config_ex(&dispCfg, SHENG_GPU_PM_AUTO, false, 1, false);
-    CHECK(!dTherm.display_wake);
+    auto dTherm1 = sheng_gpu_dcvs_effective_config_ex(&dispCfg, SHENG_GPU_PM_AUTO, false, 1, false);
+    CHECK(dTherm1.display_wake);
+    auto dTherm2 = sheng_gpu_dcvs_effective_config_ex(&dispCfg, SHENG_GPU_PM_AUTO, false, 2, false);
+    CHECK(!dTherm2.display_wake);
     auto dLow = sheng_gpu_dcvs_effective_config_ex(&dispCfg, SHENG_GPU_PM_LOW_POWER, false, 0, false);
     CHECK(!dLow.display_wake);
     auto dPanel = sheng_gpu_dcvs_effective_config_ex(&dispCfg, SHENG_GPU_PM_AUTO, true, 0, false);
@@ -291,6 +295,10 @@ void testNuwaDefaultsAndPowerModes() {
     CHECK(dAlways.display_wake);
     auto dAlwaysPanel = sheng_gpu_dcvs_effective_config_ex(&dispCfg, SHENG_GPU_PM_AUTO, true, 0, false);
     CHECK(!dAlwaysPanel.display_wake);
+    auto dAlwaysTherm1 = sheng_gpu_dcvs_effective_config_ex(&dispCfg, SHENG_GPU_PM_AUTO, false, 1, false);
+    CHECK(dAlwaysTherm1.display_wake);
+    auto dAlwaysTherm2 = sheng_gpu_dcvs_effective_config_ex(&dispCfg, SHENG_GPU_PM_AUTO, false, 2, false);
+    CHECK(!dAlwaysTherm2.display_wake);
 
     // Poll cadence: 16 ms active / 100 ms idle-at-floor (250 ms panel off), 16 ms when tracing.
     CHECK(sheng_gpu_dcvs_poll_ms(false, false, false) == 16u);

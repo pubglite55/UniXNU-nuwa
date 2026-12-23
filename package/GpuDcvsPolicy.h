@@ -147,7 +147,10 @@ static inline ShengGpuDcvsConfig sheng_gpu_dcvs_effective_config_ex(
     if (cfg.display_wake_mode == SHENG_GPU_DISPLAY_WAKE_OFF) {
         cfg.display_wake = false;
     } else if (cfg.display_wake_mode == SHENG_GPU_DISPLAY_WAKE_DESKTOP) {
-        cfg.display_wake = (!active_gpu_render && thermal_level == 0u &&
+        /* thermal_level < 2u (not == 0u): the unified Heavy-and-up gate below is the single source of
+         * truth for how much thermal pressure suppresses the boost; Moderate alone must not re-suppress it
+         * (Moderate is CPU-heat-fusable and routinely crossed by ordinary sustained 120Hz UI scroll). */
+        cfg.display_wake = (!active_gpu_render && thermal_level < 2u &&
                             power_mode == SHENG_GPU_PM_AUTO && !panel_off);
     } else {
         cfg.display_wake = true;
@@ -171,8 +174,14 @@ static inline ShengGpuDcvsConfig sheng_gpu_dcvs_effective_config_ex(
         cfg.idle_ns = 80000000ull;
     }
 
-    if (thermal_level >= 1u) {
+    if (thermal_level >= 2u) {
+        /* Display-synchronized wake/boost is a per-frame latency optimization. Gate it from Heavy (2) up only:
+         * Moderate (1) alone is CPU-heat-fusable (observed CPU-die 80-86 C during ordinary sustained 120Hz UI
+         * scroll, board #722) and must not flap it off during routine use, reintroducing the per-frame GPU
+         * clock ramp lag it exists to avoid. */
         cfg.display_wake = false;
+    }
+    if (thermal_level >= 1u) {
         if (thermal_level >= 3u) {
             cfg.floor = 1u;
             cfg.active_floor = 1u;
