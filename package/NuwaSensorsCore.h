@@ -48,6 +48,7 @@ typedef struct {
 typedef struct {
     uint32_t mode;                        /* lowest two bits, with 0 coerced to 1 (NSC_MODE_SERVICES) */
     uint32_t orient, light, prox, sensor_only;   /* decoded sensors= argument flags */
+    uint32_t rpc;                         /* 0x100: start the ADSP sensor-PD FastRPC reverse file service (default off) */
 } NuwaSnsMode;
 
 typedef struct {
@@ -109,7 +110,8 @@ typedef struct {
 
 void nuwa_sns_config_defaults(NuwaSnsConfig *cfg);
 /* Decodes the sensors= bitmask: low 2 bits 1 services / 2 lookup / 3 streams (0 coerces to 1);
- * 0x10 orientation, 0x20 ambient light, 0x40 proximity, 0x80 sensor-only descriptor. */
+ * 0x10 orientation, 0x20 ambient light, 0x40 proximity, 0x80 sensor-only descriptor, 0x100 FastRPC
+ * reverse file service (adsp_default_listener, default off). */
 void nuwa_sns_mode_decode(unsigned mode, NuwaSnsMode *out);
 const char *nuwa_sns_kind_name(unsigned kind);
 void nuwa_sns_core_init(NuwaSnsCore *c, const NuwaSnsOps *ops, const NuwaSnsConfig *cfg);

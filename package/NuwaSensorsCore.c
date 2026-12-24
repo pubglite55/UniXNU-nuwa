@@ -145,6 +145,7 @@ void nuwa_sns_mode_decode(unsigned mode, NuwaSnsMode *out)
     out->light = (mode & 0x20u) ? 1u : 0u;
     out->prox = (mode & 0x40u) ? 1u : 0u;
     out->sensor_only = (mode & 0x80u) ? 1u : 0u;
+    out->rpc = (mode & 0x100u) ? 1u : 0u;
 }
 
 void nuwa_sns_core_stage(NuwaSnsCore *c, int32_t stage, int32_t error)

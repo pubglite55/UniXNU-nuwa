@@ -9,8 +9,8 @@ extern "C" {
 #endif
 
 /* resource: the IOHIDResource service; mode: the sensors boot argument (low 2 bits: 1 services, 2 lookup, 3 streams;
- * 0x10 orientation service, 0x20 ambient light, 0x40 proximity, 0x80 sensor-only descriptor; magnetometer defaults on
- * with sensors-mag=TYPE, '-' disables). */
+ * 0x10 orientation service, 0x20 ambient light, 0x40 proximity, 0x80 sensor-only descriptor; 0x100 FastRPC reverse file
+ * service for the sensor PD, default off; magnetometer defaults on with sensors-mag=TYPE, '-' disables). */
 void nuwa_sensors_probe_start(void *resource, unsigned mode);
 
 /* [0] stage (1 HID published, 2 thread running, 3 service up, negative error), [1] service transitions, [2] packets accepted
@@ -20,6 +20,10 @@ void nuwa_sensors_probe_start(void *resource, unsigned mode);
  * [14] orientation state, [15] refused. */
 extern volatile int32_t native_sensors_stats[16];
 extern char native_sensors_text[96];
+/* ADSP sensor-PD FastRPC reverse file service (NuwaSensorsFastRpc.cpp, sensors bit 0x100): [0] stage (SsrSt*; 0 until the
+ * service thread starts, negative: failed to start), [1] error, [2] calls, [3] opens, [4] missing, [5] refused,
+ * [6] bytes read/written, [7] arena heap used, [8] pack state (SsrPack*), [9] channel up. */
+extern volatile int32_t native_sensors_rpc[10];
 
 #ifdef __cplusplus
 }

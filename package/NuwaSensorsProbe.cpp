@@ -15,12 +15,15 @@ extern "C" {
 #include "NuwaSensorsHid.h"
 #include "NuwaSensorsRing.h"
 #include "ShengQrtr.h"
+/* NuwaSensorsFastRpc.cpp: starts the independent sensor-PD FastRPC reverse file service thread when sensors= has 0x100. */
+int nuwa_sensors_rpc_start(uint32_t log_level);
 }
 #include "NuwaSensorHid.h"
 #include "NuwaSensorsProbe.h"
 
 extern "C" {
 volatile int32_t native_sensors_stats[16];
+volatile int32_t native_sensors_rpc[10];
 char native_sensors_text[96];
 }
 
@@ -369,6 +372,9 @@ extern "C" void nuwa_sensors_probe_start(void *resource, unsigned mode)
     }
     thread_deallocate(thread);
     native_sensors_stats[0] = 2;
+    /* The sensor-PD FastRPC reverse file service (adsp_default_listener/apps_std) is opt-in through sensors bit 0x100:
+     * with the default sensors=115 nothing here starts and the audio-owned fastrpcglink-apps-dsp channel is untouched. */
+    if (decoded.rpc) nuwa_sensors_rpc_start(gCfg.log);
     const unsigned nodes = nsh_gestalt_nodes(gCfg.mode, published);
     if (nodes) nuwa_sensor_hid_publish_gestalt(nodes);
 }

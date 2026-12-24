@@ -508,16 +508,25 @@ def compile_c(src, dst, recipe='osfmk/DEVELOPMENT/startup.o.json', extra=()):
 # (PAS authentication, QMP load_state, RPMh rails) and serves GLINK; ShengBattery publishes the
 # IOPMPowerSource from the battery manager's properties; ShengBattmgr codes the messages and
 # ShengChargeAuth the charger handshake. BatteryProbe starts the battery when the DSP runs (adsp=2).
-adsp_cpp = ('AdspProbe', 'BatteryProbe', 'ShengBattery')
+QSH_SENSORS = DEVICE / 'drivers/QcomQshSensors'
+require((QSH_SENSORS / 'SensorsPack.c').is_file() and (QSH_SENSORS / 'SensorsRpc.c').is_file(),
+        'QcomQshSensors sources (drivers/QcomQshSensors)')
+adsp_cpp = ('AdspProbe', 'BatteryProbe', 'ShengBattery', 'NuwaSensorsFastRpc')
 adsp_c = ('AdspFirmware', 'FatVolume', 'QcomMdt', 'QcomQrtr', 'ShengQrtr', 'QcomSmem', 'QcomSmp2p',
           'QcomGlink', 'QcomQmp', 'QcomRpmh', 'ShengBattmgr', 'ShengChargeAuth',
           'NuwaSensorsProto', 'NuwaSensorsCore', 'NuwaSensorsHid', 'NuwaSensorsPack', 'NuwaSensorsRpc')
 for stem in adsp_cpp:
-    compile_cpp(KITS / (stem + '.cpp'), OUT / (stem + '.o'))
+    # NuwaSensorsFastRpc.cpp (S1.2, default off): FastRPC file-service glue over the shared fastrpcglink-apps-dsp
+    # channel; it includes the vendored drivers/QcomQshSensors headers.
+    extra = ('-I', str(QSH_SENSORS)) if stem == 'NuwaSensorsFastRpc' else ()
+    compile_cpp(KITS / (stem + '.cpp'), OUT / (stem + '.o'), extra)
 for stem in adsp_c:
     compile_c(KITS / (stem + '.c'), OUT / (stem + '.o'),
               'bsd/DEVELOPMENT/kern_exec.o.json' if stem == 'AdspFirmware' else 'osfmk/DEVELOPMENT/startup.o.json')
-adsp_objects = [OUT / (stem + '.o') for stem in adsp_cpp + adsp_c]
+# UniXNU/QcomQshSensors @ c6d6e7a: portable SSCPACK1 pack parser + FastRPC reverse file service (S1.1/S1.2).
+for stem in ('SensorsPack', 'SensorsRpc'):
+    compile_c(QSH_SENSORS / (stem + '.c'), OUT / (stem + '.o'), extra=('-I', str(QSH_SENSORS)))
+adsp_objects = [OUT / (stem + '.o') for stem in adsp_cpp + adsp_c] + [OUT / 'SensorsPack.o', OUT / 'SensorsRpc.o']
 # ShengBattery's class is registered by BatteryProbe once the classes this file defines can be loaded:
 # the initializer leaves __mod_init_func and is called by name (as the sheng build does).
 battery_late = OUT / 'ShengBattery.late.o'
@@ -943,7 +952,9 @@ if BUILD == '22G100':
     required = ['_sheng_bluetooth_probe', '_qbt_boot', '_qbt_transport_init', '_qbt_geni_prepare',
                 '_sm8550_geni_uart14_source', '_sm8550_gcc_update32', '_sm8550_qup_dma_attach',
                 '_sheng_video_probe', '_qcom_iris_video_publish', '_vt_paravirt_attach',
-                '_nuwa_camera_probe', '_nuwa_camera_service_start', '_nuwa_flash_probe', '_nuwa_ir_probe', '_nuwa_nfc_probe']
+                '_nuwa_camera_probe', '_nuwa_camera_service_start', '_nuwa_flash_probe', '_nuwa_ir_probe', '_nuwa_nfc_probe',
+                '_nuwa_sensors_rpc_start', '_nuwa_fastrpc_channel', '_nuwa_fastrpc_send', '_nuwa_fastrpc_set_rx',
+                '_nuwa_fastrpc_set_state', '_nuwa_fastrpc_up']
     if hid_event:
         required += ['_nuwa_event_ambient_light', '_nuwa_event_proximity', '_nuwa_hid_driver_set_properties',
                      '_nuwa_hid_driver_dispatch_event', '_nuwa_hid_driver_copy_event']
@@ -987,6 +998,14 @@ sources = [
     KITS / 'NuwaSensorsPack.h',
     KITS / 'NuwaSensorsRpc.c',
     KITS / 'NuwaSensorsRpc.h',
+    KITS / 'NuwaSensorsFastRpc.cpp',
+    QSH_SENSORS / 'SensorsPack.c',
+    QSH_SENSORS / 'SensorsPack.h',
+    QSH_SENSORS / 'SensorsRpc.c',
+    QSH_SENSORS / 'SensorsRpc.h',
+    QSH_SENSORS / 'SensorsText.h',
+    QSH_SENSORS / 'LICENSE',
+    QSH_SENSORS / 'README.md',
     KITS / 'ButtonProbe.cpp',
     KITS / 'NuwaFtm5Touch.cpp',
     KITS / 'NuwaFtm5Core.h',

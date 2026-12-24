@@ -1415,11 +1415,31 @@ static_assert(kSlots * kPeriodBytes <= NUWA_AUDIO_PD_OFFSET, "RPC page overlaps 
 static_assert(NUWA_AUDIO_PD_OFFSET + NUWA_AUDIO_PD_BYTES <= kCapOffset, "RPC page overlaps capture slots");
 static_assert(NUWA_AUDIO_PD_OFFSET + NUWA_AUDIO_PD_BYTES <= kBufferBytes, "RPC page outside retained buffer");
 volatile int32_t gPdUp, gPdReply, gPdResult;
+// S1.2: the ADSP sensor PD's FastRPC reverse file service (NuwaSensorsFastRpc.cpp) rides this same
+// fastrpcglink-apps-dsp channel. The sensor thread arms these hooks once; audioPdReceive calls the rx hook first
+// and then parses its own reply, and audioPdState forwards the channel up/down transitions. Lock-free: the hooks
+// run on the ADSP GLINK thread and only do atomics plus thread_wakeup.
+volatile uintptr_t gFastRpc;
+void (*gFastRpcRx)(void *, const uint8_t *, uint32_t);
+void (*gFastRpcState)(void *, int);
+volatile int32_t gFastRpcRxOn, gFastRpcStateOn;
+void fastRpcRxHook(const uint8_t *data, uint32_t length) {
+    if (!__atomic_load_n(&gFastRpcRxOn, __ATOMIC_ACQUIRE)) return;
+    void (*fn)(void *, const uint8_t *, uint32_t) = gFastRpcRx;
+    if (fn) fn(nullptr, data, length);
+}
+void fastRpcStateHook(int up) {
+    if (!__atomic_load_n(&gFastRpcStateOn, __ATOMIC_ACQUIRE)) return;
+    void (*fn)(void *, int) = gFastRpcState;
+    if (fn) fn(nullptr, up);
+}
 void audioPdState(void *, int up) {
     __atomic_store_n(&gPdUp, up ? 1 : 0, __ATOMIC_RELEASE);
     native_audio_pd[1] = up ? 1 : 0;
+    fastRpcStateHook(up);
 }
 void audioPdReceive(void *, const uint8_t *data, uint32_t length) {
+    fastRpcRxHook(data, length);
     __atomic_fetch_add(&native_audio_pd[2], 1, __ATOMIC_RELAXED);
     int32_t result = 0;
     if (!nuwa_audio_pd_result(data, length, &result)) {
@@ -1440,6 +1460,7 @@ bool startAudioPd() {
     static const ShengAdspClient client = {audioPdState, audioPdReceive};
     ShengAdspChannel *channel = sheng_adsp_channel("fastrpcglink-apps-dsp", 2048, 4, 0, &client, nullptr);
     if (!channel) { native_audio_pd[0] = -2; return false; }
+    __atomic_store_n(&gFastRpc, reinterpret_cast<uintptr_t>(channel), __ATOMIC_RELEASE);
     native_audio_pd[0] = 2;
     while (!__atomic_load_n(&gPdUp, __ATOMIC_ACQUIRE)) {
         if (__atomic_load_n(&gAudio.up, __ATOMIC_ACQUIRE)) { native_audio_pd[0] = 6; return true; }
@@ -1556,6 +1577,27 @@ void audioThread(void *, wait_result_t) {
     serve(0);
 }
 }  // namespace
+
+#ifdef NUWA_AUDIO_CS35L41
+// Shared fastrpcglink-apps-dsp channel for the sensor PD's reverse file service (NuwaSensorsFastRpc.cpp, S1.2). The
+// channel, its four 2048-byte intents and the audiopd request stay audio's; the sensor side only chains an rx hook,
+// sends 40-byte invokes on the same channel and follows its up/down state.
+extern "C" ShengAdspChannel *nuwa_fastrpc_channel(void) {
+    return reinterpret_cast<ShengAdspChannel *>(__atomic_load_n(&gFastRpc, __ATOMIC_ACQUIRE));
+}
+extern "C" int nuwa_fastrpc_send(ShengAdspChannel *channel, const void *data, uint32_t length) {
+    return (channel && sheng_adsp_send) ? sheng_adsp_send(channel, data, length) : -1;
+}
+extern "C" int nuwa_fastrpc_up(void) { return __atomic_load_n(&gPdUp, __ATOMIC_ACQUIRE) ? 1 : 0; }
+extern "C" void nuwa_fastrpc_set_rx(void (*fn)(void *, const uint8_t *, uint32_t)) {
+    gFastRpcRx = fn;
+    __atomic_store_n(&gFastRpcRxOn, fn ? 1 : 0, __ATOMIC_RELEASE);
+}
+extern "C" void nuwa_fastrpc_set_state(void (*fn)(void *, int)) {
+    gFastRpcState = fn;
+    __atomic_store_n(&gFastRpcStateOn, fn ? 1 : 0, __ATOMIC_RELEASE);
+}
+#endif
 
 // The plug-in's record of unanswered properties (ShengAudioDiag in the control page), for the log.
 extern "C" const ShengAudioDiag *sheng_audio_diag(void) {

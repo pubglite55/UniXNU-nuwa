@@ -993,7 +993,15 @@ static void test_mode_decode(void)
     /* 115 = 0x73: streams + orientation + ambient light + proximity. */
     nuwa_sns_mode_decode(115, &m);
     CHECK_EQ(m.mode, 3); CHECK_EQ(m.orient, 1); CHECK_EQ(m.light, 1); CHECK_EQ(m.prox, 1);
-    CHECK_EQ(m.sensor_only, 0);
+    CHECK_EQ(m.sensor_only, 0); CHECK_EQ(m.rpc, 0);
+    /* 0x100: FastRPC reverse file service only; low two bits 0 still coerce to services (mode 1). */
+    nuwa_sns_mode_decode(0x100, &m);
+    CHECK_EQ(m.mode, 1); CHECK_EQ(m.orient, 0); CHECK_EQ(m.light, 0); CHECK_EQ(m.prox, 0);
+    CHECK_EQ(m.sensor_only, 0); CHECK_EQ(m.rpc, 1);
+    /* 371 = 0x173: 115 (streams + orientation + light + proximity) plus the RPC service bit. */
+    nuwa_sns_mode_decode(371, &m);
+    CHECK_EQ(m.mode, 3); CHECK_EQ(m.orient, 1); CHECK_EQ(m.light, 1); CHECK_EQ(m.prox, 1);
+    CHECK_EQ(m.sensor_only, 0); CHECK_EQ(m.rpc, 1);
     /* 99 = 0x63: streams + ambient light + proximity, no orientation service. */
     nuwa_sns_mode_decode(99, &m);
     CHECK_EQ(m.mode, 3); CHECK_EQ(m.orient, 0); CHECK_EQ(m.light, 1); CHECK_EQ(m.prox, 1);
