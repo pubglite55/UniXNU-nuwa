@@ -722,6 +722,8 @@ int32_t nsp_f32_pressure_kpa(uint32_t bits)
 
 uint32_t nsp_f32_lux(uint32_t bits, uint32_t permille)
 {
+    /* NaN/Inf never describe a light level (the SM8550 QSH ALS kit returns 0 for non-finite millilux). */
+    if (((bits >> 23) & 0xffu) == 0xffu) return 0;
     return (uint32_t)nsp_f32_scale(bits, permille, 1000, 0, 0, 0x7fffffffll);
 }
 

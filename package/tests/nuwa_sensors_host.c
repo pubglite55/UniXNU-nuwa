@@ -14,6 +14,13 @@
 #include "QcomQrtr.h"
 #include "ShengAdsp.h"
 #include "ShengQrtr.h"
+#ifdef NUWA_SENSORS_KIT_INTEROP
+/* SM8550 SoC kits (UniXNU-sm8550-common kits/Sm8550Platform/sensors): a second implementation of the same QMI
+ * 0x190/SSC codec and ALS HID policy, used here only as an interop oracle. */
+#include "QcomQshPb.h"
+#include "QcomQshAls.h"
+#include "QcomAlsHidCore.h"
+#endif
 
 static int g_checks, g_failures;
 #define CHECK(c) do { g_checks++; if (!(c)) {printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); g_failures++;} } while (0)
@@ -713,6 +720,12 @@ static void test_proto(void)
     CHECK_EQ(nsp_f32_lux(fb(123.5f), 1000), 124);
     CHECK_EQ(nsp_f32_lux(fb(123.5f), 500), 62);
     CHECK_EQ(nsp_f32_lux(fb(-4.0f), 1000), 0);
+    /* NaN/Inf never describe a light level (the QSH ALS kit returns 0 for non-finite millilux). */
+    CHECK_EQ(nsp_f32_lux(0x7f800000u, 1000), 0);
+    CHECK_EQ(nsp_f32_lux(0xff800000u, 1000), 0);
+    CHECK_EQ(nsp_f32_lux(0x7fc00000u, 1000), 0);
+    /* The codec keeps finite values; the HID layer clamps to the 100000-lux ceiling. */
+    CHECK_EQ(nsp_f32_lux(fb(200000.0f), 1000), 200000);
     CHECK(nsp_f32_positive(fb(0.5f)));
     CHECK(!nsp_f32_positive(0));
     CHECK(!nsp_f32_positive(fb(-1.0f)));
@@ -880,6 +893,10 @@ static void test_hid(void)
     CHECK_EQ(nsh_light_lux(123), 123);
     CHECK_EQ(nsh_light_lux(0), 0);
     CHECK_EQ(nsh_light_lux(-1), 0);
+    CHECK_EQ(nsh_light_lux(100000), 100000);
+    CHECK_EQ(nsh_light_lux(99999), 99999);
+    CHECK_EQ(nsh_light_lux(200000), 100000);
+    CHECK_EQ(nsh_light_lux(0x7fffffff), 100000);
     CHECK_EQ(nsh_prox_mask(1), 0x40);
     CHECK_EQ(nsh_prox_mask(0), 0);
     CHECK_EQ(nsh_prox_level(500), 500);
@@ -2168,6 +2185,209 @@ static void test_ring(void)
     CHECK(memcmp(out, big, 8) == 0);
 }
 
+#ifdef NUWA_SENSORS_KIT_INTEROP
+static void test_kit_interop(void)
+{
+    const NspSuid suid = {0x1122334455667788ull, 0x99aabbccddeeff00ull};
+    const QshSuid qsuid = {suid.low, suid.high};
+    const uint8_t payload[5] = {1, 2, 3, 4, 5};
+    uint8_t ours[256], kit[256], alt[256];
+
+    /* The kits' QMI/QSH constants agree with NuwaSensorsProto.h. */
+    CHECK_EQ(QSH_SNS_CLIENT_SVC_ID, NSP_QMI_SERVICE);
+    CHECK_EQ(QSH_QMI_TYPE_REQ, NSP_QMI_REQUEST);
+    CHECK_EQ(QSH_QMI_TYPE_RESP, NSP_QMI_RESPONSE);
+    CHECK_EQ(QSH_QMI_TYPE_IND, NSP_QMI_INDICATION);
+    CHECK_EQ(QSH_SNS_CLIENT_REQ_MSG, NSP_QMI_REQ);
+    CHECK_EQ(QSH_SNS_CLIENT_REPORT_IND, NSP_QMI_REPORT);
+    CHECK_EQ(QSH_SNS_CLIENT_JUMBO_IND, NSP_QMI_JUMBO_REPORT);
+    CHECK_EQ(QSH_MSGID_STD_ATTR_REQ, NSP_MSG_ATTR_REQ);
+    CHECK_EQ(QSH_MSGID_STD_FLUSH_REQ, NSP_MSG_FLUSH_REQ);
+    CHECK_EQ(QSH_MSGID_CLIENT_DISABLE_REQ, NSP_MSG_DISABLE_REQ);
+    CHECK_EQ(QSH_MSGID_SUID_REQ, NSP_MSG_SUID_REQ);
+    CHECK_EQ(QSH_MSGID_SUID_EVENT, NSP_MSG_SUID_EVENT);
+    CHECK_EQ(QSH_MSGID_STD_SENSOR_CFG, NSP_MSG_SENSOR_CONFIG);
+    CHECK_EQ(QSH_MSGID_STD_ON_CHANGE_CFG, NSP_MSG_ON_CHANGE_CONFIG);
+    CHECK_EQ(QSH_MSGID_STD_SENSOR_EVENT, NSP_MSG_SENSOR_EVENT);
+    CHECK_EQ(QSH_CLIENT_PROC_APSS, NSP_PROC_APSS);
+    CHECK_EQ(QSH_DELIVERY_WAKEUP, NSP_DELIVERY_WAKEUP);
+    CHECK_EQ(QSH_DELIVERY_NO_WAKEUP, NSP_DELIVERY_NO_WAKEUP);
+    CHECK(QSH_SUID_LOOKUP_LOW == nsp_suid_lookup.low && QSH_SUID_LOOKUP_HIGH == nsp_suid_lookup.high);
+    CHECK(qsh_suid_eq((QshSuid){nsp_suid_lookup.low, nsp_suid_lookup.high},
+                      (QshSuid){QSH_SUID_LOOKUP_LOW, QSH_SUID_LOOKUP_HIGH}));
+
+    /* sns_client_request_msg: our APSS + WAKEUP request is byte-identical to the kit's explicit encoder. */
+    const uint32_t n1 = nsp_build_client_request(ours, sizeof ours, &suid, NSP_MSG_SENSOR_CONFIG,
+                                                 NSP_DELIVERY_WAKEUP, payload, sizeof payload, -1);
+    const size_t k1 = qsh_pb_encode_client_req_ex(kit, sizeof kit, qsuid, NSP_MSG_SENSOR_CONFIG,
+                                                  QSH_CLIENT_PROC_APSS, QSH_DELIVERY_WAKEUP, payload, sizeof payload);
+    CHECK_EQ(n1, k1);
+    CHECK_EQ(n1, 40);
+    CHECK(memcmp(ours, kit, n1) == 0);
+
+    /* The kit default wrapper is SSC + NO_WAKEUP (proc byte 28, delivery byte 30); the nuwa hub needs APSS + WAKEUP. */
+    const size_t k1b = qsh_pb_encode_client_req(alt, sizeof alt, qsuid, NSP_MSG_SENSOR_CONFIG, payload, sizeof payload);
+    CHECK_EQ(k1b, k1);
+    CHECK_EQ(ours[28], QSH_CLIENT_PROC_APSS);
+    CHECK_EQ(alt[28], QSH_CLIENT_PROC_SSC);
+    CHECK_EQ(ours[30], QSH_DELIVERY_WAKEUP);
+    CHECK_EQ(alt[30], QSH_DELIVERY_NO_WAKEUP);
+    CHECK(memcmp(ours, alt, 28) == 0);
+
+    /* sns_std_sensor_config { float sample_rate = 1 } inner payload and the full request. */
+    const uint32_t rate = fb(5.0f);
+    uint8_t cfg_ours[16], cfg_kit[16];
+    const uint32_t cn = nsp_build_sensor_config(cfg_ours, sizeof cfg_ours, rate);
+    qshpb_writer iw;
+    qshpb_writer_init(&iw, cfg_kit, sizeof cfg_kit);
+    CHECK_EQ(qshpb_put_fixed32(&iw, 1u, rate), QSHPB_OK);
+    CHECK_EQ(cn, iw.pos);
+    CHECK_EQ(cn, 5);
+    CHECK(memcmp(cfg_ours, cfg_kit, cn) == 0);
+    const uint32_t n2 = nsp_build_client_request(ours, sizeof ours, &suid, NSP_MSG_SENSOR_CONFIG,
+                                                 NSP_DELIVERY_WAKEUP, cfg_ours, cn, -1);
+    const size_t k2 = qsh_pb_encode_sensor_cfg_ex(kit, sizeof kit, qsuid, rate,
+                                                  QSH_CLIENT_PROC_APSS, QSH_DELIVERY_WAKEUP);
+    CHECK_EQ(n2, k2);
+    CHECK(memcmp(ours, kit, n2) == 0);
+
+    /* SUID lookup: identical except register_updates (ours sets it for SUID updates; the kit hardcodes false). */
+    uint8_t inner[64];
+    const uint32_t il = nsp_build_suid_req(inner, sizeof inner, "ambient_light", 1, 1);
+    const uint32_t n3 = nsp_build_client_request(ours, sizeof ours, &nsp_suid_lookup, NSP_MSG_SUID_REQ,
+                                                 NSP_DELIVERY_WAKEUP, inner, il, -1);
+    const size_t k3 = qsh_pb_encode_suid_lookup_ex(kit, sizeof kit, "ambient_light", 1,
+                                                   QSH_CLIENT_PROC_APSS, QSH_DELIVERY_WAKEUP);
+    CHECK_EQ(n3, k3);
+    CHECK_EQ(n3, 54);
+    CHECK(memcmp(ours, kit, 51) == 0);
+    CHECK_EQ(ours[51], 1);
+    CHECK_EQ(kit[51], 0);
+    CHECK(memcmp(ours + 52, kit + 52, n3 - 52) == 0);
+
+    /* QMI SNS_CLIENT_REQ_V01 framing: ours appends the 4-byte jumbo TLV 0x10 (0); the kit sends no jumbo TLV. */
+    uint8_t qmi[256];
+    const uint32_t qn0 = nsp_build_qmi_request(qmi, sizeof qmi, 9, cfg_ours, cn, -1);
+    const size_t qk = qsh_qmi_encode_sns_req(kit, sizeof kit, 9, cfg_ours, (uint16_t)cn);
+    CHECK_EQ(qn0, qk);
+    CHECK(memcmp(qmi, kit, qk) == 0);
+    const uint32_t qn1 = nsp_build_qmi_request(qmi, sizeof qmi, 9, cfg_ours, cn, 0);
+    CHECK_EQ(qn1, qk + 4);
+    /* Only the QMI message length (bytes 5-6) grows by the 4-byte jumbo TLV; the rest of the frame is identical. */
+    CHECK(memcmp(qmi, kit, 5) == 0);
+    CHECK_EQ((uint32_t)qmi[5] | (uint32_t)qmi[6] << 8, ((uint32_t)kit[5] | (uint32_t)kit[6] << 8) + 4u);
+    CHECK(memcmp(qmi + 7, kit + 7, qk - 7) == 0);
+    CHECK_EQ(qmi[qn1 - 4], 0x10);
+    CHECK_EQ(qmi[qn1 - 3], 0x01);
+    CHECK_EQ(qmi[qn1 - 2], 0x00);
+    CHECK_EQ(qmi[qn1 - 1], 0x00);
+
+    /* f32 -> lux: the two integer conversions agree for finite values; the kit clamps in sheng_als_mlux_to_lux and
+     * nuwa clamps in nsh_light_lux, both at the 100000-lux ceiling. */
+    struct {uint32_t bits; uint32_t lux;} cases[] = {
+        {fb(100.0f), 100u}, {fb(0.5f), 1u}, {fb(12345.678f), 12346u}, {0u, 0u},
+    };
+    for (unsigned i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
+        uint32_t mlux = 0;
+        CHECK(qsh_f32_bits_to_millilux(cases[i].bits, &mlux));
+        CHECK_EQ(sheng_als_mlux_to_lux(mlux), cases[i].lux);
+        CHECK_EQ(nsp_f32_lux(cases[i].bits, 1000), cases[i].lux);
+        CHECK_EQ(nsh_light_lux((int32_t)nsp_f32_lux(cases[i].bits, 1000)), cases[i].lux);
+    }
+    uint32_t mlux = 0;
+    CHECK(!qsh_f32_bits_to_millilux(fb(-1.0f), &mlux));
+    CHECK(!qsh_f32_bits_to_millilux(0x7f800000u, &mlux));
+    CHECK(!qsh_f32_bits_to_millilux(0xff800000u, &mlux));
+    CHECK(!qsh_f32_bits_to_millilux(0x7fc00000u, &mlux));
+    CHECK_EQ(nsp_f32_lux(fb(-1.0f), 1000), 0);
+    CHECK_EQ(nsh_light_lux((int32_t)nsp_f32_lux(0x7f800000u, 1000)), 0);
+    /* 200000 lux: the kit clamps mlux at 100000000 (SHENG_ALS_MAX_MILLILUX) and lux in sheng_als_mlux_to_lux; our
+     * codec keeps it and nsh_light_lux clamps the HID value to 100000. */
+    CHECK(qsh_f32_bits_to_millilux(fb(200000.0f), &mlux));
+    CHECK_EQ(mlux, SHENG_ALS_MAX_MILLILUX);
+    CHECK_EQ(sheng_als_mlux_to_lux(mlux), SHENG_ALS_HID_MAX_LUX);
+    CHECK_EQ(nsp_f32_lux(fb(200000.0f), 1000), 200000);
+    CHECK_EQ(nsh_light_lux((int32_t)nsp_f32_lux(fb(200000.0f), 1000)), SHENG_ALS_HID_MAX_LUX);
+    CHECK_EQ(sheng_als_mlux_to_lux(103499u), 103);
+    CHECK_EQ(sheng_als_mlux_to_lux(103500u), 104);
+    CHECK_EQ(sheng_als_mlux_to_lux(0xffffffffu), SHENG_ALS_HID_MAX_LUX);
+    CHECK_EQ(qsh_f32_bits_to_millilux(fb(100.0f), &mlux), 1);
+    CHECK_EQ(mlux, 100000u);
+
+    /* Kit ALS HID policy: identity/event type agree; the report-interval filter is not wired into nuwa yet. */
+    CHECK_EQ(SHENG_ALS_HID_USAGE_PAGE_APPLE_VENDOR, 0xff00);
+    CHECK_EQ(SHENG_ALS_HID_USAGE_ALS, 4);
+    CHECK_EQ(SHENG_ALS_HID_EVENT_TYPE_ALS, NSH_EVENT_AMBIENT_LIGHT);
+    CHECK_EQ(SHENG_ALS_HID_MAX_LUX, 100000);
+    const NuwaHidKind *light = nsh_kind(NSH_KIND_LIGHT);
+    CHECK(light && light->page == SHENG_ALS_HID_USAGE_PAGE_APPLE_VENDOR && light->usage == SHENG_ALS_HID_USAGE_ALS);
+    ShengAlsHidFilter f;
+    sheng_als_hid_filter_init(&f, 0u);
+    CHECK_EQ(f.report_interval_us, SHENG_ALS_HID_DEFAULT_INTERVAL_US);
+    CHECK_EQ(f.report_interval_us, 250000);
+    CHECK_EQ(sheng_als_hid_filter_accept(&f, 100u, 1000u), 1);
+    CHECK_EQ(sheng_als_hid_filter_accept(&f, 100u, 1050u), 0);
+    CHECK_EQ(sheng_als_hid_filter_accept(&f, 101u, 1050u), 1);
+    CHECK_EQ(sheng_als_hid_filter_accept(&f, 101u, 1050u + 250000u), 1);
+    CHECK_EQ(sheng_als_hid_filter_accept(&f, SHENG_ALS_HID_MAX_LUX + 5u, 1050u + 250000u), 1);
+    CHECK_EQ(f.last_lux, SHENG_ALS_HID_MAX_LUX);
+    CHECK_EQ(sheng_als_clamp_report_interval_us(0u), SHENG_ALS_HID_DEFAULT_INTERVAL_US);
+    CHECK_EQ(sheng_als_clamp_report_interval_us(1u), SHENG_ALS_HID_MIN_INTERVAL_US);
+    CHECK_EQ(sheng_als_clamp_report_interval_us(50000u), 50000);
+    CHECK_EQ(sheng_als_clamp_report_interval_us(0xffffffffu), SHENG_ALS_HID_MAX_INTERVAL_US);
+    sheng_als_hid_filter_set_interval(&f, 1u);
+    CHECK_EQ(f.report_interval_us, SHENG_ALS_HID_MIN_INTERVAL_US);
+
+    /* built-in display container UUID (FNV-1a, UUID v5 bits): golden vectors for a later kUSBContainerID wiring. */
+    char uuid[37];
+    sheng_als_format_container_uuid(0x123456789abcdef0ull, uuid);
+    CHECK(strcmp(uuid, "DF425A65-57A3-5E81-9E2B-DDF757DECD38") == 0);
+    CHECK_EQ(strlen(uuid), 36);
+    CHECK_EQ(uuid[14], '5');
+    sheng_als_format_container_uuid(0, uuid);
+    CHECK(strcmp(uuid, "2FF8CF9B-F12E-5990-8E08-C41910E3203D") == 0);
+
+    /* sns_client_event_msg cross-parse: both decode the 1025 sensor event; ours keeps the timestamp, the kit drops it. */
+    TestEvent ev;
+    memset(&ev, 0, sizeof ev);
+    ev.msg = NSP_MSG_SENSOR_EVENT;
+    ev.timestamp = 123456789ull;
+    NspOut po;
+    nsp_out_init(&po, ev.payload, sizeof ev.payload);
+    nsp_put_fixed32(&po, 1, fb(100.0f));
+    nsp_put_fixed32(&po, 1, 0u);
+    nsp_put_fixed32(&po, 1, fb(2.0f));
+    nsp_put_varint(&po, 2, 3);
+    ev.length = nsp_out_len(&po);
+    uint8_t msg[256];
+    const uint32_t mlen = build_events_message(msg, sizeof msg, &suid, &ev, 1);
+
+    NspEvents ne;
+    NspEvent e;
+    CHECK_EQ(nsp_events_open(&ne, msg, mlen), 0);
+    CHECK(ne.has_suid && nsp_suid_equal(&ne.suid, &suid));
+    CHECK_EQ(nsp_events_next(&ne, &e), 1);
+    CHECK_EQ(e.msg_id, NSP_MSG_SENSOR_EVENT);
+    CHECK_EQ(e.timestamp, 123456789ull);
+    NspSensorEvent se;
+    CHECK_EQ(nsp_parse_sensor_event(e.payload, e.length, &se), 0);
+    CHECK_EQ(se.count, 3);
+    CHECK_EQ(se.data[0], fb(100.0f));
+    CHECK_EQ(se.status, 3);
+    CHECK_EQ(nsp_events_next(&ne, &e), 0);
+
+    QshEventParsed qe;
+    CHECK_EQ(qsh_pb_parse_client_event(msg, mlen, &qe), 0);
+    CHECK_EQ(qe.ev_count, 1);
+    CHECK_EQ(qe.last_msg_id, NSP_MSG_SENSOR_EVENT);
+    CHECK_EQ(qe.data_count, 3);
+    CHECK_EQ(qe.data_bits[0], fb(100.0f));
+    CHECK_EQ(qe.accuracy, 3);
+    CHECK_EQ(qsh_f32_bits_to_millilux(qe.data_bits[0], &mlux), 1);
+    CHECK_EQ(sheng_als_mlux_to_lux(mlux), 100);
+}
+#endif
+
 int main(void)
 {
     test_proto();
@@ -2184,10 +2404,17 @@ int main(void)
     test_lookup_per_kind();
     test_qrtr_client_ports();
     test_qrtr_sensor();
+#ifdef NUWA_SENSORS_KIT_INTEROP
+    test_kit_interop();
+#endif
     if (g_failures) {
         printf("FAIL nuwa sensors host: %d of %d checks failed\n", g_failures, g_checks);
         return 1;
     }
+#ifdef NUWA_SENSORS_KIT_INTEROP
+    printf("PASS nuwa sensors host: %d checks (protocol, float, axes, hid, kit, pack, rpc, orientation, core, qrtr, ring)\n", g_checks);
+#else
     printf("PASS nuwa sensors host: %d checks (protocol, float, axes, hid, pack, rpc, orientation, core, qrtr, ring)\n", g_checks);
+#endif
     return 0;
 }

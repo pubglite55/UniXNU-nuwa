@@ -16,6 +16,20 @@ ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = ROOT / 'kits/sheng' if (ROOT / 'kits/sheng').is_dir() else ROOT / 'package'
 
 
+SENSOR_KIT_HEADERS = ('QcomQshPb.h', 'QcomQshAls.h', 'QcomAlsHidCore.h')
+
+
+def find_soc_kits():
+    """The SM8550 SoC kit headers (sensors/QcomQshPb.h, QcomQshAls.h and QcomAlsHidCore.h) are a second implementation of
+    the same QMI 0x190/SSC codec used as an interop oracle. They are staged under kits/Sm8550Platform in the CI tree or
+    sit in the sibling UniXNU-sm8550-common checkout; only a complete header set enables the interop checks, otherwise
+    they are skipped (never a failure)."""
+    for candidate in (ROOT / 'kits/Sm8550Platform', ROOT.parent / 'UniXNU-sm8550-common/kits/Sm8550Platform'):
+        if all((candidate / 'sensors' / name).is_file() for name in SENSOR_KIT_HEADERS):
+            return candidate
+    return None
+
+
 def find_cc(name):
     if name:
         found = shutil.which(name)
@@ -39,6 +53,12 @@ def main():
     san = []
     if not args.no_sanitize and os.name != 'nt' and 'clang' in Path(cc).name:
         san = ['-fsanitize=address,undefined']
+    soc = find_soc_kits()
+    kit_flags = []
+    if soc:
+        kit_flags = ['-I', str(soc / 'sensors'), '-DNUWA_SENSORS_KIT_INTEROP=1']
+    else:
+        print('SKIP nuwa sensors kit interop: sm8550-common sensors kits not found')
     suffix = '.exe' if os.name == 'nt' else ''
     sources = [
         PACKAGE / 'tests/nuwa_sensors_host.c',
@@ -52,7 +72,7 @@ def main():
     ]
     with tempfile.TemporaryDirectory(prefix='nuwa-sensors-host-') as td:
         exe = Path(td) / ('nuwa_sensors_host' + suffix)
-        cmd = [cc, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', *san, '-I', str(PACKAGE),
+        cmd = [cc, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', *san, '-I', str(PACKAGE), *kit_flags,
                *[str(s) for s in sources], '-o', str(exe)]
         result = subprocess.run(cmd, text=True, capture_output=True)
         if result.returncode != 0:

@@ -2,6 +2,9 @@
 /* Portable HID policy: see NuwaSensorsHid.h. No floating point, no C library. */
 #include "NuwaSensorsHid.h"
 
+/* Ambient-light ceiling reported to CoreBrightness, matching the SM8550 QSH ALS kit (SHENG_ALS_HID_MAX_LUX). */
+#define NSH_LIGHT_MAX_LUX 100000u
+
 static const NuwaHidKind kKinds[NSH_KIND_COUNT] = {
     {0xff00, 0x03, 0x0020, 0x73, "Nuwa Accelerometer", "ADSP", 0},
     {0xff00, 0x09, 0x0020, 0x7a, "Nuwa Gyroscope", "ADSP", 0},
@@ -197,7 +200,8 @@ int nsh_orient_report(int state, uint64_t timestamp, uint8_t out[10])
 
 uint32_t nsh_light_lux(int32_t fixed_lux)
 {
-    return fixed_lux > 0 ? (uint32_t)fixed_lux : 0;
+    if (fixed_lux <= 0) return 0;
+    return (uint32_t)fixed_lux > NSH_LIGHT_MAX_LUX ? NSH_LIGHT_MAX_LUX : (uint32_t)fixed_lux;
 }
 
 uint16_t nsh_prox_mask(int near)
