@@ -21,7 +21,7 @@ index 1675ac2..e06c670 100644
  verified_devices = ["sheng"]
  dependencies = ["Adreno740", "AdrenoPM4"]
 diff --git a/scripts/build-boot-runtime.py b/scripts/build-boot-runtime.py
-index 936e3be..0d85518 100644
+index b7ad8f5..65a88e4 100644
 --- a/scripts/build-boot-runtime.py
 +++ b/scripts/build-boot-runtime.py
 @@ -131,11 +131,12 @@ def build_plugin(target, pagesize=None):

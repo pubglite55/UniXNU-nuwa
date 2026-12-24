@@ -60,7 +60,7 @@ iOS 18 ABI 提取从 `7b4d7d5` 开始；`5dee1c9` 增加完整目标并切换 bo
 | `work/UniXNU/` | 较早的 UniXNU checkout | 不凭目录名认定与当前 CI 同版；构建前核对 revision/profiles |
 | `work/UniXNU-upstream/` | 历史 Format 2 主机验证 checkout | 不覆盖、不把旧验证结果当作当前结果 |
 | `work/UniXNU-validate-5ac4cc8/` | 本轮隔离主机验证环境 | UniXNU `1377404` + 五个设备 profile/tool 补丁；结果在 `validation-logs/` |
-| `work/UniXNU-sm8550-common/` | 共享 SoC checkout | 设备 feed 固定 `2dc650ca…`；不无依据升级 |
+| `work/UniXNU-sm8550-common/` | 共享 SoC checkout | 设备 feed 固定 `69cbd21c…`；不无依据升级 |
 | `work/uefi-nuwa/` | nuwa 固件源码 | 与设备仓相邻路径有关，暂不移动 |
 | `work/gen8-rechain/` | iOS 18 本地重链、等长修复和验包脚本 | 含写死路径/版本的实验脚本，逐个识别，不批量运行 |
 | `work/shenglog/` | 已提取的设备日志及解码结果 | 保存原始日志与解析结果，不覆盖不同 boot 的证据 |

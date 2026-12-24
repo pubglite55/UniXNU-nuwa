@@ -35,7 +35,7 @@ index bd230c2..13ebcf6 100644
  
  def git_tree(*steps):
 diff --git a/scripts/build-boot-runtime.py b/scripts/build-boot-runtime.py
-index de5eaa8..a61073a 100644
+index 10aa2e1..5fafaa4 100644
 --- a/scripts/build-boot-runtime.py
 +++ b/scripts/build-boot-runtime.py
 @@ -110,7 +110,8 @@ def resolve_pagesize(request=None):

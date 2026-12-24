@@ -1,5 +1,5 @@
 diff --git a/scripts/build-boot-runtime.py b/scripts/build-boot-runtime.py
-index a61073a..936e3be 100644
+index 5fafaa4..b7ad8f5 100644
 --- a/scripts/build-boot-runtime.py
 +++ b/scripts/build-boot-runtime.py
 @@ -530,6 +530,30 @@ def main():
@@ -33,7 +33,7 @@ index a61073a..936e3be 100644
          appleid_report = None
          appleid_daemons = None
          if request.get('appleid_tool') and request.get('target') != 'macos27':
-@@ -815,7 +839,7 @@ def main():
+@@ -820,7 +844,7 @@ def main():
              candidate.replace(addon)
          if request.get('fingerprint'):
              addon = build_fingerprint_runtime(request, addon, work, out)
@@ -42,7 +42,7 @@ index a61073a..936e3be 100644
                                    or apple_auth_report is not None
                                    or absent_report is not None or music_report is not None or ids_report is not None
                                    or airdrop_report is not None or corefp_report is not None
-@@ -841,7 +865,8 @@ def main():
+@@ -846,7 +870,8 @@ def main():
                  candidate = work / 'runtime-trust.bundle'
                  script('trust-append-module.py', trust, candidate, *missing)
                  trust = out / ('appsync-owner-trust.bundle' if appsync_report else

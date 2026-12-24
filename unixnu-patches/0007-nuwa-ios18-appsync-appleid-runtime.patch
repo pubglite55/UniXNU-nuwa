@@ -1,10 +1,3 @@
-From: nuwa ios18 bring-up
-Subject: [PATCH 0007] Support device appsync_tool, appleid_tool, and ios18 ldid target in runtime builder
-
-Allows board.toml [payload.runtime] to supply device-specific appsync_tool
-(for iOS 18.6.2 22G100), appleid_tool (libFuxiAppleID.dylib + Redwood
-fuxi-anisetted + launchd daemon plist), and UNIXNU_APPSYNC_TARGET for signer.py.
-
 diff --git a/scripts/appsync/signer.py b/scripts/appsync/signer.py
 index eb42291..30dc0ee 100644
 --- a/scripts/appsync/signer.py
@@ -26,10 +19,10 @@ index eb42291..30dc0ee 100644
      identity = dict(sources=SOURCES, builder=sha(__file__), wrapper=sha(ROOT / 'ldid-library.cpp'), sdk=sdk,
                      target=target, openssl_target=openssl_target, ldid_patch=sha(ROOT / 'ldid-adhoc.patch'),
 diff --git a/scripts/build-boot-runtime.py b/scripts/build-boot-runtime.py
-index 60d9069..de5eaa8 100644
+index 60d9069..10aa2e1 100644
 --- a/scripts/build-boot-runtime.py
 +++ b/scripts/build-boot-runtime.py
-@@ -529,6 +529,43 @@ def main():
+@@ -529,6 +529,48 @@ def main():
              addon = out / 'bluetooth-addon.bin'
              candidate.replace(addon)
              (out / 'bluetooth-service.json').write_bytes((bluetooth / 'report.json').read_bytes())
@@ -69,11 +62,16 @@ index 60d9069..de5eaa8 100644
 +                candidate.replace(addon)
 +            if (appleid / 'daemons').is_dir():
 +                appleid_daemons = appleid / 'daemons'
++            if appleid_daemons is not None:
++                candidate = work / 'appleid-daemons-addon.bin'
++                script('addon-add-dir.py', addon, candidate, 'daemons', appleid_daemons)
++                addon = out / 'appleid-daemons-addon.bin'
++                candidate.replace(addon)
 +            (out / 'appleid-service.json').write_bytes((appleid / 'report.json').read_bytes())
          apple_auth_report = None
          apple_auth = None
          if request.get('apple_auth_compat', request.get('target') != 'macos27') and request.get('target') != 'macos27' and addon is not None:
-@@ -552,10 +589,10 @@ def main():
+@@ -552,10 +594,10 @@ def main():
              # A Bluetooth runtime without job overrides (macOS: the system's own jobs start it) needs no merged cache.
              if (request.get('wifi_launchd_cache') or
                      (bluetooth_report is not None and bluetooth_report.get('launchd_job_overrides')) or
@@ -86,7 +84,7 @@ index 60d9069..de5eaa8 100644
                      if src_dir is not None and src_dir.is_dir():
                          for plist_file in sorted(src_dir.glob('*.plist')):
                              shutil.copy2(plist_file, merged_daemons / plist_file.name)
-@@ -575,12 +612,15 @@ def main():
+@@ -575,12 +617,15 @@ def main():
              candidate.replace(addon)
              (out / 'wifi-service.json').write_bytes((wifi / 'report.json').read_bytes())
          elif ((bluetooth_report is not None and bluetooth_report.get('launchd_job_overrides')) or
@@ -103,7 +101,7 @@ index 60d9069..de5eaa8 100644
              cache_work = work / 'bluetooth-cache'
              cache_work.mkdir()
              cache = work / 'bluetooth-xpc/launchd.plist'
-@@ -612,13 +652,18 @@ def main():
+@@ -612,13 +657,18 @@ def main():
              (out / ('firmware-' + stem + '.json')).write_bytes((stage / 'report.json').read_bytes())
          appsync_report = None
          if request.get('appsync'):
@@ -125,7 +123,7 @@ index 60d9069..de5eaa8 100644
              appsync_report = json.loads((appsync / 'report.json').read_text())
              directories = [arg for prefix, directory in appsync_report['directories'].items()
                             for arg in (prefix, appsync / directory)]
-@@ -769,7 +814,7 @@ def main():
+@@ -769,7 +819,7 @@ def main():
              candidate.replace(addon)
          if request.get('fingerprint'):
              addon = build_fingerprint_runtime(request, addon, work, out)
