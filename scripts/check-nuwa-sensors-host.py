@@ -2,7 +2,9 @@
 """Host test for the nuwa SSC/ADSP sensor stack (no hardware, no vendor data).
 
 Compiles package/tests/nuwa_sensors_host.c with the portable sensor sources (protobuf/QMI codec, manager, HID policy,
-SSCPACK1 pack parser, FastRPC metadata/policy, QcomQrtr and ShengQrtr with a stub GLINK channel) and runs it.
+SSCPACK1 pack parser, FastRPC metadata/policy, QcomQrtr and ShengQrtr with a stub GLINK channel) plus the vendored
+drivers/QcomQshSensors FastRPC file service and pack parser, and runs it. --pack feeds an optional SSCPACK1 file
+through the parser (skipped when absent).
 """
 import argparse
 import os
@@ -45,6 +47,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--cc', default=None, help='C compiler (default: clang, gcc or cc from PATH)')
     parser.add_argument('--no-sanitize', action='store_true')
+    parser.add_argument('--pack', default=None,
+                        help='optional SSCPACK1 sensors pack (e.g. a built sensors-pack.bin); the pack-file checks '
+                             'are skipped unless the given path exists')
     args = parser.parse_args()
     cc = find_cc(args.cc)
     if not cc:
@@ -59,6 +64,15 @@ def main():
         kit_flags = ['-I', str(soc / 'sensors'), '-DNUWA_SENSORS_KIT_INTEROP=1']
     else:
         print('SKIP nuwa sensors kit interop: sm8550-common sensors kits not found')
+    qsh = ROOT / 'drivers/QcomQshSensors'
+    qsh_inputs = ('SensorsPack.c', 'SensorsRpc.c', 'SensorsPack.h', 'SensorsRpc.h', 'SensorsText.h')
+    qsh_flags = []
+    qsh_sources = []
+    if all((qsh / name).is_file() for name in qsh_inputs):
+        qsh_sources = [qsh / 'SensorsPack.c', qsh / 'SensorsRpc.c']
+        qsh_flags = ['-I', str(qsh), '-DNUWA_SENSORS_QSH_RPC=1']
+    else:
+        print('SKIP nuwa sensors QSH RPC: drivers/QcomQshSensors sources not found')
     suffix = '.exe' if os.name == 'nt' else ''
     sources = [
         PACKAGE / 'tests/nuwa_sensors_host.c',
@@ -69,17 +83,27 @@ def main():
         PACKAGE / 'NuwaSensorsRpc.c',
         PACKAGE / 'QcomQrtr.c',
         PACKAGE / 'ShengQrtr.c',
+        *qsh_sources,
     ]
     with tempfile.TemporaryDirectory(prefix='nuwa-sensors-host-') as td:
         exe = Path(td) / ('nuwa_sensors_host' + suffix)
         cmd = [cc, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', *san, '-I', str(PACKAGE), *kit_flags,
-               *[str(s) for s in sources], '-o', str(exe)]
+               *qsh_flags, *[str(s) for s in sources], '-o', str(exe)]
         result = subprocess.run(cmd, text=True, capture_output=True)
         if result.returncode != 0:
             print(result.stdout + result.stderr, file=sys.stderr)
             print('FAIL nuwa sensors host: compile failed', file=sys.stderr)
             return 1
-        run = subprocess.run([str(exe)], text=True, capture_output=True)
+        run_args = [str(exe)]
+        if args.pack:
+            pack = Path(args.pack).expanduser()
+            if pack.is_file():
+                run_args += ['--pack', str(pack.resolve())]
+            else:
+                print(f'SKIP nuwa sensors qsh pack: file not found: {args.pack}')
+        else:
+            print('SKIP nuwa sensors qsh pack: no --pack given')
+        run = subprocess.run(run_args, text=True, capture_output=True)
         output = (run.stdout or '') + (run.stderr or '')
         lines = output.strip().splitlines()
         if run.returncode != 0:

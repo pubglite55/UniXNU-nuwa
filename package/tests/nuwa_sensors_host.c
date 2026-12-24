@@ -2388,8 +2388,842 @@ static void test_kit_interop(void)
 }
 #endif
 
-int main(void)
+#ifdef NUWA_SENSORS_QSH_RPC
+/* ---- QcomQshSensors FastRPC file service + SSCPACK1 parser (S1.1) ----
+ * Vendored drivers/QcomQshSensors (UniXNU/QcomQshSensors c6d6e7a): pure-C SSCPACK1 pack parser and the
+ * adsp_default_listener / apps_std / apps_mem reverse file service driven through a mock SsrOps table. */
+#include "SensorsPack.h"
+#include "SensorsRpc.h"
+
+typedef struct {
+    const char *name;
+    const char *data;
+    uint32_t size;
+    uint32_t flags;
+} QshPackFile;
+
+static void qsh_put32(uint8_t *p, uint32_t v)
 {
+    for (unsigned i = 0; i < 4; ++i) p[i] = (uint8_t)(v >> (8 * i));
+}
+
+static void qsh_put64(uint8_t *p, uint64_t v)
+{
+    qsh_put32(p, (uint32_t)v);
+    qsh_put32(p + 4, (uint32_t)(v >> 32));
+}
+
+static uint32_t qsh_le32(const uint8_t *p)
+{
+    return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
+}
+
+static uint64_t qsh_le64(const uint8_t *p)
+{
+    return (uint64_t)qsh_le32(p) | (uint64_t)qsh_le32(p + 4) << 32;
+}
+
+/* Builds an SSCPACK1 image from entries already sorted bytewise by name. */
+static uint32_t qsh_pack_build(uint8_t *out, uint32_t cap, const QshPackFile *files, unsigned count)
+{
+    if (!count || count > SSP_MAX_ENTRIES) return 0;
+    uint32_t names = 0, data = 0;
+    for (unsigned i = 0; i < count; ++i) {
+        names += (uint32_t)strlen(files[i].name) + 1u;
+        if (!(files[i].flags & SSP_DIRECTORY)) data += files[i].size;
+    }
+    const uint32_t table = (uint32_t)count * SSP_ENTRY;
+    if (names > SSP_MAX_NAMES) return 0;
+    const uint32_t total = SSP_HEADER + table + names + data;
+    if (total > cap) return 0;
+    memset(out, 0, total);
+    memcpy(out, "SSCPACK1", 8);
+    qsh_put32(out + 8, (uint32_t)count);
+    qsh_put32(out + 12, names);
+    qsh_put64(out + 16, total);
+    uint32_t name_at = 0, data_at = SSP_HEADER + table + names;
+    for (unsigned i = 0; i < count; ++i) {
+        const uint32_t len = (uint32_t)strlen(files[i].name) + 1u;
+        memcpy(out + SSP_HEADER + table + name_at, files[i].name, len);
+        uint8_t *e = out + SSP_HEADER + (uint32_t)i * SSP_ENTRY;
+        qsh_put32(e + 16, name_at);
+        qsh_put32(e + 20, files[i].flags);
+        if (!(files[i].flags & SSP_DIRECTORY)) {
+            qsh_put64(e, data_at);
+            qsh_put64(e + 8, files[i].size);
+            if (files[i].size) memcpy(out + data_at, files[i].data, files[i].size);
+            data_at += files[i].size;
+        }
+        name_at += len;
+    }
+    uint32_t sum = 0;
+    for (uint32_t i = 0; i < table + names; ++i) sum += out[SSP_HEADER + i];
+    qsh_put32(out + 24, sum);
+    return total;
+}
+
+static void qsh_pack_resum(uint8_t *pack, const SspHeader *h)
+{
+    const uint32_t bytes = ssp_table_bytes(h);
+    uint32_t sum = 0;
+    for (uint32_t i = 0; i < bytes; ++i) sum += pack[SSP_HEADER + i];
+    qsh_put32(pack + 24, sum);
+}
+
+static void qsh_test_pack(void)
+{
+    static const QshPackFile two[] = {
+        {"/vendor", 0, 0, SSP_DIRECTORY},
+        {"/vendor/a.json", "ok", 2, 0},
+    };
+    static const QshPackFile unsorted[] = {
+        {"/vendor/a.json", "ok", 2, 0},
+        {"/vendor", 0, 0, SSP_DIRECTORY},
+    };
+    static uint8_t pack[512], work[512];
+    const uint32_t total = qsh_pack_build(pack, (uint32_t)sizeof pack, two, 2);
+    CHECK(total > 0);
+    SspHeader h;
+    CHECK_EQ(ssp_header(pack, total, &h), 0);
+    CHECK_EQ(h.count, 2);
+    CHECK_EQ(h.names, (uint32_t)sizeof "/vendor" + (uint32_t)sizeof "/vendor/a.json");
+    CHECK_EQ(h.total, (uint64_t)total);
+    CHECK_EQ(ssp_header(pack, SSP_HEADER - 1, &h), -1);
+    memcpy(work, pack, total);
+    work[0] = 'X';
+    CHECK_EQ(ssp_header(work, total, &h), -1);
+
+    const uint32_t data_start = SSP_HEADER + 2u * SSP_ENTRY + (uint32_t)sizeof "/vendor" +
+                                (uint32_t)sizeof "/vendor/a.json";
+    SspPack p;
+    CHECK_EQ(ssp_open(&p, &h, pack + SSP_HEADER), 0);
+    CHECK_EQ(ssp_find(&p, "/vendor"), 0);
+    CHECK_EQ(ssp_find(&p, "/vendor/a.json"), 1);
+    CHECK_EQ(ssp_find(&p, "/vendor/b.json"), -1);
+    SspEntry e;
+    ssp_entry(&p, 1u, &e);
+    CHECK_EQ(e.offset, data_start);
+    CHECK_EQ(e.size, 2);
+    CHECK_EQ(e.flags, 0);
+    CHECK(strcmp(e.name, "/vendor/a.json") == 0);
+    ssp_entry(&p, 0u, &e);
+    CHECK_EQ(e.flags, (uint32_t)SSP_DIRECTORY);
+    CHECK_EQ(e.size, 0);
+    uint32_t cursor = 0;
+    const char *leaf = 0;
+    CHECK_EQ(ssp_child(&p, 0u, &cursor, &e, &leaf), 1);
+    CHECK(leaf && strcmp(leaf, "a.json") == 0);
+    CHECK(strcmp(e.name, "/vendor/a.json") == 0);
+    CHECK_EQ(ssp_child(&p, 0u, &cursor, &e, &leaf), 0);
+    CHECK_EQ(ssp_child(&p, 99u, &cursor, &e, &leaf), 0);
+
+    /* checksum mismatch */
+    memcpy(work, pack, total);
+    work[SSP_HEADER] ^= 0x40;
+    CHECK_EQ(ssp_open(&p, &h, work + SSP_HEADER), -1);
+
+    /* unsorted names */
+    const uint32_t unsorted_len = qsh_pack_build(work, (uint32_t)sizeof work, unsorted, 2);
+    CHECK(unsorted_len > 0);
+    SspHeader hu;
+    CHECK_EQ(ssp_header(work, unsorted_len, &hu), 0);
+    CHECK_EQ(ssp_open(&p, &hu, work + SSP_HEADER), -1);
+
+    /* file slice running past the end of the file */
+    memcpy(work, pack, total);
+    qsh_put64(work + SSP_HEADER + SSP_ENTRY, data_start);
+    qsh_put64(work + SSP_HEADER + SSP_ENTRY + 8, (uint64_t)total);
+    qsh_pack_resum(work, &h);
+    CHECK_EQ(ssp_open(&p, &h, work + SSP_HEADER), -1);
+
+    /* file offset inside the header */
+    memcpy(work, pack, total);
+    qsh_put64(work + SSP_HEADER + SSP_ENTRY, 32);
+    qsh_put64(work + SSP_HEADER + SSP_ENTRY + 8, 2);
+    qsh_pack_resum(work, &h);
+    CHECK_EQ(ssp_open(&p, &h, work + SSP_HEADER), -1);
+
+    /* directory with a non-zero offset */
+    memcpy(work, pack, total);
+    qsh_put64(work + SSP_HEADER, 1);
+    qsh_pack_resum(work, &h);
+    CHECK_EQ(ssp_open(&p, &h, work + SSP_HEADER), -1);
+
+    /* canonicalisation: aliases, dot segments, clamping, capacity */
+    char canon[SSP_PATH];
+    int n = ssp_path("/system/vendor/./a.json", 23u, canon, sizeof canon);
+    CHECK(n > 0 && strcmp(canon, "/vendor/a.json") == 0);
+    n = ssp_path("/persist/sensors/registry", (uint32_t)strlen("/persist/sensors/registry"), canon, sizeof canon);
+    CHECK(n > 0 && strcmp(canon, "/mnt/vendor/persist/sensors/registry") == 0);
+    n = ssp_path("/vendor//etc/../a.json", (uint32_t)strlen("/vendor//etc/../a.json"), canon, sizeof canon);
+    CHECK(n > 0 && strcmp(canon, "/vendor/a.json") == 0);
+    n = ssp_path("/../../vendor/a.json", (uint32_t)strlen("/../../vendor/a.json"), canon, sizeof canon);
+    CHECK(n > 0 && strcmp(canon, "/vendor/a.json") == 0);
+    n = ssp_path("/vendor/", (uint32_t)strlen("/vendor/"), canon, sizeof canon);
+    CHECK(n > 0 && strcmp(canon, "/vendor") == 0);
+    n = ssp_path("/", 1u, canon, sizeof canon);
+    CHECK(n == 1 && strcmp(canon, "/") == 0);
+    CHECK_EQ(ssp_path("vendor/a.json", (uint32_t)strlen("vendor/a.json"), canon, sizeof canon), -1);
+    CHECK_EQ(ssp_path("/vendor/a.json", 0u, canon, sizeof canon), -1);
+    char tiny[5];
+    CHECK_EQ(ssp_path("/vendor/a.json", (uint32_t)strlen("/vendor/a.json"), tiny, sizeof tiny), -1);
+
+    SspPack empty;
+    memset(&empty, 0, sizeof empty);
+    CHECK_EQ(ssp_find(&empty, "/vendor"), -1);
+    cursor = 0;
+    CHECK_EQ(ssp_child(&empty, 0u, &cursor, &e, &leaf), 0);
+}
+
+static void qsh_test_pack_file(const char *path)
+{
+    static uint8_t buf[1u << 20];
+    FILE *f = fopen(path, "rb");
+    if (!f) {
+        printf("SKIP nuwa sensors qsh pack: cannot open %s\n", path);
+        return;
+    }
+    const size_t size = fread(buf, 1, sizeof buf, f);
+    fclose(f);
+    CHECK(size > SSP_HEADER);
+    SspHeader h;
+    const int hrc = ssp_header(buf, (uint32_t)size, &h);
+    CHECK_EQ(hrc, 0);
+    if (hrc) return;
+    CHECK_EQ(h.total, (uint64_t)size);
+    if (h.total != 194080u) printf("NOTE nuwa sensors qsh pack: %s is not the nuwa OS3.0.312.0.WMBCNXM pack (194080 B)\n", path);
+    CHECK_EQ(h.total, 194080u);
+    CHECK_EQ(h.count, 69u);
+    SspPack p;
+    CHECK_EQ(ssp_open(&p, &h, buf + SSP_HEADER), 0);
+    unsigned files = 0, dirs = 0;
+    for (uint32_t i = 0; i < p.count; ++i) {
+        SspEntry e;
+        ssp_entry(&p, i, &e);
+        if (e.flags & SSP_DIRECTORY) dirs++; else files++;
+    }
+    CHECK_EQ(files, 61u);
+    CHECK_EQ(dirs, 8u);
+    static const char *const spot[] = {
+        "/odm/etc/sensors/config/sm8550_default_sensors.json",
+        "/odm/etc/sensors/config/lightSensorConfig.json",
+        "/vendor/etc/sensors/hals.conf",
+        "/vendor/etc/sensors/sns_reg_config",
+        "/vendor/etc/sensors/config/chre_dynamic_sensors.json",
+    };
+    for (unsigned i = 0; i < sizeof spot / sizeof spot[0]; ++i) {
+        const int idx = ssp_find(&p, spot[i]);
+        CHECK(idx >= 0);
+        if (idx >= 0) {
+            SspEntry e;
+            ssp_entry(&p, (uint32_t)idx, &e);
+            CHECK_EQ(e.flags, 0u);
+            CHECK(e.size > 0);
+            CHECK(e.offset >= SSP_HEADER && e.offset + e.size <= h.total);
+        }
+    }
+    const int hals = ssp_find(&p, "/vendor/etc/sensors/hals.conf");
+    if (hals >= 0) {
+        SspEntry e;
+        ssp_entry(&p, (uint32_t)hals, &e);
+        CHECK(e.size >= 8 && memcmp(buf + e.offset, "sensors.", 8) == 0);
+    }
+    const int def = ssp_find(&p, "/odm/etc/sensors/config/sm8550_default_sensors.json");
+    if (def >= 0) {
+        SspEntry e;
+        ssp_entry(&p, (uint32_t)def, &e);
+        CHECK(e.size > 0 && buf[e.offset] == '{');
+    }
+    char canon[SSP_PATH];
+    const char *alias = "/system/vendor/etc/sensors/hals.conf";
+    CHECK(ssp_path(alias, (uint32_t)strlen(alias), canon, sizeof canon) > 0);
+    CHECK(strcmp(canon, "/vendor/etc/sensors/hals.conf") == 0);
+    CHECK(ssp_find(&p, canon) >= 0);
+    const char *pdir = "/persist/sensors/registry/registry";
+    CHECK(ssp_path(pdir, (uint32_t)strlen(pdir), canon, sizeof canon) > 0);
+    CHECK(strcmp(canon, "/mnt/vendor/persist/sensors/registry/registry") == 0);
+}
+
+enum {
+    QshKindAttach, QshKindOpen, QshKindRegister, QshKindClose, QshKindInit2, QshKindNext2, QshKindMmap,
+    QshKindOther, QshKindCount
+};
+
+typedef struct {
+    uint8_t *base;
+    uint32_t used, cap;
+} QshRpcPool;
+
+typedef struct {
+    SsrCore *core;
+    uint8_t *arena;
+    const uint8_t *pack;
+    uint32_t pack_len;
+    int pack_state;
+    QshRpcPool *pool;
+    uint32_t pending_handle, pending_sc, pending_len;
+    int has_call;
+    int inject_stray_before, inject_stray_after, inject_wrong_pd;
+    int32_t last_result;
+    uint32_t last_out_len;
+    uint8_t last_out[4096];
+    uint64_t mmap_pa;
+    uint32_t sends, bad_msg;
+    uint32_t attach_pid, attach_proc, open_pid;
+    int open_name_ok;
+    uint32_t kinds[32];
+    unsigned kind_count;
+    unsigned kind_tally[QshKindCount];
+} QshRpcDsp;
+
+static uint64_t qsh_mock_now(void *ctx) { (void)ctx; return 1000ULL; }
+static void qsh_mock_wait(void *ctx, uint32_t ms) { (void)ctx; (void)ms; }
+static void qsh_mock_trace(void *ctx, const char *line) { (void)ctx; (void)line; }
+static void qsh_mock_publish(void *ctx) { (void)ctx; }
+static int qsh_mock_prepare(void *ctx) { (void)ctx; return 0; }
+
+static int qsh_mock_pack_size(void *ctx, uint64_t *size)
+{
+    QshRpcDsp *d = (QshRpcDsp *)ctx;
+    if (d->pack_state == SsrPackOk) {
+        *size = d->pack_len;
+        return SsrPackOk;
+    }
+    return d->pack_state;
+}
+
+static int qsh_mock_pack_read(void *ctx, uint64_t offset, void *to, uint32_t length)
+{
+    QshRpcDsp *d = (QshRpcDsp *)ctx;
+    if (d->pack_state != SsrPackOk || !d->pack || offset > d->pack_len || length > d->pack_len - offset) return -1;
+    memcpy(to, d->pack + offset, length);
+    return 0;
+}
+
+static void *qsh_mock_alloc(void *ctx, uint32_t bytes)
+{
+    QshRpcDsp *d = (QshRpcDsp *)ctx;
+    QshRpcPool *pool = d->pool;
+    const uint32_t need = (bytes + 7u) & ~7u;
+    if (!pool || need > pool->cap - pool->used) return 0;
+    void *p = pool->base + pool->used;
+    pool->used += need;
+    memset(p, 0, need);
+    return p;
+}
+
+static int qsh_mock_send(void *ctx, const uint8_t *message, uint32_t length)
+{
+    QshRpcDsp *d = (QshRpcDsp *)ctx;
+    d->sends++;
+    if (length != SSR_MESSAGE) d->bad_msg++;
+    if (length < SSR_MESSAGE) return -1;
+    const uint64_t call_ctx = qsh_le64(message + 8);
+    const uint32_t pid = qsh_le32(message);
+    const uint32_t proc = qsh_le32(message + 4);
+    const uint32_t handle = qsh_le32(message + 16);
+    const uint32_t sc = qsh_le32(message + 20);
+    const uint32_t method = (sc >> 24) & 0x1fu;
+    if ((call_ctx & 0xffu) != SSR_PD_SENSORS) d->bad_msg++;
+    unsigned kind = QshKindOther;
+    if (handle == 1 && method == 0) {
+        kind = QshKindAttach;
+        d->attach_pid = pid;
+        d->attach_proc = proc;
+    } else if (handle == 0 && method == 0) {
+        kind = QshKindOpen;
+        d->open_pid = pid;
+        d->open_name_ok = memcmp(d->arena + 0x400 + 16, "adsp_default_listener", 22u) == 0;
+        qsh_put32(d->arena + 0x800, 99u);
+        qsh_put32(d->arena + 0x804, 0u);
+    } else if (handle == 3 && method == 4) {
+        kind = QshKindNext2;
+        d->last_result = (int32_t)qsh_le32(d->arena + 0x404);
+        d->last_out_len = qsh_le32(d->arena + 0x408);
+        if (d->last_out_len && d->last_out_len <= sizeof d->last_out)
+            memcpy(d->last_out, d->arena + 0x10000, d->last_out_len);
+        if (d->has_call) {
+            qsh_put32(d->arena + 0x800, 0x1234u);
+            qsh_put32(d->arena + 0x804, d->pending_handle);
+            qsh_put32(d->arena + 0x808, d->pending_sc);
+            qsh_put32(d->arena + 0x80c, d->pending_len);
+            d->has_call = 0;
+        } else {
+            uint8_t rsp[12];
+            qsh_put64(rsp, call_ctx);
+            qsh_put32(rsp + 8, (uint32_t)SSR_EINTERRUPTED);
+            ssr_core_receive(d->core, rsp, (uint32_t)sizeof rsp);
+            return 0;
+        }
+    } else if (handle == 1 && method == 4) {
+        kind = QshKindMmap;
+        qsh_put64(d->arena + 0x800, d->mmap_pa);
+    } else if (handle == 99 && method == 0) {
+        kind = QshKindRegister;
+    } else if (handle == 0 && method == 1) {
+        kind = QshKindClose;
+    } else if (handle == 3 && method == 3) {
+        kind = QshKindInit2;
+    }
+    if (d->kind_count < sizeof d->kinds / sizeof d->kinds[0]) d->kinds[d->kind_count++] = (uint32_t)kind;
+    d->kind_tally[kind]++;
+    {
+        uint8_t rsp[12];
+        if (d->inject_stray_before) {
+            qsh_put64(rsp, 0xdead0000ULL | SSR_PD_SENSORS);
+            qsh_put32(rsp + 8, 77u);
+            ssr_core_receive(d->core, rsp, (uint32_t)sizeof rsp);
+            d->inject_stray_before = 0;
+        }
+        if (d->inject_wrong_pd) {
+            uint8_t bad[12];
+            qsh_put64(bad, call_ctx ^ 1u);
+            qsh_put32(bad + 8, 0x7777u);
+            ssr_core_receive(d->core, bad, (uint32_t)sizeof bad);
+            d->inject_wrong_pd = 0;
+        }
+        qsh_put64(rsp, call_ctx);
+        qsh_put32(rsp + 8, 0u);
+        ssr_core_receive(d->core, rsp, (uint32_t)sizeof rsp);
+        if (d->inject_stray_after) {
+            qsh_put64(rsp, 0xbeef0000ULL | SSR_PD_SENSORS);
+            qsh_put32(rsp + 8, 88u);
+            ssr_core_receive(d->core, rsp, (uint32_t)sizeof rsp);
+            d->inject_stray_after = 0;
+        }
+    }
+    return 0;
+}
+
+static SsrOps qsh_rpc_ops = {
+    0, qsh_mock_now, qsh_mock_send, qsh_mock_wait, qsh_mock_trace, qsh_mock_publish, qsh_mock_prepare,
+    qsh_mock_pack_size, qsh_mock_pack_read, qsh_mock_alloc
+};
+
+static void qsh_rpc_start(QshRpcDsp *d, SsrCore *core, uint8_t *arena, uint8_t *bounce, QshRpcPool *pool,
+                          const uint8_t *pack, uint32_t pack_len, int pack_state)
+{
+    memset(d, 0, sizeof *d);
+    d->core = core;
+    d->arena = arena;
+    d->pack = pack;
+    d->pack_len = pack_len;
+    d->pack_state = pack_state;
+    d->pool = pool;
+    d->mmap_pa = 0x12345000ULL;
+    qsh_rpc_ops.context = d;
+    const SsrConfig cfg = {arena, 0xd0800000ULL, SSR_ARENA_BYTES, bounce, 4242u, 4u, 1u};
+    ssr_core_init(core, &qsh_rpc_ops, &cfg);
+    ssr_core_channel(core, 1);
+    for (int i = 0; i < 20 && core->status.stage != SsrStListen; ++i) ssr_core_step(core);
+}
+
+static uint32_t qsh_pack_call(uint8_t *blob, const uint8_t *const *in, const uint32_t *in_n, unsigned in_c,
+                              const uint32_t *out_n, unsigned out_c)
+{
+    uint32_t at = 0;
+    for (unsigned i = 0; i < in_c; ++i) {
+        qsh_put32(blob + at, in_n[i]);
+        at += 4;
+        if (in_n[i]) {
+            at = (at + 7u) & ~7u;
+            memcpy(blob + at, in[i], in_n[i]);
+            at += in_n[i];
+        }
+    }
+    for (unsigned i = 0; i < out_c; ++i) {
+        qsh_put32(blob + at, out_n[i]);
+        at += 4;
+    }
+    return at;
+}
+
+static int32_t qsh_rpc_invoke(QshRpcDsp *d, uint32_t handle, uint32_t sc, uint32_t in_len)
+{
+    d->pending_handle = handle;
+    d->pending_sc = sc;
+    d->pending_len = in_len;
+    d->has_call = 1;
+    ssr_core_step(d->core);
+    d->has_call = 0;
+    ssr_core_step(d->core);
+    return d->last_result;
+}
+
+static int32_t qsh_rpc_raw(QshRpcDsp *d, uint32_t handle, uint32_t sc, const uint8_t *const *in,
+                           const uint32_t *in_n, unsigned in_c, const uint32_t *out_n, unsigned out_c)
+{
+    const uint32_t len = qsh_pack_call(d->arena + 0x1000, in, in_n, in_c, out_n, out_c);
+    return qsh_rpc_invoke(d, handle, sc, len);
+}
+
+static int32_t qsh_rpc_std(QshRpcDsp *d, uint32_t sc, const uint8_t *const *in, const uint32_t *in_n,
+                           unsigned in_c, const uint32_t *out_n, unsigned out_c)
+{
+    return qsh_rpc_raw(d, 1u, sc, in, in_n, in_c, out_n, out_c);
+}
+
+/* Out buffer index of the last reply (the blob repeats each out buffer's length up front, 8-byte aligned). */
+static const uint8_t *qsh_out_buf(const QshRpcDsp *d, unsigned index)
+{
+    uint32_t at = 0;
+    for (unsigned i = 0; i <= index; ++i) {
+        if (at + 4u > d->last_out_len) return 0;
+        const uint32_t n = qsh_le32(d->last_out + at);
+        at += 4u;
+        if (!n) {
+            if (i == index) return d->last_out + at;
+            continue;
+        }
+        at = (at + 7u) & ~7u;
+        if (i == index) return at + n <= d->last_out_len ? d->last_out + at : 0;
+        at += n;
+    }
+    return 0;
+}
+
+static int32_t qsh_rpc_stat(QshRpcDsp *d, const char *path, uint32_t *mode)
+{
+    uint8_t m31[4];
+    qsh_put32(m31, 31u);
+    const uint8_t *in[2] = {m31, (const uint8_t *)path};
+    const uint32_t in_n[2] = {4u, (uint32_t)strlen(path) + 1u};
+    const uint32_t out_n[1] = {96u};
+    const int32_t rc = qsh_rpc_std(d, (31u << 24) | (2u << 16) | (1u << 8), in, in_n, 2, out_n, 1);
+    if (mode) {
+        const uint8_t *o = rc == SSR_OK ? qsh_out_buf(d, 0) : 0;
+        *mode = o ? qsh_le32(o + 24) : 0u;
+    }
+    return rc;
+}
+
+static int32_t qsh_rpc_open_file(QshRpcDsp *d, const char *path, const char *mode, uint32_t *fd)
+{
+    uint8_t zero4[4] = {0, 0, 0, 0};
+    const uint8_t *in[3] = {zero4, (const uint8_t *)path, (const uint8_t *)mode};
+    const uint32_t in_n[3] = {4u, (uint32_t)strlen(path) + 1u, (uint32_t)strlen(mode) + 1u};
+    const uint32_t out_n[1] = {4u};
+    const int32_t rc = qsh_rpc_std(d, (0u << 24) | (3u << 16) | (1u << 8), in, in_n, 3, out_n, 1);
+    if (rc == SSR_OK && fd) {
+        const uint8_t *o = qsh_out_buf(d, 0);
+        *fd = o ? qsh_le32(o) : 0u;
+    }
+    return rc;
+}
+
+static int32_t qsh_rpc_read_file(QshRpcDsp *d, uint32_t fd, uint32_t asked, uint8_t *buf, uint32_t *got)
+{
+    uint8_t hdr[8];
+    qsh_put32(hdr, fd);
+    qsh_put32(hdr + 4, asked);
+    const uint8_t *in[1] = {hdr};
+    const uint32_t in_n[1] = {8u};
+    const uint32_t out_n[2] = {8u, asked};
+    const int32_t rc = qsh_rpc_std(d, (4u << 24) | (1u << 16) | (2u << 8), in, in_n, 1, out_n, 2);
+    if (got) *got = 0;
+    if (rc == SSR_OK) {
+        const uint8_t *o0 = qsh_out_buf(d, 0);
+        const uint8_t *o1 = qsh_out_buf(d, 1);
+        const uint32_t n = o0 ? qsh_le32(o0) : 0u;
+        if (got) *got = n;
+        if (buf && o1 && n <= asked) memcpy(buf, o1, n);
+    }
+    return rc;
+}
+
+static int32_t qsh_rpc_write_file(QshRpcDsp *d, uint32_t fd, const void *data, uint32_t n)
+{
+    uint8_t hdr[8];
+    qsh_put32(hdr, fd);
+    qsh_put32(hdr + 4, n);
+    const uint8_t *in[2] = {hdr, (const uint8_t *)data};
+    const uint32_t in_n[2] = {8u, n};
+    const uint32_t out_n[1] = {8u};
+    return qsh_rpc_std(d, (5u << 24) | (2u << 16) | (1u << 8), in, in_n, 2, out_n, 1);
+}
+
+static int32_t qsh_rpc_close_file(QshRpcDsp *d, uint32_t fd)
+{
+    uint8_t fdn[4];
+    qsh_put32(fdn, fd);
+    const uint8_t *in[1] = {fdn};
+    const uint32_t in_n[1] = {4u};
+    return qsh_rpc_std(d, (3u << 24) | (1u << 16), in, in_n, 1, 0, 0);
+}
+
+static int32_t qsh_rpc_exists(QshRpcDsp *d, const char *path, int *found)
+{
+    uint8_t zero4[4] = {0, 0, 0, 0};
+    const uint8_t *in[2] = {zero4, (const uint8_t *)path};
+    const uint32_t in_n[2] = {4u, (uint32_t)strlen(path) + 1u};
+    const uint32_t out_n[1] = {1u};
+    const int32_t rc = qsh_rpc_std(d, (22u << 24) | (2u << 16) | (1u << 8), in, in_n, 2, out_n, 1);
+    if (found) {
+        const uint8_t *o = rc == SSR_OK ? qsh_out_buf(d, 0) : 0;
+        *found = o ? (int)o[0] : 0;
+    }
+    return rc;
+}
+
+static int32_t qsh_rpc_open_env(QshRpcDsp *d, const char *env, const char *name, const char *mode, uint32_t *fd)
+{
+    uint8_t zero4[4] = {0, 0, 0, 0};
+    const uint8_t *in[5] = {zero4, (const uint8_t *)env, (const uint8_t *)"/", (const uint8_t *)name,
+                            (const uint8_t *)mode};
+    const uint32_t in_n[5] = {4u, (uint32_t)strlen(env) + 1u, 2u, (uint32_t)strlen(name) + 1u,
+                              (uint32_t)strlen(mode) + 1u};
+    const uint32_t out_n[1] = {4u};
+    const int32_t rc = qsh_rpc_std(d, (19u << 24) | (5u << 16) | (1u << 8), in, in_n, 5, out_n, 1);
+    if (rc == SSR_OK && fd) {
+        const uint8_t *o = qsh_out_buf(d, 0);
+        *fd = o ? qsh_le32(o) : 0u;
+    }
+    return rc;
+}
+
+static int32_t qsh_rpc_open_iface(QshRpcDsp *d, const char *name, uint32_t *handle)
+{
+    uint8_t zero4[4] = {0, 0, 0, 0};
+    const uint8_t *in[2] = {zero4, (const uint8_t *)name};
+    const uint32_t in_n[2] = {4u, (uint32_t)strlen(name) + 1u};
+    const uint32_t out_n[2] = {8u, 8u};
+    const int32_t rc = qsh_rpc_raw(d, 0u, (0u << 24) | (2u << 16) | (2u << 8), in, in_n, 2, out_n, 2);
+    if (rc == SSR_OK && handle) {
+        const uint8_t *o = qsh_out_buf(d, 0);
+        *handle = o ? qsh_le32(o) : 0u;
+    }
+    return rc;
+}
+
+static int32_t qsh_rpc_mem(QshRpcDsp *d, uint32_t rflags, uint32_t bytes, uint32_t *dsp_pa)
+{
+    uint8_t mem_in[32];
+    memset(mem_in, 0, sizeof mem_in);
+    qsh_put32(mem_in + 8, rflags);
+    qsh_put64(mem_in + 24, bytes);
+    const uint8_t *in[1] = {mem_in};
+    const uint32_t in_n[1] = {32u};
+    const uint32_t out_n[1] = {16u};
+    const int32_t rc = qsh_rpc_raw(d, 2u, (2u << 24) | (1u << 16) | (1u << 8), in, in_n, 1, out_n, 1);
+    if (rc == SSR_OK && dsp_pa) {
+        const uint8_t *o = qsh_out_buf(d, 0);
+        *dsp_pa = o ? qsh_le32(o + 8) : 0u;
+    }
+    return rc;
+}
+
+static void qsh_test_rpc(void)
+{
+    static const QshPackFile rfiles[] = {
+        {"/vendor", 0, 0, SSP_DIRECTORY},
+        {"/vendor/etc", 0, 0, SSP_DIRECTORY},
+        {"/vendor/etc/sensors", 0, 0, SSP_DIRECTORY},
+        {"/vendor/etc/sensors/config", 0, 0, SSP_DIRECTORY},
+        {"/vendor/etc/sensors/config/test.json", "{\"a\":1}", 7, 0},
+    };
+    static uint8_t pack[4096];
+    static uint8_t arena[SSR_ARENA_BYTES];
+    static uint8_t bounce[SSR_BOUNCE];
+    static uint8_t pool[4u << 20];
+    static SsrCore core;
+    QshRpcPool memory = {pool, 0, (uint32_t)sizeof pool};
+    QshRpcDsp d;
+    const uint32_t plen = qsh_pack_build(pack, (uint32_t)sizeof pack, rfiles,
+                                         (unsigned)(sizeof rfiles / sizeof rfiles[0]));
+    CHECK(plen > 0);
+    qsh_rpc_start(&d, &core, arena, bounce, &memory, pack, plen, SsrPackOk);
+    CHECK_EQ(core.status.stage, SsrStListen);
+    CHECK_EQ(d.kind_count, 5u);
+    CHECK_EQ(d.kinds[0], (uint32_t)QshKindAttach);
+    CHECK_EQ(d.kinds[1], (uint32_t)QshKindOpen);
+    CHECK_EQ(d.kinds[2], (uint32_t)QshKindRegister);
+    CHECK_EQ(d.kinds[3], (uint32_t)QshKindClose);
+    CHECK_EQ(d.kinds[4], (uint32_t)QshKindInit2);
+    CHECK_EQ(d.sends, 5u);
+    CHECK_EQ(d.bad_msg, 0u);
+    CHECK_EQ(d.attach_pid, 0u);
+    CHECK_EQ(d.attach_proc, 4242u);
+    CHECK_EQ(d.open_pid, 4242u);
+    CHECK_EQ(d.open_name_ok, 1);
+    CHECK_EQ(core.status.attaches, 1u);
+
+    const char reg_dir[] = "/mnt/vendor/persist/sensors/registry/registry";
+    const char soc_path[] = "/sys/devices/soc0/hw_platform";
+    const char pack_path[] = "/vendor/etc/sensors/config/test.json";
+    uint32_t mode = 0, fd = 0, got = 0;
+    uint8_t buf[32];
+
+    /* seeded defaults (absent from the pack) + a pack file read end to end */
+    CHECK_EQ(qsh_rpc_stat(&d, reg_dir, &mode), SSR_OK);
+    CHECK_EQ(mode, 040755u);
+    CHECK_EQ(core.status.stage, SsrStServing);
+    CHECK_EQ(qsh_rpc_open_file(&d, pack_path, "r", &fd), SSR_OK);
+    CHECK(fd >= 16u);
+    CHECK_EQ(qsh_rpc_read_file(&d, fd, 7u, buf, &got), SSR_OK);
+    CHECK_EQ(got, 7u);
+    CHECK(memcmp(buf, "{\"a\":1}", 7u) == 0);
+    CHECK_EQ(qsh_rpc_close_file(&d, fd), SSR_OK);
+    CHECK_EQ(qsh_rpc_open_file(&d, soc_path, "r", &fd), SSR_OK);
+    got = 0;
+    CHECK_EQ(qsh_rpc_read_file(&d, fd, 4u, buf, &got), SSR_OK);
+    CHECK_EQ(got, 4u);
+    CHECK(memcmp(buf, "MTP\n", 4u) == 0);
+    CHECK_EQ(qsh_rpc_close_file(&d, fd), SSR_OK);
+
+    /* unknown file: EFAILED and the first missing path recorded */
+    const uint32_t missing_before = core.status.missing;
+    CHECK_EQ(qsh_rpc_open_file(&d, "/vendor/etc/sensors/config/missing.json", "r", &fd), SSR_EFAILED);
+    CHECK_EQ(core.status.missing, missing_before + 1u);
+    CHECK(strstr(core.status.note, "missing.json") != 0);
+
+    /* remotectl open: apps_std / apps_mem map to handles 1/2, anything else is -5 */
+    uint32_t iface = 0;
+    CHECK_EQ(qsh_rpc_open_iface(&d, "no_such_interface", &iface), -5);
+    CHECK_EQ(qsh_rpc_open_iface(&d, "apps_std", &iface), SSR_OK);
+    CHECK_EQ(iface, 1u);
+    CHECK_EQ(qsh_rpc_open_iface(&d, "apps_mem", &iface), SSR_OK);
+    CHECK_EQ(iface, 2u);
+
+    /* relative fopen_with_env resolves through ADSP_LIBRARY_PATH; write modes are refused */
+    CHECK_EQ(qsh_rpc_open_env(&d, "ADSP_LIBRARY_PATH", "test.json", "r", &fd), SSR_OK);
+    CHECK(fd >= 16u);
+    CHECK_EQ(qsh_rpc_close_file(&d, fd), SSR_OK);
+    const uint32_t refused_before = core.status.refused;
+    CHECK_EQ(qsh_rpc_open_env(&d, "ADSP_LIBRARY_PATH", "test.json", "w", &fd), SSR_EUNSUPPORTED);
+    CHECK_EQ(core.status.refused, refused_before + 1u);
+
+    /* writable RAM overlay for the persist registry (never the pack) */
+    const char reg_file[] = "/mnt/vendor/persist/sensors/registry/registry/test_reg";
+    CHECK_EQ(qsh_rpc_open_file(&d, reg_file, "w", &fd), SSR_OK);
+    CHECK_EQ(qsh_rpc_write_file(&d, fd, "reg=1", 5u), SSR_OK);
+    CHECK_EQ(qsh_rpc_close_file(&d, fd), SSR_OK);
+    CHECK_EQ(qsh_rpc_open_file(&d, reg_file, "r", &fd), SSR_OK);
+    got = 0;
+    CHECK_EQ(qsh_rpc_read_file(&d, fd, 5u, buf, &got), SSR_OK);
+    CHECK_EQ(got, 5u);
+    CHECK(memcmp(buf, "reg=1", 5u) == 0);
+    CHECK_EQ(qsh_rpc_close_file(&d, fd), SSR_OK);
+    int found = 0;
+    CHECK_EQ(qsh_rpc_exists(&d, reg_file, &found), SSR_OK);
+    CHECK_EQ(found, 1);
+    CHECK_EQ(qsh_rpc_exists(&d, pack_path, &found), SSR_OK);
+    CHECK_EQ(found, 1);
+    CHECK_EQ(qsh_rpc_exists(&d, "/vendor/etc/sensors/config/nope.json", &found), SSR_OK);
+    CHECK_EQ(found, 0);
+
+    /* apps_mem map64: pages come from the arena heap; bad flags / over-quota are ENOMEMORY */
+    uint32_t dsp_pa = 0;
+    CHECK_EQ(core.status.heap_used, 0u);
+    CHECK_EQ(qsh_rpc_mem(&d, 0x1000u, 0x2000u, &dsp_pa), SSR_OK);
+    CHECK_EQ(core.status.heap_used, 0x2000u);
+    CHECK_EQ(dsp_pa, 0x12345000u);
+    CHECK_EQ(d.kind_tally[QshKindMmap], 1u);
+    CHECK_EQ(qsh_rpc_mem(&d, 0x1000u, 0x600000u, &dsp_pa), SSR_ENOMEMORY);
+    CHECK_EQ(core.status.heap_used, 0x2000u);
+    CHECK_EQ(qsh_rpc_mem(&d, 0x0u, 0x1000u, &dsp_pa), SSR_ENOMEMORY);
+
+    /* a response carrying another PD byte in its context is dropped (stray), the matching one still answers */
+    const uint32_t stray_before_wrong = core.stray;
+    d.inject_wrong_pd = 1;
+    CHECK_EQ(qsh_rpc_stat(&d, reg_dir, &mode), SSR_OK);
+    CHECK(core.stray >= stray_before_wrong + 1u);
+    CHECK_EQ(core.rx_dropped, 0u);
+
+    /* GLINK bounce: the session is forgotten, defaults re-seeded from the same pack */
+    ssr_core_channel(&core, 0);
+    ssr_core_step(&core);
+    CHECK_EQ(core.status.stage, SsrStChannel);
+    ssr_core_channel(&core, 1);
+    for (int i = 0; i < 20 && core.status.stage != SsrStListen; ++i) ssr_core_step(&core);
+    CHECK_EQ(core.status.stage, SsrStListen);
+    CHECK_EQ(qsh_rpc_stat(&d, reg_dir, &mode), SSR_OK);
+    CHECK_EQ(mode, 040755u);
+    CHECK_EQ(qsh_rpc_open_file(&d, soc_path, "r", &fd), SSR_OK);
+    CHECK_EQ(qsh_rpc_close_file(&d, fd), SSR_OK);
+    CHECK_EQ(qsh_rpc_open_file(&d, pack_path, "r", &fd), SSR_OK);
+    CHECK_EQ(qsh_rpc_close_file(&d, fd), SSR_OK);
+
+    /* stray before and after the real response: both counted, zero drops */
+    const uint32_t stray_before = core.stray;
+    d.inject_stray_before = 1;
+    d.inject_stray_after = 1;
+    CHECK_EQ(qsh_rpc_stat(&d, reg_dir, &mode), SSR_OK);
+    CHECK(core.stray >= stray_before + 2u);
+    CHECK_EQ(core.rx_dropped, 0u);
+
+    /* the rx ring wraps cleanly across more than SSR_RX_SLOTS calls */
+    int wrap_ok = 1;
+    for (unsigned i = 0; i < SSR_RX_SLOTS + 8u; ++i) {
+        if (qsh_rpc_stat(&d, reg_dir, &mode) != SSR_OK) {
+            wrap_ok = 0;
+            break;
+        }
+    }
+    CHECK_EQ(wrap_ok, 1);
+    CHECK_EQ(core.rx_dropped, 0u);
+
+    /* absent pack: seed_runtime_defaults alone provides soc0 + the persist registry directory */
+    memory.used = 0;
+    qsh_rpc_start(&d, &core, arena, bounce, &memory, 0, 0, SsrPackAbsent);
+    CHECK_EQ(core.status.stage, SsrStListen);
+    CHECK_EQ(core.pack.count, 0u);
+    CHECK_EQ(d.kind_count, 5u);
+    CHECK_EQ(qsh_rpc_stat(&d, reg_dir, &mode), SSR_OK);
+    CHECK_EQ(mode, 040755u);
+    CHECK_EQ(qsh_rpc_open_file(&d, soc_path, "r", &fd), SSR_OK);
+    got = 0;
+    CHECK_EQ(qsh_rpc_read_file(&d, fd, 4u, buf, &got), SSR_OK);
+    CHECK_EQ(got, 4u);
+    CHECK(memcmp(buf, "MTP\n", 4u) == 0);
+    CHECK_EQ(qsh_rpc_close_file(&d, fd), SSR_OK);
+    CHECK_EQ(qsh_rpc_open_file(&d, pack_path, "r", &fd), SSR_EFAILED);
+    CHECK_EQ(qsh_rpc_open_file(&d, reg_file, "w", &fd), SSR_OK);
+    CHECK_EQ(qsh_rpc_close_file(&d, fd), SSR_OK);
+
+    ssr_core_channel(&core, 0);
+    ssr_core_step(&core);
+    CHECK_EQ(core.status.stage, SsrStChannel);
+    ssr_core_channel(&core, 1);
+    for (int i = 0; i < 20 && core.status.stage != SsrStListen; ++i) ssr_core_step(&core);
+    CHECK_EQ(core.status.stage, SsrStListen);
+    CHECK_EQ(qsh_rpc_stat(&d, reg_dir, &mode), SSR_OK);
+    CHECK_EQ(mode, 040755u);
+    CHECK_EQ(qsh_rpc_open_file(&d, soc_path, "r", &fd), SSR_OK);
+    CHECK_EQ(qsh_rpc_close_file(&d, fd), SSR_OK);
+
+    const uint32_t stray_before2 = core.stray;
+    d.inject_stray_before = 1;
+    d.inject_stray_after = 1;
+    CHECK_EQ(qsh_rpc_stat(&d, reg_dir, &mode), SSR_OK);
+    CHECK(core.stray >= stray_before2 + 2u);
+    CHECK_EQ(core.rx_dropped, 0u);
+    int wrap_ok2 = 1;
+    for (unsigned i = 0; i < SSR_RX_SLOTS + 8u; ++i) {
+        if (qsh_rpc_stat(&d, reg_dir, &mode) != SSR_OK) {
+            wrap_ok2 = 0;
+            break;
+        }
+    }
+    CHECK_EQ(wrap_ok2, 1);
+    CHECK_EQ(core.rx_dropped, 0u);
+}
+#endif
+
+int main(int argc, char **argv)
+{
+    const char *pack = 0;
+    for (int i = 1; i < argc; ++i) {
+        if (strcmp(argv[i], "--pack") == 0 && i + 1 < argc) {
+            pack = argv[++i];
+        } else {
+            printf("FAIL nuwa sensors host: unknown argument '%s'\n", argv[i]);
+            return 2;
+        }
+    }
+    const char *qsh_note = "";
+#ifdef NUWA_SENSORS_QSH_RPC
+    qsh_note = ", qsh";
+#endif
     test_proto();
     test_hid();
     test_mode_decode();
@@ -2407,14 +3241,23 @@ int main(void)
 #ifdef NUWA_SENSORS_KIT_INTEROP
     test_kit_interop();
 #endif
+#ifdef NUWA_SENSORS_QSH_RPC
+    qsh_test_pack();
+    if (pack) qsh_test_pack_file(pack);
+    else printf("SKIP nuwa sensors qsh pack: no --pack given\n");
+    qsh_test_rpc();
+#else
+    (void)pack;
+    if (pack) printf("SKIP nuwa sensors qsh pack: QSH RPC sources not compiled in\n");
+#endif
     if (g_failures) {
         printf("FAIL nuwa sensors host: %d of %d checks failed\n", g_failures, g_checks);
         return 1;
     }
 #ifdef NUWA_SENSORS_KIT_INTEROP
-    printf("PASS nuwa sensors host: %d checks (protocol, float, axes, hid, kit, pack, rpc, orientation, core, qrtr, ring)\n", g_checks);
+    printf("PASS nuwa sensors host: %d checks (protocol, float, axes, hid, kit, pack, rpc, orientation, core, qrtr, ring%s)\n", g_checks, qsh_note);
 #else
-    printf("PASS nuwa sensors host: %d checks (protocol, float, axes, hid, pack, rpc, orientation, core, qrtr, ring)\n", g_checks);
+    printf("PASS nuwa sensors host: %d checks (protocol, float, axes, hid, pack, rpc, orientation, core, qrtr, ring%s)\n", g_checks, qsh_note);
 #endif
     return 0;
 }
