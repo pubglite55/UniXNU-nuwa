@@ -1,7 +1,7 @@
 # Xiaomi 13 Pro (nuwa, SM8550) SSC/ADSP sensors — Batch 17 + Batch 19 ALS/proximity follow-up
 
 Status: **host-verified patch branch**, default still off in code (`sensors=0`/absent) but the board now sets
-`sensors=115`; no device or CI run for this follow-up. Branch `batch19-sensors-als` in
+`sensors=371` (Phase 1.2 S1.3: `0x173 = 0x73 | 0x100` enables the sensor-PD FastRPC reverse file service; the iOS 27 override stays `sensors=115`); no device or CI run for this follow-up. Branch `batch19-sensors-als` in
 `work/UniXNU-nuwa-sensors-als` from `8494b6b` (on mainline `212e711`). This follow-up qualifies the 22G100
 `IOHIDEventDriver`/event ABI offline and adds ALS (type 12) and proximity (type 14) event dispatch, `copyEvent`
 current-value replay, `setProperties` demand wiring and the MobileGestalt `ambient-light-sensor` gate. Real lux/proximity
@@ -76,7 +76,7 @@ The sensor path is **off by default** (`sensors` absent or 0: no allocation, no 
 | --- | --- |
 | `offline-hid-input=1` | Existing gate that loads `IOHIDFamily`, `IOHIDEventDriver` and waits for `IOHIDResource`; required for the sensor HID path. `offline-hid-home=1` is no longer required for sensors alone (touch/buttons still need it). |
 | `adsp=2` | Existing ADSP/GLINK boot; without it the IPCRTR link never comes up. |
-| `sensors=N` | Low 2 bits: 1 = publish HID + QRTR service tracking only; 2 = + SUID lookup and attributes; 3 = + streams, sample conversion and orientation. **0 coerces to 1.** Flags: `0x10` orientation service, `0x20` ambient light, `0x40` proximity, `0x80` sensor-only descriptor (debug; default is keyboard-collection first). So `113 = 0x71` is mode 1 (flags only, **no SUID lookup or streams**); full streams + orientation + light + prox is `3 | 0x10 | 0x20 | 0x40 = 0x73 = 115`; streams + light + prox without orientation is `0x63 = 99`; streams only is `3`. The board default is `sensors=115`. |
+| `sensors=N` | Low 2 bits: 1 = publish HID + QRTR service tracking only; 2 = + SUID lookup and attributes; 3 = + streams, sample conversion and orientation. **0 coerces to 1.** Flags: `0x10` orientation service, `0x20` ambient light, `0x40` proximity, `0x80` sensor-only descriptor (debug; default is keyboard-collection first). So `113 = 0x71` is mode 1 (flags only, **no SUID lookup or streams**); full streams + orientation + light + prox is `3 | 0x10 | 0x20 | 0x40 = 0x73 = 115`; streams + light + prox without orientation is `0x63 = 99`; streams only is `3`. The board default is now `sensors=371` (`0x173 = 0x73 | 0x100`, bit `0x100` = FastRPC reverse file service, Phase 1.2 S1.3; the iOS 27 override stays `sensors=115`); the examples above reflect the Batch19 `sensors=115` baseline. |
 | `sensors-mag=TYPE` | Magnetometer hub type (default `mag`; `sensors-mag=-` disables it; a type the hub lacks yields no samples). Always published/streamed when sensors run. |
 | `sensors-hz=N` | Fixed motion rate (default 25, clamped 1..500; `sensors-hz=0` is clamped to 1 Hz, not demand-driven). `NuwaSnsCore` supports demand (`nsh_demand`/`nuwa_sns_core_demand`); Batch19 wires the `setProperties` hook (`ReportInterval` for motion, `DetectionMode` for proximity) through a per-kind mailbox to the sensor thread. |
 | `sensors-axes=SPEC` | Placement map, e.g. `a-y+x+z,g+x+y+z,m+x+y+z`; identity default. |
@@ -88,7 +88,7 @@ The sensor path is **off by default** (`sensors` absent or 0: no allocation, no 
 
 Suggested bring-up: `sensors=3` first (accel/gyro/mag streams, no orientation/ALS/prox); then `sensors=0x13`
 (19) for orientation only after reading the trap below, and `sensors=0x63` (99) / `sensors=0x73` (115) for ALS/prox
-after event delivery is qualified. The board default is now `sensors=115` (0x73).
+after event delivery is qualified. The board default is now `sensors=371` (0x173 = 0x73 | 0x100; iOS 27 override stays `sensors=115`).
 
 ### Diagnostics
 
@@ -335,7 +335,7 @@ MobileGestalt node selection. Host tests do not prove that the nuwa ADSP sensor 
 (default+confirm 999) but omits orientation/ALS/prox. This branch therefore drops `-v` (3 B incl. separator) from
 both base and iOS 27 `kernel_args` and adds `sensors=115` to both. `scripts/check-board-overrides.py` asserts the
 new exact sizes and the `sensors=115` presence; `-v` was optional verbose console logging (the board keeps
-`debug=0x14e`, `log*`, `log-sys=1`). Revert to `sensors=3` by removing the 12 B argument if orientation must stay off.
+`debug=0x14e`, `log*`, `log-sys=1`). Revert to `sensors=3` by removing the 12 B argument if orientation must stay off. **Phase 1.2 S1.3 update:** the 22G100 base default is now `sensors=371` (`0x173 = 0x73 | 0x100`; same 11 chars, budgets unchanged 985/998/982/996 B), the `ios-27.0.1-24A446` override still keeps `sensors=115`, and `scripts/check-board-overrides.py` asserts `sensors=371` in the base (rejecting `sensors=115`) and `sensors=115` in the iOS 27 override.
 
 ## Suggested diffs for shared/audio-owned files
 
@@ -348,7 +348,7 @@ new exact sizes and the `sensors=115` presence; `-v` was optional verbose consol
   `scripts/hid-event-22G100-d64ap.json`, `docs/nuwa-sensors-ssc.md`; Batch17 SSC finding/hardening finding, Batch19
   live-enable finding and Batch19 ALS/prox event/MG finding (host tests only).
 * `configuration` area (owns `board.toml`, `scripts/check-board-overrides.py`): Batch19 budget finding with
-  `sensors=115` and `-v` removal (985/998/982/996 B, iOS 27 980/993/983 B). `board.toml` unchanged by ALS follow-up.
+  `sensors=115` and `-v` removal (985/998/982/996 B, iOS 27 980/993/983 B). `board.toml` unchanged by ALS follow-up. Phase 1.2 S1.3 later moved the base default to `sensors=371` (same 11 chars; budgets unchanged) and the check asserts 371 in base / 115 in iOS 27.
 * `display` and `packaging` areas (both own `scripts/build-nuwa-legacy-display-27.py`): Batch19 findings noting the
   extra `NuwaSensorHid.o` IOHIDDevice binding scan (`newUserClient`) and the optional 22G100 `hid-event` fixture
   header + trampolines; archive layout unchanged on 24A446.
@@ -387,7 +387,7 @@ is scaffolding only (`NuwaSensorsRpc.c` + `NuwaSensorsPack.c`, host-tested).
 
 ## Next device steps
 
-1. Boot `adsp=2 offline-hid-input=1 sensors=115 sensors-log=2`; inspect `hidutil list`/`ioreg -c NuwaSensorHid`
+1. Boot `adsp=2 offline-hid-input=1 sensors=371 sensors-log=2` (`371 = 0x173 = 0x73 | 0x100`; the pre-S1.3 baseline used `sensors=115`); inspect `hidutil list`/`ioreg -c NuwaSensorHid`
    (expect accel/gyro/mag/orientation/light/proximity devices; no fake samples), `ioreg -l -w0 | grep -E
    'PrimaryUsagePage|PrimaryUsage'` (light `0xff00/4`, prox `0xff00/8` with `Placement=1`),
    `native_qrtr_stats` (service `0x190` up), `native_sensors_stats`, `native_sensor_hid` (light/prox `[0] == 4`

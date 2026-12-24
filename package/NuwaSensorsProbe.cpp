@@ -373,7 +373,8 @@ extern "C" void nuwa_sensors_probe_start(void *resource, unsigned mode)
     thread_deallocate(thread);
     native_sensors_stats[0] = 2;
     /* The sensor-PD FastRPC reverse file service (adsp_default_listener/apps_std) is opt-in through sensors bit 0x100:
-     * with the default sensors=115 nothing here starts and the audio-owned fastrpcglink-apps-dsp channel is untouched. */
+     * with the default sensors=371 (0x173 = 0x73 | 0x100) this starts and shares the audio-owned fastrpcglink-apps-dsp channel;
+     * with bit 0x100 clear (e.g. sensors=115, the iOS 27 override) nothing here starts and the audio channel is untouched. */
     if (decoded.rpc) nuwa_sensors_rpc_start(gCfg.log);
     const unsigned nodes = nsh_gestalt_nodes(gCfg.mode, published);
     if (nodes) nuwa_sensor_hid_publish_gestalt(nodes);

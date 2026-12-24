@@ -3,7 +3,9 @@
 
 Verifies the 22G100 default kernel_args/extra_entries stay within the 1000 B command-line budget
 (the boot arg -v was dropped to make room for sensors=115, 12 B including the separator; default is
-985 B and default+confirm_args is 998 B), the iOS 27 24A446 override aligns GPU scheduling with the
+985 B and default+confirm_args is 998 B). The default now carries sensors=371 (0x173: 0x73 streams +
+orientation + light + proximity plus 0x100 for the sensor-PD FastRPC reverse file service; still 11
+characters, so the budgets are unchanged). The iOS 27 24A446 override aligns GPU scheduling with the
 GpuPowerProbe defaults (gpu-preempt=2, gpu-dcvs-min=1) while retaining its donor-profile logical
 geometry, and its USB debug entry drops log-gpu/wallpaper-freeze and stays within the budget.
 """
@@ -35,7 +37,9 @@ def main():
     confirm_cmdline = ' '.join(base_args + confirm_args)
     require(len(confirm_cmdline) < 1000,
             f'22G100 default+confirm kernel_args {len(confirm_cmdline)} B >= 1000 B')
-    require('sensors=115' in base_args, '22G100 default must enable sensors=115 (streams + orientation + ALS + proximity)')
+    require('sensors=371' in base_args and 'sensors=115' not in base_args,
+            '22G100 default must enable sensors=371 (0x173: streams + orientation + ALS + proximity + 0x100 FastRPC '
+            'reverse file service; rollback to sensors=115)')
     require('gpu-preempt=1' not in base_args, '22G100 default must not pin gpu-preempt=1')
     require({'usb=2', 'aks-sls=3', 'log-sys=1', 'log-audio=1', 'charge-auth=0', 'cpufreq-boost-ms=350', 'cpufreq-frame-ms=180'} <= set(base_args),
             '22G100 default is missing required USB/audio baseline args')

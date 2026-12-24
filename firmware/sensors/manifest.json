@@ -1,0 +1,25 @@
+{
+  "format": "SSCPACK1",
+  "files": {
+    "pack.bin": {
+      "bytes": 194080,
+      "sha256": "3dc82ba6ff4da9bfdd389004fb2794cf30172e292209b35e12e65e93c0c84673"
+    }
+  },
+  "contents": {
+    "entries": 69,
+    "files": 61,
+    "directories": 8,
+    "sources": [
+      "/odm/etc/sensors/config/*.json (58 files)",
+      "/vendor/etc/sensors/hals.conf",
+      "/vendor/etc/sensors/sns_reg_config",
+      "/vendor/etc/sensors/config/chre_dynamic_sensors.json"
+    ]
+  },
+  "source": "super.img dump (Xiaomi 13 Pro / nuwa), firmware OS3.0.312.0.WMBCNXM: /odm/etc/sensors/config and /vendor/etc/sensors packed with UniXNU/QcomQshSensors c6d6e7a scripts/make-sensor-pack.py",
+  "rom": "OS3.0.312.0.WMBCNXM",
+  "kernel_path": "/private/var/ngpu/firmware/sensors/pack.bin",
+  "staged_by": "scripts/stage-sensors-pack.py",
+  "provenance": "[存疑] Whether firmware OS3.0.312.0.WMBCNXM is the ROM currently installed on the user's nuwa phone; if not, re-extract /odm/etc/sensors/config and /vendor/etc/sensors from the phone's own super.img and regenerate pack.bin with UniXNU/QcomQshSensors scripts/make-sensor-pack.py."
+}
