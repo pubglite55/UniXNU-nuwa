@@ -26,10 +26,10 @@ index eb42291..30dc0ee 100644
      identity = dict(sources=SOURCES, builder=sha(__file__), wrapper=sha(ROOT / 'ldid-library.cpp'), sdk=sdk,
                      target=target, openssl_target=openssl_target, ldid_patch=sha(ROOT / 'ldid-adhoc.patch'),
 diff --git a/scripts/build-boot-runtime.py b/scripts/build-boot-runtime.py
-index 9212e5a..d721d2a 100644
+index 60d9069..de5eaa8 100644
 --- a/scripts/build-boot-runtime.py
 +++ b/scripts/build-boot-runtime.py
-@@ -391,15 +391,56 @@ def main():
+@@ -529,6 +529,43 @@ def main():
              addon = out / 'bluetooth-addon.bin'
              candidate.replace(addon)
              (out / 'bluetooth-service.json').write_bytes((bluetooth / 'report.json').read_bytes())
@@ -70,51 +70,40 @@ index 9212e5a..d721d2a 100644
 +            if (appleid / 'daemons').is_dir():
 +                appleid_daemons = appleid / 'daemons'
 +            (out / 'appleid-service.json').write_bytes((appleid / 'report.json').read_bytes())
-         if request.get('wifi_tool'):
-             wifi = work / 'wifi'
-             run(sys.executable, Path(request['device']) / request['wifi_tool'], wifi, request['wifi_target'])
-+            if appleid_daemons is not None:
-+                for plist_file in sorted(appleid_daemons.glob('*.plist')):
-+                    shutil.copy2(plist_file, wifi / 'daemons' / plist_file.name)
-             extra = []
-             wifi_report = json.loads((wifi / 'report.json').read_text())
-             if wifi_report.get('firmware_prefix'):
-                 extra += [wifi_report['firmware_prefix'], wifi / 'firmware']
+         apple_auth_report = None
+         apple_auth = None
+         if request.get('apple_auth_compat', request.get('target') != 'macos27') and request.get('target') != 'macos27' and addon is not None:
+@@ -552,10 +589,10 @@ def main():
              # A Bluetooth runtime without job overrides (macOS: the system's own jobs start it) needs no merged cache.
--            if request.get('wifi_launchd_cache') or (bluetooth_report is not None and bluetooth_report.get('launchd_job_overrides')):
-+            if (request.get('wifi_launchd_cache') or appleid_daemons is not None or
-+                    (bluetooth_report is not None and bluetooth_report.get('launchd_job_overrides'))):
-                 cache_work = work / 'launchd-cache'
-                 cache_work.mkdir()
-                 with os_mount(request['os_image'], cache_work) as mount:
-@@ -415,18 +450,23 @@ def main():
-             addon = out / 'wifi-addon.bin'
+             if (request.get('wifi_launchd_cache') or
+                     (bluetooth_report is not None and bluetooth_report.get('launchd_job_overrides')) or
+-                    (apple_auth is not None and (apple_auth / 'daemons').is_dir())):
++                    (apple_auth is not None and (apple_auth / 'daemons').is_dir()) or appleid_daemons is not None):
+                 merged_daemons = work / 'merged-daemons'
+                 merged_daemons.mkdir(exist_ok=True)
+-                for src_dir in (wifi / 'daemons', (apple_auth / 'daemons') if apple_auth is not None else None):
++                for src_dir in (wifi / 'daemons', (apple_auth / 'daemons') if apple_auth is not None else None, appleid_daemons):
+                     if src_dir is not None and src_dir.is_dir():
+                         for plist_file in sorted(src_dir.glob('*.plist')):
+                             shutil.copy2(plist_file, merged_daemons / plist_file.name)
+@@ -575,12 +612,15 @@ def main():
              candidate.replace(addon)
              (out / 'wifi-service.json').write_bytes((wifi / 'report.json').read_bytes())
--        elif bluetooth_report is not None and bluetooth_report.get('launchd_job_overrides'):
-+        elif appleid_daemons is not None or (bluetooth_report is not None and bluetooth_report.get('launchd_job_overrides')):
-             daemons = work / 'empty-daemons'
-             daemons.mkdir()
+         elif ((bluetooth_report is not None and bluetooth_report.get('launchd_job_overrides')) or
+-              (apple_auth is not None and (apple_auth / 'daemons').is_dir())):
++              (apple_auth is not None and (apple_auth / 'daemons').is_dir()) or appleid_daemons is not None):
+             daemons = work / 'merged-daemons'
+             daemons.mkdir(exist_ok=True)
+             if apple_auth is not None and (apple_auth / 'daemons').is_dir():
+                 for plist_file in sorted((apple_auth / 'daemons').glob('*.plist')):
+                     shutil.copy2(plist_file, daemons / plist_file.name)
 +            if appleid_daemons is not None:
 +                for plist_file in sorted(appleid_daemons.glob('*.plist')):
 +                    shutil.copy2(plist_file, daemons / plist_file.name)
              cache_work = work / 'bluetooth-cache'
              cache_work.mkdir()
              cache = work / 'bluetooth-xpc/launchd.plist'
-             with os_mount(request['os_image'], cache_work) as mount:
-                 cache_report = merge_launchd_cache(mount / 'System/Library/xpc/launchd.plist',
--                    daemons, cache, request.get('launchd_job_environment'), bluetooth_report['launchd_job_overrides'])
-+                    daemons, cache, request.get('launchd_job_environment'),
-+                    bluetooth_report['launchd_job_overrides'] if bluetooth_report else None)
-             cache_report.update(sign_launchd_cache(cache))
-             candidate = work / 'bluetooth-cache-addon.bin'
--            script('addon-add-dir.py', addon, candidate, 'xpc', cache.parent)
-+            extra_dirs = ['daemons', daemons] if appleid_daemons is not None else []
-+            script('addon-add-dir.py', addon, candidate, 'xpc', cache.parent, *extra_dirs)
-             addon = out / 'bluetooth-addon.bin'
-             candidate.replace(addon)
-             (out / 'bluetooth-launchd-cache.json').write_text(json.dumps(cache_report, indent=2) + '\n')
-@@ -448,13 +488,18 @@ def main():
+@@ -612,13 +652,18 @@ def main():
              (out / ('firmware-' + stem + '.json')).write_bytes((stage / 'report.json').read_bytes())
          appsync_report = None
          if request.get('appsync'):
@@ -124,7 +113,7 @@ index 9212e5a..d721d2a 100644
              mount_work = work / 'appsync-os'
              mount_work.mkdir()
              with os_mount(request['os_image'], mount_work) as mount:
--                script('appsync/build.py', '--os-root', mount, '--output', appsync)
+-                script('appsync/build.py', '--os-root', mount, '--output', appsync, '--pagesize', str(pagesize))
 +                if request.get('appsync_tool'):
 +                    run(sys.executable, Path(request['device']) / request['appsync_tool'],
 +                        '--unixnu', ROOT, '--os-root', mount, '--output', appsync,
@@ -132,27 +121,25 @@ index 9212e5a..d721d2a 100644
 +                else:
 +                    if (request.get('target'), request.get('build')) != ('ios27', '24A446'):
 +                        raise ValueError('AppSync requires iPadOS 27 build 24A446 or an explicit appsync_tool')
-+                    script('appsync/build.py', '--os-root', mount, '--output', appsync)
++                    script('appsync/build.py', '--os-root', mount, '--output', appsync, '--pagesize', str(pagesize))
              appsync_report = json.loads((appsync / 'report.json').read_text())
              directories = [arg for prefix, directory in appsync_report['directories'].items()
                             for arg in (prefix, appsync / directory)]
-@@ -536,8 +581,8 @@ def main():
-                    'Library/LaunchAgents', jobs_a)
-             addon = out / 'test-addon.bin'
+@@ -769,7 +814,7 @@ def main():
              candidate.replace(addon)
+         if request.get('fingerprint'):
+             addon = build_fingerprint_runtime(request, addon, work, out)
 -        if trust is not None and (request.get('wifi_tool') or bluetooth_report is not None or appsync_report is not None
--                                  or absent_report is not None):
-+        if trust is not None and (request.get('wifi_tool') or bluetooth_report is not None or appleid_report is not None
-+                                  or appsync_report is not None or absent_report is not None):
-             # Keep every original module intact. Append only absent hashes;
-             # rebuilding from a previously integrated addon stays idempotent.
-             hashes = addon_hashes(addon, work / 'signed-addon', request.get('audio_system_plugins', ()),
++        if trust is not None and (request.get('wifi_tool') or bluetooth_report is not None or appleid_report is not None or appsync_report is not None
+                                   or apple_auth_report is not None
+                                   or absent_report is not None or music_report is not None or ids_report is not None
+                                   or airdrop_report is not None or corefp_report is not None
 diff --git a/scripts/unixnu/runtime.py b/scripts/unixnu/runtime.py
-index e4bd719..cec838d 100644
+index 982d02f..47a65f5 100644
 --- a/scripts/unixnu/runtime.py
 +++ b/scripts/unixnu/runtime.py
-@@ -96,7 +96,7 @@ def prepare(ctx, kernel_build=False):
-                    data_ramdisk=str(seed), init_data=init, gpu_addon_enabled=want_addon,
+@@ -140,7 +140,7 @@ def prepare(ctx, kernel_build=False):
+                    gpu_backend=gpu_backend, page_size=page_size, apple_auth_compat=want_apple_auth,
                     gpu_addon=str(Path(addon).expanduser().resolve()) if addon else None,
                     trust_cache=str(Path(trust).expanduser().resolve()) if trust else None)
 -    if spec.get('appsync'):
@@ -160,18 +147,16 @@ index e4bd719..cec838d 100644
          if spec.get('target') != 'ios27' or spec.get('build') != '24A446':
              raise Error('AppSync currently requires the inspected iPadOS 27 build 24A446')
      bluetooth = getattr(ctx, 'modules', {}).get(('driver', 'QcaBluetooth'))
-@@ -104,10 +104,11 @@ def prepare(ctx, kernel_build=False):
+@@ -148,10 +148,10 @@ def prepare(ctx, kernel_build=False):
          if bluetooth.path is None:
              raise Error('QcaBluetooth source missing; run unixnu fetch')
          request['bluetooth_component'] = str(bluetooth.path.resolve())
 -    if (not seed.is_file() or not trust or (want_addon and not addon) or spec.get('wifi_tool') or spec.get('bluetooth_tool') or spec.get('appsync') or
--            spec.get('firmware_tools')):
-+    if (not seed.is_file() or not trust or (want_addon and not addon) or spec.get('wifi_tool') or spec.get('bluetooth_tool') or
-+            spec.get('appleid_tool') or spec.get('appsync') or spec.get('firmware_tools')):
++    if (not seed.is_file() or not trust or (want_addon and not addon) or spec.get('wifi_tool') or spec.get('bluetooth_tool') or spec.get('appleid_tool') or spec.get('appsync') or
+             spec.get('firmware_tools') or spec.get('fingerprint') or want_apple_auth):
          source = Ipsw(ctx)
--        if not seed.is_file() or (want_addon and not addon) or spec.get('wifi_launchd_cache') or spec.get('bluetooth_tool') or spec.get('appsync'):
-+        if (not seed.is_file() or (want_addon and not addon) or spec.get('wifi_launchd_cache') or
-+                spec.get('bluetooth_tool') or spec.get('appleid_tool') or spec.get('appsync')):
+-        if not seed.is_file() or (want_addon and not addon) or spec.get('wifi_launchd_cache') or spec.get('bluetooth_tool') or spec.get('appsync') or want_apple_auth:
++        if not seed.is_file() or (want_addon and not addon) or spec.get('wifi_launchd_cache') or spec.get('bluetooth_tool') or spec.get('appleid_tool') or spec.get('appsync') or want_apple_auth:
              request['os_image'] = str(source.disk_image('OS'))
-         if want_addon and not addon and spec.get('target') == 'macos27':
+         if want_addon and not addon and spec.get('target') == 'macos27' and gpu_backend == 'm2v':
              prefixes = {'OS': '/', 'SystemOS': '/System/Cryptexes/OS', 'App': '/System/Cryptexes/App'}

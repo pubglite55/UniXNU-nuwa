@@ -2,7 +2,7 @@
 kind = "soc"
 name = "sm8550"
 git = "https://github.com/UniXNU/UniXNU-sm8550-common.git"
-commit = "2dc650ca76ae38715cd0712e60a44b14fe251745"
+commit = "69cbd21c3b1172c7f5263ac5720302331170791c"
 
 # Freestanding SM8550 DWC3 USB CDC-ACM kernel log, control, and screenshot module.
 [[source]]

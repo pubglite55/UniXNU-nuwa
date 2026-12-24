@@ -238,7 +238,7 @@ trust_components = ["StaticTrustCache", "Cryptex1,SystemTrustCache"]
 "include_dirs" = ["soc:dts"]
 
 ["components"]
-"include" = ["ArmDTPlatform", "ArmCpu", "XnuPrelink", "DarwinBoot", "ShengUfs", "RamBlock", "GopFramebuffer", "AppleKeyStoreState", "Adreno740", "AdrenoMetal", "Ath12kWifi"]
+"include" = ["ArmDTPlatform", "ArmCpu", "XnuPrelink", "DarwinBoot", "ShengUfs", "RamBlock", "GopFramebuffer", "AppleKeyStoreState", "Adreno740", "NativeMetal", "Ath12kWifi"]
 
 ["adt"]
 
@@ -333,6 +333,9 @@ bluetooth_tool = "scripts/build-bluetooth-userspace.py"
 bluetooth_target = "ios18"
 appleid_tool = "scripts/build-appleid-userspace.py"
 appleid_target = "ios18"
+# 22G100 uses the device's FuxiAppleID/fuxi-anisetted stack (appleid_tool above); the
+# upstream apple-auth-compat suite only lists ios26/ios27 targets and is disabled here.
+apple_auth_compat = false
 appsync = true
 appsync_tool = "scripts/build-appsync.py"
 camera_tool = "scripts/build-camera-hal.py"
@@ -340,7 +343,7 @@ camera_target = "ios18"
 firmware_tools = ["scripts/stage-video-firmware.py"]
 
 [os_overrides."ios-18.6.2-22G100".components]
-include = ["ArmDTPlatform", "ArmCpu", "XnuPrelink", "DarwinBoot", "ShengUfs", "RamBlock", "GopFramebuffer", "AppleKeyStoreState", "Adreno740", "NativeMetal", "AdrenoMetal", "Ath12kWifi", "QcaBluetooth"]
+include = ["ArmDTPlatform", "ArmCpu", "XnuPrelink", "DarwinBoot", "ShengUfs", "RamBlock", "GopFramebuffer", "AppleKeyStoreState", "Adreno740", "NativeMetal", "Ath12kWifi", "QcaBluetooth"]
 
 [os_overrides."ios-18.6.2-22G100".kernel.embedded_components]
 QcaBluetooth = "build-nuwa-legacy-display-27.py"
@@ -513,7 +516,7 @@ gpu_addon = true
 trust_components = ["StaticTrustCache", "Cryptex1,SystemTrustCache", "Cryptex1,AppTrustCache"]
 
 [os_overrides."ios-27.0.1-24A446".components]
-include = ["ArmDTPlatform", "ArmCpu", "XnuPrelink", "DarwinBoot", "ShengUfs", "RamBlock", "GopFramebuffer", "AppleKeyStoreState", "Adreno740", "NativeMetal", "AdrenoMetal", "Ath12kWifi"]
+include = ["ArmDTPlatform", "ArmCpu", "XnuPrelink", "DarwinBoot", "ShengUfs", "RamBlock", "GopFramebuffer", "AppleKeyStoreState", "Adreno740", "NativeMetal", "Ath12kWifi"]
 
 ["os_overrides"."ios-27.0.1-24A446"."payload"."adt"]
 "chip_id" = "8142"

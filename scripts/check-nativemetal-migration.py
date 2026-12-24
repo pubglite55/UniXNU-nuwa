@@ -9,7 +9,7 @@ import tempfile
 import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
-EXPECTED_NM_REV = '24d15979cf470f90b312c2c5db42f41a80638e0b'
+EXPECTED_NM_REV = '7b8620cbd28a257d87d67d1ce3298dd4ad7f8911'
 EXPECTED_PATCHES = (
     '0001-ios18-publish-marker-sdk-and-runtime-compat.patch',
     '0002-nuwa-ios18-backboardd-quartzcore-and-backlight.patch',
@@ -51,7 +51,8 @@ def main():
     raw14 = p0014.read_bytes()
     require(b'\r\n' not in raw14, '0014-nuwa-ios18-native-metal.patch contains CRLF')
     text14 = raw14.decode('utf-8')
-    for needle in ('id = "NativeMetal"', EXPECTED_NM_REV, "'ios18'", 'build-native-metal-plugin.py',
+    for needle in ('os_abi = ["ios-18.6.2-22G100", "ipados-27.0.1-24A446"',
+                   '677cdbbbf86035ee912ffb716b95d8339c5664fe', "'ios18'", 'build-native-metal-plugin.py',
                    'resolve_gpu_backend', 'build_native_plugin', '/System/Library/Frameworks/IOKit.framework/IOKit',
                    'pack_air_mtlb', 'generate_scanout_mtlb_header', 'NUWA_HAS_SCANOUT_MTLB'):
         require(needle in text14, f'0014 missing expected token: {needle}')

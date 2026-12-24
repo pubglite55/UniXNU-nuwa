@@ -163,20 +163,34 @@ def main():
     if not XNU0004.is_file():
         raise SystemExit(f'FAIL: missing {XNU0004}')
     p4 = XNU0004.read_text(encoding='utf-8')
+    # Upstream 6a8a363 formats the stub_names call across three lines; older bases kept it on
+    # one line. Accept either: prefer an added `stub_names = ...` line, else the added regex
+    # literal line that carries the token list.
     m = re.search(r'^\+\s*stub_names\s*=\s*.*$', p4, re.M)
-    if not m:
-        raise SystemExit('FAIL: 0004 patch missing added stub_names regex line')
-    stub_line = m.group(0)
+    if m:
+        stub_line = m.group(0)
+    else:
+        cand = [ln for ln in p4.splitlines()
+                if ln.startswith('+') and 'arm64_platform_idle_[a-z0-9_]+' in ln]
+        if not cand:
+            raise SystemExit('FAIL: 0004 patch missing added stub_names regex line')
+        stub_line = cand[-1]
     for token in ('arm64_platform_idle_[a-z0-9_]+', 'nuwa_psci_early_gate',
                   'native_[a-z0-9_]+', 'sheng_[a-z0-9_]+', 'boot_log_[a-z0-9_]+',
                   'boot_cache_input_capture'):
         if token not in stub_line:
             raise SystemExit(f'FAIL: 0004 stub_names regex missing {token!r}')
         checks += 1
-    rm = re.search(r"re\.findall\((r'[^']+'),\s*build_log,\s*re\.M\)", stub_line)
-    if not rm:
-        raise SystemExit('FAIL: cannot extract re.findall regex from 0004 stub_names line')
-    pattern = ast.literal_eval(rm.group(1))
+    if 're.findall(' in stub_line:
+        rm = re.search(r"re\.findall\((r'[^']+'),\s*build_log,\s*re\.M\)", stub_line)
+        if not rm:
+            raise SystemExit('FAIL: cannot extract re.findall regex from 0004 stub_names line')
+        pattern = ast.literal_eval(rm.group(1))
+    else:
+        lit = re.search(r"r'[^']+'", stub_line)
+        if not lit:
+            raise SystemExit('FAIL: cannot extract re.findall regex from 0004 stub_names line')
+        pattern = ast.literal_eval(lit.group(0))
     symbols = [
         '_arm64_platform_idle_enter_hook',
         '_arm64_platform_idle_resume_hook',

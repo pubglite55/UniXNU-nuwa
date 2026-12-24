@@ -1,8 +1,8 @@
 diff --git a/scripts/build-adreno740-accelerator.py b/scripts/build-adreno740-accelerator.py
-index 8ce0e6b..df847f7 100644
+index 05077eb..0cccb4c 100644
 --- a/scripts/build-adreno740-accelerator.py
 +++ b/scripts/build-adreno740-accelerator.py
-@@ -75,7 +75,7 @@ while i < len(args):
+@@ -73,7 +73,7 @@ while i < len(args):
      i += 1
      if v in ('-MF', '-MJ'):
          i += 1
@@ -25,24 +25,25 @@ index b027a9b..c4a9158 100644
                  '-Wno-unnecessary-virtual-specifier', '-I', str(ROOT / '.cache/xnu-work/osfmk')])
  if component in ('NativeVirtioBlock', 'NativeRamBlock', 'NativeUfs'):
 diff --git a/scripts/build-fileset-release-reference.py b/scripts/build-fileset-release-reference.py
-index 2e87000..756c34c 100644
+index a33ee77..fccb807 100644
 --- a/scripts/build-fileset-release-reference.py
 +++ b/scripts/build-fileset-release-reference.py
-@@ -124,7 +124,7 @@ def main():
+@@ -125,7 +125,7 @@ def main():
          (output/'source-sha256.json').write_text(json.dumps(manifest,indent=2)+'\n')
      env = dict(os.environ, KERNEL_SDKROOT=str(sdk),
                 XNU_AVAILABILITY_PL=str(sdk/'usr/local/libexec/availability.pl'))
 -    flags = '-Wno-reserved-identifier -Wno-pre-c11-compat -Wno-missing-designated-field-initializers -Wno-suggest-override -Wno-unnecessary-virtual-specifier -Wno-suggest-destructor-override -Wno-ms-bitfield-padding -DXNU_NATIVE_PAN=1 -DXNU_SOURCE_CORECRYPTO14=1 -DXNU_BOOT_PROGRESS=0'
 +    flags = '-Wno-unknown-warning-option -Wno-reserved-identifier -Wno-pre-c11-compat -Wno-missing-designated-field-initializers -Wno-suggest-override -Wno-unnecessary-virtual-specifier -Wno-suggest-destructor-override -Wno-ms-bitfield-padding -DXNU_NATIVE_PAN=1 -DXNU_SOURCE_CORECRYPTO14=1 -DXNU_BOOT_PROGRESS=0'
+     if os.environ.get('XNU_ARM64_16K_PAGES') == '1':
+         flags += ' -DXNU_ARM64_16K_PAGES=1'
      args = ['make','-C',str(source),'build','SDKROOT=iphoneos',
-         'ARCH_CONFIGS=ARM64','MACHINE_CONFIGS=BCM2837','KERNEL_CONFIGS=RELEASE',
-         'ARCH_STRING_FOR_CURRENT_MACHINE_CONFIG=arm64e','LARGE_MEMORY_DEFINE=-UARM_LARGE_MEMORY',
-@@ -151,14 +151,19 @@ def main():
-     build_log = (output / f'{mode}-build.log').read_text()
+@@ -155,15 +155,20 @@ def main():
      require_link_phase(output / f'{mode}-obj/RELEASE_ARM64_BCM2837', options.lto,
                         result.returncode, build_log, output / f'{mode}-build.log')
--    stub_names = sorted(set(re.findall(r'^\s+"(_(?:native_[a-z0-9_]+|boot_log_[a-z0-9_]+|boot_cache_input_capture))"', build_log, re.M)))
-+    stub_names = sorted(set(re.findall(r'^\s+"(_(?:native_[a-z0-9_]+|boot_log_[a-z0-9_]+|boot_cache_input_capture|sheng_[a-z0-9_]+|arm64_platform_idle_[a-z0-9_]+|nuwa_psci_early_gate))"', build_log, re.M)))
+     stub_names = sorted(set(re.findall(
+-        r'^\s+"(_(?:native_[a-z0-9_]+|sheng_[a-z0-9_]+|boot_log_[a-z0-9_]+|boot_progress_[a-z0-9_]+|boot_cache_input_capture|cs_native4k_[a-z0-9_]+))"',
++        r'^\s+"(_(?:native_[a-z0-9_]+|sheng_[a-z0-9_]+|boot_log_[a-z0-9_]+|boot_progress_[a-z0-9_]+|boot_cache_input_capture|cs_native4k_[a-z0-9_]+|arm64_platform_idle_[a-z0-9_]+|nuwa_psci_early_gate))"',
+         build_log, re.M)))
      if stub_names:
 -        (output / 'native-stubs.c').write_text(''.join(f'long {name[1:]};\n' for name in stub_names))   # the linker names carry the leading underscore
 +        stub_src = ''.join(
@@ -60,7 +61,7 @@ index 2e87000..756c34c 100644
      # Forced exports the built objects cannot provide: remove them from this private copy and link again
      # (the symbols are absent from the comparison kernel either way; the first link can stop exactly there,
      # and its file list is what names the objects that were built).
-@@ -169,13 +174,18 @@ def main():
+@@ -174,13 +179,18 @@ def main():
          listed = subprocess.run(['xcrun', 'nm', '-gUj', *objects[i:i + 100]], capture_output=True, text=True, check=True)
          names.update(symbol for symbol in listed.stdout.splitlines() if symbol.startswith('_') and ' ' not in symbol)
      removed = []
@@ -85,15 +86,6 @@ index 2e87000..756c34c 100644
      import json as _json
      record = output / 'omitted-unavailable-forced-exports.json'
      previous = _json.loads(record.read_text()) if record.exists() else []
-@@ -185,6 +195,8 @@ def main():
-         result = subprocess.run(args, cwd=root, env=env, stdout=log, stderr=subprocess.STDOUT)
-     print('RELEASE reference exit', result.returncode, 'log', output / f'{mode}-build.log', flush=True)
-     if result.returncode:
-+        tail = (output / f'{mode}-build.log').read_text(errors='replace').splitlines()[-120:]
-+        print('\n'.join(tail), flush=True)
-         raise SystemExit(result.returncode)
-     built = output / f'{mode}-obj/RELEASE_ARM64_BCM2837/mach.release.bcm2837.unstripped'
-     temporary = final.with_suffix('.tmp')
 diff --git a/scripts/build-sheng-source-drivers.py b/scripts/build-sheng-source-drivers.py
 index f0cb6f8..b7a4ada 100644
 --- a/scripts/build-sheng-source-drivers.py

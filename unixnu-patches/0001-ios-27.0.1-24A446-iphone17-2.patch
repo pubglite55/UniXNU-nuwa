@@ -288,10 +288,10 @@ index 0000000..99cedde
 +[payload.adt]
 +root_match_volume_uuid = "E3F4AED0-4454-4D5B-833C-E27E99C4F67B"
 diff --git a/scripts/seed-data-skip-setup.py b/scripts/seed-data-skip-setup.py
-index c28b6a6..e3c20b7 100755
+index b2c6abf..827bb0e 100755
 --- a/scripts/seed-data-skip-setup.py
 +++ b/scripts/seed-data-skip-setup.py
-@@ -92,7 +92,7 @@ def main():
+@@ -93,7 +93,7 @@ def main():
                      print('mkdir', d.relative_to(mount))
          finally:
              subprocess.run(['hdiutil', 'detach', device], check=True)

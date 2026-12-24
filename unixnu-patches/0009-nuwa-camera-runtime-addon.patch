@@ -1,8 +1,8 @@
 diff --git a/scripts/build-boot-runtime.py b/scripts/build-boot-runtime.py
-index c241443..c3d74ec 100644
+index a61073a..936e3be 100644
 --- a/scripts/build-boot-runtime.py
 +++ b/scripts/build-boot-runtime.py
-@@ -392,6 +392,30 @@ def main():
+@@ -530,6 +530,30 @@ def main():
              addon = out / 'bluetooth-addon.bin'
              candidate.replace(addon)
              (out / 'bluetooth-service.json').write_bytes((bluetooth / 'report.json').read_bytes())
@@ -33,16 +33,16 @@ index c241443..c3d74ec 100644
          appleid_report = None
          appleid_daemons = None
          if request.get('appleid_tool') and request.get('target') != 'macos27':
-@@ -583,7 +607,7 @@ def main():
-             addon = out / 'test-addon.bin'
+@@ -815,7 +839,7 @@ def main():
              candidate.replace(addon)
-         if trust is not None and (request.get('wifi_tool') or bluetooth_report is not None or appleid_report is not None
--                                  or appsync_report is not None or absent_report is not None):
-+                                  or camera_report is not None or appsync_report is not None or absent_report is not None):
-             # Keep every original module intact. Append only absent hashes;
-             # rebuilding from a previously integrated addon stays idempotent.
-             hashes = addon_hashes(addon, work / 'signed-addon', request.get('audio_system_plugins', ()),
-@@ -604,7 +628,8 @@ def main():
+         if request.get('fingerprint'):
+             addon = build_fingerprint_runtime(request, addon, work, out)
+-        if trust is not None and (request.get('wifi_tool') or bluetooth_report is not None or appleid_report is not None or appsync_report is not None
++        if trust is not None and (request.get('wifi_tool') or bluetooth_report is not None or appleid_report is not None or camera_report is not None or appsync_report is not None
+                                   or apple_auth_report is not None
+                                   or absent_report is not None or music_report is not None or ids_report is not None
+                                   or airdrop_report is not None or corefp_report is not None
+@@ -841,7 +865,8 @@ def main():
                  candidate = work / 'runtime-trust.bundle'
                  script('trust-append-module.py', trust, candidate, *missing)
                  trust = out / ('appsync-owner-trust.bundle' if appsync_report else
@@ -53,19 +53,19 @@ index c241443..c3d74ec 100644
          if trust is None:
              original = work / 'apple-trust.bundle'
 diff --git a/scripts/unixnu/runtime.py b/scripts/unixnu/runtime.py
-index cec838d..929156e 100644
+index 47a65f5..18db4ed 100644
 --- a/scripts/unixnu/runtime.py
 +++ b/scripts/unixnu/runtime.py
-@@ -105,10 +105,10 @@ def prepare(ctx, kernel_build=False):
+@@ -148,10 +148,10 @@ def prepare(ctx, kernel_build=False):
+         if bluetooth.path is None:
              raise Error('QcaBluetooth source missing; run unixnu fetch')
          request['bluetooth_component'] = str(bluetooth.path.resolve())
-     if (not seed.is_file() or not trust or (want_addon and not addon) or spec.get('wifi_tool') or spec.get('bluetooth_tool') or
--            spec.get('appleid_tool') or spec.get('appsync') or spec.get('firmware_tools')):
-+            spec.get('appleid_tool') or spec.get('camera_tool') or spec.get('appsync') or spec.get('firmware_tools')):
+-    if (not seed.is_file() or not trust or (want_addon and not addon) or spec.get('wifi_tool') or spec.get('bluetooth_tool') or spec.get('appleid_tool') or spec.get('appsync') or
++    if (not seed.is_file() or not trust or (want_addon and not addon) or spec.get('wifi_tool') or spec.get('bluetooth_tool') or spec.get('appleid_tool') or spec.get('camera_tool') or spec.get('appsync') or
+             spec.get('firmware_tools') or spec.get('fingerprint') or want_apple_auth):
          source = Ipsw(ctx)
-         if (not seed.is_file() or (want_addon and not addon) or spec.get('wifi_launchd_cache') or
--                spec.get('bluetooth_tool') or spec.get('appleid_tool') or spec.get('appsync')):
-+                spec.get('bluetooth_tool') or spec.get('appleid_tool') or spec.get('camera_tool') or spec.get('appsync')):
+-        if not seed.is_file() or (want_addon and not addon) or spec.get('wifi_launchd_cache') or spec.get('bluetooth_tool') or spec.get('appleid_tool') or spec.get('appsync') or want_apple_auth:
++        if not seed.is_file() or (want_addon and not addon) or spec.get('wifi_launchd_cache') or spec.get('bluetooth_tool') or spec.get('appleid_tool') or spec.get('camera_tool') or spec.get('appsync') or want_apple_auth:
              request['os_image'] = str(source.disk_image('OS'))
-         if want_addon and not addon and spec.get('target') == 'macos27':
+         if want_addon and not addon and spec.get('target') == 'macos27' and gpu_backend == 'm2v':
              prefixes = {'OS': '/', 'SystemOS': '/System/Cryptexes/OS', 'App': '/System/Cryptexes/App'}

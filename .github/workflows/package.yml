@@ -207,7 +207,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: UniXNU/UniXNU
-          ref: 137740473de6ce9026484f69eb3c5d1703cf77ee
+          ref: 6a8a3639b16b2bae452034e3701b03d8d9a4b111
           path: UniXNU
           submodules: false
       - name: UniXNU submodules
@@ -218,15 +218,15 @@ jobs:
             git submodule update --init --recursive -- "$p"
           done
           if ! git submodule update --init --recursive -- drivers/AppleKeyStoreState; then
-            git -C drivers/AppleKeyStoreState fetch -q origin 58e5461ed3b751e4c91426b72d8686419abe9550
-            git -C drivers/AppleKeyStoreState checkout -q --detach 58e5461ed3b751e4c91426b72d8686419abe9550
-            git update-index --cacheinfo 160000,58e5461ed3b751e4c91426b72d8686419abe9550,drivers/AppleKeyStoreState
-            echo "::warning::AppleKeyStoreState pinned at 58e5461"
+            git -C drivers/AppleKeyStoreState fetch -q origin f08daaacce161c5eb462c5fc29fc3aded248e1a9
+            git -C drivers/AppleKeyStoreState checkout -q --detach f08daaacce161c5eb462c5fc29fc3aded248e1a9
+            git update-index --cacheinfo 160000,f08daaacce161c5eb462c5fc29fc3aded248e1a9,drivers/AppleKeyStoreState
+            echo "::warning::AppleKeyStoreState pinned at f08daaa"
           fi
       - uses: actions/checkout@v4
         with:
           repository: UniXNU/NativeMetal
-          ref: 24d15979cf470f90b312c2c5db42f41a80638e0b
+          ref: 7b8620cbd28a257d87d67d1ce3298dd4ad7f8911
           path: UniXNU/drivers/NativeMetal
           submodules: false
       - name: apply device and OS profile patches

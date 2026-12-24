@@ -1,5 +1,5 @@
 diff --git a/scripts/build-adreno-metal-bridge.py b/scripts/build-adreno-metal-bridge.py
-index 920cf23..13ebcf6 100644
+index bd230c2..13ebcf6 100644
 --- a/scripts/build-adreno-metal-bridge.py
 +++ b/scripts/build-adreno-metal-bridge.py
 @@ -16,10 +16,9 @@ import tempfile
@@ -35,12 +35,12 @@ index 920cf23..13ebcf6 100644
  
  def git_tree(*steps):
 diff --git a/scripts/build-boot-runtime.py b/scripts/build-boot-runtime.py
-index d6302e7..c241443 100644
+index de5eaa8..a61073a 100644
 --- a/scripts/build-boot-runtime.py
 +++ b/scripts/build-boot-runtime.py
-@@ -101,7 +101,8 @@ def make_prime_list(request, work, os_root):
- 
- def build_plugin(target):
+@@ -110,7 +110,8 @@ def resolve_pagesize(request=None):
+ def build_plugin(target, pagesize=None):
+     pagesize = resolve_pagesize({'page_size': pagesize} if pagesize is not None else None)
      translator = json.loads((ROOT / 'scripts/data/gpu-metal-vulkan-inputs.json').read_text())['translator']
 -    checkout(ROOT / '.cache/gpu-reference/metal2vulkan', translator)
 +    source_name = 'metal2vulkan-nuwa-ios18' if target == 'ios18' else 'metal2vulkan'

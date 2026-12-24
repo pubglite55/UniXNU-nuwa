@@ -1,5 +1,5 @@
 diff --git a/scripts/patch-xnu-entry-probe.py b/scripts/patch-xnu-entry-probe.py
-index ca4dc4e..739cddf 100644
+index fb4100c..2dcca3b 100644
 --- a/scripts/patch-xnu-entry-probe.py
 +++ b/scripts/patch-xnu-entry-probe.py
 @@ -369,6 +369,18 @@ def assemble(source, va, symbols, workdir):
@@ -39,18 +39,18 @@ index ca4dc4e..739cddf 100644
              raise SystemExit(f'Padding at {va:#x} is not empty')
  
      # (site, cave stage, symbols the cave is linked with)
-@@ -465,14 +477,14 @@ _start:
-     if args.panic_screen:
-         # Right after the last probe cave in use, so the padding is shared as tightly as possible.
-         PANIC_CAVE = max(CAVES[stage] for _, stage, _ in sites) + CAVE_SIZE
--        if word(PANIC_VA) in (0, 0xFFFFFFFF) or any(data[file_offset(PANIC_CAVE):file_offset(PANIC_CAVE_END)]):
-+        if word(PANIC_VA) in (0, 0xFFFFFFFF) or not is_empty_padding(data, file_offset(PANIC_CAVE), PANIC_CAVE_END - PANIC_CAVE):
+@@ -475,14 +487,14 @@ _start:
+             while scan + 0x10 <= limit - 0x10 and not any(data[file_offset(scan):file_offset(scan) + 0x10]):
+                 scan += 0x10
+             cave_end = scan
+-        if word(PANIC_VA) in (0, 0xFFFFFFFF) or any(data[file_offset(PANIC_CAVE):file_offset(cave_end)]):
++        if word(PANIC_VA) in (0, 0xFFFFFFFF) or not is_empty_padding(data, file_offset(PANIC_CAVE), cave_end - PANIC_CAVE):
              raise SystemExit('panic() or the panic screen padding is not as expected')
          with tempfile.TemporaryDirectory() as tmp:
              code, load, entry = assemble_c(ROOT / 'scripts/xnu-panic-screen.c', PANIC_CAVE, Path(tmp), kernel_names)
              common_entry = panic_common_entry(Path(tmp), code, load)
-         if load + len(code) > PANIC_CAVE_END:
-             raise SystemExit(f'panic screen is {len(code):#x} bytes at {load:#x}, the padding ends at {PANIC_CAVE_END:#x}')
+         if load + len(code) > cave_end:
+             raise SystemExit(f'panic screen is {len(code):#x} bytes at {load:#x}, the padding ends at {cave_end:#x}')
 -        if any(data[file_offset(load):file_offset(load) + len(code)]):
 +        if not is_empty_padding(data, file_offset(load), len(code)):
              raise SystemExit(f'Padding at {load:#x} is not empty')

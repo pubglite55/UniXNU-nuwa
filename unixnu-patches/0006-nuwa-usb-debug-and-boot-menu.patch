@@ -1,8 +1,8 @@
 diff --git a/scripts/unixnu/payload.py b/scripts/unixnu/payload.py
-index 1f76eb2..e8b59b2 100644
+index d0431bc..e4aeef0 100644
 --- a/scripts/unixnu/payload.py
 +++ b/scripts/unixnu/payload.py
-@@ -205,7 +205,8 @@ def build(ctx, kernel=None):
+@@ -215,7 +215,8 @@ def build(ctx, kernel=None):
              cwd=ctx.tree, env=dict(os.environ, UNIXNU_UEFI=str(ctx.uefi or '')), log_file=ctx.logs / 'payload-patch.log')
          # The probes rewrite instructions inside __text, which the source corecrypto POST hashes.
          if b'_source_corecrypto14_bootstrap\0' in Path(kernel).read_bytes():
@@ -12,7 +12,7 @@ index 1f76eb2..e8b59b2 100644
              run(['python3', ctx.tree / 'scripts/seal-source-crypto-kernel.py', payloads / 'kernel.macho', '--kernel-args', boot_args],
                  cwd=ctx.tree, env=dict(os.environ, **kernel_step.version_env({}, ctx)), log_file=ctx.logs / 'payload-seal.log')
      if trust:
-@@ -255,6 +256,14 @@ def build(ctx, kernel=None):
+@@ -265,6 +266,14 @@ def build(ctx, kernel=None):
      config = (f'version = 1\n[boot]\ntimeout = {spec.get("timeout", 3)}\ndefault = "xnu"\n{ui_block}[kits]\nautoload = false\n{loader}'
                f'[[entry]]\nid = "xnu"\ntitle = "{spec.get("title", "UniXNU")}"\ntype = "xnu"\npath = "Payloads/kernel.macho"\n{initrd}'
                f'args = "{line}"\n')
