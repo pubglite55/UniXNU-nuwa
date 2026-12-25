@@ -1232,8 +1232,6 @@ void publish_registry(const char *ifname) {
   controller->release();
 }
 
-#if !SHENG_WIFI_ETHERNET
-
 namespace {
 ifnet_t gAwdlIf;
 uint8_t gAwdlMac[6];
