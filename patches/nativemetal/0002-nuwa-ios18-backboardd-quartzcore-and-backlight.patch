@@ -1,6 +1,6 @@
 diff --git a/objc/NativeAdrenoMetalV2/NuwaIos18Compat.mm b/objc/NativeAdrenoMetalV2/NuwaIos18Compat.mm
 new file mode 100644
-index 0000000..b944f68
+index 0000000..cb6a32a
 --- /dev/null
 +++ b/objc/NativeAdrenoMetalV2/NuwaIos18Compat.mm
 @@ -0,0 +1,1186 @@

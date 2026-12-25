@@ -1,8 +1,8 @@
 diff --git a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
-index 46ac004..ecd4e7b 100644
+index cb4acf9..5312f48 100644
 --- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
 +++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
-@@ -1501,6 +1501,61 @@ static void nm_v2_note_error_once(const char *domain, NSInteger code, NSString *
+@@ -1514,6 +1514,61 @@ static void nm_v2_note_error_once(const char *domain, NSInteger code, NSString *
      if (fresh) nm_v2_oslog_err("%s error %ld: %s", domain, (long)code, text);
  }
  
@@ -64,7 +64,7 @@ index 46ac004..ecd4e7b 100644
  // Marks a Metal entry point the driver does not implement or only partly honours: the first call per
  // process and call site is logged, so the unified log shows which missing features clients reach.
  #define NM_V2_NOTE_UNSUPPORTED(detail)                                                               \
-@@ -10635,6 +10690,12 @@ static BOOL nm_v2_struct_has_indirect_resource(MTLStructType *st, uint32_t depth
+@@ -11336,6 +11391,12 @@ static BOOL nm_v2_struct_has_indirect_resource(MTLStructType *st, uint32_t depth
  - (NSData *)pluginReturnData { return _pluginReturnData; }
  @end
  
@@ -77,7 +77,7 @@ index 46ac004..ecd4e7b 100644
  @interface NMV2FunctionReflection : MTLFunctionReflection {
  @public
      NSArray<NMV2Argument *> *_bindings;
-@@ -10644,7 +10705,17 @@ static BOOL nm_v2_struct_has_indirect_resource(MTLStructType *st, uint32_t depth
+@@ -11345,7 +11406,17 @@ static BOOL nm_v2_struct_has_indirect_resource(MTLStructType *st, uint32_t depth
  - (NSArray *)bindings { return _bindings ?: @[]; }
  - (NSArray *)arguments { return _bindings ?: @[]; }
  - (NSArray *)builtInArguments { return @[]; }
@@ -96,7 +96,7 @@ index 46ac004..ecd4e7b 100644
  - (NSString *)userAnnotation { return nil; }
  @end
  
-@@ -11383,6 +11454,7 @@ static inline void nm_v2_note_sync_diag(std::atomic<uint64_t> &counter, bool for
+@@ -12084,6 +12155,7 @@ static inline void nm_v2_note_sync_diag(std::atomic<uint64_t> &counter, bool for
  @interface NMV2BinaryArchive : NMV2Object <MTLBinaryArchive> {
  @public
      __weak id<MTLDevice> _device;
@@ -104,7 +104,7 @@ index 46ac004..ecd4e7b 100644
  }
  @property(copy, nullable) NSString *label;
  @end
-@@ -17284,17 +17356,18 @@ static inline uint16_t nm_v2_heap_color_layout_for_desc(MTLTextureDescriptor *de
+@@ -18092,17 +18164,18 @@ static inline uint16_t nm_v2_heap_color_layout_for_desc(MTLTextureDescriptor *de
      // v264: Enable Adreno 750 TILE6_3 (TILE_ALL) for multi-mip, multi-slice (2DArray/Cube),
      // BC/ASTC compressed, and Private/ShaderRead heap color textures so TPL1/UCHE get full 2D
      // macrotile cache locality instead of LINEAR thrashing.
@@ -127,7 +127,7 @@ index 46ac004..ecd4e7b 100644
                      desc.storageMode == MTLStorageModePrivate ||
                      desc.storageMode == MTLStorageModeMemoryless ||
                      sharedRtAllowed)) {
-@@ -19251,10 +19324,35 @@ static BOOL nm_v2_extract_fc_values(NMV2Function *fn,
+@@ -20060,10 +20133,35 @@ static BOOL nm_v2_extract_fc_values(NMV2Function *fn,
          SEL sName = NSSelectorFromString(@"name");
          SEL sType = NSSelectorFromString(@"dataType");
          SEL sData = NSSelectorFromString(@"data");
@@ -165,7 +165,7 @@ index 46ac004..ecd4e7b 100644
                  airSize > sizeof(((NmAirFuncConstValue *)nullptr)->data)) {
                  if (error) {
                      *error = nm_make_error(
-@@ -19268,7 +19366,59 @@ static BOOL nm_v2_extract_fc_values(NMV2Function *fn,
+@@ -20077,7 +20175,59 @@ static BOOL nm_v2_extract_fc_values(NMV2Function *fn,
              entry.index = idx;
              entry.type = airType;
              entry.size = airSize;
@@ -226,7 +226,7 @@ index 46ac004..ecd4e7b 100644
              fcByIndex[idx] = entry;
              return YES;
          };
-@@ -19289,8 +19439,7 @@ static BOOL nm_v2_extract_fc_values(NMV2Function *fn,
+@@ -20098,8 +20248,7 @@ static BOOL nm_v2_extract_fc_values(NMV2Function *fn,
                      continue;
                  }
                  const MTLDataType dt = ((MTLDataType (*)(id, SEL))objc_msgSend)(item, sType);
@@ -236,7 +236,7 @@ index 46ac004..ecd4e7b 100644
                      return NO;
                  }
              }
-@@ -19311,8 +19460,7 @@ static BOOL nm_v2_extract_fc_values(NMV2Function *fn,
+@@ -20120,8 +20269,7 @@ static BOOL nm_v2_extract_fc_values(NMV2Function *fn,
                      continue;
                  }
                  const MTLDataType dt = ((MTLDataType (*)(id, SEL))objc_msgSend)(item, sType);
@@ -246,7 +246,7 @@ index 46ac004..ecd4e7b 100644
                      return NO;
                  }
              }
-@@ -23240,12 +23388,14 @@ static id nm_v2_iosurface_listener_for(MTLSharedEventListener *listener, dispatc
+@@ -24080,12 +24228,14 @@ static id nm_v2_iosurface_listener_for(MTLSharedEventListener *listener, dispatc
  - (BOOL)addComputePipelineFunctionsWithDescriptor:(MTLComputePipelineDescriptor *)descriptor
                                              error:(NSError **)error {
      (void)descriptor;
@@ -261,7 +261,7 @@ index 46ac004..ecd4e7b 100644
      if (error) *error = nm_make_error(NM_V2_ERR_UNSUPPORTED, @"MTLBinaryArchive is unsupported");
      return NO;
  }
-@@ -23253,11 +23403,13 @@ static id nm_v2_iosurface_listener_for(MTLSharedEventListener *listener, dispatc
+@@ -24093,11 +24243,13 @@ static id nm_v2_iosurface_listener_for(MTLSharedEventListener *listener, dispatc
                            library:(id<MTLLibrary>)library
                              error:(NSError **)error {
      (void)descriptor; (void)library;
@@ -275,7 +275,7 @@ index 46ac004..ecd4e7b 100644
      if (error) *error = nm_make_error(NM_V2_ERR_UNSUPPORTED, @"MTLBinaryArchive is unsupported");
      return NO;
  }
-@@ -40206,9 +40358,9 @@ static void nm_v2_log_nil_tex(const char *method, const char *reason,
+@@ -41284,9 +41436,9 @@ static void nm_v2_log_nil_tex(const char *method, const char *reason,
          NmV2LinearMipLayout mipLayout{};
          uint16_t chosenLayout = NM_LAYOUT_LINEAR;
          int32_t mrc = NM_V2_ERR_UNSUPPORTED;
@@ -287,7 +287,7 @@ index 46ac004..ecd4e7b 100644
              !nm_v2_has_16bit_tiled63_view_hazard(desc, fmt)) {
              mrc = nm_v2_compute_tiled63_mip_layout((uint32_t)desc.width, (uint32_t)desc.height, fmt,
                                                     (uint32_t)mips, (uint32_t)layers, &mipLayout);
-@@ -40310,9 +40462,9 @@ static void nm_v2_log_nil_tex(const char *method, const char *reason,
+@@ -41388,9 +41540,9 @@ static void nm_v2_log_nil_tex(const char *method, const char *reason,
      // or non-UBWC Private/RT formats >= 16x16) use TILE6_3 macrotile layout. Small Shared UI glyphs
      // stay on the fast linear small-slab path below.
      const BOOL isBc = (nm_v2_is_bc_format(fmt) != 0u);
@@ -299,7 +299,7 @@ index 46ac004..ecd4e7b 100644
          !nm_v2_has_16bit_tiled63_view_hazard(desc, fmt) &&
          (isBc || isPrivOrMem || isSharedRtUbwc || isSharedSrTiled)) {
          NmA740Tiled63Layout tiled{};
-@@ -40695,9 +40847,13 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
+@@ -41773,9 +41925,13 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
      const uint64_t rawMtlFmt = (uint64_t)desc.pixelFormat;
      // Detect explicit bi-planar YCbCr request (invalid/Apple private YCbCr 500..505) vs explicit
      // single-plane R8/RG8 views (which AVFoundation/CoreAnimation also use on '420v' IOSurfaces).
@@ -314,7 +314,7 @@ index 46ac004..ecd4e7b 100644
  
      // Bracket IOSurface address queries with IOSurfaceLock/Unlock and compute tight per-plane
      // upper bounds (stopping before any higher plane!) before creating views or shadow copies (#179.4, #510).
-@@ -40730,10 +40886,11 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
+@@ -41812,10 +41968,11 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
              planeHeight = sh;
          }
      }
@@ -330,7 +330,7 @@ index 46ac004..ecd4e7b 100644
      if (surfFourCC == 0x26424741u /* '&BGA' */ && planeCount <= 1 && plane == 0 &&
          bpr >= 1024u && (bpr % 16u) == 0u &&
          (rawMtlFmt == (uint64_t)MTLPixelFormatBGRA8Unorm ||
-@@ -40741,12 +40898,8 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
+@@ -41823,12 +41980,8 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
          const size_t pw = IOSurfaceGetWidth(iosurface);
          const size_t linear = bpr / 16u;
          const size_t minTileRow = ((pw + 15u) & ~(size_t)15u) * 4u;
@@ -345,7 +345,7 @@ index 46ac004..ecd4e7b 100644
          }
      }
      uint64_t nextPlaneRel = (uint64_t)allocSize;
-@@ -40770,6 +40923,10 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
+@@ -41852,6 +42005,10 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
          }
      }
      IOSurfaceUnlock(iosurface, kIOSurfaceLockReadOnly, nullptr);
@@ -354,9 +354,9 @@ index 46ac004..ecd4e7b 100644
 +        return nil;
 +    }
  
-     if (!surfBase || !planeBase || allocSize == 0 || bpr == 0 || planeHeight == 0) {
+     if (!surfBase || !planeBase || allocSize == 0 || bpr == 0 || planeWidth == 0 || planeHeight == 0) {
          nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "iosurface_empty_geom", desc, 0, 0);
-@@ -42009,6 +42166,7 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
+@@ -43256,6 +43413,7 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
  }
  
  - (id<MTLCommandQueue>)newCommandQueue {
@@ -364,7 +364,7 @@ index 46ac004..ecd4e7b 100644
      NMV2DeviceState *st = nm_v2_state(self);
      NMV2CommandQueue *q = [[NMV2CommandQueue alloc] init];
      if (!q) return nil;
-@@ -42235,7 +42393,20 @@ static NSData *nm_v2_extract_air_mtlb_data(const uint8_t *bytes, size_t len, NSD
+@@ -43482,7 +43640,20 @@ static NSData *nm_v2_extract_air_mtlb_data(const uint8_t *bytes, size_t len, NSD
  #endif
  }
  
@@ -385,7 +385,7 @@ index 46ac004..ecd4e7b 100644
      if (!data) {
          if (error) *error = nm_make_error(NM_V2_ERR_INVALID_ARG, @"dispatch_data_t is nil");
          return nil;
-@@ -42302,6 +42473,11 @@ static NSData *nm_v2_mmap_read_file(const char *path) {
+@@ -43549,6 +43720,11 @@ static NSData *nm_v2_mmap_read_file(const char *path) {
  }
  
  - (id<MTLLibrary>)newLibraryWithURL:(NSURL *)url error:(NSError **)error {
@@ -397,7 +397,7 @@ index 46ac004..ecd4e7b 100644
      if (!url) {
          if (error) *error = nm_make_error(NM_V2_ERR_INVALID_ARG, @"metallib URL is nil");
          return nil;
-@@ -42319,6 +42495,11 @@ static NSData *nm_v2_mmap_read_file(const char *path) {
+@@ -43566,6 +43742,11 @@ static NSData *nm_v2_mmap_read_file(const char *path) {
  }
  
  - (id<MTLLibrary>)newLibraryWithFile:(NSString *)filepath error:(NSError **)error {
@@ -409,7 +409,7 @@ index 46ac004..ecd4e7b 100644
      if (!filepath || filepath.length == 0) {
          if (error) *error = nm_make_error(NM_V2_ERR_INVALID_ARG, @"metallib filepath is empty");
          return nil;
-@@ -46372,6 +46553,7 @@ static NMV2Function *nm_v2_make_empty_depth_only_fs(id<MTLDevice> device) {
+@@ -47619,6 +47800,7 @@ static NMV2Function *nm_v2_make_empty_depth_only_fs(id<MTLDevice> device) {
  }
  
  - (id<MTLSamplerState>)newSamplerStateWithDescriptor:(MTLSamplerDescriptor *)descriptor {
@@ -417,7 +417,7 @@ index 46ac004..ecd4e7b 100644
      NMV2SamplerState *s = [[NMV2SamplerState alloc] init];
      s->_device = (id<MTLDevice>)self;
      NmA740SamplerDescParams sp{};
-@@ -46415,6 +46597,7 @@ static NMV2Function *nm_v2_make_empty_depth_only_fs(id<MTLDevice> device) {
+@@ -47662,6 +47844,7 @@ static NMV2Function *nm_v2_make_empty_depth_only_fs(id<MTLDevice> device) {
  }
  
  - (id<MTLDepthStencilState>)newDepthStencilStateWithDescriptor:(MTLDepthStencilDescriptor *)descriptor {
@@ -425,7 +425,7 @@ index 46ac004..ecd4e7b 100644
      NMV2DepthStencilState *ds = [[NMV2DepthStencilState alloc] init];
      ds->_device = (id<MTLDevice>)self;
      if (descriptor) {
-@@ -46596,8 +46779,40 @@ static NMV2Function *nm_v2_make_empty_depth_only_fs(id<MTLDevice> device) {
+@@ -47843,8 +48026,40 @@ static NMV2Function *nm_v2_make_empty_depth_only_fs(id<MTLDevice> device) {
  
  - (id<MTLBinaryArchive>)newBinaryArchiveWithDescriptor:(MTLBinaryArchiveDescriptor *)descriptor
                                                   error:(NSError **)error {
@@ -469,10 +469,10 @@ index 46ac004..ecd4e7b 100644
          *error = nm_make_error(NM_V2_ERR_UNSUPPORTED, @"MTLBinaryArchive is unsupported");
      }
 diff --git a/objc/NativeAdrenoMetalV2/NuwaIos18Compat.mm b/objc/NativeAdrenoMetalV2/NuwaIos18Compat.mm
-index b944f68..3ee0dfe 100644
+index cb6a32a..aa2c8a1 100644
 --- a/objc/NativeAdrenoMetalV2/NuwaIos18Compat.mm
 +++ b/objc/NativeAdrenoMetalV2/NuwaIos18Compat.mm
-@@ -1045,6 +1045,452 @@ static void *nuwaScanoutWorker(void *rawArg) {
+@@ -1159,6 +1159,452 @@ static void *nuwaScanoutWorker(void *rawArg) {
      return nullptr;
  }
  
@@ -926,10 +926,10 @@ index b944f68..3ee0dfe 100644
      const char *prog = getprogname();
      if (!prog || strcmp(prog, "backboardd") != 0 || !port || !device) return;
 diff --git a/objc/NativeAdrenoMetalV2/tests/nmv2_objc_runtime_test.mm b/objc/NativeAdrenoMetalV2/tests/nmv2_objc_runtime_test.mm
-index 1389167..96fb11e 100644
+index a8fa74e..7ec5093 100644
 --- a/objc/NativeAdrenoMetalV2/tests/nmv2_objc_runtime_test.mm
 +++ b/objc/NativeAdrenoMetalV2/tests/nmv2_objc_runtime_test.mm
-@@ -5344,7 +5344,9 @@ static void test_iosurface_active_ro_then_rw_shadow_fallback(id<MTLDevice> dev)
+@@ -5457,7 +5457,9 @@ static void test_iosurface_active_ro_then_rw_shadow_fallback(id<MTLDevice> dev)
          }
      }
  
@@ -940,7 +940,7 @@ index 1389167..96fb11e 100644
      {
          const NSUInteger yw = 256, yh = 128;
          const NSUInteger uvw = yw / 2, uvh = yh / 2;
-@@ -5375,26 +5377,38 @@ static void test_iosurface_active_ro_then_rw_shadow_fallback(id<MTLDevice> dev)
+@@ -5488,26 +5490,38 @@ static void test_iosurface_active_ro_then_rw_shadow_fallback(id<MTLDevice> dev)
          };
          IOSurfaceRef ySurf = IOSurfaceCreate((__bridge CFDictionaryRef)yProps);
          assert(ySurf != nullptr);
@@ -998,7 +998,7 @@ index 1389167..96fb11e 100644
          }
          CFRelease(ySurf);
      }
-@@ -5779,6 +5793,68 @@ static void test_tier2_null_desc_gpu_handle_and_heap_cs_only_tiled63(id<MTLDevic
+@@ -5892,6 +5906,68 @@ static void test_tier2_null_desc_gpu_handle_and_heap_cs_only_tiled63(id<MTLDevic
      printf("PASS: NMV2Texture::gpuHandle == gpuResourceID._impl + compute-only MTLHeap defaults to TILED_6_3\n");
  }
  
@@ -1067,7 +1067,7 @@ index 1389167..96fb11e 100644
  int main() {
      // Enable opt-in volatile backing purge for host purgeable-state tests unless caller overrides.
      setenv("NATIVE_METAL_ENABLE_VOLATILE_PURGE", "1", 0);
-@@ -5788,6 +5864,7 @@ int main() {
+@@ -5901,6 +5977,7 @@ int main() {
          id<MTLDevice> dev = nm_v2_create_host_test_device();
          assert(dev != nil);
          NMV2_RUN_TEST(test_device_buffer_and_empty_command_buffer, dev);
@@ -1076,10 +1076,10 @@ index 1389167..96fb11e 100644
          NMV2_RUN_TEST(test_framebuffer_read_capability_reported, dev);
          NMV2_RUN_TEST(test_dynamic_attribute_stride_advertised, dev);
 diff --git a/rust/native-metal-v2-ffi/src/lib.rs b/rust/native-metal-v2-ffi/src/lib.rs
-index d9db72b..09b595f 100644
+index 358f07f..d6f4dbf 100644
 --- a/rust/native-metal-v2-ffi/src/lib.rs
 +++ b/rust/native-metal-v2-ffi/src/lib.rs
-@@ -13443,6 +13443,23 @@ pub extern "C" fn nm_v2_map_mtl_pixel_format(mtl_fmt: u64) -> u16 {
+@@ -13631,6 +13631,23 @@ pub extern "C" fn nm_v2_map_mtl_pixel_format(mtl_fmt: u64) -> u16 {
          323 => PixelFormat::Rgba32Uint as u16,          // MTLPixelFormatRGB32Uint
          324 => PixelFormat::Rgba32Sint as u16,          // MTLPixelFormatRGB32Sint
          325 => PixelFormat::Rgba32Float as u16,         // MTLPixelFormatRGB32Float

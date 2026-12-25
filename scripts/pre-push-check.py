@@ -144,7 +144,8 @@ def check_patches():
     step('2. Patch stack stat validation (unixnu-patches + patches/xnu-11417)')
     patches = []
     patches.extend(sorted((DEVICE / 'unixnu-patches').glob('*.patch')))
-    patches.extend(sorted((DEVICE / 'patches/nativemetal').glob('*.patch')))
+    for sub in ('xnuprelink', 'nativemetal', 'adrenometal', 'gopframebuffer', 'adreno740', 'ramblock', 'armcpu'):
+        patches.extend(sorted((DEVICE / 'patches' / sub).glob('*.patch')))
     series = DEVICE / 'patches/xnu-11417/series'
     if series.is_file():
         for raw in series.read_text(encoding='utf-8').splitlines():
@@ -469,6 +470,9 @@ def check_host_tests():
             ([cc, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', *san,
               '-I', str(DEVICE / 'package'), str(DEVICE / 'package/tests/nuwa_ftm5_host.c'), '-o', str(out / ('t_ftm5' + suffix))],
              out / ('t_ftm5' + suffix)),
+            ([cc, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', *san,
+              '-I', str(DEVICE / 'package'), str(DEVICE / 'package/tests/nuwa_tap_to_wake_host.c'), '-o', str(out / ('t_ttw' + suffix))],
+             out / ('t_ttw' + suffix)),
             ([cc, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', *san,
               '-I', str(DEVICE / 'package'), str(DEVICE / 'package/tests/nuwa_appsync_host.c'), '-o', str(out / ('t_appsync' + suffix))],
              out / ('t_appsync' + suffix)),

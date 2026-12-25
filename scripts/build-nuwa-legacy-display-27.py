@@ -1010,6 +1010,7 @@ sources = [
     KITS / 'ButtonProbe.cpp',
     KITS / 'NuwaFtm5Touch.cpp',
     KITS / 'NuwaFtm5Core.h',
+    KITS / 'NuwaTapToWakeCore.h',
     KITS / 'AppsSmmuLock.h',
     KITS / 'CpuFreqProbe.cpp',
     KITS / 'CpuFreqSnapshot.h',

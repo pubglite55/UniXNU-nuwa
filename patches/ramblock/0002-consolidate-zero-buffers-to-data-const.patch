@@ -1,10 +1,10 @@
 diff --git a/DirectDisk.h b/DirectDisk.h
-index acc3066..1524fba 100644
+index be03abd..ec4fcca 100644
 --- a/DirectDisk.h
 +++ b/DirectDisk.h
-@@ -19,7 +19,7 @@ template<class Seed, class Store, class Buf, class Commit>
- static uint64_t directDiskIO(const Seed &seed, persist::Overlay &ov, Store &store, uint8_t *stage, uint32_t stagePages, bool write,
-                              uint64_t offset, uint64_t length, Buf &buf, bool *storeError, Commit &commit)
+@@ -32,7 +32,7 @@ static uint64_t directDiskIO(const Seed &seed, persist::Overlay &ov, Store &stor
+                              uint8_t *const *extra, unsigned extraCount, bool write, uint64_t offset, uint64_t length, Buf &buf,
+                              bool *storeError, Commit &commit)
  {
 -  static const uint8_t zero[4096] = {};
 +  const uint8_t *const zero = ramZeroPage();
@@ -12,10 +12,10 @@ index acc3066..1524fba 100644
    if (!stagePages || !length || offset > seed.bytes || length > seed.bytes - offset) return 0;
    if (!ov.active || (write && ov.readOnly)) return 0;
 diff --git a/NativeRamBlock.cpp b/NativeRamBlock.cpp
-index 070c60b..7ce2550 100644
+index 1e6c5cf..e477965 100644
 --- a/NativeRamBlock.cpp
 +++ b/NativeRamBlock.cpp
-@@ -399,7 +399,7 @@ bool NativeRamBlock::start(IOService *provider)
+@@ -428,7 +428,7 @@ bool NativeRamBlock::start(IOService *provider)
      memory=nullptr;
    }else{
    if(sparse.pages){
@@ -24,7 +24,7 @@ index 070c60b..7ce2550 100644
      for(uint64_t i=0;i<logical/4096;++i)SHA256_Update(&context,sparse.pages[i]?sparse.pages[i]:zero,4096);
      memory=nullptr;
    }else SHA256_Update(&context, memory, bytes);
-@@ -476,7 +476,7 @@ IOReturn NativeRamBlock::doAsyncReadWrite(IOMemoryDescriptor *buffer, UInt64 blo
+@@ -516,7 +516,7 @@ IOReturn NativeRamBlock::doAsyncReadWrite(IOMemoryDescriptor *buffer, UInt64 blo
          IOMemoryDescriptor *buffer;
          uint64_t copy(uint64_t at,const void *p,uint64_t n){return buffer->writeBytes(at,p,n);}
        } rops={buffer};

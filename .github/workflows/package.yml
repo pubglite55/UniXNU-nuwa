@@ -78,6 +78,7 @@ jobs:
         working-directory: device/drivers/ShengUfs
         run: |
           for p in ../../patches/shengufs/*.patch; do
+            [ -e "$p" ] || continue
             echo "apply $p"
             git apply "$p"
           done
@@ -85,6 +86,7 @@ jobs:
         working-directory: device/drivers/QcomDwc3
         run: |
           for p in ../../patches/qcomdwc3/*.patch; do
+            [ -e "$p" ] || continue
             echo "apply $p"
             git apply "$p"
           done
@@ -200,6 +202,7 @@ jobs:
         working-directory: device/drivers/Ath12kWifi
         run: |
           for p in ../../patches/ath12kwifi/*.patch; do
+            [ -e "$p" ] || continue
             echo "apply $p"
             git apply "$p"
           done
@@ -233,6 +236,7 @@ jobs:
         working-directory: UniXNU
         run: |
           for p in ../device/unixnu-patches/*.patch; do
+            [ -e "$p" ] || continue
             echo "apply $p"
             git apply "$p"
           done
@@ -240,32 +244,39 @@ jobs:
           cp ../device/scripts/fileset-24A446-d94ap-symbols.json kits/XnuPrelink/fixtures/
           cp ../device/scripts/fileset-22G100-d64ap-symbols.json kits/XnuPrelink/fixtures/
           for p in ../device/patches/xnuprelink/*.patch; do
+            [ -e "$p" ] || continue
             echo "apply XnuPrelink $p"
             git -C kits/XnuPrelink apply "$PWD/$p"
           done
           cp ../device/scripts/data/ioaccelerator-base-abi-22G100.json scripts/data/
           for p in ../device/patches/nativemetal/*.patch; do
+            [ -e "$p" ] || continue
             echo "apply NativeMetal $p"
             git -C drivers/NativeMetal apply "$PWD/$p"
           done
           python3 ../device/scripts/check-nativemetal-migration.py --nativemetal drivers/NativeMetal --applied
           for p in ../device/patches/adrenometal/*.patch; do
+            [ -e "$p" ] || continue
             echo "apply AdrenoMetal $p"
             git -C drivers/AdrenoMetal apply "$PWD/$p"
           done
           for p in ../device/patches/gopframebuffer/*.patch; do
+            [ -e "$p" ] || continue
             echo "apply GopFramebuffer $p"
             git -C drivers/GopFramebuffer apply "$PWD/$p"
           done
           for p in ../device/patches/adreno740/*.patch; do
+            [ -e "$p" ] || continue
             echo "apply Adreno740 $p"
             git -C drivers/Adreno740 apply "$PWD/$p"
           done
           for p in ../device/patches/ramblock/*.patch; do
+            [ -e "$p" ] || continue
             echo "apply RamBlock $p"
             git -C drivers/RamBlock apply "$PWD/$p"
           done
           for p in ../device/patches/armcpu/*.patch; do
+            [ -e "$p" ] || continue
             echo "apply ArmCpu $p"
             git -C drivers/ArmCpu apply "$PWD/$p"
           done

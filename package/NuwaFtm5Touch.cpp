@@ -13,6 +13,7 @@
 #include <string.h>
 #include "BootTime.h"
 #include "NuwaFtm5Core.h"
+#include "NuwaTapToWakeCore.h"
 #include "AppsSmmuLock.h"
 
 extern "C" {
@@ -27,7 +28,19 @@ volatile uint32_t native_touch_stroke_count;
 volatile int32_t native_touch_extent[4] = {0x7fffffff, -1, 0x7fffffff, -1};
 volatile uint32_t native_touch_cost[9];
 volatile uint32_t native_touch_irq_stats[4];
+// Tap-to-wake diagnostics: [0] boot-arg enabled, [1] wake pulses, [2] suppressed sleep reports,
+// [3] last wake panel coordinate (x << 16 | y).
+volatile uint32_t native_touch_ttw[4];
 }
+
+// Wake hooks called on a completed tap-to-wake gesture (weak so host builds still resolve).
+extern "C" void nuwa_cpufreq_display_power(bool on) __attribute__((weak_import));
+extern "C" void nuwa_gpu_display_power(bool on) __attribute__((weak_import));
+extern "C" void nuwa_cpufreq_wake(void) __attribute__((weak_import));
+extern "C" void nuwa_gpu_dcvs_wake(void) __attribute__((weak_import));
+extern "C" bool sheng_buttons_press(uint32_t mask, uint32_t ms) __attribute__((weak_import));
+
+static void nuwaTtwOnDisplayPower(bool on);
 
 static void (*volatile gTouchSink)(void *);
 static void *volatile gTouchSinkContext;
@@ -44,11 +57,13 @@ extern "C" void native_touch_set_sink(void (*sink)(void *), void *context) {
 
 extern "C" void nuwa_touch_on_display_sleep(void) {
     __atomic_store_n(&gTouchDisplayAsleep, 1u, __ATOMIC_RELEASE);
+    nuwaTtwOnDisplayPower(false);
 }
 
 extern "C" void nuwa_touch_on_display_wake(void) {
     __atomic_store_n(&gTouchDisplayAsleep, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&gTouchWakeKick, 1u, __ATOMIC_RELEASE);
+    nuwaTtwOnDisplayPower(true);
 }
 
 namespace {
@@ -73,6 +88,31 @@ constexpr unsigned kPinMiso = 44u;
 constexpr unsigned kPinMosi = 45u;
 constexpr unsigned kPinSck = 46u;
 constexpr unsigned kPinCs = 47u;
+
+// Tap-to-wake (boot argument tap-to-wake=1, default off): a completed stationary single-finger
+// tap on the sleeping panel emits a synthetic Consumer Power pulse on the HID input device
+// (report 2 bit 1, same report the physical power key uses) plus the display-power wake hooks.
+constexpr uint32_t kTapWakePowerMask = 1u << 1;
+constexpr uint32_t kTapWakePulseMs = 25u;
+
+nuwa_ttw_state_t gTtw;
+volatile uint32_t gTtwLock = 0;
+
+uint64_t ttwNowNs() {
+    uint64_t ns = 0;
+    absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
+    return ns;
+}
+
+void ttwSpinLock() {
+    while (__atomic_exchange_n(&gTtwLock, 1u, __ATOMIC_ACQUIRE)) {
+        __asm__ volatile("yield" ::: "memory");
+    }
+}
+
+void ttwSpinUnlock() {
+    __atomic_store_n(&gTtwLock, 0u, __ATOMIC_RELEASE);
+}
 
 struct MmioRegion {
     IOMemoryMap *map = nullptr;
@@ -480,12 +520,14 @@ void maybeKeepalive(const nuwa_ftm5_state &st) {
 void touchThread(void *, wait_result_t) {
     thread_set_thread_name(current_thread(), "nuwa_touch");
     unsigned delayMs = 2000u, useRpmh = 1u, superRes = 1u, thpOff = 1u, flipX = 0u, flipY = 0u;
+    unsigned ttwEnabled = 0u;   // tap-to-wake=1 opts in; off by default (needs hardware qualification)
     (void)PE_parse_boot_argn("touch-delay-ms", &delayMs, sizeof(delayMs));
     (void)PE_parse_boot_argn("touch-rpmh", &useRpmh, sizeof(useRpmh));
     (void)PE_parse_boot_argn("touch-super", &superRes, sizeof(superRes));
     (void)PE_parse_boot_argn("touch-thp-off", &thpOff, sizeof(thpOff));
     (void)PE_parse_boot_argn("touch-flip-x", &flipX, sizeof(flipX));
     (void)PE_parse_boot_argn("touch-flip-y", &flipY, sizeof(flipY));
+    (void)PE_parse_boot_argn("tap-to-wake", &ttwEnabled, sizeof(ttwEnabled));
     if (delayMs) IOSleep(delayMs);
 
     TouchPins pins;
@@ -558,11 +600,29 @@ void touchThread(void *, wait_result_t) {
 
     nuwa_ftm5_state st;
     nuwa_ftm5_init(&st, static_cast<int>(superRes), static_cast<int>(flipX), static_cast<int>(flipY));
+    {
+        ttwSpinLock();
+        // Preserve an asleep transition that arrived before this thread started.
+        const uint8_t wasAsleep = gTtw.asleep;
+        const uint8_t hadContacts = gTtw.had_contacts_at_sleep;
+        const uint64_t enteredNs = gTtw.sleep_entered_ns;
+        nuwa_ttw_init(&gTtw, ttwEnabled != 0u ? 1u : 0u);
+        if (wasAsleep) {
+            gTtw.asleep = 1u;
+            gTtw.had_contacts_at_sleep = hadContacts;
+            gTtw.sleep_entered_ns = enteredNs;
+        }
+        ttwSpinUnlock();
+        native_touch_ttw[0] = ttwEnabled != 0u ? 1u : 0u;
+    }
     nuwa_ftm5_watchdog wd = {};
     nanoseconds_to_absolutetime(16000000ULL, &gKeepalive.keepaliveIntervalAbs);
     uint8_t fifo[NUWA_FTM5_MAX_EVENTS * 8];
     int ids[NUWA_FTM5_MAX_SLOTS], xs[NUWA_FTM5_MAX_SLOTS], ys[NUWA_FTM5_MAX_SLOTS];
     unsigned idleTicks = 0, enterLogs = 0, miscLogs = 0;
+    unsigned ttwContacts = 0, sleepIdleTicks = 0;
+    int ttwLastX = 0, ttwLastY = 0;
+    bool wasAsleep = false;
 
     for (;;) {
         if (__atomic_exchange_n(&gTouchWakeKick, 0u, __ATOMIC_ACQ_REL) != 0u) {
@@ -575,12 +635,92 @@ void touchThread(void *, wait_result_t) {
             native_touch_irq_stats[2] = tier;
             nuwa_ftm5_watchdog_reset(&wd, NUWA_FTM5_RECOVER_COOLDOWN);
             idleTicks = 0;
+            wasAsleep = false;
+            ttwContacts = 0u;
+            sleepIdleTicks = 0u;
         }
         if (__atomic_load_n(&gTouchDisplayAsleep, __ATOMIC_ACQUIRE) != 0u) {
-            if (nuwa_ftm5_clear_contacts(&st)) publishContacts(0u, ids, xs, ys);
-            nuwa_ftm5_watchdog_reset(&wd, 0u);
-            IOSleep(20u);
+            if (!wasAsleep) {
+                wasAsleep = true;
+                nuwa_ftm5_watchdog_reset(&wd, 0u);
+                sleepIdleTicks = 0u;
+                if (ttwEnabled == 0u) {
+                    if (nuwa_ftm5_clear_contacts(&st)) publishContacts(0u, ids, xs, ys);
+                    ttwContacts = 0u;
+                } else {
+                    // Release any held contact from HID once on sleep entry, but retain st.active_mask
+                    // so the state machine observes the eventual finger lift and arms tap-to-wake.
+                    ttwContacts = nuwa_ftm5_pack(&st, ids, xs, ys, NUWA_FTM5_MAX_SLOTS);
+                    if (ttwContacts != 0u) publishContacts(0u, ids, xs, ys);
+                }
+            }
+            if (ttwEnabled == 0u) {
+                IOSleep(20u);
+                continue;
+            }
+            // Tap-to-wake: the FTM5 rails stay voted (rpmhEnableRails) after the panel enters DSI
+            // sleep, so keep reading the FIFO on IRQ (or a slow poll) while suppressing every HID
+            // publish; only a completed stationary single-finger tap emits a wake pulse.
+            const bool sleepIrqLow = (pins.get(kPinIrq) == 0u);
+            if (!sleepIrqLow && (++sleepIdleTicks % 8u) != 0u) {
+                IOSleep(4u);
+                continue;
+            }
+            pins.spiWriteRead(fifoCmd, 1, fifo, 8, true, nullptr);
+            if (fifo[0] == 0x00u || fifo[0] == 0xffu) {
+                IOSleep(4u);
+                continue;
+            }
+            unsigned rem = fifo[7] & 0x1fu;
+            if (rem > NUWA_FTM5_MAX_EVENTS - 1u) rem = NUWA_FTM5_MAX_EVENTS - 1u;
+            if (rem > 0u) pins.spiWriteRead(fifoCmd, 1, &fifo[8], rem * 8u, true, nullptr);
+            int needReset = 0, dirty = 0;
+            for (unsigned i = 0; i < rem + 1u; ++i) {
+                const uint8_t *e = &fifo[i * 8u];
+                if (e[0] == 0x00u || e[0] == 0xffu) break;
+                native_touch_frames = native_touch_frames + 1u;
+                if (nuwa_ftm5_process_event(&st, e, &needReset)) dirty = 1;
+            }
+            if (needReset) {
+                IOLog("NuwaFtm5Touch: controller reset while asleep, re-arming\n");
+                ftsStartSensing(pins, thpOff != 0u);
+            }
+            const unsigned packed = nuwa_ftm5_pack(&st, ids, xs, ys, NUWA_FTM5_MAX_SLOTS);
+            if (dirty || packed != ttwContacts) {
+                int rx = ttwLastX, ry = ttwLastY;
+                if (packed) {
+                    int rawX[NUWA_FTM5_MAX_SLOTS] = {}, rawY[NUWA_FTM5_MAX_SLOTS] = {};
+                    (void)nuwa_ftm5_pack_raw(&st, rawX, rawY, NUWA_FTM5_MAX_SLOTS);
+                    rx = rawX[0];
+                    ry = rawY[0];
+                    ttwLastX = rx;
+                    ttwLastY = ry;
+                }
+                ttwSpinLock();
+                const nuwa_ttw_action_t ttwAct = nuwa_ttw_on_touch_xy(&gTtw, ttwContacts, packed, rx, ry, ttwNowNs());
+                const uint32_t wakeCount = gTtw.wake_pulses;
+                native_touch_ttw[2] = gTtw.suppressed_reports;
+                ttwSpinUnlock();
+                ttwContacts = packed;
+                if (ttwAct == NUWA_TTW_WAKE) {
+                    native_touch_ttw[1] = native_touch_ttw[1] + 1u;
+                    native_touch_ttw[3] = (static_cast<uint32_t>(rx) << 16) | (static_cast<uint32_t>(ry) & 0xffffu);
+                    IOLog("NuwaFtm5Touch: tap-to-wake #%u at panel=(%d,%d)\n", wakeCount, rx, ry);
+                    if (&nuwa_cpufreq_display_power) nuwa_cpufreq_display_power(true);
+                    if (&nuwa_gpu_display_power) nuwa_gpu_display_power(true);
+                    if (&nuwa_cpufreq_wake) nuwa_cpufreq_wake();
+                    if (&nuwa_gpu_dcvs_wake) nuwa_gpu_dcvs_wake();
+                    if (&sheng_buttons_press) (void)sheng_buttons_press(kTapWakePowerMask, kTapWakePulseMs);
+                }
+            }
+            IOSleep(4u);
             continue;
+        }
+        if (wasAsleep) {
+            wasAsleep = false;
+            (void)nuwa_ftm5_clear_contacts(&st);
+            ttwContacts = 0u;
+            sleepIdleTicks = 0u;
         }
         const bool irqLow = (pins.get(kPinIrq) == 0u);
         bool gotEvent = false;
@@ -651,6 +791,12 @@ void touchThread(void *, wait_result_t) {
 }
 
 }  // namespace
+
+static void nuwaTtwOnDisplayPower(bool on) {
+    ttwSpinLock();
+    nuwa_ttw_on_display_power(&gTtw, on ? 1u : 0u, ttwNowNs(), native_touch_contacts);
+    ttwSpinUnlock();
+}
 
 extern "C" void native_touch_probe(void) {
     unsigned stage = 0;

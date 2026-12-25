@@ -1,10 +1,10 @@
 diff --git a/fileset_layout.py b/fileset_layout.py
-index 384818e..4784010 100644
+index 426d71b..3ff391b 100644
 --- a/fileset_layout.py
 +++ b/fileset_layout.py
-@@ -98,24 +98,33 @@ class Layout:
-         if used > self.mapped['__TEXT']:
-             raise ValueError(f'No room for {used:#x} bytes in __PRELINK_TEXT: {self.mapped["__TEXT"]:#x} bytes of whole pages are free')
+@@ -127,27 +127,28 @@ class Layout:
+         # (preserving LC_FUNCTION_STARTS ordering) and move non-header read-only sections into __NATIVE_RODATA.
+         self.place_text()
          const = self.roots['__DATA_CONST']
 -        self.reserve('__DATA_CONST', const['va'])
 -        self.reserve('__LASTDATA_CONST', align(self.end('__DATA_CONST')))
@@ -29,28 +29,26 @@ index 384818e..4784010 100644
 -        # The old kernel boot segment and prelink XML are replaceable, provided
 -        # no retained kext uses them. Move XML into its own mapping below.
 -        if code_end > self.roots['__DATA']['va']:
--            raise ValueError('Native code would collide with collection data')
+-            raise ValueError(
+-                f'Native code would collide with collection data: '
+-                f'code_end={code_end:#x} > data_va={self.roots["__DATA"]["va"]:#x} '
+-                f'(excess={code_end - self.roots["__DATA"]["va"]:#x})'
+-            )
 +        te_start = align(end_kept)
 +        kld_start = align(te_start + self.segment('__TEXT_EXEC')['size'])
 +        code_end = kld_start + self.segment('__KLD')['size']
 +        deferred_code = code_end > self.roots['__DATA']['va']
          self.roots.pop('__TEXT_BOOT_EXEC', None)
 -        code['size'] = code['filesize'] = code_end - code['va']
--        self.reserve('__DATA', self.roots['__DATA']['va'])
 +        if not deferred_code:
 +            self.reserve('__TEXT_EXEC', te_start)
 +            self.reserve('__KLD', kld_start)
 +            self.reserve('__LAST', code_end)
 +            code['size'] = code['filesize'] = code_end - code['va']
-+        data_va = self.roots['__DATA']['va']
-+        data_size = self.segment('__DATA')['size']
-+        deferred_data = any(data_va < e and b < data_va + data_size for b, e in self.occupied)
-+        if not deferred_data:
-+            self.reserve('__DATA', data_va)
+         data_deferred = self.place_data()
          link = self.roots['__LINKEDIT']
          for name in ('__LINKINFO', '__LINKEDIT'):
-             self.reserve(name, self.allocate(self.segment(name)['size']))
-@@ -130,6 +139,32 @@ class Layout:
+@@ -163,6 +164,25 @@ class Layout:
          info = self.roots['__PRELINK_INFO']
          info['va'] = self.allocate(info['size'])
          info['fileoff'] = info['va'] - cache.base
@@ -63,13 +61,6 @@ index 384818e..4784010 100644
 +                    segment, name=root_name, source_name=native_name,
 +                    va=address, fileoff=address - cache.base, filesize=segment['size'])
 +            self.reserve('__LAST', self.end('__KLD'))
-+        if deferred_data:
-+            segment = self.segment('__DATA')
-+            address = self.allocate(segment['size'])
-+            self.reserve('__DATA', address)
-+            self.roots['__KERN_DATA'] = dict(
-+                segment, name='__KERN_DATA', source_name='__DATA',
-+                va=address, fileoff=address - cache.base, filesize=segment['size'])
 +        if self.deferred_const:
 +            segment = self.segment('__DATA_CONST')
 +            marker = self.segment('__LASTDATA_CONST')
@@ -83,43 +74,31 @@ index 384818e..4784010 100644
          for name in ('__KLDDATA', '__BOOTDATA'):
              segment = self.segment(name)
              address = self.allocate(segment['size'])
-@@ -143,7 +178,10 @@ class Layout:
-                 continue
-             if segment['size']:
-                 raise ValueError(f'Unclassified native segment {segment["name"]}')
--            address = self.end('__DATA') if segment['name'] == '__PRELINK_DATA' else self.end('__KLD')
-+            if segment['name'] == '__PRELINK_DATA':
-+                address = self.roots['__DATA']['va'] if deferred_data else self.end('__DATA')
-+            else:
-+                address = self.end('__KLD')
-             self.reserve(segment['name'], address)
-         self.size = self.cursor
-         self.validate()
-@@ -238,8 +276,8 @@ class Layout:
+@@ -457,8 +477,8 @@ class Layout:
          ordered = sorted((s['va'], s['va'] + s['size']) for s in self.roots.values() if s['size'])
          if any(a[1] > b[0] for a, b in zip(ordered, ordered[1:])):
              raise ValueError('Root mappings overlap')
 -        if self.end('__LASTDATA_CONST') > min(b for b, e in self.occupied
 -                                            if self.roots['__DATA_CONST']['va'] <= b < self.roots['__DATA_CONST']['va'] + self.roots['__DATA_CONST']['size']):
-+        if not self.deferred_const and self.end('__LASTDATA_CONST') > min(b for b, e in self.occupied
-+                                                                   if self.roots['__DATA_CONST']['va'] <= b < self.roots['__DATA_CONST']['va'] + self.roots['__DATA_CONST']['size']):
++        if not getattr(self, 'deferred_const', False) and self.end('__LASTDATA_CONST') > min(b for b, e in self.occupied
++                                                                                         if self.roots['__DATA_CONST']['va'] <= b < self.roots['__DATA_CONST']['va'] + self.roots['__DATA_CONST']['size']):
              raise ValueError('Native constants follow retained kext constants')
  
      def describe(self):
 diff --git a/fileset_segmented.py b/fileset_segmented.py
-index 00ae54b..5efd7fc 100644
+index e442765..cd4a70a 100644
 --- a/fileset_segmented.py
 +++ b/fileset_segmented.py
-@@ -368,7 +368,7 @@ class SegmentedEmit(Emit):
-         for name, segment in self.layout.roots.items():
-             if name in original_names:
-                 continue
--            source = self.layout.segment(name)
-+            source = self.layout.segment(segment.get('source_name', name))
-             maxprot, initprot = struct.unpack_from('<II', self.native.data, source['command_offset']+56)
+@@ -399,7 +399,7 @@ class SegmentedEmit(Emit):
+             if 'maxprot' in segment and 'initprot' in segment:
+                 maxprot, initprot = segment['maxprot'], segment['initprot']
+             else:
+-                source = self.layout.segment('__DATA' if name == '__NATIVE_DATA' else name)
++                source = self.layout.segment(segment.get('source_name', '__DATA' if name == '__NATIVE_DATA' else name))
+                 maxprot, initprot = struct.unpack_from('<II', self.native.data, source['command_offset']+56)
              rebuilt.append(struct.pack('<II16sQQQQIIII', LC_SEGMENT_64, 72, name.encode().ljust(16,b'\0'),
                                         segment['va'], segment['size'], segment['fileoff'], segment['filesize'],
-@@ -378,6 +378,8 @@ class SegmentedEmit(Emit):
+@@ -409,6 +409,8 @@ class SegmentedEmit(Emit):
          if len(payload)+32 > limit:
              raise ValueError('Root commands exceed header mapping')
          self.data[32:limit] = payload + bytes(limit-32-len(payload))

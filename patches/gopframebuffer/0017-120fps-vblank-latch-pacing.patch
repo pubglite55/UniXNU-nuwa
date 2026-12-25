@@ -1,8 +1,8 @@
 diff --git a/NativeLegacyDisplay.cpp b/NativeLegacyDisplay.cpp
-index 6957a73..224183a 100644
+index 99ff007..19e0b56 100644
 --- a/NativeLegacyDisplay.cpp
 +++ b/NativeLegacyDisplay.cpp
-@@ -1639,6 +1639,9 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
+@@ -754,6 +754,9 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
          const uint64_t hwTs=(&sheng_dpu_vblank_last_abs)?sheng_dpu_vblank_last_abs():0;
          const uint64_t now=hwTs?hwTs:mach_absolute_time();
          if(gopVsyncPll)vsyncPllAnchor=now;
@@ -12,3 +12,31 @@ index 6957a73..224183a 100644
          if(latchRequest){if(latchTimer)latchTimer->cancelTimeout();latchTick();}
          if(vsyncArmed && vsyncWanted() && vsyncTimer) {
              native_legacy_vsync_notify(this,now,mach_continuous_time(),vsyncInterval);
+@@ -1376,7 +1379,7 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
+             const bool useSurf=gopSurfaceFence && e1HaveSurf && !(e1Flags&((1u<<0)|(1u<<4)));
+             fenceWatchArmed=true;
+             native_adreno_arm_display_watch(e1SurfTarget[0],e1SurfTarget[1],fenceTarget,useSurf);
+-            fenceTimer->setTimeoutUS(12000);
++            fenceTimer->setTimeoutUS(8000);
+         } else {
+             fenceTimer->setTimeoutUS(200);
+         }
+@@ -1825,6 +1828,9 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
+     }
+     void stopVsync() {
+         if(gopHwVblank && &sheng_dpu_vblank_arm)sheng_dpu_vblank_arm(false);
++        if(gopHwVblank && &sheng_dpu_vblank_register)sheng_dpu_vblank_register(nullptr,nullptr);
++        if(vblankWakeSource){vblankWakeSource->disable();if(IOWorkLoop *loop=getWorkLoop())loop->removeEventSource(vblankWakeSource);OSSafeReleaseNULL(vblankWakeSource);}
++        gopHwVblank=false;
+         if(latchTimer)latchTimer->cancelTimeout();
+         vsyncPllAnchor=0;latchCoarseWake=false;periodEst.reset();measuredPeriod=0;lastConfirmedLatchAbs=0;
+         if(!vsyncTimer)return;
+@@ -1855,7 +1861,7 @@ public:
+             if(d->latchRequest && d->phase1){Phase1Write update;obsInc(4);}
+             d->latchRequest=nullptr;d->pendingSlot=-1;d->pendingScaled=false;d->shownScaled=false;
+             d->bootFlushPending=false;d->recoveringBoot=false;d->pendingE1={};
+-            d->vsyncPllAnchor=0;d->latchCoarseWake=false;
++            d->vsyncPllAnchor=0;d->latchCoarseWake=false;d->periodEst.reset();d->measuredPeriod=0;d->lastConfirmedLatchAbs=0;
+             d->clearStaged();
+             for(auto &tk:d->takenSwaps)tk={};
+             for(unsigned k=0;k<kDirectSlots;++k) {

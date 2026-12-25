@@ -40,6 +40,8 @@ struct nuwa_ftm5_state {
     uint32_t active_mask;
     int slot_x[NUWA_FTM5_MAX_SLOTS];
     int slot_y[NUWA_FTM5_MAX_SLOTS];
+    int slot_raw_x[NUWA_FTM5_MAX_SLOTS];  /* native panel space [0, 1440), for tap-to-wake */
+    int slot_raw_y[NUWA_FTM5_MAX_SLOTS];  /* native panel space [0, 3200), for tap-to-wake */
     int super_res;
     int flip_x;
     int flip_y;
@@ -87,6 +89,15 @@ static inline int nuwa_ftm5_process_event(struct nuwa_ftm5_state *st, const uint
         }
         const int hx = nuwa_ftm5_scale(rx, mx, NUWA_FTM5_HID_MAX_X, st->flip_x);
         const int hy = nuwa_ftm5_scale(ry, my, NUWA_FTM5_HID_MAX_Y, st->flip_y);
+        // Native 1440x3200 panel coordinates for tap-to-wake: super-res 14400x32000 is divided by 10.
+        unsigned px = st->super_res ? (rx / 10u) : rx;
+        unsigned py = st->super_res ? (ry / 10u) : ry;
+        if (px >= NUWA_FTM5_STD_MAX_X) px = NUWA_FTM5_STD_MAX_X - 1u;
+        if (py >= NUWA_FTM5_STD_MAX_Y) py = NUWA_FTM5_STD_MAX_Y - 1u;
+        if (st->flip_x) px = (NUWA_FTM5_STD_MAX_X - 1u) - px;
+        if (st->flip_y) py = (NUWA_FTM5_STD_MAX_Y - 1u) - py;
+        st->slot_raw_x[tid] = (int)px;
+        st->slot_raw_y[tid] = (int)py;
         const uint32_t bit = 1u << tid;
         if (!(st->active_mask & bit) || st->slot_x[tid] != hx || st->slot_y[tid] != hy) {
             st->slot_x[tid] = hx;
@@ -163,6 +174,19 @@ static inline unsigned nuwa_ftm5_pack(const struct nuwa_ftm5_state *st, int *ids
             ids[n] = (int)(tid + 1u);
             xs[n] = st->slot_x[tid];
             ys[n] = st->slot_y[tid];
+            ++n;
+        }
+    }
+    return n;
+}
+
+// Pack active slots' native 1440x3200 panel coordinates (same slot order as nuwa_ftm5_pack).
+static inline unsigned nuwa_ftm5_pack_raw(const struct nuwa_ftm5_state *st, int *raw_x, int *raw_y, unsigned max_out) {
+    unsigned n = 0;
+    for (unsigned tid = 0; tid < NUWA_FTM5_MAX_SLOTS && n < max_out; ++tid) {
+        if (st->active_mask & (1u << tid)) {
+            raw_x[n] = st->slot_raw_x[tid];
+            raw_y[n] = st->slot_raw_y[tid];
             ++n;
         }
     }

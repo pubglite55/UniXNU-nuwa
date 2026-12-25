@@ -1,0 +1,14 @@
+diff --git a/NativeAdrenoUserClient.cpp b/NativeAdrenoUserClient.cpp
+index 5c085fe..195fc61 100644
+--- a/NativeAdrenoUserClient.cpp
++++ b/NativeAdrenoUserClient.cpp
+@@ -34,7 +34,8 @@ bool NativeAdrenoUserClient::ownedCoherent() {return native_adreno_owned_coheren
+ bool NativeAdrenoUserClient::importRwCoherentEnabled()
+ {
+     if(native_adreno_import_rw_coherent==~0u) {
+-        uint32_t on=1;
++        /* Batch20 Photos/UI magenta rollback: keep RW import coherence opt-in on nuwa iOS 18. */
++        uint32_t on=0;
+         PE_parse_boot_argn("gpu-import-rw-coherent",&on,sizeof on);
+         native_adreno_import_rw_coherent=on?1u:0u;
+     }

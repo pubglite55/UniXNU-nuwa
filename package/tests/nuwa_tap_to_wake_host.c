@@ -1,0 +1,227 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+// Host unit tests for NuwaTapToWakeCore.h (nuwa ST FTM5 tap-to-wake state machine, 1440x3200
+// native panel coordinates) and the NuwaFtm5Core.h raw panel coordinate mapping.
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+#include "NuwaTapToWakeCore.h"
+#include "NuwaFtm5Core.h"
+
+#define TTW_MS  1000000ULL
+#define TTW_SEC 1000000000ULL
+
+static void test_awake_pass_through_and_sleep_arming(void) {
+    nuwa_ttw_state_t st;
+    nuwa_ttw_init(&st, 1u);
+    assert(st.enabled == 1u && st.asleep == 0u);
+    assert(st.wake_pulses == 0u && st.suppressed_reports == 0u);
+
+    // Display awake: every report passes through untouched and is never counted as suppressed.
+    assert(nuwa_ttw_on_touch_xy(&st, 0u, 1u, 720, 1600, 1u * TTW_SEC) == NUWA_TTW_PASS_THROUGH);
+    assert(nuwa_ttw_on_touch_xy(&st, 1u, 2u, 700, 1500, 1u * TTW_SEC + 10u * TTW_MS) == NUWA_TTW_PASS_THROUGH);
+    assert(nuwa_ttw_on_touch_xy(&st, 2u, 0u, 700, 1500, 1u * TTW_SEC + 20u * TTW_MS) == NUWA_TTW_PASS_THROUGH);
+    assert(st.suppressed_reports == 0u && st.wake_pulses == 0u && st.asleep == 0u);
+
+    // A finger held while the display sleeps blocks tap arming until it fully lifts.
+    nuwa_ttw_on_display_power(&st, 0u, 10u * TTW_SEC, 1u);
+    assert(st.asleep == 1u && st.had_contacts_at_sleep == 1u);
+    assert(nuwa_ttw_on_touch_xy(&st, 1u, 1u, 720, 1600, 11u * TTW_SEC) == NUWA_TTW_SUPPRESS);
+    assert(st.suppressed_reports == 1u);
+    assert(nuwa_ttw_on_touch_xy(&st, 1u, 0u, 720, 1600, 11u * TTW_SEC + 10u * TTW_MS) == NUWA_TTW_SUPPRESS);
+    assert(st.had_contacts_at_sleep == 0u && st.wake_pulses == 0u);
+
+    // Wake resets to awake synchronously; reports pass through again.
+    nuwa_ttw_on_display_power(&st, 1u, 12u * TTW_SEC, 0u);
+    assert(st.asleep == 0u);
+    assert(nuwa_ttw_on_touch_xy(&st, 0u, 1u, 720, 1600, 12u * TTW_SEC) == NUWA_TTW_PASS_THROUGH);
+}
+
+static void test_tap_wake_debounce_and_grace(void) {
+    nuwa_ttw_state_t st;
+    nuwa_ttw_init(&st, 1u);
+    nuwa_ttw_on_display_power(&st, 0u, 10u * TTW_SEC, 0u);
+    assert(st.asleep == 1u && st.had_contacts_at_sleep == 0u);
+
+    // A tap during the 600 ms post-sleep grace window never arms.
+    assert(nuwa_ttw_on_touch_xy(&st, 0u, 1u, 720, 1600, 10u * TTW_SEC + 200u * TTW_MS) == NUWA_TTW_SUPPRESS);
+    assert(st.tap_invalid == 1u);
+    assert(nuwa_ttw_on_touch_xy(&st, 1u, 0u, 720, 1600, 10u * TTW_SEC + 260u * TTW_MS) == NUWA_TTW_SUPPRESS);
+    assert(st.wake_pulses == 0u);
+
+    // First valid tap: down at 11.000 s, lift at 11.080 s -> one wake pulse.
+    assert(nuwa_ttw_on_touch_xy(&st, 0u, 1u, 720, 1600, 11u * TTW_SEC) == NUWA_TTW_SUPPRESS);
+    assert(st.tap_active == 1u && st.tap_invalid == 0u);
+    assert(nuwa_ttw_on_touch_xy(&st, 1u, 1u, 720, 1600, 11u * TTW_SEC + 40u * TTW_MS) == NUWA_TTW_SUPPRESS);
+    assert(nuwa_ttw_on_touch_xy(&st, 1u, 0u, 720, 1600, 11u * TTW_SEC + 80u * TTW_MS) == NUWA_TTW_WAKE);
+    assert(st.wake_pulses == 1u);
+    assert(st.last_wake_ns == 11u * TTW_SEC + 80u * TTW_MS);
+
+    // Second tap inside the 1200 ms debounce window is rejected (cannot re-lock the screen).
+    assert(nuwa_ttw_on_touch_xy(&st, 0u, 1u, 720, 1600, 11u * TTW_SEC + 500u * TTW_MS) == NUWA_TTW_SUPPRESS);
+    assert(st.tap_invalid == 1u);
+    assert(nuwa_ttw_on_touch_xy(&st, 1u, 0u, 720, 1600, 11u * TTW_SEC + 580u * TTW_MS) == NUWA_TTW_SUPPRESS);
+    assert(st.wake_pulses == 1u);
+
+    // A tap after the debounce window wakes again.
+    assert(nuwa_ttw_on_touch_xy(&st, 0u, 1u, 720, 1600, 12u * TTW_SEC + 500u * TTW_MS) == NUWA_TTW_SUPPRESS);
+    assert(st.tap_active == 1u);
+    assert(nuwa_ttw_on_touch_xy(&st, 1u, 0u, 720, 1600, 12u * TTW_SEC + 550u * TTW_MS) == NUWA_TTW_WAKE);
+    assert(st.wake_pulses == 2u);
+}
+
+static void test_tap_duration_and_slop_bounds(void) {
+    nuwa_ttw_state_t st;
+    nuwa_ttw_init(&st, 1u);
+    nuwa_ttw_on_display_power(&st, 0u, 10u * TTW_SEC, 0u);
+
+    // Too-short tap (< 15 ms) is rejected; exactly 15 ms is accepted.
+    assert(nuwa_ttw_on_touch_xy(&st, 0u, 1u, 720, 1600, 11u * TTW_SEC) == NUWA_TTW_SUPPRESS);
+    assert(nuwa_ttw_on_touch_xy(&st, 1u, 0u, 720, 1600, 11u * TTW_SEC + 14u * TTW_MS) == NUWA_TTW_SUPPRESS);
+    assert(st.wake_pulses == 0u);
+    assert(nuwa_ttw_on_touch_xy(&st, 0u, 1u, 720, 1600, 12u * TTW_SEC) == NUWA_TTW_SUPPRESS);
+    assert(nuwa_ttw_on_touch_xy(&st, 1u, 0u, 720, 1600, 12u * TTW_SEC + 15u * TTW_MS) == NUWA_TTW_WAKE);
+    assert(st.wake_pulses == 1u);
+
+    // Long hold (> 300 ms) is rejected before and at lift.
+    assert(nuwa_ttw_on_touch_xy(&st, 0u, 1u, 720, 1600, 14u * TTW_SEC) == NUWA_TTW_SUPPRESS);
+    assert(nuwa_ttw_on_touch_xy(&st, 1u, 1u, 720, 1600, 14u * TTW_SEC + 301u * TTW_MS) == NUWA_TTW_SUPPRESS);
+    assert(st.tap_active == 0u && st.tap_invalid == 1u);
+    assert(nuwa_ttw_on_touch_xy(&st, 1u, 0u, 720, 1600, 14u * TTW_SEC + 310u * TTW_MS) == NUWA_TTW_SUPPRESS);
+    assert(st.wake_pulses == 1u);
+
+    // Slop boundary: dx == 72 (5% of 1440) still wakes; dx == 73 cancels the tap.
+    assert(nuwa_ttw_on_touch_xy(&st, 0u, 1u, 720, 1600, 16u * TTW_SEC) == NUWA_TTW_SUPPRESS);
+    assert(nuwa_ttw_on_touch_xy(&st, 1u, 1u, 720 + NUWA_TTW_MAX_DX, 1600, 16u * TTW_SEC + 30u * TTW_MS) == NUWA_TTW_SUPPRESS);
+    assert(st.tap_active == 1u && st.tap_invalid == 0u);
+    assert(nuwa_ttw_on_touch_xy(&st, 1u, 0u, 720 + NUWA_TTW_MAX_DX, 1600, 16u * TTW_SEC + 60u * TTW_MS) == NUWA_TTW_WAKE);
+    assert(st.wake_pulses == 2u);
+
+    assert(nuwa_ttw_on_touch_xy(&st, 0u, 1u, 720, 1600, 18u * TTW_SEC) == NUWA_TTW_SUPPRESS);
+    assert(nuwa_ttw_on_touch_xy(&st, 1u, 1u, 720 + NUWA_TTW_MAX_DX + 1, 1600, 18u * TTW_SEC + 30u * TTW_MS) == NUWA_TTW_SUPPRESS);
+    assert(st.tap_invalid == 1u);
+    assert(nuwa_ttw_on_touch_xy(&st, 1u, 0u, 720 + NUWA_TTW_MAX_DX + 1, 1600, 18u * TTW_SEC + 60u * TTW_MS) == NUWA_TTW_SUPPRESS);
+    assert(st.wake_pulses == 2u);
+
+    // dy boundary: dy == 160 wakes; dy == 161 cancels.
+    assert(nuwa_ttw_on_touch_xy(&st, 0u, 1u, 720, 1000, 20u * TTW_SEC) == NUWA_TTW_SUPPRESS);
+    assert(nuwa_ttw_on_touch_xy(&st, 1u, 1u, 720, 1000 + NUWA_TTW_MAX_DY, 20u * TTW_SEC + 20u * TTW_MS) == NUWA_TTW_SUPPRESS);
+    assert(nuwa_ttw_on_touch_xy(&st, 1u, 0u, 720, 1000 + NUWA_TTW_MAX_DY, 20u * TTW_SEC + 50u * TTW_MS) == NUWA_TTW_WAKE);
+    assert(st.wake_pulses == 3u);
+    assert(nuwa_ttw_on_touch_xy(&st, 0u, 1u, 720, 1000, 22u * TTW_SEC) == NUWA_TTW_SUPPRESS);
+    assert(nuwa_ttw_on_touch_xy(&st, 1u, 1u, 720, 1000 + NUWA_TTW_MAX_DY + 1, 22u * TTW_SEC + 20u * TTW_MS) == NUWA_TTW_SUPPRESS);
+    assert(nuwa_ttw_on_touch_xy(&st, 1u, 0u, 720, 1000 + NUWA_TTW_MAX_DY + 1, 22u * TTW_SEC + 50u * TTW_MS) == NUWA_TTW_SUPPRESS);
+    assert(st.wake_pulses == 3u);
+}
+
+static void test_interior_bounds_and_multitouch(void) {
+    nuwa_ttw_state_t st;
+    nuwa_ttw_init(&st, 1u);
+    nuwa_ttw_on_display_power(&st, 0u, 10u * TTW_SEC, 0u);
+    uint64_t t = 11u * TTW_SEC;
+
+    // Bezel/palm grips outside the interior are rejected.
+    const int32_t edge_bad[6][2] = {
+        {NUWA_TTW_EDGE_X - 1, 1600}, {NUWA_TTW_X_MAX - NUWA_TTW_EDGE_X + 1, 1600},
+        {720, NUWA_TTW_EDGE_Y - 1}, {720, NUWA_TTW_Y_MAX - NUWA_TTW_EDGE_Y + 1},
+        {-1, 1600}, {720, NUWA_TTW_Y_MAX},
+    };
+    for (unsigned i = 0; i < 6u; ++i) {
+        const uint64_t down = t;
+        assert(nuwa_ttw_on_touch_xy(&st, 0u, 1u, edge_bad[i][0], edge_bad[i][1], down) == NUWA_TTW_SUPPRESS);
+        assert(st.tap_invalid == 1u && st.tap_active == 0u);
+        assert(nuwa_ttw_on_touch_xy(&st, 1u, 0u, edge_bad[i][0], edge_bad[i][1], down + 60u * TTW_MS) == NUWA_TTW_SUPPRESS);
+        assert(st.wake_pulses == 0u);
+        t += 2u * TTW_SEC;
+    }
+
+    // Boundary coordinates exactly on the interior limit are accepted.
+    assert(nuwa_ttw_on_touch_xy(&st, 0u, 1u, NUWA_TTW_EDGE_X, NUWA_TTW_EDGE_Y, t) == NUWA_TTW_SUPPRESS);
+    assert(st.tap_active == 1u);
+    assert(nuwa_ttw_on_touch_xy(&st, 1u, 0u, NUWA_TTW_EDGE_X, NUWA_TTW_EDGE_Y, t + 40u * TTW_MS) == NUWA_TTW_WAKE);
+    assert(st.wake_pulses == 1u);
+    t += 2u * TTW_SEC;
+    assert(nuwa_ttw_on_touch_xy(&st, 0u, 1u, NUWA_TTW_X_MAX - NUWA_TTW_EDGE_X, NUWA_TTW_Y_MAX - NUWA_TTW_EDGE_Y, t) == NUWA_TTW_SUPPRESS);
+    assert(st.tap_active == 1u);
+    assert(nuwa_ttw_on_touch_xy(&st, 1u, 0u, NUWA_TTW_X_MAX - NUWA_TTW_EDGE_X, NUWA_TTW_Y_MAX - NUWA_TTW_EDGE_Y, t + 40u * TTW_MS) == NUWA_TTW_WAKE);
+    assert(st.wake_pulses == 2u);
+
+    // Multi-finger touch (0 -> 2) invalidates the gesture; returning to one finger and lifting never wakes.
+    t += 2u * TTW_SEC;
+    assert(nuwa_ttw_on_touch_xy(&st, 0u, 2u, 720, 1600, t) == NUWA_TTW_SUPPRESS);
+    assert(st.tap_active == 0u && st.tap_invalid == 1u);
+    assert(nuwa_ttw_on_touch_xy(&st, 2u, 1u, 720, 1600, t + 20u * TTW_MS) == NUWA_TTW_SUPPRESS);
+    assert(nuwa_ttw_on_touch_xy(&st, 1u, 0u, 720, 1600, t + 40u * TTW_MS) == NUWA_TTW_SUPPRESS);
+    assert(st.wake_pulses == 2u);
+
+    // A second finger landing during a tap invalidates it until all contacts lift.
+    t += 2u * TTW_SEC;
+    assert(nuwa_ttw_on_touch_xy(&st, 0u, 1u, 720, 1600, t) == NUWA_TTW_SUPPRESS);
+    assert(st.tap_active == 1u);
+    assert(nuwa_ttw_on_touch_xy(&st, 1u, 2u, 720, 1600, t + 20u * TTW_MS) == NUWA_TTW_SUPPRESS);
+    assert(st.tap_active == 0u && st.tap_invalid == 1u);
+    assert(nuwa_ttw_on_touch_xy(&st, 2u, 1u, 720, 1600, t + 40u * TTW_MS) == NUWA_TTW_SUPPRESS);
+    assert(nuwa_ttw_on_touch_xy(&st, 1u, 0u, 720, 1600, t + 60u * TTW_MS) == NUWA_TTW_SUPPRESS);
+    assert(st.wake_pulses == 2u);
+}
+
+static void test_disabled_flag(void) {
+    nuwa_ttw_state_t st;
+    nuwa_ttw_init(&st, 0u);
+    nuwa_ttw_on_display_power(&st, 0u, 10u * TTW_SEC, 0u);
+    assert(st.asleep == 1u && st.enabled == 0u);
+    assert(nuwa_ttw_on_touch_xy(&st, 0u, 1u, 720, 1600, 11u * TTW_SEC) == NUWA_TTW_SUPPRESS);
+    assert(nuwa_ttw_on_touch_xy(&st, 1u, 0u, 720, 1600, 11u * TTW_SEC + 60u * TTW_MS) == NUWA_TTW_SUPPRESS);
+    assert(st.wake_pulses == 0u);
+    assert(st.suppressed_reports == 2u);
+}
+
+static void test_raw_panel_coordinate_mapping(void) {
+    struct nuwa_ftm5_state st;
+    int need_reset = 0;
+
+    // Super-resolution 14400x32000 event for centre (7200, 16000) maps to panel (720, 1600).
+    nuwa_ftm5_init(&st, 1, 0, 0);
+    const uint8_t super_enter[8] = {0x10u, 0x01u, 0x20u, 0x1cu, 0x80u, 0x3eu, 0x00u, 0x00u};
+    assert(nuwa_ftm5_process_event(&st, super_enter, &need_reset) == 1);
+    int raw_x[NUWA_FTM5_MAX_SLOTS], raw_y[NUWA_FTM5_MAX_SLOTS];
+    assert(nuwa_ftm5_pack_raw(&st, raw_x, raw_y, NUWA_FTM5_MAX_SLOTS) == 1u);
+    assert(raw_x[0] == 720 && raw_y[0] == 1600);
+    assert(nuwa_ttw_point_in_interior(raw_x[0], raw_y[0]) == 1);
+
+    // A corner event (super-res 14400, 32000 clamps to panel 1439, 3199) is outside the interior.
+    nuwa_ftm5_init(&st, 1, 0, 0);
+    const uint8_t corner[8] = {0x10u, 0x01u, 0x3fu, 0x38u, 0x00u, 0x7du, 0x00u, 0x00u};
+    assert(nuwa_ftm5_process_event(&st, corner, &need_reset) == 1);
+    assert(nuwa_ftm5_pack_raw(&st, raw_x, raw_y, NUWA_FTM5_MAX_SLOTS) == 1u);
+    assert(raw_x[0] == 1439 && raw_y[0] == 3199);
+    assert(nuwa_ttw_point_in_interior(raw_x[0], raw_y[0]) == 0);
+
+    // Standard-resolution 1440x3200 event for (720, 1600) keeps the same native coordinates.
+    nuwa_ftm5_init(&st, 0, 0, 0);
+    const uint8_t std_enter[8] = {0x10u, 0x01u, 0xd0u, 0x02u, 0x64u, 0x00u, 0x00u, 0x00u};
+    assert(nuwa_ftm5_process_event(&st, std_enter, &need_reset) == 1);
+    assert(nuwa_ftm5_pack_raw(&st, raw_x, raw_y, NUWA_FTM5_MAX_SLOTS) == 1u);
+    assert(raw_x[0] == 720 && raw_y[0] == 1600);
+
+    // Horizontal flip mirrors the native X coordinate inside [0, 1440).
+    nuwa_ftm5_init(&st, 1, 1, 1);
+    assert(nuwa_ftm5_process_event(&st, super_enter, &need_reset) == 1);
+    assert(nuwa_ftm5_pack_raw(&st, raw_x, raw_y, NUWA_FTM5_MAX_SLOTS) == 1u);
+    assert(raw_x[0] == 1439 - 720 && raw_y[0] == 3199 - 1600);
+
+    // Releasing the single contact leaves no packed entries.
+    const uint8_t release[8] = {0x30u, 0x01u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u};
+    assert(nuwa_ftm5_process_event(&st, release, &need_reset) == 1);
+    assert(nuwa_ftm5_pack_raw(&st, raw_x, raw_y, NUWA_FTM5_MAX_SLOTS) == 0u);
+}
+
+int main(void) {
+    test_awake_pass_through_and_sleep_arming();
+    test_tap_wake_debounce_and_grace();
+    test_tap_duration_and_slop_bounds();
+    test_interior_bounds_and_multitouch();
+    test_disabled_flag();
+    test_raw_panel_coordinate_mapping();
+    printf("PASS: nuwa_tap_to_wake_host\n");
+    return 0;
+}

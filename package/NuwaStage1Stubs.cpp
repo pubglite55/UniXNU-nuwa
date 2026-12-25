@@ -37,6 +37,27 @@ bool ml_static_mfree_prepare(uintptr_t, size_t) { return false; }
 int iokit_physical_descriptor_close_notify(void *, void (*)(void *), void *) { return 5; } // KERN_FAILURE (NativeAdrenoPool unused on iOS 27)
 const void *sheng_touch_trace_freeze(uint32_t *total) { if (total) *total = 0; return nullptr; }
 
+// Strong defaults for upstream ArmCpu@13a27d4, GopFramebuffer@53f49cd, Adreno740@0bd6c5e,
+// RamBlock@847e720, and AppleKeyStoreState@f08daaa weak_import hooks not yet wired on nuwa.
+// Non-weak definitions keep static kernel link clean with zero DYLD_CHAINED_IMPORT entries.
+volatile uint32_t native_external_display_active = 0;
+bool native_dpu_ubwc_ready(void) { return false; }
+void native_dpu_set_scanout_slot(unsigned, uint64_t) {}
+bool native_dpu_retain_ubwc_companion(uint64_t, void **, uint32_t *, uint32_t *, uint32_t *, uint32_t *) { return false; }
+bool native_dpu_ubwc_companion_matches(uint64_t, const void *, bool) { return false; }
+void sheng_sched_note_gpu_client_thread(void) {}
+int native_aks_per_user_not_found(void) { return -1; }
+int native_aks_soft_screen_lock(void) { return -1; }
+void native_aks_call_detail(uint32_t, uint32_t, uint64_t, int32_t) {}
+struct NativeUfsStoreRun { uint64_t rel; uint32_t blocks; void *dst; };
+extern int native_ufs_store_read(uint64_t, uint32_t, void *);
+int native_ufs_store_readv(const NativeUfsStoreRun *runs, uint32_t count) {
+    for (uint32_t i = 0; i < count; ++i) {
+        if (!native_ufs_store_read(runs[i].rel, runs[i].blocks, runs[i].dst)) return 0;
+    }
+    return 1;
+}
+
 // Optional LegacyDisplayProbe.cpp board probes.
 #ifndef NUWA_QCA_BLUETOOTH
 void sheng_bluetooth_probe(void) {}
