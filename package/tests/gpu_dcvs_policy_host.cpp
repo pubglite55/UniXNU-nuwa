@@ -308,6 +308,84 @@ void testNuwaDefaultsAndPowerModes() {
     CHECK(sheng_gpu_dcvs_poll_ms(true, true, false) == 250u);
     CHECK(sheng_gpu_dcvs_poll_ms(true, true, true) == 250u);
 }
+
+void testSpanWindow50msAndAntiDilution() {
+    constexpr uint64_t kMs = 1000000ull;
+
+    // Slow-poll (100 ms >= 50 ms) idle windows followed by an 81.3 ms burst must NOT dilute across stale slots.
+    ShengGpuDcvsSpan span = {};
+    sheng_gpu_dcvs_span_init(&span, 3u);
+
+    auto s0 = sheng_gpu_dcvs_span_record(&span, 0ull, 100ull * kMs, sheng_gpu_mhz[1], false);
+    CHECK(s0.sum_ns == 100ull * kMs && s0.sum_busy == 0ull && s0.busy_pm == 0u && s0.need_mhz == 0ull && s0.span_active == 0u);
+    auto s1 = sheng_gpu_dcvs_span_record(&span, 0ull, 100ull * kMs, sheng_gpu_mhz[1], false);
+    CHECK(s1.sum_ns == 100ull * kMs && s1.sum_busy == 0ull && s1.span_active == 0u);
+
+    const uint64_t burstNs = 81300000ull;
+    auto s2 = sheng_gpu_dcvs_span_record(&span, burstNs, 100ull * kMs, sheng_gpu_mhz[1], true);
+    CHECK(s2.sum_ns == 100ull * kMs && s2.sum_busy == burstNs && s2.busy_pm == 813u);
+    CHECK(s2.need_mhz == 357ull && s2.span_active == 1u);
+
+    // Transition from slow-poll (100 ms) to fast-poll (16 ms) evicts the stale 100 ms slot immediately.
+    auto s3 = sheng_gpu_dcvs_span_record(&span, 14ull * kMs, 16ull * kMs, sheng_gpu_mhz[4], true);
+    CHECK(s3.sum_ns == 16ull * kMs && s3.sum_busy == 14ull * kMs && s3.busy_pm == 875u && s3.need_mhz == 701ull && s3.span_active == 1u);
+
+    // Normal 3 x 16 ms (~48 ms) fast polling preserves full rolling accumulation.
+    ShengGpuDcvsSpan fast = {};
+    sheng_gpu_dcvs_span_init(&fast, 3u);
+    auto f0 = sheng_gpu_dcvs_span_record(&fast, 8ull * kMs, 16ull * kMs, sheng_gpu_mhz[4], true);
+    CHECK(f0.sum_ns == 16ull * kMs && f0.sum_busy == 8ull * kMs && f0.busy_pm == 500u && f0.need_mhz == 401ull && f0.span_active == 0x1u);
+    auto f1 = sheng_gpu_dcvs_span_record(&fast, 4ull * kMs, 16ull * kMs, sheng_gpu_mhz[4], true);
+    CHECK(f1.sum_ns == 32ull * kMs && f1.sum_busy == 12ull * kMs && f1.busy_pm == 375u && f1.span_active == 0x3u);
+    auto f2 = sheng_gpu_dcvs_span_record(&fast, 0ull, 16ull * kMs, sheng_gpu_mhz[4], false);
+    CHECK(f2.sum_ns == 48ull * kMs && f2.sum_busy == 12ull * kMs && f2.busy_pm == 250u && f2.need_mhz == 200ull && f2.span_active == 0x6u);
+    auto f3 = sheng_gpu_dcvs_span_record(&fast, 12ull * kMs, 16ull * kMs, sheng_gpu_mhz[6], true);
+    CHECK(f3.sum_ns == 48ull * kMs && f3.sum_busy == 16ull * kMs && f3.busy_pm == 333u && f3.span_active == 0x5u);
+
+    // Exact 50 ms boundary resets prior fast slots.
+    auto f4 = sheng_gpu_dcvs_span_record(&fast, 25ull * kMs, SHENG_GPU_POLL_WINDOW_NS, sheng_gpu_mhz[6], true);
+    CHECK(f4.sum_ns == SHENG_GPU_POLL_WINDOW_NS && f4.sum_busy == 25ull * kMs && f4.busy_pm == 500u && f4.need_mhz == 550ull && f4.span_active == 0x1u);
+
+    // Clamping & reset invariants.
+    ShengGpuDcvsSpan clamped = {};
+    sheng_gpu_dcvs_span_init(&clamped, 0u);
+    CHECK(clamped.span == 1u);
+    sheng_gpu_dcvs_span_init(&clamped, 99u);
+    CHECK(clamped.span == SHENG_GPU_SPAN_MAX);
+    auto ov = sheng_gpu_dcvs_span_record(&clamped, 30ull * kMs, 16ull * kMs, sheng_gpu_mhz[1], true);
+    CHECK(ov.sum_busy == 16ull * kMs && ov.busy_pm == 1000u);
+    sheng_gpu_dcvs_span_reset(&clamped);
+    CHECK(clamped.at == 0u && clamped.active_mask == 0u && clamped.ns[0] == 0ull);
+}
+
+void testDisplayWakeDefaultAndWarmCapHysteresis() {
+    // Platform default display_wake mode: iOS=ALWAYS (2), macOS=DESKTOP (1).
+    CHECK(sheng_gpu_dcvs_default_display_wake_mode(false) == SHENG_GPU_DISPLAY_WAKE_ALWAYS);
+    CHECK(sheng_gpu_dcvs_default_display_wake_mode(true) == SHENG_GPU_DISPLAY_WAKE_DESKTOP);
+
+    // Warm-cap 1 C hysteresis: once capped to L6 at 92.0 C, cooling 0.6 C to 91.4 C holds L6;
+    // cooling > 1 C to 90.8 C relaxes to L7; cooling <= 90.0 C clears warm_cap completely.
+    const auto cfg = sheng_gpu_dcvs_make_config(3, 6, 400, true, 95, 5);
+    ShengGpuDcvsState st = {};
+    auto in = baseInput(8);
+    in.sum_busy = 14000000ull; // wants L8
+
+    in.gpu_mc = 92000;
+    auto d = sheng_gpu_dcvs_decide(&cfg, &in, &st);
+    CHECK(d.want == 6u && d.warm_capped && st.warm_cap == 6u);
+
+    in.gpu_mc = 91400; // +1000 = 92400 -> h_limit=6 <= warm_cap(6), holds L6
+    d = sheng_gpu_dcvs_decide(&cfg, &in, &st);
+    CHECK(d.want == 6u && d.warm_capped && st.warm_cap == 6u);
+
+    in.gpu_mc = 90800; // +1000 = 91800 -> h_limit=7 > warm_cap(6), relaxes to L7
+    d = sheng_gpu_dcvs_decide(&cfg, &in, &st);
+    CHECK(d.want == 7u && d.warm_capped && st.warm_cap == 7u);
+
+    in.gpu_mc = 90000; // <= resume_mc clears warm_cap
+    d = sheng_gpu_dcvs_decide(&cfg, &in, &st);
+    CHECK(d.want == 8u && !d.warm_capped && st.warm_cap == 0u);
+}
 } // namespace
 
 int main() {
@@ -318,6 +396,8 @@ int main() {
     testThermalHeadroomAndCoolingHysteresis();
     testBrightSaveDesktopFloor();
     testNuwaDefaultsAndPowerModes();
+    testSpanWindow50msAndAntiDilution();
+    testDisplayWakeDefaultAndWarmCapHysteresis();
     if (gFails) {
         std::fprintf(stderr, "gpu_dcvs_policy_host: %d failures\n", gFails);
         return 1;

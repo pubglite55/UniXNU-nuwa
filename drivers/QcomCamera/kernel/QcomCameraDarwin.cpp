@@ -503,6 +503,33 @@ extern "C" int qcom_camera_start(uint32_t idx)
     return rc;
 }
 
+extern "C" int qcom_camera_phase2_open(uint32_t idx, int32_t *out_probe, int32_t *out_start,
+                                       uint32_t *out_probe_err, uint32_t *out_sensor_err)
+{
+    const int pr = gCam.initialized ? 0 : qcom_camera_probe();
+    if (out_probe) *out_probe = pr;
+    if (pr != 0 || !gCam.initialized) {
+        const int fail = (pr != 0) ? pr : -1;
+        if (out_start) *out_start = fail;
+        if (out_probe_err) *out_probe_err = 0u;
+        if (out_sensor_err) *out_sensor_err = 0u;
+        return fail;
+    }
+    const int sr = qcom_camera_start(idx);
+    if (out_start) *out_start = sr;
+    uint32_t pe = 0u;
+    uint32_t se = 0u;
+    if (gCam.lock && idx < gCam.pipe.active_streams) {
+        IOLockLock(gCam.lock);
+        pe = gCam.pipe.streams[idx].probe_err;
+        se = gCam.pipe.streams[idx].sensor_wr_err;
+        IOLockUnlock(gCam.lock);
+    }
+    if (out_probe_err) *out_probe_err = pe;
+    if (out_sensor_err) *out_sensor_err = se;
+    return sr;
+}
+
 extern "C" void qcom_camera_stop(uint32_t idx)
 {
     if (!gCam.initialized || idx >= gCam.pipe.active_streams) return;
@@ -566,6 +593,37 @@ extern "C" int qcom_camera_copy_yuy2(uint32_t idx, uint8_t *yuy2_dst, uint32_t d
     const int rc = qcom_cam_pipeline_copy_yuy2_idx(&gCam.pipe, idx, bufIdx, yuy2_dst, dst_w, dst_h);
     IOLockUnlock(gCam.lock);
     return rc;
+}
+
+extern "C" int qcom_camera_copy_raw(uint32_t idx, uint8_t *dst, uint32_t dst_cap,
+                                   uint32_t *out_width, uint32_t *out_height,
+                                   uint32_t *out_stride, uint32_t *out_bayer,
+                                   uint32_t *out_bytes)
+{
+    if (!gCam.initialized || idx >= gCam.pipe.active_streams || !dst) return -1;
+    IOLockLock(gCam.lock);
+    uint32_t bufIdx = 0u;
+    const int snap = qcom_cam_pipeline_ready_buf(&gCam.pipe, idx, &bufIdx);
+    if (snap != 0) {
+        IOLockUnlock(gCam.lock);
+        return snap;
+    }
+    const QcomCamStreamState &s = gCam.pipe.streams[idx];
+    const QcomCamSensorDesc *d = qcom_cam_sensor_desc(s.sensor_id);
+    uint8_t *const src = s.dma_va[bufIdx & 1u];
+    if (!d || !src || s.dma_bytes < d->raw_bytes || dst_cap < d->raw_bytes) {
+        IOLockUnlock(gCam.lock);
+        return -3;
+    }
+    dcacheInval(src, d->raw_bytes);
+    memcpy(dst, src, d->raw_bytes);
+    if (out_width) *out_width = d->raw_width;
+    if (out_height) *out_height = d->raw_height;
+    if (out_stride) *out_stride = d->raw_stride;
+    if (out_bayer) *out_bayer = static_cast<uint32_t>(d->bayer_fmt);
+    if (out_bytes) *out_bytes = d->raw_bytes;
+    IOLockUnlock(gCam.lock);
+    return 0;
 }
 
 extern "C" int qcom_camera_grab_yuy2(uint32_t idx, uint8_t *yuy2_dst, uint32_t dst_w, uint32_t dst_h,

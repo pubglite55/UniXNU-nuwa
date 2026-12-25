@@ -63,6 +63,7 @@ enum {
     NSP_MSG_SUID_REQ = 512, NSP_MSG_SUID_EVENT = 768, NSP_MSG_SUID_DONE_EVENT = 769,
     NSP_MSG_SENSOR_CONFIG = 513, NSP_MSG_ON_CHANGE_CONFIG = 514,
     NSP_MSG_SENSOR_EVENT = 1025, NSP_MSG_PROXIMITY_EVENT = 769, NSP_MSG_PROXIMITY_RECURRENT = 1031,
+    NSP_MSG_CAL_EVENT = 1022, /* sns_cal_event: sns_mag_cal bias (field 1) and accuracy (field 4) */
 };
 enum {
     NSP_ATTR_NAME = 0, NSP_ATTR_VENDOR = 1, NSP_ATTR_TYPE = 2, NSP_ATTR_AVAILABLE = 3, NSP_ATTR_VERSION = 4,
@@ -134,6 +135,15 @@ typedef struct {
     int64_t status;
 } NspSensorEvent;
 int nsp_parse_sensor_event(const uint8_t *p, uint32_t n, NspSensorEvent *ev);
+
+/* sns_cal_event. bias[] is IEEE-754 binary32 bits (uT for sns_mag_cal). status is 0..3, or -1 if absent.
+ * nsp_parse_sensor_event already keeps up to NSP_MAX_DATA (8) values, so a rotv quaternion (4) fits. */
+typedef struct {
+    uint32_t bias[3];
+    unsigned count, more;
+    int64_t status;
+} NspCalEvent;
+int nsp_parse_cal_event(const uint8_t *p, uint32_t n, NspCalEvent *ev);
 
 typedef struct {
     int64_t type;                  /* NSP_PROXIMITY_FAR / _NEAR */

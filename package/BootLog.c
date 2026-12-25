@@ -470,7 +470,12 @@ struct boot_log_header {
   // version 5: the message area's form (0 linear, 1 stream ring), the times the stream restarted from a fresh copy (the kernel ring
   // moved or was replaced), and the stream bytes appended in all (low and high word)
   uint32_t msg_mode, msg_resyncs, msg_head_lo, msg_head_hi;
+  // Panic text snapshot in block 0 (starts at offset 168 after v5 fields + panic_text_bytes),
+  // backward-compatible with v5 decoders (read-sheng-log.py / check-boot-log-prev-host.py).
+  uint32_t panic_text_bytes;
+  char panic_text[2048];
 };
+_Static_assert(sizeof(struct boot_log_header) <= LogBlock, "boot_log_header exceeds LogBlock");
 // Writer state for the board page: 0 off, 1 waiting for the window, 2 writing, 3 stopped after errors, 4 stopped (GPT changed);
 // 5 in a header written by boot_log_panic_flush.
 volatile uint32_t boot_log_state, boot_log_rounds, boot_log_errors;
@@ -3038,6 +3043,14 @@ static int prev_read(uint64_t rel, uint32_t n, void *dst) {return native_ufs_par
 static void *prev_alloc(size_t n) {return IOMallocAligned(n, LogBlock);}
 static void prev_release(void *p, size_t n) {IOFreeAligned(p, n);}
 
+static void boot_log_snapshot_panic_text(struct boot_log_header *h) {
+  if (!h || !&boot_progress_panic_text || !boot_progress_panic_text[0]) return;
+  const uint32_t plen = (uint32_t)strnlen(boot_progress_panic_text, sizeof h->panic_text - 1u);
+  h->panic_text_bytes = plen;
+  memcpy(h->panic_text, boot_progress_panic_text, plen);
+  h->panic_text[plen] = '\0';
+}
+
 static void writer(void *arg, wait_result_t result) {
   (void)arg; (void)result;
   thread_set_thread_name(current_thread(), "boot_log");
@@ -3186,6 +3199,7 @@ static void writer(void *arg, wait_result_t result) {
     LOG_AT("gpt check");
     if (&native_ufs_store_gpt_check && !(h.rounds % 30)) h.gpt_last = native_ufs_store_gpt_check();
     if (boot_log_panicked) return;
+    boot_log_snapshot_panic_text(&h);
     memset(boot_log_buffer, 0, LogBlock);
     memcpy(boot_log_buffer, &h, sizeof h);
     LOG_AT("ufs header write");
@@ -3281,7 +3295,6 @@ void boot_log_panic_flush(void) {
     n += 9 + len;
     boot_log_panic_buffer[n++] = '\n';
   }
-  struct boot_log_header h = *live;
   if (boot_log_hci_on && &sheng_bluetooth_hci_dump) {
     const uint32_t reserve = 16384;
     if (n > cap - reserve) {
@@ -3292,10 +3305,12 @@ void boot_log_panic_flush(void) {
     uint64_t cursor = UINT64_MAX;
     n += (uint32_t)sheng_bluetooth_hci_dump((char *)boot_log_panic_buffer + n, cap - n, &cursor);
   }
-  h.msg_bytes = n; h.msg_mode = 0; h.rounds++; h.state = 5;   // the linear form, whole area
   native_ufs_log_write(LogMsgFirst, LogMsgBlocks, boot_log_panic_buffer);
   memset(boot_log_panic_buffer, 0, LogBlock);
-  memcpy(boot_log_panic_buffer, &h, sizeof h);
+  struct boot_log_header *hp = (struct boot_log_header *)boot_log_panic_buffer;
+  *hp = *live;
+  hp->msg_bytes = n; hp->msg_mode = 0; hp->rounds++; hp->state = 5;   // the linear form, whole area
+  boot_log_snapshot_panic_text(hp);
   native_ufs_log_write(0, 1, boot_log_panic_buffer);
   native_ufs_log_sync();
 }

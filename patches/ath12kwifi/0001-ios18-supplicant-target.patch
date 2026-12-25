@@ -1,8 +1,8 @@
 diff --git a/tools/build-supplicant.py b/tools/build-supplicant.py
-index 1234567..89abcde 100644
+index 0000000..0000001 100644
 --- a/tools/build-supplicant.py
 +++ b/tools/build-supplicant.py
-@@ -10,7 +10,7 @@ import subprocess
+@@ -10,7 +10,7 @@
  
  root = Path(__file__).resolve().parents[1]
  parser = argparse.ArgumentParser(description=__doc__)
@@ -11,7 +11,7 @@ index 1234567..89abcde 100644
  parser.add_argument("--jobs", type=int, default=8)
  args = parser.parse_args()
  subprocess.run(["python3", str(root / "tools/prepare-supplicant.py")], check=True)
-@@ -29,10 +29,11 @@ flags = ["-O2", "-g", "-Wall", "-MMD", "-Werror=implicit-function-declaration",
+@@ -29,10 +29,11 @@
           "-I" + str(root / "include"), "-I" + str(root / "userspace"),
           "-I" + str(root / "out/wpa-src/wpa_supplicant")]
  link = []

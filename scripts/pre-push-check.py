@@ -360,6 +360,24 @@ def check_python_scripts():
                              text=True, capture_output=True)
         if res.returncode != 0:
             raise CheckFailure(f'{name} --self-test failed:\n{res.stdout}{res.stderr}')
+    bt_files = (
+        DEVICE / 'scripts/check-bluetooth-22G100-sites.py',
+        DEVICE / 'scripts/test-bluetooth-22G100-sites.py',
+        DEVICE / 'scripts/data/bluetooth-22G100-sites.json',
+    )
+    missing_bt = [str(p.relative_to(DEVICE)).replace('\\', '/') for p in bt_files if not p.is_file()]
+    if missing_bt:
+        raise CheckFailure('bluetooth-22G100 scripts not registered: ' + ', '.join(missing_bt))
+    bt_manifest = json.loads(bt_files[2].read_text(encoding='utf-8'))
+    if not bt_manifest.get('identity') or not bt_manifest.get('site_blocks'):
+        raise CheckFailure('scripts/data/bluetooth-22G100-sites.json missing identity or site_blocks')
+    image = os.environ.get('BLUETOOTH_22G100_IMAGE', '').strip()
+    if image and Path(image).is_file():
+        run_cmd([sys.executable, str(bt_files[0]), image])
+        run_cmd([sys.executable, str(bt_files[1]), image])
+        print('  OK: bluetooth-22G100 site scripts validated against BLUETOOTH_22G100_IMAGE')
+    else:
+        print('  OK: bluetooth-22G100 site scripts registered (manifest parity; binary validation needs BLUETOOTH_22G100_IMAGE)')
     print(f'  OK: {len(scripts)} Python scripts compiled, passed AST audit and new-image self-tests')
 
 

@@ -1,0 +1,51 @@
+Emulate va_dataprotect_class on VNOP_CREATE when owner-dataprotect=1 is active
+on a non-MNT_CPROTECT APFS volume, completing GETATTR/SETATTR emulation for
+PosterBoard and widget extensions using open_dprotected_np(..., O_CREAT).
+Derived from houji-ios18-apps-and-posterboard.patch (Item 3) and fuxi-dataprotect-create.patch.
+
+diff --git a/bsd/vfs/kpi_vfs.c b/bsd/vfs/kpi_vfs.c
+index 674942f..42437ef 100644
+--- a/bsd/vfs/kpi_vfs.c
++++ b/bsd/vfs/kpi_vfs.c
+@@ -3605,11 +3605,24 @@ struct vnop_create_args {
+ 	vfs_context_t a_context;
+ };
+ #endif /* 0*/
++static int native_dataprotect_emulated(vnode_t vp);
++static void native_dataprotect_setattr(vnode_t vp, struct vnode_attr *vap, vfs_context_t ctx);
++
+ errno_t
+ VNOP_CREATE(vnode_t dvp, vnode_t * vpp, struct componentname * cnp, struct vnode_attr * vap, vfs_context_t ctx)
+ {
+ 	int _err;
+ 	struct vnop_create_args a;
++	/*
++	 * A create asking for a protection class (open_dprotected_np, class B/F ...) on a volume
++	 * without content protection is rejected by APFS; with owner-dataprotect=1 strip the
++	 * class from the create and persist it in the emulated xattr after creation.
++	 */
++	uint32_t native_dp_class = 0;
++	if (vap != NULL && VATTR_IS_ACTIVE(vap, va_dataprotect_class) && native_dataprotect_emulated(dvp)) {
++		native_dp_class = vap->va_dataprotect_class;
++		VATTR_CLEAR_ACTIVE(vap, va_dataprotect_class);
++	}
+ 
+ 	a.a_desc = &vnop_create_desc;
+ 	a.a_dvp = dvp;
+@@ -3622,6 +3635,16 @@ VNOP_CREATE(vnode_t dvp, vnode_t * vpp, struct componentname * cnp, struct vnode
+ 	if (_err == 0 && *vpp) {
+ 		DTRACE_FSINFO(create, vnode_t, *vpp);
+ 	}
++	if (native_dp_class != 0) {
++		if (_err == 0 && *vpp != NULL) {
++			struct vnode_attr dpva;
++			VATTR_INIT(&dpva);
++			VATTR_SET(&dpva, va_dataprotect_class, native_dp_class);
++			native_dataprotect_setattr(*vpp, &dpva, ctx);
++		}
++		VATTR_SET_ACTIVE(vap, va_dataprotect_class);
++		VATTR_SET_SUPPORTED(vap, va_dataprotect_class);
++	}
+ 
+ #if CONFIG_APPLEDOUBLE
+ 	if (_err == 0 && !NATIVE_XATTR(dvp)) {

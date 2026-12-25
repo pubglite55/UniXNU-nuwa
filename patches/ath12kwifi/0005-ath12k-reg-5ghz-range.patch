@@ -1,17 +1,15 @@
 diff --git a/tools/apply-ath12k-patches.py b/tools/apply-ath12k-patches.py
-index e5bacd9..bf0d170 100644
+index 0000000..0000001 100644
 --- a/tools/apply-ath12k-patches.py
 +++ b/tools/apply-ath12k-patches.py
-@@ -10,7 +10,8 @@ tree = root / "out/ath12k-src"
- subprocess.run(["python3", str(root / "tools/fetch-sources.py"), "--check"], check=True)
+@@ -11,6 +11,7 @@
  records = []
  patches = [("ath12k-vht-rx-mcs.patch", ["dp_rx.c"]),
--           ("ath12k-encrypted-eapol.patch", ["dp_tx.c", "dp_tx.h", "wifi7/dp_tx.c"])]
-+           ("ath12k-encrypted-eapol.patch", ["dp_tx.c", "dp_tx.h", "wifi7/dp_tx.c"]),
-+           ("ath12k-reg-5ghz-range.patch", ["reg.c"])]
- for name, targets in patches:
-     patch = root / "tools/patches" / name
-     inputs = {}
+            ("ath12k-encrypted-eapol.patch", ["dp_tx.c", "dp_tx.h", "wifi7/dp_tx.c"]),
++           ("ath12k-reg-5ghz-range.patch", ["reg.c"]),
+            ("ath12k-dp-bank-profile-null.patch", ["dp.c"]),
+            ("ath12k-reg-ranges-per-radio.patch", ["core.h", "mac.c", "reg.c"]),
+            ("ath12k-bdf-fallback.patch", ["qmi.c"]),
 diff --git a/tools/patches/ath12k-reg-5ghz-range.patch b/tools/patches/ath12k-reg-5ghz-range.patch
 new file mode 100644
 index 0000000..70c357a

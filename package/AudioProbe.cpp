@@ -1419,6 +1419,9 @@ volatile int32_t gPdUp, gPdReply, gPdResult;
 // fastrpcglink-apps-dsp channel. The sensor thread arms these hooks once; audioPdReceive calls the rx hook first
 // and then parses its own reply, and audioPdState forwards the channel up/down transitions. Lock-free: the hooks
 // run on the ADSP GLINK thread and only do atomics plus thread_wakeup.
+// Sensor replies use ctx = id<<8 | SSR_PD_SENSORS (SensorsRpc.h, low byte 2). An audiopd reply's context is
+// NUWA_AUDIO_PD_CONTEXT (0x3a3, low byte 0xa3), so a sensor frame must not enter nuwa_audio_pd_result: that
+// path rejects it (native_audio_pd[5]++) and would latch gPdReply if a context ever collided.
 volatile uintptr_t gFastRpc;
 void (*gFastRpcRx)(void *, const uint8_t *, uint32_t);
 void (*gFastRpcState)(void *, int);
@@ -1440,6 +1443,8 @@ void audioPdState(void *, int up) {
 }
 void audioPdReceive(void *, const uint8_t *data, uint32_t length) {
     fastRpcRxHook(data, length);
+    // SSR_PD_SENSORS is 2 (SensorsRpc.h). Audiopd replies start with 0xa3, so this does not drop them.
+    if (data && length && data[0] == 2u) return;
     __atomic_fetch_add(&native_audio_pd[2], 1, __ATOMIC_RELAXED);
     int32_t result = 0;
     if (!nuwa_audio_pd_result(data, length, &result)) {

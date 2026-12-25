@@ -2,12 +2,11 @@
 // Pure-C live-frame / QcomCamera SM8550 UserClient adapter scaffolding for the
 // nuwa camera HAL (camera/NuwaIspCapture.m) and host tests.
 //
-// Phase 2B kernel work (not present in this branch) publishes an IOKit
-// UserClient on AppleH16CamIn implementing the selectors and structs below.
-// The HAL probes it lazily through dynamic IOKit symbols; if the service,
-// connection, info handshake or frame conversion is unavailable (camera=1 mock
-// default, or missing kernel UserClient), the caller keeps rendering the
-// procedural pattern from NuwaCameraPattern.h.
+// Phase 2B kernel side is AppleH16CamInUserClient in package/NuwaCameraService.cpp.
+// It probes SM8550 CAMSS and calls qcom_camera_phase2_open() on START_STREAM.
+// If the service, connection, info handshake or frame conversion is unavailable,
+// or start returns an error (IMX989/OV32C have no init table), the caller keeps
+// rendering the procedural pattern from NuwaCameraPattern.h.
 //
 // This header also holds the 4-sensor D64 mapping (Wide/Front/Tele/Ultra),
 // RAW10 packed Bayer -> NV12/YUY2/10-bit/BGRA conversion, and flash-mode /

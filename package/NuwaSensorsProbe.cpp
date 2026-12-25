@@ -25,6 +25,7 @@ extern "C" {
 volatile int32_t native_sensors_stats[16];
 volatile int32_t native_sensors_rpc[10];
 char native_sensors_text[96];
+extern volatile int32_t native_qrtr_stats[16];
 }
 
 namespace {
@@ -68,6 +69,17 @@ void note(const char *text)
     uint32_t at = 0;
     for (; text && text[at] && at < sizeof native_sensors_text - 1; ++at) native_sensors_text[at] = text[at];
     native_sensors_text[at] = 0;
+}
+
+/* Publish a non-volatile snapshot of the live counters on the orientation (or accel) HID node, so ioreg always
+ * shows the same values as kern.unixnu_als_diag. */
+void publishDiagSnapshot()
+{
+    int32_t stats[16], rpc[10], qrtr[16];
+    for (unsigned i = 0; i < 16; ++i) stats[i] = native_sensors_stats[i];
+    for (unsigned i = 0; i < 10; ++i) rpc[i] = native_sensors_rpc[i];
+    for (unsigned i = 0; i < 16; ++i) qrtr[i] = native_qrtr_stats[i];
+    nuwa_sensor_hid_publish_diag(stats, rpc, native_sensors_text, qrtr);
 }
 
 void traceLine(const char *line)
@@ -183,7 +195,12 @@ void opsOrientation(void *, int state)
     nuwa_sensor_hid_dispatch_orientation(state);
 }
 
-const NuwaSnsOps kOps = {nullptr, opsNow, opsSend, opsTrace, opsSample, opsFound, opsOrientation};
+void opsCompass(void *, const uint8_t report[NSC_COMPASS_REPORT_BYTES])
+{
+    nuwa_sensor_hid_send_compass(report);
+}
+
+const NuwaSnsOps kOps = {nullptr, opsNow, opsSend, opsTrace, opsSample, opsFound, opsOrientation, opsCompass};
 
 void copyArg(const char *name, char *out, uint32_t capacity, const char *fallback)
 {
@@ -205,6 +222,7 @@ void sensorThread(void *, wait_result_t)
 {
     thread_set_thread_name(current_thread(), "nuwa-sensors");
     nuwa_sns_core_init(&gCore, &kOps, &gCfg);
+    uint64_t lastDiagMs = 0;
     for (;;) {
         uint32_t generation, node, port, instance;
         int up;
@@ -221,6 +239,7 @@ void sensorThread(void *, wait_result_t)
             nuwa_sns_core_server(&gCore, up, node, port, instance, generation);
             native_sensors_stats[1] = native_sensors_stats[1] + 1;
             if (up) native_sensors_stats[0] = 3;
+            publishDiagSnapshot();
         }
         const uint32_t demand_mask = __atomic_exchange_n(&gDemandPendingMask, 0u, __ATOMIC_ACQ_REL);
         for (unsigned k = 0; demand_mask && k < NSH_KIND_COUNT; ++k) {
@@ -246,6 +265,11 @@ void sensorThread(void *, wait_result_t)
         native_sensors_stats[9] = (int32_t)gCore.sent;
         native_sensors_stats[10] = (int32_t)gCore.responses;
         native_sensors_stats[15] = (int32_t)gCore.refused;
+        const uint64_t diagMs = nowMs();
+        if (diagMs >= lastDiagMs + 1000ull) {
+            lastDiagMs = diagMs;
+            publishDiagSnapshot();
+        }
         uint32_t ms = nuwa_sns_core_idle_ms(&gCore);
         if (ms < 1) ms = 1;
         if (ms > 60000) ms = 60000;
@@ -291,6 +315,7 @@ extern "C" void nuwa_sensors_probe_start(void *resource, unsigned mode)
     NuwaSnsMode decoded;
     nuwa_sns_mode_decode(mode, &decoded);
     gCfg.mode = decoded.mode;
+    gCfg.compass = decoded.compass;
     const unsigned wantOrient = decoded.orient;
     const unsigned wantLight = decoded.light;
     const unsigned wantProx = decoded.prox;
@@ -304,8 +329,9 @@ extern "C" void nuwa_sensors_probe_start(void *resource, unsigned mode)
     gCfg.motion_hz = hz;
     unsigned scale = 1000;
     if (PE_parse_boot_argn("sensors-als-scale", &scale, sizeof scale) && scale) gCfg.als_permille = scale;
-    unsigned proxOn = 0;
-    if (PE_parse_boot_argn("sensors-prox-on", &proxOn, sizeof proxOn)) gCfg.prox_always = proxOn ? 1u : 0u;
+    unsigned proxOn = 1;
+    if (!PE_parse_boot_argn("sensors-prox-on", &proxOn, sizeof proxOn)) proxOn = 1;
+    gCfg.prox_always = proxOn ? 1u : 0u;
     unsigned log = 1;
     if (PE_parse_boot_argn("sensors-log", &log, sizeof log)) gCfg.log = log > 2 ? 2 : log;
     char axes[96];
@@ -337,12 +363,17 @@ extern "C" void nuwa_sensors_probe_start(void *resource, unsigned mode)
     } else {
         gCfg.type[NSK_PROX][0] = 0;
     }
+    if (decoded.compass) {
+        copyArg("sensors-rotv", gCfg.type[NSK_ROTV], NSP_TYPE_MAX, "rotv");
+        copyArg("sensors-magcal", gCfg.type[NSK_MAGCAL], NSP_TYPE_MAX, "mag_cal");
+        gCfg.hid_mask |= NSH_BIT(NSH_KIND_DEVMOTION);
+    }
 
     nuwa_sensor_hid_set_demand(probeHidDemand);
     unsigned published = 0;
     const struct {unsigned kind; unsigned flag;} devices[] = {
         {NSH_KIND_ACCEL, 1}, {NSH_KIND_GYRO, 1}, {NSH_KIND_MAG, 1}, {NSH_KIND_ORIENT, wantOrient},
-        {NSH_KIND_LIGHT, wantLight}, {NSH_KIND_PROX, wantProx},
+        {NSH_KIND_LIGHT, wantLight}, {NSH_KIND_PROX, wantProx}, {NSH_KIND_DEVMOTION, decoded.compass},
     };
     for (unsigned i = 0; i < sizeof devices / sizeof devices[0]; ++i) {
         if (!devices[i].flag) continue;
@@ -373,8 +404,9 @@ extern "C" void nuwa_sensors_probe_start(void *resource, unsigned mode)
     thread_deallocate(thread);
     native_sensors_stats[0] = 2;
     /* The sensor-PD FastRPC reverse file service (adsp_default_listener/apps_std) is opt-in through sensors bit 0x100:
-     * with the default sensors=371 (0x173 = 0x73 | 0x100) this starts and shares the audio-owned fastrpcglink-apps-dsp channel;
-     * with bit 0x100 clear (e.g. sensors=115, the iOS 27 override) nothing here starts and the audio channel is untouched. */
+     * with the default sensors=1011 (0x3f3 = 0x73 | 0x80 sensor-only | 0x100 FastRPC | 0x200 compass) this starts and
+     * shares the audio-owned fastrpcglink-apps-dsp channel; with bit 0x100 clear (e.g. sensors=115, the iOS 27
+     * override) nothing here starts and the audio channel is untouched. */
     if (decoded.rpc) nuwa_sensors_rpc_start(gCfg.log);
     const unsigned nodes = nsh_gestalt_nodes(gCfg.mode, published);
     if (nodes) nuwa_sensor_hid_publish_gestalt(nodes);

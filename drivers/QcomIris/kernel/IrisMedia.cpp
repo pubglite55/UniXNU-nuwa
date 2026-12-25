@@ -26,6 +26,21 @@ namespace {
 enum : uint32_t {
     IocGFmt = 4, IocSFmt = 5, IocReqbufs = 8, IocQuerybuf = 9, IocQbuf = 15, IocStreamon = 18, IocStreamoff = 19, IocGCtrl = 27,
     IocSCtrl = 28, IocEnumFramesizes = 74, IocSubscribeEvent = 90, IocDecoderCmd = 96,
+#ifdef QCOM_IRIS_ENABLE_ENCODER
+    IocSParm = 22, IocEncoderCmd = 77, EncCmdStart = 0, EncCmdStop = 1,
+    CidMinBuffersForOutput = 0x00980928,
+    CidBFrames = 0x009909ca, CidGopSize = 0x009909cb, CidBitrateMode = 0x009909ce, CidBitrate = 0x009909cf,
+    CidBitratePeak = 0x009909d0, CidFrameRcEnable = 0x009909d7, CidHeaderMode = 0x009909d8, CidForceKeyFrame = 0x009909e5,
+    CidH264IFrameQp = 0x00990a5e, CidH264PFrameQp = 0x00990a5f, CidH264BFrameQp = 0x00990a60,
+    CidH264MinQp = 0x00990a61, CidH264MaxQp = 0x00990a62, CidH264EntropyMode = 0x00990a65,
+    CidH264Level = 0x00990a67, CidH264Profile = 0x00990a6b,
+    CidH264HierCoding = 0x00990a7b, CidH264HierCodingType = 0x00990a7c, CidH264HierCodingLayer = 0x00990a7d,
+    CidHevcMinQp = 0x00990b58, CidHevcMaxQp = 0x00990b59, CidHevcIFrameQp = 0x00990b5a, CidHevcPFrameQp = 0x00990b5b,
+    CidHevcBFrameQp = 0x00990b5c, CidHevcHierCodingType = 0x00990b5e, CidHevcHierCodingLayer = 0x00990b5f,
+    CidHevcProfile = 0x00990b67, CidHevcLevel = 0x00990b68,
+    CidPrependSpsPpsToIdr = 0x00990b84, CidFrameSkipMode = 0x00990b86,
+    QuantizationDefault = 0, QuantizationFullRange = 1, QuantizationLimRange = 2,
+#endif
     TypeCaptureMplane = 9, TypeOutputMplane = 10, MemoryUserPtr = 2,
     EventEos = 2, EventSourceChange = 5,
     BufFlagKeyframe = 0x8, BufFlagError = 0x40, BufFlagLast = 0x00100000,
@@ -57,7 +72,7 @@ struct V4l2Format {   /* struct v4l2_format with v4l2_pix_format_mplane */
 };
 static_assert(sizeof(V4l2Format) == 208, "v4l2_format");
 
-constexpr unsigned MaxSessions = 8, MaxInputs = 8, MaxCaptures = 32, RingSize = 64;   // compact ring for kernel __DATA headroom
+constexpr unsigned MaxSessions = 8, MaxInputs = 8, MaxCaptures = 32, RingSize = 256;
 constexpr uint32_t MinWidth = 96, MinHeight = 96, MaxWidth = 8192, MaxHeight = 4352;   /* platform_inst_cap_sm8550 */
 
 struct Slot {
@@ -80,27 +95,74 @@ struct Media {
     struct qcom_iris_stream_info info;
     uint32_t inCount, outCount;
     Slot in[MaxInputs], out[MaxCaptures];
+#ifdef QCOM_IRIS_ENABLE_ENCODER
+    bool encoder, fmtInSet;
+    uint32_t encStride, encScanline, outSize, frameRate;
+    uint8_t encQuantization;
+#endif
 };
 struct Note {   /* what the event thread hands to the sink */
     uint32_t kind, session;
     V4l2Buffer buffer;
     uint32_t event;
+#ifdef QCOM_IRIS_ENABLE_ENCODER
+    uint32_t device;
+#endif
 };
 
-// Session table (~145 KiB) and event ring (~10.5 KiB) are allocated lazily to save kernel __DATA.
+#ifdef QCOM_IRIS_HEAP_TABLES
 Media *gTable;
 uint32_t gNextId = 1;
 Note *gRing;
+#else
+Media gTable[MaxSessions];
+uint32_t gNextId = 1;
+Note gRing[RingSize];
+#endif
 uint32_t gHead, gTail;          /* under the device's lock */
 bool gThreadStarted;
+#ifdef QCOM_IRIS_ENABLE_ENCODER
+void (*gSink[IrisMediaDevices])(void *, const uint8_t *, uint32_t);
+void *gSinkContext[IrisMediaDevices];
+#else
 void (*gSink)(void *, const uint8_t *, uint32_t);
 void *gSinkContext;
+#endif
 
 IOLock *lock() { return QcomIrisDeviceLock(); }
+#ifdef QCOM_IRIS_HEAP_TABLES
+bool ensureTables() {
+    if (gTable && gRing) return true;
+    IOLockUnlock(lock());
+    Media *t = static_cast<Media *>(IOMallocZero(sizeof(Media) * MaxSessions));
+    Note *r = static_cast<Note *>(IOMallocZero(sizeof(Note) * RingSize));
+    IOLockLock(lock());
+    if (!gTable && t) { gTable = t; t = nullptr; }
+    if (!gRing && r) { gRing = r; r = nullptr; }
+    const bool ok = gTable && gRing;
+    IOLockUnlock(lock());
+    if (t) IOFree(t, sizeof(Media) * MaxSessions);
+    if (r) IOFree(r, sizeof(Note) * RingSize);
+    IOLockLock(lock());
+    return ok;
+}
 Media *find(uint32_t id) {
-    for (unsigned k = 0; gTable && k < MaxSessions; ++k) if (gTable[k].used && gTable[k].id == id) return &gTable[k];
+    if (!gTable) return nullptr;
+    for (unsigned i = 0; i < MaxSessions; ++i) if (gTable[i].used && gTable[i].id == id) return &gTable[i];
     return nullptr;
 }
+#else
+Media *find(uint32_t id) {
+    for (Media &m : gTable) if (m.used && m.id == id) return &m;
+    return nullptr;
+}
+#endif
+#ifdef QCOM_IRIS_ENABLE_ENCODER
+Media *findForDevice(unsigned device, uint32_t id) {
+    Media *m = find(id);
+    return (m && m->encoder == (device == IrisMediaEncoder)) ? m : nullptr;
+}
+#endif
 Media *ofIris(struct qcom_iris_session *is) {
     return reinterpret_cast<Media *>(reinterpret_cast<char *>(is) - __builtin_offsetof(Media, iris));
 }
@@ -116,7 +178,10 @@ void cacheSync(IOMemoryDescriptor *memory, uint64_t length) {
 
 /* The lock held: a note for the event thread. A full ring drops the note and fails the session, which the client then closes. */
 void note(const Note &n) {
-    if (!gRing || gHead - gTail >= RingSize) {
+#ifdef QCOM_IRIS_HEAP_TABLES
+    if (!gRing) return;
+#endif
+    if (gHead - gTail >= RingSize) {
         Media *m = find(n.session);
         if (m) m->failed = true;
         iris_media_stats[6] = iris_media_stats[6] + 1;
@@ -128,11 +193,17 @@ void note(const Note &n) {
 void noteEvent(Media *m, uint32_t kind, uint32_t event) {
     Note n = {};
     n.kind = kind; n.session = m->id; n.event = event;
+#ifdef QCOM_IRIS_ENABLE_ENCODER
+    n.device = m->encoder ? IrisMediaEncoder : IrisMediaDecoder;
+#endif
     note(n);
 }
 void noteBuffer(Media *m, uint32_t type, uint32_t index, const Slot &slot, uint32_t bytesused, uint32_t flags, uint64_t timestamp) {
     Note n = {};
     n.kind = EvtDqbuf; n.session = m->id;
+#ifdef QCOM_IRIS_ENABLE_ENCODER
+    n.device = m->encoder ? IrisMediaEncoder : IrisMediaDecoder;
+#endif
     V4l2Buffer &b = n.buffer;
     b.index = index; b.type = type; b.flags = flags; b.memory = MemoryUserPtr; b.length = 1;
     b.sec = int64_t(timestamp);
@@ -144,10 +215,20 @@ void eventThread(void *, wait_result_t) {
     IOLock *l = lock();
     IOLockLock(l);
     for (;;) {
+#ifdef QCOM_IRIS_HEAP_TABLES
         while (gHead == gTail || !gRing) IOLockSleep(l, &gRing, THREAD_UNINT);
+#else
+        while (gHead == gTail) IOLockSleep(l, &gRing, THREAD_UNINT);
+#endif
         const Note n = gRing[gTail++ % RingSize];
+#ifdef QCOM_IRIS_ENABLE_ENCODER
+        const unsigned dev = n.device < IrisMediaDevices ? n.device : IrisMediaDecoder;
+        void (*sink)(void *, const uint8_t *, uint32_t) = gSink[dev];
+        void *context = gSinkContext[dev];
+#else
         void (*sink)(void *, const uint8_t *, uint32_t) = gSink;
         void *context = gSinkContext;
+#endif
         IOLockUnlock(l);
         if (sink) {
             uint8_t bytes[8 + sizeof(V4l2Buffer)];
@@ -245,8 +326,13 @@ int openIris(Media *m) {
     m->ops.context = m;
     m->ops.send = opSend; m->ops.allocate = opAllocate; m->ops.release = opRelease; m->ops.wait = opWait; m->ops.signal = opSignal;
     m->ops.input_done = inputDone; m->ops.output_done = outputDone; m->ops.settings_change = settingsChange; m->ops.failed = sessionFailed;
+#ifdef QCOM_IRIS_ENABLE_ENCODER
+    qcom_iris_session_init(&m->iris, &m->ops, &core->header_id, &core->packet_id, qcom_iris_core_session_id(core), m->encoder, m->codec,
+                           core->num_vpp_pipe);
+#else
     qcom_iris_session_init(&m->iris, &m->ops, &core->header_id, &core->packet_id, qcom_iris_core_session_id(core), false, m->codec,
                            core->num_vpp_pipe);
+#endif
     if (qcom_iris_core_add_session(core, &m->iris)) return Ebusy;
     m->added = true;
     if (qcom_iris_session_open(&m->iris)) return Eio;
@@ -283,6 +369,255 @@ uint32_t outputDataBytes(const Media *m) {
     const uint32_t height = m->info.output_height;
     return uint32_t(uint64_t(stride) * height + uint64_t(stride) * ((height + 1) / 2));
 }
+
+#ifdef QCOM_IRIS_ENABLE_ENCODER
+void encUpdateSizes(Media *m) {
+    const uint32_t align = m->codec == QcomIrisCodecH264 ? 16u : 32u;
+    const struct qcom_iris_buffer_query q = {
+        .encoder = true, .codec = m->codec,
+        .src_width = m->encStride, .src_height = m->encScanline,
+        .dst_width = alignUp(m->width, align), .dst_height = alignUp(m->height, align),
+        .crop_width = m->width, .crop_height = m->height,
+        .num_vpp_pipe = m->iris.num_vpp_pipe,
+        .bitrate_mode = uint32_t(m->iris.caps[QcomIrisCapBitrateMode].value),
+        .frame_rc = uint32_t(m->iris.caps[QcomIrisCapFrameRcEnable].value),
+    };
+    m->inSize = alignUp(qcom_iris_buffer_size(&q, QcomIrisBufInput), 4096);
+    m->outSize = alignUp(qcom_iris_buffer_size(&q, QcomIrisBufOutput), 4096);
+}
+int encSetFormat(Media *m, V4l2Format *f) {
+    if (f->width < MinWidth || f->height < MinHeight || f->width > MaxWidth || f->height > MaxHeight) return Einval;
+    if ((f->width & 1) || (f->height & 1)) return Einval;
+    if (f->type == TypeCaptureMplane) {
+        if (m->outputOn || m->inputOn) return Ebusy;
+        enum qcom_iris_codec codec;
+        if (f->pixelformat == FourccH264) codec = QcomIrisCodecH264;
+        else if (f->pixelformat == FourccHevc) codec = QcomIrisCodecHevc;
+        else return Einval;
+        if (m->opened && m->codec != codec) return Ebusy;
+        const uint32_t minStride = alignUp(f->width, 128);
+        const uint32_t scanline = alignUp(f->height, 32);
+        const bool keepStride = m->fmtInSet && m->width == f->width && m->height == f->height && m->encStride >= minStride;
+        m->codec = codec;
+        m->codecSet = true;
+        m->width = f->width;
+        m->height = f->height;
+        if (!keepStride) m->encStride = minStride;
+        m->encScanline = scanline;
+        if (!m->frameRate) m->frameRate = 30;
+        int r = m->opened ? 0 : openIris(m);
+        if (!r && qcom_iris_encoder_set_format(&m->iris, m->width, m->height, m->encStride, m->encScanline, m->frameRate)) r = Einval;
+        if (!r && m->encQuantization && qcom_iris_encoder_set_color_range(&m->iris, m->encQuantization == QuantizationFullRange)) r = Einval;
+        if (r) { closeIris(m); m->codecSet = false; return r; }
+        encUpdateSizes(m);
+        f->num_planes = 1;
+        f->quantization = m->encQuantization;
+        f->planes[0].sizeimage = m->outSize;
+        f->planes[0].bytesperline = 0;
+        return 0;
+    }
+    if (f->type == TypeOutputMplane) {
+        if (m->inputOn) return Ebusy;
+        if (f->pixelformat != FourccNv12) return Einval;
+        const uint32_t minStride = alignUp(f->width, 128);
+        const uint32_t stride = f->planes[0].bytesperline > minStride ? alignUp(f->planes[0].bytesperline, 128) : minStride;
+        const uint32_t scanline = alignUp(f->height, 32);
+        const uint8_t quant = (f->quantization == QuantizationFullRange || f->quantization == QuantizationLimRange)
+                              ? f->quantization : uint8_t(QuantizationDefault);
+        m->width = f->width;
+        m->height = f->height;
+        m->encStride = stride;
+        m->encScanline = scanline;
+        m->encQuantization = quant;
+        m->fmtInSet = true;
+        if (!m->frameRate) m->frameRate = 30;
+        if (m->opened) {
+            if (qcom_iris_encoder_set_format(&m->iris, m->width, m->height, m->encStride, m->encScanline, m->frameRate)) return Einval;
+            if (quant == QuantizationDefault) {
+                m->iris.color_range_set = false;
+                m->iris.full_range = 0;
+            } else if (qcom_iris_encoder_set_color_range(&m->iris, quant == QuantizationFullRange)) {
+                return Einval;
+            }
+            encUpdateSizes(m);
+        } else {
+            m->inSize = alignUp(stride * scanline + stride * (scanline / 2), 4096);
+        }
+        f->width = m->encStride;
+        f->height = m->encScanline;
+        f->num_planes = 1;
+        f->quantization = m->encQuantization;
+        f->planes[0].bytesperline = m->encStride;
+        f->planes[0].sizeimage = m->inSize;
+        return 0;
+    }
+    return Einval;
+}
+int encGetFormat(Media *m, V4l2Format *f) {
+    const uint32_t type = f->type;
+    memset(f, 0, sizeof *f);
+    f->type = type;
+    f->num_planes = 1;
+    if (type == TypeOutputMplane) {
+        if (!m->fmtInSet && !m->codecSet) return Einval;
+        f->width = m->encStride;
+        f->height = m->encScanline;
+        f->pixelformat = FourccNv12;
+        f->quantization = m->encQuantization;
+        f->planes[0].bytesperline = m->encStride;
+        f->planes[0].sizeimage = m->inSize;
+        return 0;
+    }
+    if (type != TypeCaptureMplane || !m->codecSet) return Einval;
+    f->width = m->width;
+    f->height = m->height;
+    f->pixelformat = m->codec == QcomIrisCodecH264 ? FourccH264 : FourccHevc;
+    f->quantization = m->encQuantization;
+    f->planes[0].sizeimage = m->outSize;
+    return 0;
+}
+int encRequestBuffers(Media *m, uint32_t *request) {
+    const bool input = request[1] == TypeOutputMplane;
+    if (!input && request[1] != TypeCaptureMplane) return Einval;
+    if (request[2] != MemoryUserPtr) return Einval;
+    if (input ? m->inputOn : m->outputOn) return Ebusy;
+    unmapQueue(m, input);
+    uint32_t count = request[0];
+    if (input) {
+        if (count && !m->inSize) return Einval;
+        if (count > MaxInputs) count = MaxInputs;
+        m->inCount = count;
+    } else {
+        if (count && (!m->codecSet || !m->outSize)) return Einval;
+        if (count > MaxCaptures) count = MaxCaptures;
+        m->outCount = count;
+    }
+    request[0] = count;
+    return 0;
+}
+int encQueryBuffer(Media *m, V4l2Buffer *b) {
+    const bool input = b->type == TypeOutputMplane;
+    if (!input && b->type != TypeCaptureMplane) return Einval;
+    if (b->index >= (input ? m->inCount : m->outCount)) return Einval;
+    b->memory = MemoryUserPtr;
+    b->length = 1;
+    b->plane.length = input ? m->inSize : m->outSize;
+    return 0;
+}
+int encStreamOn(Media *m, uint32_t type) {
+    if (!m->opened) return Einval;
+    if (type == TypeOutputMplane) {
+        if (m->inputOn) return 0;
+        if (const int e = qcom_iris_encoder_start_input(&m->iris)) return e < 0 ? -e : Eio;
+        m->inputOn = true;
+        return 0;
+    }
+    if (type != TypeCaptureMplane) return Einval;
+    if (m->outputOn) return 0;
+    if (const int e = qcom_iris_encoder_start_output(&m->iris)) return e < 0 ? -e : Eio;
+    m->outputOn = true;
+    for (unsigned i = 0; i < m->outCount; ++i) {
+        Slot &slot = m->out[i];
+        if (!slot.mapped || !slot.queued) continue;
+        if (qcom_iris_session_queue_output(&m->iris, i, slot.map.iova + (slot.map.offset & 4095), slot.length)) { slot.queued = false; return Eio; }
+    }
+    return 0;
+}
+int encoderCommand(Media *m, const uint32_t *cmd) {
+    if (!m->encoder || !m->opened) return Einval;
+    if (cmd[0] == EncCmdStop) {
+        if (!m->inputOn || !m->outputOn) return Einval;
+        if (m->draining) return 0;
+        m->draining = true;
+        if (qcom_iris_encoder_drain(&m->iris)) { m->draining = false; return Eio; }
+        return 0;
+    }
+    if (cmd[0] == EncCmdStart) {
+        if (qcom_iris_encoder_resume(&m->iris)) return Eio;
+        for (unsigned i = 0; i < m->outCount; ++i) {
+            Slot &slot = m->out[i];
+            if (slot.mapped && slot.queued) qcom_iris_session_queue_output(&m->iris, i, slot.map.iova + (slot.map.offset & 4095), slot.length);
+        }
+        return 0;
+    }
+    return Einval;
+}
+bool encControlCap(const Media *m, uint32_t cid, enum qcom_iris_cap *cap) {
+    switch (cid) {
+    case CidBitrate: *cap = QcomIrisCapBitrate; return true;
+    case CidBitratePeak: *cap = QcomIrisCapBitratePeak; return true;
+    case CidBitrateMode: *cap = QcomIrisCapBitrateMode; return true;
+    case CidFrameRcEnable: *cap = QcomIrisCapFrameRcEnable; return true;
+    case CidFrameSkipMode: *cap = QcomIrisCapFrameSkipMode; return true;
+    case CidGopSize: *cap = QcomIrisCapGopSize; return true;
+    case CidBFrames: *cap = QcomIrisCapBFrame; return true;
+    case CidHeaderMode: *cap = QcomIrisCapHeaderMode; return true;
+    case CidPrependSpsPpsToIdr: *cap = QcomIrisCapPrependSpsPpsToIdr; return true;
+    case CidH264Profile: if (m->codec != QcomIrisCodecH264) return false; *cap = QcomIrisCapProfileH264; return true;
+    case CidH264Level: if (m->codec != QcomIrisCodecH264) return false; *cap = QcomIrisCapLevelH264; return true;
+    case CidH264EntropyMode: if (m->codec != QcomIrisCodecH264) return false; *cap = QcomIrisCapEntropyMode; return true;
+    case CidH264IFrameQp: if (m->codec != QcomIrisCodecH264) return false; *cap = QcomIrisCapIFrameQpH264; return true;
+    case CidH264PFrameQp: if (m->codec != QcomIrisCodecH264) return false; *cap = QcomIrisCapPFrameQpH264; return true;
+    case CidH264BFrameQp: if (m->codec != QcomIrisCodecH264) return false; *cap = QcomIrisCapBFrameQpH264; return true;
+    case CidH264MinQp: if (m->codec != QcomIrisCodecH264) return false; *cap = QcomIrisCapMinFrameQpH264; return true;
+    case CidH264MaxQp: if (m->codec != QcomIrisCodecH264) return false; *cap = QcomIrisCapMaxFrameQpH264; return true;
+    case CidH264HierCoding: if (m->codec != QcomIrisCodecH264) return false; *cap = QcomIrisCapLayerEnable; return true;
+    case CidH264HierCodingType: if (m->codec != QcomIrisCodecH264) return false; *cap = QcomIrisCapLayerTypeH264; return true;
+    case CidH264HierCodingLayer: if (m->codec != QcomIrisCodecH264) return false; *cap = QcomIrisCapLayerCountH264; return true;
+    case CidHevcProfile: if (m->codec != QcomIrisCodecHevc) return false; *cap = QcomIrisCapProfileHevc; return true;
+    case CidHevcLevel: if (m->codec != QcomIrisCodecHevc) return false; *cap = QcomIrisCapLevelHevc; return true;
+    case CidHevcIFrameQp: if (m->codec != QcomIrisCodecHevc) return false; *cap = QcomIrisCapIFrameQpHevc; return true;
+    case CidHevcPFrameQp: if (m->codec != QcomIrisCodecHevc) return false; *cap = QcomIrisCapPFrameQpHevc; return true;
+    case CidHevcBFrameQp: if (m->codec != QcomIrisCodecHevc) return false; *cap = QcomIrisCapBFrameQpHevc; return true;
+    case CidHevcMinQp: if (m->codec != QcomIrisCodecHevc) return false; *cap = QcomIrisCapMinFrameQpHevc; return true;
+    case CidHevcMaxQp: if (m->codec != QcomIrisCodecHevc) return false; *cap = QcomIrisCapMaxFrameQpHevc; return true;
+    case CidHevcHierCodingType: if (m->codec != QcomIrisCodecHevc) return false; *cap = QcomIrisCapLayerTypeHevc; return true;
+    case CidHevcHierCodingLayer: if (m->codec != QcomIrisCodecHevc) return false; *cap = QcomIrisCapLayerCountHevc; return true;
+    default: return false;
+    }
+}
+int encGetControl(Media *m, uint32_t *control) {
+    if (!m->opened) return Einval;
+    if (control[0] == CidMinBuffersForOutput) { control[1] = 4; return 0; }
+    if (control[0] == CidMinBuffersForCapture) { control[1] = 4; return 0; }
+    enum qcom_iris_cap cap;
+    if (!encControlCap(m, control[0], &cap) || !m->iris.caps[cap].valid) return Einval;
+    control[1] = uint32_t(m->iris.caps[cap].value);
+    return 0;
+}
+int encSetControl(Media *m, uint32_t *control) {
+    if (!m->opened) return Einval;
+    if (control[0] == CidForceKeyFrame) return qcom_iris_encoder_request_sync_frame(&m->iris) ? Eio : 0;
+    enum qcom_iris_cap cap;
+    if (!encControlCap(m, control[0], &cap)) return Einval;
+    if ((m->inputOn || m->outputOn) && !(m->iris.caps[cap].flags & QcomIrisCapDynamic)) return Ebusy;
+    if (qcom_iris_session_set_cap(&m->iris, cap, int32_t(control[1]))) return Einval;
+    if ((control[0] == CidBitrateMode || control[0] == CidFrameRcEnable) && m->codecSet && !m->outputOn) encUpdateSizes(m);
+    return 0;
+}
+int encSetParm(Media *m, uint32_t *parm) {   /* struct v4l2_streamparm: type, cap, mode, timeperframe{num, den} */
+    if (!m->encoder) return Einval;
+    if (parm[0] != TypeOutputMplane && parm[0] != TypeCaptureMplane) return Einval;
+    const uint32_t num = parm[3], den = parm[4];
+    if (!num || !den) return Einval;
+    uint32_t fps = (den + num / 2) / num;
+    if (!fps) fps = 1;
+    if (fps > 240) fps = 240;
+    m->frameRate = fps;
+    if (m->opened && !m->outputOn) m->iris.frame_rate = fps;
+    parm[3] = 1;
+    parm[4] = fps;
+    return 0;
+}
+int encEnumFramesizes(uint32_t *sizes) {
+    if (sizes[0]) return Einval;
+    if (sizes[1] != FourccH264 && sizes[1] != FourccHevc && sizes[1] != FourccNv12) return Einval;
+    sizes[2] = FrmsizeStepwise;
+    sizes[3] = MinWidth; sizes[4] = MaxWidth; sizes[5] = 2;
+    sizes[6] = MinHeight; sizes[7] = MaxHeight; sizes[8] = 2;
+    return 0;
+}
+#endif
 
 /* ---- the ioctls (the lock held) ---- */
 int setFormat(Media *m, V4l2Format *f) {
@@ -437,14 +772,33 @@ int enumFramesizes(uint32_t *sizes) {   /* struct v4l2_frmsizeenum: index, pixel
 }   // namespace
 
 unsigned iris_media_devices(void) { return IrisMediaDevices; }
+#ifdef QCOM_IRIS_ENABLE_ENCODER
+bool iris_media_is_up(unsigned device) { return device < IrisMediaDevices && QcomIrisDeviceReady(); }
+const char *iris_media_card(unsigned device) {
+    return device == IrisMediaDecoder ? "iris decoder" : device == IrisMediaEncoder ? "iris encoder" : "";
+}
+#else
 bool iris_media_is_up(unsigned device) { return device == IrisMediaDecoder && QcomIrisDeviceReady(); }
 const char *iris_media_card(unsigned device) { return device == IrisMediaDecoder ? "iris decoder" : ""; }
+#endif
 
 void iris_media_set_sink(unsigned device, void (*sink)(void *, const uint8_t *, uint32_t), void *context) {
+#ifdef QCOM_IRIS_ENABLE_ENCODER
+    if (device >= IrisMediaDevices || !QcomIrisDeviceReady()) return;
+#else
     if (device != IrisMediaDecoder || !QcomIrisDeviceReady()) return;
+#endif
     IOLockLock(lock());
+#ifdef QCOM_IRIS_HEAP_TABLES
+    ensureTables();
+#endif
+#ifdef QCOM_IRIS_ENABLE_ENCODER
+    gSink[device] = sink;
+    gSinkContext[device] = context;
+#else
     gSink = sink;
     gSinkContext = context;
+#endif
     const bool start = !gThreadStarted;
     gThreadStarted = true;
     IOLockUnlock(lock());
@@ -457,13 +811,21 @@ void iris_media_set_sink(unsigned device, void (*sink)(void *, const uint8_t *, 
 int iris_media_open(unsigned device, uint32_t *session) {
     if (!iris_media_is_up(device) || !session) return Enodev;
     IOLockLock(lock());
+#ifdef QCOM_IRIS_HEAP_TABLES
+    if (!ensureTables()) { IOLockUnlock(lock()); return Enomem; }
     Media *m = nullptr;
-    if (!gTable) gTable = static_cast<Media *>(IOMallocZero(sizeof(Media) * MaxSessions));
-    if (!gRing) gRing = static_cast<Note *>(IOMallocZero(sizeof(Note) * RingSize));
-    for (unsigned k = 0; gTable && gRing && k < MaxSessions; ++k) if (!gTable[k].used) { m = &gTable[k]; break; }
+    for (unsigned i = 0; i < MaxSessions; ++i) if (!gTable[i].used) { m = &gTable[i]; break; }
+#else
+    Media *m = nullptr;
+    for (Media &candidate : gTable) if (!candidate.used) { m = &candidate; break; }
+#endif
     if (m) {
         memset(m, 0, sizeof *m);
         m->used = true;
+#ifdef QCOM_IRIS_ENABLE_ENCODER
+        m->encoder = device == IrisMediaEncoder;
+        m->frameRate = 30;
+#endif
         m->id = gNextId++;
         if (!gNextId) gNextId = 1;
         *session = m->id;
@@ -474,9 +836,17 @@ int iris_media_open(unsigned device, uint32_t *session) {
 }
 
 int iris_media_close(unsigned device, uint32_t session) {
+#ifdef QCOM_IRIS_ENABLE_ENCODER
+    if (device >= IrisMediaDevices) return Enodev;
+#else
     if (device != IrisMediaDecoder) return Enodev;
+#endif
     IOLockLock(lock());
+#ifdef QCOM_IRIS_ENABLE_ENCODER
+    Media *m = findForDevice(device, session);
+#else
     Media *m = find(session);
+#endif
     if (m) {
         closeIris(m);
         unmapQueue(m, true);
@@ -489,13 +859,38 @@ int iris_media_close(unsigned device, uint32_t session) {
 }
 
 int iris_media_ioctl(unsigned device, uint32_t session, uint32_t code, void *payload, uint32_t out, uint32_t in) {
+#ifdef QCOM_IRIS_ENABLE_ENCODER
+    if (device >= IrisMediaDevices || !payload) return Enodev;
+#else
     if (device != IrisMediaDecoder || !payload) return Enodev;
+#endif
     const uint32_t size = out > in ? out : in;
     IOLockLock(lock());
+#ifdef QCOM_IRIS_ENABLE_ENCODER
+    Media *m = findForDevice(device, session);
+#else
     Media *m = find(session);
+#endif
     int r = Enotty;
     if (!m) r = Enoent;
     else if (m->failed && code != IocStreamoff) r = Eio;
+#ifdef QCOM_IRIS_ENABLE_ENCODER
+    else if (m->encoder) switch (code) {
+    case IocSFmt: r = size >= sizeof(V4l2Format) ? encSetFormat(m, static_cast<V4l2Format *>(payload)) : Einval; break;
+    case IocGFmt: r = size >= sizeof(V4l2Format) ? encGetFormat(m, static_cast<V4l2Format *>(payload)) : Einval; break;
+    case IocReqbufs: r = size >= 20 ? encRequestBuffers(m, static_cast<uint32_t *>(payload)) : Einval; break;
+    case IocQuerybuf: r = size >= sizeof(V4l2Buffer) ? encQueryBuffer(m, static_cast<V4l2Buffer *>(payload)) : Einval; break;
+    case IocStreamon: r = size >= 4 ? encStreamOn(m, *static_cast<uint32_t *>(payload)) : Einval; break;
+    case IocStreamoff: r = size >= 4 ? streamOff(m, *static_cast<uint32_t *>(payload)) : Einval; break;
+    case IocGCtrl: r = size >= 8 ? encGetControl(m, static_cast<uint32_t *>(payload)) : Einval; break;
+    case IocSCtrl: r = size >= 8 ? encSetControl(m, static_cast<uint32_t *>(payload)) : Einval; break;
+    case IocSParm: r = size >= 20 ? encSetParm(m, static_cast<uint32_t *>(payload)) : Einval; break;
+    case IocEnumFramesizes: r = size >= 44 ? encEnumFramesizes(static_cast<uint32_t *>(payload)) : Einval; break;
+    case IocSubscribeEvent: r = 0; break;
+    case IocEncoderCmd: r = size >= 4 ? encoderCommand(m, static_cast<uint32_t *>(payload)) : Einval; break;
+    default: break;
+    }
+#endif
     else switch (code) {
     case IocSFmt: r = size >= sizeof(V4l2Format) ? setFormat(m, static_cast<V4l2Format *>(payload)) : Einval; break;
     case IocGFmt: r = size >= sizeof(V4l2Format) ? getFormat(m, static_cast<V4l2Format *>(payload)) : Einval; break;
@@ -516,22 +911,35 @@ int iris_media_ioctl(unsigned device, uint32_t session, uint32_t code, void *pay
 }
 
 int iris_media_qbuf(unsigned device, uint32_t session, void *v4l2_buffer, IOMemoryDescriptor *memory) {
+#ifdef QCOM_IRIS_ENABLE_ENCODER
+    if (device >= IrisMediaDevices || !v4l2_buffer || !memory) return Enodev;
+#else
     if (device != IrisMediaDecoder || !v4l2_buffer || !memory) return Enodev;
+#endif
     V4l2Buffer *b = static_cast<V4l2Buffer *>(v4l2_buffer);
     IOLockLock(lock());
+#ifdef QCOM_IRIS_ENABLE_ENCODER
+    Media *m = findForDevice(device, session);
+#else
     Media *m = find(session);
+#endif
     int r = 0;
     if (!m) r = Enoent;
     else if (m->failed) r = Eio;
     else {
         const bool input = b->type == TypeOutputMplane;
         const unsigned count = input ? m->inCount : b->type == TypeCaptureMplane ? m->outCount : 0;
+#ifdef QCOM_IRIS_ENABLE_ENCODER
+        const uint32_t need = input ? m->inSize : m->encoder ? m->outSize : m->haveInfo ? outputBytes(m) : 0;
+        const uint32_t dataNeed = input || m->encoder || !m->haveInfo ? need : outputDataBytes(m);
+#else
         const uint32_t need = input ? m->inSize : m->haveInfo ? outputBytes(m) : 0;
+        const uint32_t dataNeed = input || !m->haveInfo ? need : outputDataBytes(m);
+#endif
         /* A CAPTURE memory descriptor may be the plane data alone (a direct pool surface: 129024 bytes for 384x224 NV12) while
          * the device's buffer length is its 4 KiB rounding (131072). QcomIrisDeviceMap maps whole pages from the page-aligned
          * base, so the plane data descriptor covers the device's length whenever its page-rounded size does; the descriptor is
          * never mapped past its own length. */
-        const uint32_t dataNeed = input || !m->haveInfo ? need : outputDataBytes(m);
         const uint64_t memoryBytes = memory->getLength();
         const uint64_t mappedPages = (memoryBytes + 4095) & ~uint64_t(4095);
         if (b->index >= count || !need || b->plane.length < need || memoryBytes < dataNeed ||

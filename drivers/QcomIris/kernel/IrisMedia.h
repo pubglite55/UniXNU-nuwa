@@ -8,7 +8,11 @@
 #define QCOM_IRIS_MEDIA_H
 #include <stdint.h>
 class IOMemoryDescriptor;
+#ifdef QCOM_IRIS_ENABLE_ENCODER
+enum : unsigned { IrisMediaDecoder = 0, IrisMediaEncoder = 1, IrisMediaDevices = 2 };
+#else
 enum : unsigned { IrisMediaDecoder = 0, IrisMediaDevices = 1 };
+#endif
 unsigned iris_media_devices(void);
 /* True once the VPU platform is ready. */
 bool iris_media_is_up(unsigned device);

@@ -33,15 +33,16 @@ for source in sources:
         elif not value.startswith('-W'):
             cmd.append(value)
         i += 1
-    # -Os: the kernel's native text has little room left below the collection data.
-    cmd += ['-Os', '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter', '-mgeneral-regs-only'] + ['-I' + str(d) for d in includes]
+    # -Oz: the kernel's native text has little room left below the collection data.
+    cmd += ['-Oz', '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter', '-mgeneral-regs-only',
+            '-DQCOM_IRIS_ENABLE_ENCODER=1', '-DQCOM_IRIS_HEAP_TABLES=1'] + ['-I' + str(d) for d in includes]
     (out / (source.stem + '.command.json')).write_text(json.dumps(cmd, indent=2) + '\n')
     result = subprocess.run(cmd, cwd=recipe['directory'], text=True, capture_output=True)
     (out / (source.stem + '.log')).write_text(result.stdout + result.stderr)
     if result.returncode:
         raise SystemExit(f'{source}:\n{result.stderr[-4000:]}')
     objects.append(obj)
-(out / 'report.json').write_text(json.dumps(dict(built=True, hardware_verified=False,
+(out / 'report.json').write_text(json.dumps(dict(built=True, encoder_enabled=True, heap_tables=True, hardware_verified=False,
     source={str(s): hashlib.sha256(s.read_bytes()).hexdigest() for s in sources},
     objects={o.name: hashlib.sha256(o.read_bytes()).hexdigest() for o in objects}), indent=2) + '\n')
 for obj in objects:

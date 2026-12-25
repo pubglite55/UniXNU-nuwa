@@ -8,12 +8,17 @@
 #include <libkern/c++/OSIterator.h>
 #include <libkern/c++/OSNumber.h>
 #include <libkern/c++/OSKext.h>
+#include <libkern/c++/OSArray.h>
+#include <libkern/c++/OSString.h>
+#include <libkern/c++/OSUnserialize.h>
+#include <IOKit/IOCatalogue.h>
 #include <kern/thread.h>
 #include <pexpert/pexpert.h>
 #include <mach/kmod.h>
 #include <mach/mach_time.h>
 #include "NuwaSensorHid.h"
 #include "NuwaSensorsProbe.h"
+#include "NuwaSensorsHid.h"
 extern kmod_info_t g_kernel_kmod_info;
 extern "C" void native_hid_static_init(void) __asm__("__GLOBAL__sub_I_NativeHidInput.cpp");
 extern "C" IOService *native_hid_input_allocate(void);
@@ -261,7 +266,23 @@ void native_hid_input_probe(void) {
                         // The offline devices live for this bounded boot. Its
                         // service attachment and timer remain genuine live objects.
                     }
-                    if(sensors) nuwa_sensors_probe_start(resource, sensors);
+                    if(sensors) {
+                        // Kernel IOHIDEventDriver personalities (IOProbeScore 6000) for every Nuwa sensor kind. Without
+                        // them the DriverKit AppleUserHIDEventDriver (score 1) takes the services and no HID events reach
+                        // the event stack. The array is built from the same policy table the device identities use.
+                        char *xml=(char *)IOMallocData(16384);
+                        if(xml) {
+                            OSString *err=nullptr;
+                            OSObject *o=nsh_personalities_plist(0x7fu,xml,16384)?OSUnserializeXML(xml,&err):nullptr;
+                            OSArray *a=OSDynamicCast(OSArray,o);
+                            const bool added=a && gIOCatalogue->addDrivers(a,true);
+                            IOLog("[nuwa-hid] sensor personalities %u added %d %s\n",a?a->getCount():0,added,err?err->getCStringNoCopy():"");
+                            OSSafeReleaseNULL(o);
+                            OSSafeReleaseNULL(err);
+                            IOFreeData(xml,16384);
+                        }
+                        nuwa_sensors_probe_start(resource, sensors);
+                    }
                 }
             }
         }

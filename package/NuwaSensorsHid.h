@@ -8,6 +8,7 @@
  * in NuwaSensorHid.cpp. Host-tested. */
 #ifndef NUWA_SENSORS_HID_H
 #define NUWA_SENSORS_HID_H
+#include <stddef.h>
 #include <stdint.h>
 #include "NuwaSensorsCore.h"
 #ifdef __cplusplus
@@ -16,7 +17,7 @@ extern "C" {
 
 enum {
     NSH_KIND_ACCEL = 0, NSH_KIND_GYRO = 1, NSH_KIND_ORIENT = 2, NSH_KIND_LIGHT = 3, NSH_KIND_PROX = 4,
-    NSH_KIND_MAG = 5, NSH_KIND_COUNT = 6,
+    NSH_KIND_MAG = 5, NSH_KIND_DEVMOTION = 6, NSH_KIND_COUNT = 7,
 };
 #define NSH_BIT(kind) (1u << (kind))
 #define NSH_PROXIMITY_NEAR 0x40u   /* backboardd's object-present mask */
@@ -26,6 +27,8 @@ enum {
 #define NSH_ACCEL_REPORT 4u
 #define NSH_GYRO_REPORT 6u
 #define NSH_MAG_REPORT 7u
+#define NSH_DEVMOTION_REPORT 2u
+#define NSH_DEVMOTION_REPORT_BYTES 88u
 
 typedef struct {
     uint16_t page, usage;                 /* identity stamped on the event driver and its interface */
@@ -40,7 +43,8 @@ const NuwaHidKind *nsh_kind(unsigned kind);
 /* Descriptors: the keyboard collection (so the generic HID event personality takes the service), then the kind's collection. */
 const uint8_t *nsh_keyboard_descriptor(uint32_t *length);
 const uint8_t *nsh_kind_descriptor(unsigned kind, uint32_t *length);
-/* Copies the descriptor for kind into out (keyboard first unless sensor_only): 0, or -1 when it does not fit. */
+/* Copies the descriptor for kind into out. Keyboard is prepended unless sensor_only is set, and never for
+ * orientation or device motion. Returns 0, or -1 when it does not fit. */
 int nsh_combined_descriptor(unsigned kind, int sensor_only, uint8_t *out, uint32_t capacity, uint32_t *length);
 
 /* DeviceUsagePairs to stamp for kinds whose clients look up the Apple vendor identity (accel/gyro/mag/light/prox);
@@ -80,6 +84,14 @@ unsigned nsh_gestalt_nodes(unsigned mode, uint32_t published);
 enum { NSH_KEY_REPORT_INTERVAL = 1, NSH_KEY_DETECTION_MODE = 2 };
 /* 1 and *demand (interval_us, or proximity 0 off / nonzero on) when the key concerns kind, else 0. */
 int nsh_demand(unsigned kind, unsigned key, uint64_t value, uint32_t *demand);
+
+/* Feature report, including its id byte (1 or 2). Motion, light and device motion: *out_value is ReportInterval
+ * in microseconds (the following ReportLatency u32 is ignored). Proximity: *out_value is DetectionMode, 0 or 1.
+ * Returns 1 when the report applies to kind. */
+int nsh_feature_demand(unsigned kind, const uint8_t *buf, size_t len, uint32_t *out_value);
+/* IOHIDEventDriver personalities, IOProbeScore 6000, for each set bit of kind_mask. Returns the XML length
+ * excluding the trailing NUL, or 0 if out is NULL, cap is 0, or the text does not fit. */
+size_t nsh_personalities_plist(uint32_t kind_mask, char *out, size_t cap);
 
 #ifdef __cplusplus
 }

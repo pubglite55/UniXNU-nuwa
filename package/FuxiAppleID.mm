@@ -2241,14 +2241,26 @@ static void fuxi_teach_account_promise(void) {
 }
 
 static id fuxi_store_acct_for_media(id self, SEL _cmd, id mediaType, BOOL updateSf) {
+    // amsaccountsd re-enters this swizzle from ams_localiTunesAccount and the original IMP.
+    // Unguarded recursion walks off the stack (SIGBUS). The thread-local depth returns to
+    // the original IMP on re-entry and only the outermost call runs the local-account fast path.
+    static __thread int fuxi_acct_media_depth = 0;
+    if (fuxi_acct_media_depth) {
+        return gOrigAcctForMedia ? ((id (*)(id, SEL, id, BOOL))gOrigAcctForMedia)(self, _cmd, mediaType, updateSf) : nil;
+    }
+    fuxi_acct_media_depth = 1;
     fuxi_teach_account_promise();
     SEL localSel = sel_registerName("ams_localiTunesAccount");
     id local = [self respondsToSelector:localSel] ? ((id (*)(id, SEL))objc_msgSend)(self, localSel) : nil;
     Class promiseCls = objc_getClass("AMSPromise");
+    id result = nil;
     if (local && promiseCls) {
-        return ((id (*)(id, SEL, id))objc_msgSend)((id)promiseCls, sel_registerName("promiseWithResult:"), local);
+        result = ((id (*)(id, SEL, id))objc_msgSend)((id)promiseCls, sel_registerName("promiseWithResult:"), local);
+    } else {
+        result = gOrigAcctForMedia ? ((id (*)(id, SEL, id, BOOL))gOrigAcctForMedia)(self, _cmd, mediaType, updateSf) : nil;
     }
-    return gOrigAcctForMedia ? ((id (*)(id, SEL, id, BOOL))gOrigAcctForMedia)(self, _cmd, mediaType, updateSf) : nil;
+    fuxi_acct_media_depth = 0;
+    return result;
 }
 
 static id fuxi_store_update_sf(id self, SEL _cmd, id account) {

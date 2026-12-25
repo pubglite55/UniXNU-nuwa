@@ -1,6 +1,8 @@
 # Agent instructions
 
-This repository (`a-track-format2` branch) owns Xiaomi 13 Pro (`nuwa`, SM8550) board configuration, peripherals, firmware selection, partition layout, and packaging for Format 2 (`ios-27.0.1-24A446`, `iPhone17,2` / `D94AP`). Shared SM8550 resources belong to `UniXNU-sm8550-common`. Common tools and OS profiles belong to `UniXNU`.
+This repository (`a-track-ios18` branch) owns Xiaomi 13 Pro (`nuwa`, SM8550, 4 KiB pages) board configuration, peripherals, firmware selection, partition layout, and packaging for Format 2. The default profile is `ios-18.6.2-22G100` (`iPhone14,3` / `D64AP`, defconfig `nuwa_ios18_defconfig`); `ios-27.0.1-24A446` (`iPhone17,2` / `D94AP`, defconfig `nuwa_ios27_defconfig`) stays available through `[os_overrides."ios-27.0.1-24A446"]`. Shared SM8550 resources belong to `UniXNU-sm8550-common`. Common tools and OS profiles belong to `UniXNU`.
+
+`board.toml` sets `[arch] page_size = 4096`. nuwa is a 4 KiB CPU port; never select 16 KiB pages or the `*_16k` packaging options.
 
 Read before editing:
 - [Porting](https://unixnu.com/porting/), [Device repositories](https://unixnu.com/porting/device-repository), [Components](https://unixnu.com/reference/components)
@@ -9,9 +11,11 @@ Read before editing:
 Run validation from the `UniXNU` checkout (with `unixnu-patches/*.patch` applied):
 
 ```sh
-./unixnu defconfig nuwa_ios27_defconfig -D ../UniXNU-nuwa
+./unixnu defconfig nuwa_ios18_defconfig -D ../UniXNU-nuwa
 ./unixnu status --json -D ../UniXNU-nuwa
 python3 scripts/porting-record.py check --device ../UniXNU-nuwa
 ```
+
+The 12 `offline-*` boot switches live in `PE_builtin_boot_args` (`package/BootWatchdogPolicy.c`), not on the `board.toml` command line, so the 1000 B command-line budget stays clear. `gpu-dcvs-display-wake=2` is the built-in iOS default. Copy `local.toml.example` to the ignored `local.toml` for machine-specific source overrides.
 
 Preserve `main` / `b-track-ios16` (`6625ba8`) untouched on B-track. Update `porting.toml` with every subsystem change and keep hardware observations separate from host checks.

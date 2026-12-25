@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
-"""Static checks for board.toml boot-argument budgets and iOS 27 override alignment.
+"""Static checks for board.toml boot-argument budgets, the 4 KiB page guard and iOS 27 override alignment.
 
-Verifies the 22G100 default kernel_args/extra_entries stay within the 1000 B command-line budget
-(the boot arg -v was dropped to make room for sensors=115, 12 B including the separator; default is
-985 B and default+confirm_args is 998 B). The default now carries sensors=371 (0x173: 0x73 streams +
-orientation + light + proximity plus 0x100 for the sensor-PD FastRPC reverse file service; still 11
-characters, so the budgets are unchanged). The iOS 27 24A446 override aligns GPU scheduling with the
-GpuPowerProbe defaults (gpu-preempt=2, gpu-dcvs-min=1) while retaining its donor-profile logical
-geometry, and its USB debug entry drops log-gpu/wallpaper-freeze and stays within the budget.
+Verifies the 22G100 default kernel_args/extra_entries stay within the 1000 B command-line budget. The 12
+offline-* switches (290 B) moved into PE_builtin_boot_args, so the default command line is 714 B and
+default+confirm_args is 727 B (the default carries sensors=1011, 0x3f3: 0x73 streams + orientation + light +
+proximity, 0x80 sensor-only descriptor, 0x100 sensor-PD FastRPC reverse file service and 0x200 compass/device
+motion, plus sensors-prox-on=1). The iOS 27 24A446 override
+aligns GPU scheduling with the GpuPowerProbe defaults (gpu-preempt=2, gpu-dcvs-min=1) while retaining its
+donor-profile logical geometry, and its USB debug entry drops log-gpu/wallpaper-freeze and stays within the
+budget. The usb_debug workflow rewrite (usb=2 -> qcom-usb-debug=1 + qcom-usb-ctl=1) is rendered here and
+must also stay under 1000 B.
 """
 from pathlib import Path
 import tomllib
@@ -30,16 +32,22 @@ def merged_cmdline(kernel_args, extra):
 def main():
     text = (ROOT / 'board.toml').read_text(encoding='utf-8')
     board = tomllib.loads(text)
+    arch_page = board.get('arch', {}).get('page_size')
+    require(arch_page == 4096, f'[arch] page_size must be the explicit 4 KiB guard, got {arch_page!r}')
     base_args = board['payload']['kernel_args']
     base_cmdline = ' '.join(base_args)
-    require(len(base_cmdline) == 985, f'22G100 default kernel_args changed: {len(base_cmdline)} != 985 B')
+    require(len(base_cmdline) == 714, f'22G100 default kernel_args changed: {len(base_cmdline)} != 714 B')
     confirm_args = board['payload'].get('install', {}).get('confirm_args', [])
     confirm_cmdline = ' '.join(base_args + confirm_args)
-    require(len(confirm_cmdline) < 1000,
-            f'22G100 default+confirm kernel_args {len(confirm_cmdline)} B >= 1000 B')
-    require('sensors=371' in base_args and 'sensors=115' not in base_args,
-            '22G100 default must enable sensors=371 (0x173: streams + orientation + ALS + proximity + 0x100 FastRPC '
-            'reverse file service; rollback to sensors=115)')
+    require(len(confirm_cmdline) == 727,
+            f'22G100 default+confirm kernel_args changed: {len(confirm_cmdline)} != 727 B')
+    require(not any(arg.startswith('offline-') for arg in base_args),
+            '22G100 default must not carry offline-* args; they live in PE_builtin_boot_args')
+    require('sensors=1011' in base_args and 'sensors=371' not in base_args and 'sensors=115' not in base_args,
+            '22G100 default must enable sensors=1011 (0x3f3: streams + orientation + ALS + proximity + 0x80 '
+            'sensor-only + 0x100 FastRPC reverse file service + 0x200 compass; rollback to sensors=115)')
+    require('sensors-prox-on=1' in base_args,
+            '22G100 default must keep proximity streaming on with sensors-prox-on=1')
     require('gpu-preempt=1' not in base_args, '22G100 default must not pin gpu-preempt=1')
     require({'usb=2', 'aks-sls=3', 'log-sys=1', 'log-audio=1', 'charge-auth=0', 'cpufreq-boost-ms=350', 'cpufreq-frame-ms=180'} <= set(base_args),
             '22G100 default is missing required USB/audio baseline args')
@@ -57,8 +65,30 @@ def main():
         size = len(merged_cmdline(base_args, entry))
         sizes[name] = size
         require(size < 1000, f'22G100 extra_entry {name} cmdline {size} B >= 1000 B')
-    require(sizes['xnu-usb-debug'] == 982, f'22G100 xnu-usb-debug changed: {sizes["xnu-usb-debug"]} != 982 B')
-    require(sizes['xnu-ids'] == 996, f'22G100 xnu-ids changed: {sizes["xnu-ids"]} != 996 B')
+    require(sizes['xnu-usb-debug'] == 711, f'22G100 xnu-usb-debug changed: {sizes["xnu-usb-debug"]} != 711 B')
+    require(sizes['xnu-ids'] == 725, f'22G100 xnu-ids changed: {sizes["xnu-ids"]} != 725 B')
+
+    # The package.yml usb_debug rewrite swaps the default entry's usb=2 for the two qcom-usb args.
+    require(base_args.count('usb=2') == 1, '22G100 default must carry exactly one usb=2 entry')
+    require(text.count('  "usb=2",\n') == 1, 'board.toml must have exactly one "usb=2" line for package.yml usb_debug rewrite')
+    usb_debug_args = []
+    for arg in base_args:
+        if arg == 'usb=2':
+            usb_debug_args += ['qcom-usb-debug=1', 'qcom-usb-ctl=1']
+        else:
+            usb_debug_args.append(arg)
+    usb_debug_cmdline = ' '.join(usb_debug_args)
+    sizes['usb_debug'] = len(usb_debug_cmdline)
+    require(len(usb_debug_cmdline) == 740,
+            f'22G100 usb_debug rewrite changed: {len(usb_debug_cmdline)} != 740 B')
+    require(len(usb_debug_cmdline) < 1000, '22G100 usb_debug rewrite reaches the 1000 B command-line limit')
+    usb_debug_confirm_cmdline = ' '.join(usb_debug_args + confirm_args)
+    sizes['usb_debug+confirm'] = len(usb_debug_confirm_cmdline)
+    require(len(usb_debug_confirm_cmdline) == 753,
+            f'22G100 usb_debug+confirm rewrite changed: {len(usb_debug_confirm_cmdline)} != 753 B')
+    require(len(usb_debug_confirm_cmdline) < 1000, '22G100 usb_debug+confirm reaches 1000 B limit')
+    require('usb=2' not in usb_debug_args and {'qcom-usb-debug=1', 'qcom-usb-ctl=1'} <= set(usb_debug_args),
+            '22G100 usb_debug rewrite must replace usb=2 with qcom-usb-debug=1 and qcom-usb-ctl=1')
 
     overrides = board.get('os_overrides', {})
     for name, override in overrides.items():
@@ -98,7 +128,11 @@ def main():
     for arg in ('usb', 'log-gpu', 'wallpaper-freeze'):
         require(arg in drop27, f'ios-27.0.1-24A446 xnu-usb-debug must drop {arg}')
     merged27 = merged_cmdline(args27, extra27['xnu-usb-debug'])
-    require(len(merged27) == 983, f'ios-27.0.1-24A446 xnu-usb-debug changed: {len(merged27)} != 983 B')
+    require(len(merged27) == 693, f'ios-27.0.1-24A446 xnu-usb-debug changed: {len(merged27)} != 693 B')
+    require(sizes['ios-27.0.1-24A446'] == 690,
+            f'ios-27.0.1-24A446 kernel_args changed: {sizes["ios-27.0.1-24A446"]} != 690 B')
+    require([arg for arg in args27 if arg.startswith('offline-')] == ['offline-mobile-graphics-client=1'],
+            'ios-27.0.1-24A446 must keep only offline-mobile-graphics-client=1 on the command line')
 
     summary = ', '.join(f'{k}={v}' for k, v in sizes.items())
     print(f'PASS: board.toml boot-arg budgets and iOS 27 override alignment ({summary} B)')

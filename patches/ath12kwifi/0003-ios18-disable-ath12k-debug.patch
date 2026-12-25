@@ -1,7 +1,8 @@
 diff --git a/src/nw_debug.c b/src/nw_debug.c
+index 0000000..0000001 100644
 --- a/src/nw_debug.c
 +++ b/src/nw_debug.c
-@@ -10,8 +10,10 @@ static void emit(int level, const char *fmt, va_list ap) {
+@@ -10,8 +10,10 @@
  void ath12k_info(struct ath12k_base *ab, const char *fmt, ...) { (void)ab; va_list ap; va_start(ap, fmt); emit(6, fmt, ap); va_end(ap); }
  void ath12k_err(struct ath12k_base *ab, const char *fmt, ...) { (void)ab; va_list ap; va_start(ap, fmt); emit(3, fmt, ap); va_end(ap); }
  void __ath12k_warn(struct device *dev, const char *fmt, ...) { (void)dev; va_list ap; va_start(ap, fmt); emit(4, fmt, ap); va_end(ap); }
@@ -13,9 +14,10 @@ diff --git a/src/nw_debug.c b/src/nw_debug.c
    for (size_t i = 0; i < len; i += 16) { int o = snprintf(l, sizeof l, "%04zx:", i); for (size_t k = i; k < i + 16 && k < len; k++) o += snprintf(l + o, sizeof l - o, " %02x", p[k]); lx_plat->log(7, l); } }
 +#endif
 diff --git a/src/nw_wifi.c b/src/nw_wifi.c
+index 0000000..0000001 100644
 --- a/src/nw_wifi.c
 +++ b/src/nw_wifi.c
-@@ -18,7 +18,9 @@
+@@ -21,7 +21,9 @@
  int ath12k_wifi7_pci_init(void);
  void ath12k_wifi7_pci_exit(void);
  int mhi_init_hook(void);
@@ -25,15 +27,15 @@ diff --git a/src/nw_wifi.c b/src/nw_wifi.c
  
  struct nw_wifi_stats nw_wifi_stats;
  static struct ieee80211_hw *g_hw;
-@@ -236,7 +238,10 @@ unsigned nw_wifi_wait_ms(unsigned maximum) {
+@@ -358,7 +360,10 @@
  }
- void nw_wifi_set_platform(const struct lx_platform *p) { lx_plat = p; }
+ 
  int nw_wifi_start(const struct lx_platform *p, const struct nw_board *b) {
 -  lx_plat = p; nw_board = b; ath12k_debug_mask = 0; /* Keep info/warnings and counters; skip HTT/WMI debug formatting in normal traffic. */
 +  lx_plat = p; nw_board = b;
 +#ifdef CONFIG_ATH12K_DEBUG
 +  ath12k_debug_mask = 0; /* Keep info/warnings and counters; skip HTT/WMI debug formatting in normal traffic. */
 +#endif
-   nw_wifi_buffer_pool_configure(1024 * 1024);
-   lx_root_init(); lx_log_tap = log_tap; nw_qrtr_init();
-   int r = nw_mainline_init(); if (r) goto fail;
+   if (!g_diag_lock_init) { spin_lock_init(&g_diag_lock); g_diag_lock_init = true; }
+   g_diag_summary[0] = 0; g_country[0] = 'X'; g_country[1] = 'X'; g_country[2] = 0;
+   nw_wifi_buffer_pool_configure(12 * 1024 * 1024);

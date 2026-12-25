@@ -130,6 +130,9 @@ struct qcom_iris_session {
     uint32_t frame_rate, operating_rate;
     uint32_t color_primaries, transfer, matrix, full_range;   /* HFI values; 0 reserved: none given */
     bool color_described;
+#ifdef QCOM_IRIS_ENABLE_ENCODER
+    bool color_range_set;
+#endif
     struct qcom_iris_cap_value caps[QcomIrisCapMax];
     uint32_t hfi_rc_type, hfi_layer_type, hfi_layer_count;
     struct qcom_iris_subscription src_subcr, dst_subcr;
@@ -163,6 +166,10 @@ int qcom_iris_decoder_resume(struct qcom_iris_session *);
 /* Encoder: the raw input format (NV12, stride and scanlines of the surface), the coded size and frame rate. */
 int qcom_iris_encoder_set_format(struct qcom_iris_session *, uint32_t width, uint32_t height, uint32_t stride, uint32_t scanline,
                                  uint32_t frame_rate);
+#ifdef QCOM_IRIS_ENABLE_ENCODER
+/* Encoder: signal explicit full-range (true, '420f') or limited-range (false, '420v') via HFI_PROP_SIGNAL_COLOR_INFO before input start. */
+int qcom_iris_encoder_set_color_range(struct qcom_iris_session *, bool full_range);
+#endif
 int qcom_iris_encoder_start_input(struct qcom_iris_session *);
 int qcom_iris_encoder_start_output(struct qcom_iris_session *);
 int qcom_iris_encoder_drain(struct qcom_iris_session *);

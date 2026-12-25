@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Registers and publishes AppleH16CamIn (NuwaCameraService.cpp) for iOS 18.6.2
-// (22G100 / D64AP) cameracaptured / CMCapture.framework. Enabled by default (camera=1); pass camera=0
-// in boot-args to disable.
+// (22G100 / D64AP) cameracaptured / CMCapture.framework. The service's UserClient
+// opens SM8550 CAMSS through qcom_camera_probe / qcom_camera_phase2_open.
+// Enabled by default (camera=1); pass camera=0 in boot-args to disable.
 //
 // Module load + service registration runs on a dedicated kernel thread so the
 // synchronous legacy display probe path (LegacyDisplayProbe.cpp) never blocks

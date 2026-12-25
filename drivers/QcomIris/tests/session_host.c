@@ -7,7 +7,7 @@
 #include <stdio.h>
 #include <string.h>
 
-struct sent {uint32_t type, port, payload0, flags, size; struct qcom_iris_hfi_buffer buffer;};
+struct sent {uint32_t type, port, payload_info, payload0, flags, size; struct qcom_iris_hfi_buffer buffer;};
 static struct sent sent[4096];
 static unsigned count, allocated, released;
 static struct qcom_iris_frame outputs[64], inputs[64];
@@ -23,7 +23,7 @@ static int send(void *c, const void *m, uint32_t n)
     for (const struct qcom_iris_hfi_packet *p = qcom_iris_hfi_next(m, NULL); p; p = qcom_iris_hfi_next(m, p)) {
         assert(count < 4096);
         struct sent *e = &sent[count++];
-        e->type = p->type; e->port = p->port; e->flags = p->flags; e->size = p->size;
+        e->type = p->type; e->port = p->port; e->payload_info = p->payload_info; e->flags = p->flags; e->size = p->size;
         e->payload0 = p->size > 32 ? p->payload[0] : 0;
         if (p->type == HFI_CMD_BUFFER) memcpy(&e->buffer, p->payload, sizeof e->buffer);
     }
@@ -167,6 +167,9 @@ static void decoder(void)
            sent[resume_before + 1].type == HFI_CMD_RESUME && sent[resume_before + 1].port == HFI_PORT_RAW);
 
     /* stop the output side, then close: every internal buffer released */
+#ifdef QCOM_IRIS_ENABLE_ENCODER
+    assert(qcom_iris_encoder_set_color_range(&s, true) == -22);   /* decoder rejects encoder color-range helper */
+#endif
     assert(!qcom_iris_session_stop(&s, false) && s.state == QcomIrisInputStreaming);
     assert(!qcom_iris_session_close(&s) && s.state == QcomIrisDeinit && released == allocated);
     printf("session: decoder open, input, settings change, output, buffers, drain, stop, close: ok (%u commands)\n", count);
@@ -185,10 +188,19 @@ static void encoder(void)
     assert(!qcom_iris_session_set_cap(&s, QcomIrisCapBitrate, 8000000));
     assert(!qcom_iris_session_set_cap(&s, QcomIrisCapBitrateMode, QcomIrisBitrateModeCbr));
     assert(qcom_iris_session_set_cap(&s, QcomIrisCapBitrate, 300000000) == -22);   /* above the table's maximum */
+#ifdef QCOM_IRIS_ENABLE_ENCODER
+    /* Full-range ('420f') color signaling: video_signal_type_present=1 (bit 29), video_format=5 (28:26), full_range=1 (bit 25), matrix=3 (7:0). */
+    assert(!qcom_iris_encoder_set_color_range(&s, true));
+#endif
     const unsigned before = count;
     assert(!qcom_iris_encoder_start_input(&s) && s.state == QcomIrisInputStreaming);
     const int stride = find(before, HFI_PROP_LINEAR_STRIDE_SCANLINE, HFI_PORT_RAW), raw = find(before, HFI_PROP_RAW_RESOLUTION, HFI_PORT_RAW);
     assert(stride > raw && sent[stride].payload0 == (2048u << 16 | 1088) && sent[raw].payload0 == (1920u << 16 | 1080));
+#ifdef QCOM_IRIS_ENABLE_ENCODER
+    const int color_full = find(before, HFI_PROP_SIGNAL_COLOR_INFO, HFI_PORT_RAW);
+    assert(color_full >= 0 && sent[color_full].payload_info == HFI_PAYLOAD_32_PACKED && sent[color_full].payload0 == 0x36000003u);
+    assert(qcom_iris_encoder_set_color_range(&s, false) == -22);   /* rejected while input port is streaming */
+#endif
     const int bitrate = find(before, HFI_PROP_TOTAL_BITRATE, ~0u), rc = find(before, HFI_PROP_RATE_CONTROL, ~0u);
     const int peak = find(before, HFI_PROP_TOTAL_PEAK_BITRATE, ~0u);
     assert(sent[bitrate].payload0 == 8000000 && sent[rc].payload0 == HFI_RC_CBR_CFR && sent[peak].payload0 == 8000000);
@@ -205,6 +217,19 @@ static void encoder(void)
     const unsigned dyn = count;
     assert(!qcom_iris_session_set_cap(&s, QcomIrisCapBitrate, 6000000) && count == dyn + 1 && sent[dyn].payload0 == 6000000);
     assert(!qcom_iris_encoder_request_sync_frame(&s) && sent[count - 1].type == HFI_PROP_REQUEST_SYNC_FRAME);
+#ifdef QCOM_IRIS_ENABLE_ENCODER
+    /* Encoder STOP on HFI_PORT_RAW pauses INPUT, not OUTPUT; ARP release-done on HFI_PORT_NONE destroys ARP buffer. */
+    assert(!qcom_iris_session_stop(&s, true) && (s.sub_state & QcomIrisSubInputPause) && !(s.sub_state & QcomIrisSubOutputPause));
+    /* Limited-range ('420v') reconfiguration while input is stopped -> full_range=0, video_signal_type_present=1 (0x34000003). */
+    assert(!qcom_iris_encoder_set_color_range(&s, false));
+    const unsigned lim_before = count;
+    assert(!qcom_iris_encoder_start_input(&s) && s.state == QcomIrisStreaming && !(s.sub_state & QcomIrisSubInputPause));
+    const int color_lim = find(lim_before, HFI_PROP_SIGNAL_COLOR_INFO, HFI_PORT_RAW);
+    assert(color_lim >= 0 && sent[color_lim].payload_info == HFI_PAYLOAD_32_PACKED && sent[color_lim].payload0 == 0x34000003u);
+    const unsigned rel_before_arp = released;
+    buffer_done(&s, HFI_BUFFER_ARP, HFI_PORT_NONE, 0, sent[arp].buffer.base_address, 0, HFI_BUF_FW_FLAG_RELEASE_DONE, 0, 0);
+    assert(released == rel_before_arp + 1);
+#endif
     assert(!qcom_iris_session_close(&s) && released == allocated);
     printf("session: encoder open, format, capabilities, input and output start, dynamic bitrate, close: ok\n");
 }
@@ -294,7 +319,8 @@ static void regressions(void)
         assert(changed && s.caps[QcomIrisCapFilmGrain].value == 1 && s.caps[QcomIrisCapSuperBlock].value == 1);
         const unsigned out_before = count;
         assert(!qcom_iris_decoder_start_output(&s, 1920, 1088));
-        assert(find(out_before, HFI_PROP_UBWC_STRIDE_SCANLINE, HFI_PORT_RAW) >= 0);
+        /* Linear NV12/P010 output must not send HFI_PROP_UBWC_STRIDE_SCANLINE. */
+        assert(find(out_before, HFI_PROP_UBWC_STRIDE_SCANLINE, HFI_PORT_RAW) < 0);
         const int fg_idx = find(out_before, HFI_PROP_AV1_FILM_GRAIN_PRESENT, HFI_PORT_RAW);
         const int sb_idx = find(out_before, HFI_PROP_AV1_SUPER_BLOCK_ENABLED, HFI_PORT_RAW);
         assert(fg_idx >= 0 && sent[fg_idx].payload0 == 1);
@@ -313,9 +339,9 @@ static void regressions(void)
         /* HFI_GEN2_PICTURE_NOSHOW (hidden reference frame) must set f.noshow, not f.error or f.keyframe,
          * whether data_size is zero or non-zero; real corruption still sets f.error. */
         output_count = 0;
-        buffer_done(&s, HFI_BUFFER_RAW, HFI_PORT_RAW, 1, 0x62001000, 4096, 0, HFI_GEN2_PICTURE_NOSHOW | HFI_GEN2_PICTURE_I, 100);
+        buffer_done(&s, HFI_BUFFER_RAW, HFI_PORT_RAW, 1, 0x62001000, 4096, 0, 100, HFI_GEN2_PICTURE_NOSHOW | HFI_GEN2_PICTURE_I);
         assert(output_count == 1 && outputs[0].noshow && !outputs[0].error && !outputs[0].keyframe);
-        buffer_done(&s, HFI_BUFFER_RAW, HFI_PORT_RAW, 2, 0x62002000, 0, 0, HFI_GEN2_PICTURE_NOSHOW, 100);
+        buffer_done(&s, HFI_BUFFER_RAW, HFI_PORT_RAW, 2, 0x62002000, 0, 0, 100, HFI_GEN2_PICTURE_NOSHOW);
         assert(output_count == 2 && outputs[1].noshow && !outputs[1].error && !outputs[1].keyframe);
         begin(&s);
         const uint32_t ns_pic = HFI_GEN2_PICTURE_NOSHOW;

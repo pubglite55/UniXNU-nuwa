@@ -452,6 +452,30 @@ int nsp_parse_sensor_event(const uint8_t *p, uint32_t n, NspSensorEvent *ev)
     return r < 0 ? -1 : 0;
 }
 
+int nsp_parse_cal_event(const uint8_t *p, uint32_t n, NspCalEvent *ev)
+{
+    NspIn in;
+    uint32_t field = 0, wire = 0;
+    uint64_t v = 0;
+    int r;
+    if (!ev) return -1;
+    ev->bias[0] = ev->bias[1] = ev->bias[2] = 0;
+    ev->count = ev->more = 0;
+    ev->status = -1;
+    nsp_in_init(&in, p, n);
+    while ((r = nsp_next(&in, &field, &wire)) == 1) {
+        if (field == 1 && (wire == NSP_I32 || wire == NSP_LEN)) {
+            if (nsp_fixed32_values(&in, wire, ev->bias, 3u, &ev->count, &ev->more)) return -1;
+        } else if (field == 4 && wire == NSP_VARINT) {
+            if (nsp_varint_value(&in, wire, &v)) return -1;
+            ev->status = (int64_t)v;
+        } else if (nsp_skip(&in, wire)) {
+            return -1;
+        }
+    }
+    return r < 0 ? -1 : 0;
+}
+
 int nsp_parse_proximity_event(const uint8_t *p, uint32_t n, NspProximityEvent *ev)
 {
     NspIn in;

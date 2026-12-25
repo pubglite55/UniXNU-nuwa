@@ -514,7 +514,8 @@ require((QSH_SENSORS / 'SensorsPack.c').is_file() and (QSH_SENSORS / 'SensorsRpc
 adsp_cpp = ('AdspProbe', 'BatteryProbe', 'ShengBattery', 'NuwaSensorsFastRpc')
 adsp_c = ('AdspFirmware', 'FatVolume', 'QcomMdt', 'QcomQrtr', 'ShengQrtr', 'QcomSmem', 'QcomSmp2p',
           'QcomGlink', 'QcomQmp', 'QcomRpmh', 'ShengBattmgr', 'ShengChargeAuth',
-          'NuwaSensorsProto', 'NuwaSensorsCore', 'NuwaSensorsHid', 'NuwaSensorsPack', 'NuwaSensorsRpc')
+          'NuwaSensorsProto', 'NuwaSensorsCore', 'NuwaSensorsCompass', 'NuwaSensorsHid', 'NuwaSensorsPack',
+          'NuwaSensorsRpc')
 for stem in adsp_cpp:
     # NuwaSensorsFastRpc.cpp (S1.2, default off): FastRPC file-service glue over the shared fastrpcglink-apps-dsp
     # channel; it includes the vendored drivers/QcomQshSensors headers.
@@ -541,6 +542,7 @@ for stem, extra in (
     ('BacklightProbe', ('-I', str(KITS))),
     ('ShengSleep', ('-I', str(KITS))),
     ('WifiProbe', ('-I', str(KITS), '-I', str(WIFI / 'include'))),
+    ('WifiAwdl', ('-I', str(KITS), '-I', str(WIFI / 'include'))),
     ('AudioProbe', ('-I', str(KITS), '-DNUWA_AUDIO_CS35L41=1')),
 ):
     compile_cpp(KITS / (stem + '.cpp'), OUT / (stem + '.o'), extra)
@@ -625,7 +627,8 @@ if BUILD == '22G100':
         video_objects.append(OUT / (stem + '.o'))
     iris_flags = ('-Os', '-I', str(KITS), '-I', str(iris / 'include'), '-I', str(iris / 'kernel'),
                   '-I', str(iris / 'shim'), '-I', str(iris / 'deps/linux/drivers/media/platform/qcom/iris'),
-                  '-I', str(plat), '-I', str(ROOT / 'kits/ArmSmmu4K'))
+                  '-I', str(plat), '-I', str(ROOT / 'kits/ArmSmmu4K'),
+                  '-DQCOM_IRIS_ENABLE_ENCODER=1', '-DQCOM_IRIS_HEAP_TABLES=1')
     for src in (KITS / 'VideoProbe.cpp', KITS / 'VideoToolboxProbe.cpp', iris / 'kernel/IrisMedia.cpp',
                 iris / 'kernel/VtHost.cpp', iris / 'kernel/VtParavirt.cpp'):
         compile_cpp(src, OUT / (src.stem + '.o'), iris_flags)
@@ -993,6 +996,8 @@ sources = [
     KITS / 'NuwaSensorsProto.h',
     KITS / 'NuwaSensorsCore.c',
     KITS / 'NuwaSensorsCore.h',
+    KITS / 'NuwaSensorsCompass.c',
+    KITS / 'NuwaSensorsCompass.h',
     KITS / 'NuwaSensorsHid.c',
     KITS / 'NuwaSensorsHid.h',
     KITS / 'NuwaSensorsPack.c',
@@ -1059,6 +1064,10 @@ sources = [
     KITS / 'AppleARMBacklight.cpp',
     KITS / 'LidClamshell.h',
     KITS / 'WifiProbe.cpp',
+    KITS / 'WifiAwdl.cpp',
+    KITS / 'WifiAwdl.h',
+    KITS / 'WifiAwdlCore.h',
+    KITS / 'WifiAwdlIoucRing.h',
     KITS / 'WifiNet.cpp',
     KITS / 'WifiPcieTables.h',
     KITS / 'WifiScan.h',

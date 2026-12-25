@@ -39,6 +39,7 @@
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/sysctl.h>
 #include <sys/types.h>
 #include <sys/utsname.h>
 #include <sys/wait.h>
@@ -1229,6 +1230,54 @@ cmd_uname(client_t *c)
     return client_send_fmt(c, "%s %s %s %s %s\n", u.sysname, u.nodename, u.release, u.version, u.machine) ? 0 : 1;
 }
 
+/* Read-only. Stock 22G100 has no /usr/sbin/sysctl; this is the only way to read kern.unixnu_als_diag. */
+static int
+cmd_sysctl(client_t *c, int argc, char **argv)
+{
+    if (argc != 2 || argv[1] == NULL || argv[1][0] == '\0' || argv[1][0] == '-' || strchr(argv[1], '=') != NULL) {
+        (void)client_send_fmt(c, "ERR usage: sysctl <name>\n");
+        return 2;
+    }
+    const char *name = argv[1];
+    size_t len = 0u;
+    if (sysctlbyname(name, NULL, &len, NULL, 0) != 0) {
+        (void)client_send_fmt(c, "ERR sysctl: %s: %s\n", name, strerror(errno));
+        return 1;
+    }
+    if (len > 65536u) {
+        (void)client_send_fmt(c, "ERR sysctl: %s: value too large\n", name);
+        return 1;
+    }
+    unsigned char *buf = malloc(len ? len : 1u);
+    if (buf == NULL) {
+        (void)client_send_fmt(c, "ERR sysctl: out of memory\n");
+        return 1;
+    }
+    size_t got = len;
+    if (sysctlbyname(name, buf, &got, NULL, 0) != 0) {
+        (void)client_send_fmt(c, "ERR sysctl: %s: %s\n", name, strerror(errno));
+        free(buf);
+        return 1;
+    }
+    int rc;
+    if (got > 0u && buf[got - 1u] == 0u && memchr(buf, 0, got - 1u) == NULL) {
+        int nl = got > 1u && buf[got - 2u] == (unsigned char)'\n';
+        rc = client_send_fmt(c, nl ? "%s" : "%s\n", (char *)buf) ? 0 : 1;
+    } else if (got == 4u) {
+        int32_t v;
+        memcpy(&v, buf, 4);
+        rc = client_send_fmt(c, "%d\n", (int)v) ? 0 : 1;
+    } else if (got == 8u) {
+        int64_t v;
+        memcpy(&v, buf, 8);
+        rc = client_send_fmt(c, "%lld\n", (long long)v) ? 0 : 1;
+    } else {
+        rc = client_send_fmt(c, "ERR sysctl: %s: opaque %zu bytes\n", name, got) ? 0 : 1;
+    }
+    free(buf);
+    return rc;
+}
+
 static int
 cmd_pwd(client_t *c)
 {
@@ -1296,6 +1345,7 @@ cmd_help(client_t *c)
         "  version                      protocol/daemon version\n"
         "  id | whoami                  uid/gid identity\n"
         "  uname                        kernel/system identity\n"
+        "  sysctl <name>                read one sysctl (no write)\n"
         "  pwd | cd [dir]               working directory\n"
         "  ls [-la] [path...]           list files\n"
         "  cat <path...>                print file contents\n"
@@ -1740,6 +1790,7 @@ run_command(client_t *c, int argc, char **argv, bool *close_after)
     if (strcmp(cmd, "id") == 0) return cmd_id(c);
     if (strcmp(cmd, "whoami") == 0) return cmd_whoami(c);
     if (strcmp(cmd, "uname") == 0) return cmd_uname(c);
+    if (strcmp(cmd, "sysctl") == 0) return cmd_sysctl(c, argc, argv);
     if (strcmp(cmd, "pwd") == 0) return cmd_pwd(c);
     if (strcmp(cmd, "cd") == 0) return cmd_cd(c, argc, argv);
     if (strcmp(cmd, "ls") == 0) return cmd_ls(c, argc, argv);

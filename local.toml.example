@@ -1,0 +1,15 @@
+# Copy to local.toml (ignored by Git) to point whole categories at local checkouts.
+# Each subdirectory is one module (for example drivers/NativeMetal or drivers/NativeIOA2Audio).
+# Command-line flags (--local, --local-drivers, --local-module) take precedence.
+#
+# nuwa builds against the shared SM8550 tree. Uncomment the [[source]] block to use a
+# local checkout of it; unixnu status will then report that source as unpinned, so
+# remove the block again before a release build to return to the feeds.toml pin.
+[local]
+drivers = "~/Code/dev/drivers"
+kits = "~/Code/dev/kits"
+
+# [[source]]
+# kind = "soc"
+# name = "sm8550"
+# local = "../UniXNU-sm8550-common"

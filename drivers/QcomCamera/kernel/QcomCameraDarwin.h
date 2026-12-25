@@ -80,6 +80,18 @@ void qcom_camera_shutdown(void);
  * re-attaching/zeroing the live DMA buffers or resetting frame state. */
 int  qcom_camera_start(uint32_t idx);
 void qcom_camera_stop(uint32_t idx);
+/* Phase-2 open used by AppleH16CamIn: probe once if needed, then start idx.
+ * Returns 0 only when that stream is actually streaming. out_* may be NULL.
+ * *out_sensor_err is the CCI/sensor code (CCI2_ERR_NO_TABLE when the init
+ * table is missing). A missing table is not reported as success. */
+int  qcom_camera_phase2_open(uint32_t idx, int32_t *out_probe, int32_t *out_start,
+                            uint32_t *out_probe_err, uint32_t *out_sensor_err);
+/* Copy one ready RAW10 frame. out_bayer is QcomCamBayerFmt. Returns 0 on a
+ * real frame, negative if the stream has no hardware frame or the dst is short. */
+int  qcom_camera_copy_raw(uint32_t idx, uint8_t *dst, uint32_t dst_cap,
+                         uint32_t *out_width, uint32_t *out_height,
+                         uint32_t *out_stride, uint32_t *out_bayer,
+                         uint32_t *out_bytes);
 void qcom_camera_idle(void);
 int  qcom_camera_copy_nv12(uint32_t idx, uint8_t *nv12_dst, uint32_t dst_w, uint32_t dst_h);
 int  qcom_camera_copy_yuy2(uint32_t idx, uint8_t *yuy2_dst, uint32_t dst_w, uint32_t dst_h);

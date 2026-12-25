@@ -15,9 +15,16 @@
 #include <IOKit/IOLib.h>
 #include <pexpert/pexpert.h>
 
+#ifdef __APPLE__
+#define BDE_DC __attribute__((section("__DATA_CONST,__const")))
+#else
+#define BDE_DC
+#endif
+
 extern int boot_diag_request;
 extern volatile int boot_diag_status;
 SYSCTL_DECL(_kern);
+SYSCTL_DECL(_hw);
 SYSCTL_INT(_kern, OID_AUTO, unixnu_diag_request, CTLFLAG_RW | CTLFLAG_LOCKED,
            &boot_diag_request, 0, "Request one enabled diagnostic export");
 SYSCTL_INT(_kern, OID_AUTO, unixnu_diag_status, CTLFLAG_RD | CTLFLAG_LOCKED,
@@ -35,6 +42,428 @@ static int unixnu_prev_log SYSCTL_HANDLER_ARGS {
 }
 SYSCTL_PROC(_kern, OID_AUTO, unixnu_prev_log, CTLTYPE_OPAQUE | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, unixnu_prev_log, "S",
             "The previous run's UFS log, copied before this run's log writer started");
+
+static int unixnu_require_root(const struct sysctl_req *req) {
+  if (!req->newptr) return 0;
+  return kauth_cred_getuid(kauth_cred_get()) == 0 ? 0 : EPERM;
+}
+
+// Root-gated diagnostic line append to the kernel message buffer (`sysctl -w hw.unixnu_console_log="..."`).
+static int unixnu_console_log SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+  if (!req->newptr) return 0;
+  const int auth = unixnu_require_root(req);
+  if (auth) return auth;
+  char buf[768];
+  size_t len = req->newlen;
+  if (len == 0) return 0;
+  if (len >= sizeof buf) len = sizeof buf - 1;
+  const int error = SYSCTL_IN(req, buf, len);
+  if (error) return error;
+  buf[len] = '\0';
+  while (len > 0 && (buf[len - 1] == '\n' || buf[len - 1] == '\r')) {
+    buf[--len] = '\0';
+  }
+  if (len > 0) printf("%s\n", buf);
+  return 0;
+}
+static const char d_console_log[] BDE_DC = "Append root diagnostic line to kernel msgbuf";
+SYSCTL_PROC(_hw, OID_AUTO, unixnu_console_log, CTLTYPE_STRING | CTLFLAG_WR | CTLFLAG_LOCKED, NULL, 0,
+            unixnu_console_log, "A", d_console_log);
+
+// DPU UBWC 4.0 direct scanout control (`sysctl hw.unixnu_dpu_ubwc_scanout`).
+// Safely returns 0 on read and ENOTSUP on enable when the UBWC stub is inactive.
+extern volatile int32_t native_dpu9_ubwc_mode __attribute__((weak_import));
+extern _Bool native_dpu_ubwc_ready(void) __attribute__((weak_import));
+static int unixnu_dpu_ubwc_scanout SYSCTL_HANDLER_ARGS {
+#pragma unused(arg1, arg2)
+  const _Bool ready = (&native_dpu_ubwc_ready && native_dpu_ubwc_ready()) ? 1 : 0;
+  int value = (ready && &native_dpu9_ubwc_mode)
+      ? (int)__atomic_load_n(&native_dpu9_ubwc_mode, __ATOMIC_ACQUIRE)
+      : 0;
+  const int error = sysctl_handle_int(oidp, &value, 0, req);
+  if (error || !req->newptr) return error;
+  const int auth = unixnu_require_root(req);
+  if (auth) return auth;
+  if (value < 0 || value > 2) return EINVAL;
+  if (value && !ready) return ENOTSUP;
+  if (!&native_dpu9_ubwc_mode) return ENOTSUP;
+  __atomic_store_n(&native_dpu9_ubwc_mode, (int32_t)value, __ATOMIC_RELEASE);
+  return 0;
+}
+static const char d_dpu_ubwc_scanout[] BDE_DC = "Enable DPU UBWC 4.0 direct scanout (0=off, 1=apps, 2=all)";
+SYSCTL_PROC(_hw, OID_AUTO, unixnu_dpu_ubwc_scanout, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0,
+            unixnu_dpu_ubwc_scanout, "I", d_dpu_ubwc_scanout);
+
+// UFS Auto-Hibern8 idle timer and pipelined multi-slot read controls (drivers/ShengUfs/NativeUfs.cpp).
+extern int native_ufs_ah8_control(int set, int value) __attribute__((weak_import));
+extern volatile uint32_t native_ufs_readv_enabled __attribute__((weak_import));
+static int unixnu_ufs_ah8 SYSCTL_HANDLER_ARGS {
+#pragma unused(arg1, arg2)
+  if (!&native_ufs_ah8_control) return ENOTSUP;
+  const int auth = unixnu_require_root(req);
+  if (auth) return auth;
+  int value = native_ufs_ah8_control(0, 0);
+  if (value < 0) return ENOTSUP;
+  const int error = sysctl_handle_int(oidp, &value, 0, req);
+  if (error || !req->newptr) return error;
+  return native_ufs_ah8_control(1, value) < 0 ? EINVAL : 0;
+}
+static const char d_ufs_ah8[] BDE_DC = "UFS Auto-Hibern8 idle timer in ms (0=off, 1..1000)";
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_ufs_ah8, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0,
+            unixnu_ufs_ah8, "I", d_ufs_ah8);
+
+static int unixnu_ufs_readv SYSCTL_HANDLER_ARGS {
+#pragma unused(arg1, arg2)
+  if (!&native_ufs_readv_enabled) return ENOTSUP;
+  const int auth = unixnu_require_root(req);
+  if (auth) return auth;
+  int value = (int)__atomic_load_n(&native_ufs_readv_enabled, __ATOMIC_ACQUIRE);
+  const int error = sysctl_handle_int(oidp, &value, 0, req);
+  if (error || !req->newptr) return error;
+  if (value != 0 && value != 1) return EINVAL;
+  __atomic_store_n(&native_ufs_readv_enabled, (uint32_t)value, __ATOMIC_RELEASE);
+  return 0;
+}
+static const char d_ufs_readv[] BDE_DC = "UFS pipelined multi-slot store reads (0=single run, 1=pipelined)";
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_ufs_readv, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0,
+            unixnu_ufs_readv, "I", d_ufs_readv);
+
+// Read-only live SSC sensor (ALS/prox/IMU), HID bridge, QRTR and thermal telemetry (`sysctl -n kern.unixnu_als_diag`).
+// Bound only to nuwa's strongly linked exports (NuwaSensorsProbe, NuwaSensorHid, ShengQrtr, ThermalProbe).
+extern volatile int32_t native_sensors_stats[16] __attribute__((weak_import));
+extern volatile int32_t native_sensors_rpc[10] __attribute__((weak_import));
+extern char native_sensors_text[96] __attribute__((weak_import));
+extern volatile uint32_t native_sensor_hid[7][5] __attribute__((weak_import));
+extern volatile int32_t native_qrtr_stats[16] __attribute__((weak_import));
+extern char native_qrtr_text[96] __attribute__((weak_import));
+extern volatile uint32_t native_thermal_info[9] __attribute__((weak_import));
+extern volatile int32_t native_thermal_now[8] __attribute__((weak_import));
+static size_t unixnu_als_diag_format(
+    const volatile int32_t *s,
+    const volatile int32_t *rpc,
+    const char *stext,
+    const volatile uint32_t (*hid)[5],
+    const volatile int32_t *q,
+    const char *qtext,
+    const volatile uint32_t *tinfo,
+    const volatile int32_t *tnow,
+    char *text,
+    size_t cap) {
+  if (!text || cap == 0) return 0;
+  size_t at = 0;
+#ifdef __clang__
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wformat-nonliteral"
+#endif
+  if (s) {
+    static const char f_sns[] BDE_DC =
+      "sensors: st=%d up=%d rx=%d dq=%d smp=%d pub=%d ovf=%d fail=%d bad=%d tx=%d rsp=%d lux=%d prox=%d:%d orient=%d ref=%d\n";
+    int n = snprintf(text + at, cap - at, f_sns,
+                     s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7],
+                     s[8], s[9], s[10], s[11], s[12], s[13], s[14], s[15]);
+    if (n > 0) at += (size_t)n < cap - at ? (size_t)n : cap - at - 1;
+  }
+  if (stext && stext[0]) {
+    static const char f_stxt[] BDE_DC = "sensors-text: %.95s\n";
+    int n = snprintf(text + at, cap - at, f_stxt, stext);
+    if (n > 0) at += (size_t)n < cap - at ? (size_t)n : cap - at - 1;
+  }
+  if (rpc) {
+    static const char f_rpc[] BDE_DC =
+      "sensors-rpc: st=%d err=%d calls=%d open=%d miss=%d ref=%d bytes=%d heap=%d pack=%d up=%d\n";
+    int n = snprintf(text + at, cap - at, f_rpc,
+                     rpc[0], rpc[1], rpc[2], rpc[3], rpc[4], rpc[5], rpc[6], rpc[7], rpc[8], rpc[9]);
+    if (n > 0) at += (size_t)n < cap - at ? (size_t)n : cap - at - 1;
+  }
+  if (hid) {
+    static const char f_hid[] BDE_DC = "sensor-hid: k%u st=%u ok=%u err=%u wait=%u rc=%x\n";
+    for (unsigned k = 0; k < 7u && at + 1 < cap; ++k) {
+      int n = snprintf(text + at, cap - at, f_hid,
+                       k, hid[k][0], hid[k][1], hid[k][2], hid[k][3], hid[k][4]);
+      if (n > 0) at += (size_t)n < cap - at ? (size_t)n : cap - at - 1;
+    }
+  }
+  if (q) {
+    static const char f_qrtr[] BDE_DC =
+      "qrtr: st=%d rx=%d data=%d bad=%d tx=%d ref=%d req=%d ans=%d node=%d svc=%d up=%d dn=%d unrt=%d last=%x sns=%x stale=%d\n";
+    int n = snprintf(text + at, cap - at, f_qrtr,
+                     q[0], q[1], q[2], q[3], q[4], q[5], q[6], q[7],
+                     q[8], q[9], q[10], q[11], q[12], q[13], q[14], q[15]);
+    if (n > 0) at += (size_t)n < cap - at ? (size_t)n : cap - at - 1;
+  }
+  if (qtext && qtext[0]) {
+    static const char f_qt[] BDE_DC = "qrtr-svc: %.95s\n";
+    int n = snprintf(text + at, cap - at, f_qt, qtext);
+    if (n > 0) at += (size_t)n < cap - at ? (size_t)n : cap - at - 1;
+  }
+  if (tinfo && tnow) {
+    static const char f_therm[] BDE_DC =
+      "thermal: st=%u smp=%u d0=%d d1=%d d2=%d cpuss=%d gpu=%d modem=%d other=%d un=%d\n";
+    int n = snprintf(text + at, cap - at, f_therm,
+                     tinfo[0], tinfo[1],
+                     tnow[0], tnow[1], tnow[2], tnow[3], tnow[4], tnow[5], tnow[6], tnow[7]);
+    if (n > 0) at += (size_t)n < cap - at ? (size_t)n : cap - at - 1;
+  }
+#ifdef __clang__
+#pragma clang diagnostic pop
+#endif
+  text[at] = '\0';
+  return at;
+}
+static int unixnu_als_diag SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+  const size_t cap = 1536u;
+  char *text = IOMallocData(cap);
+  if (!text) return ENOMEM;
+  const size_t at = unixnu_als_diag_format(
+      &native_sensors_stats ? native_sensors_stats : NULL,
+      &native_sensors_rpc ? native_sensors_rpc : NULL,
+      &native_sensors_text ? native_sensors_text : NULL,
+      &native_sensor_hid ? native_sensor_hid : NULL,
+      &native_qrtr_stats ? native_qrtr_stats : NULL,
+      &native_qrtr_text ? native_qrtr_text : NULL,
+      &native_thermal_info ? native_thermal_info : NULL,
+      &native_thermal_now ? native_thermal_now : NULL,
+      text, cap);
+  int error = ENOTSUP;
+  if (at) error = SYSCTL_OUT(req, text, at + 1);
+  IOFreeData(text, cap);
+  return error;
+}
+static const char d_als_diag[] BDE_DC = "Read-only SSC ALS/sensor, HID bridge, QRTR and thermal telemetry";
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_als_diag, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0,
+            unixnu_als_diag, "A", d_als_diag);
+
+// Read-only telemetry for AppleKeyStoreState selectors, per-user handles (< -3), device_id and recent calls
+// (KeyStoreProbe.cpp). Read with `sysctl -n kern.unixnu_aks_diag`.
+#if __has_include("AksDiagExport.h")
+#include "AksDiagExport.h"
+#else
+enum {
+  SHENG_AKS_DIAG_SELECTORS = 256,
+  SHENG_AKS_DIAG_RING = 32,
+  SHENG_AKS_DIAG_TEXT = 16384,
+};
+struct sheng_aks_ring_entry {
+  uint32_t seq;
+  int32_t pid;
+  uint32_t selector;
+  uint32_t in_count;
+  int32_t in0_i32;
+  int32_t rc;
+};
+struct sheng_aks_diag {
+  uint32_t enabled;
+  uint32_t stage;
+  uint32_t lock_state;
+  uint32_t per_user_not_found;
+  uint32_t opens;
+  uint32_t refused_opens;
+  uint32_t calls;
+  uint32_t user_calls;
+  uint32_t overflow_calls;
+  uint32_t last_overflow_sel;
+  uint32_t count[SHENG_AKS_DIAG_SELECTORS];
+  int32_t last_rc[SHENG_AKS_DIAG_SELECTORS];
+  uint32_t user_count[SHENG_AKS_DIAG_SELECTORS];
+  int32_t last_user_rc[SHENG_AKS_DIAG_SELECTORS];
+  uint32_t ring_seq;
+  struct sheng_aks_ring_entry ring[SHENG_AKS_DIAG_RING];
+};
+static inline void sheng_aks_diag_puts(char *out, size_t limit, size_t *at, const char *s) {
+  while (*s && *at < limit) out[(*at)++] = *s++;
+}
+static inline void sheng_aks_diag_putu(char *out, size_t limit, size_t *at, uint32_t value) {
+  char digits[16];
+  unsigned count = 0;
+  do {
+    digits[count++] = (char)('0' + (value % 10u));
+    value /= 10u;
+  } while (value != 0u);
+  while (count > 0 && *at < limit) out[(*at)++] = digits[--count];
+}
+static inline void sheng_aks_diag_puti(char *out, size_t limit, size_t *at, int32_t value) {
+  uint32_t mag = (uint32_t)value;
+  if (value < 0) {
+    if (*at < limit) out[(*at)++] = '-';
+    mag = 0u - mag;
+  }
+  sheng_aks_diag_putu(out, limit, at, mag);
+}
+static inline void sheng_aks_diag_putx(char *out, size_t limit, size_t *at, uint32_t value) {
+  static const char hex[] BDE_DC = "0123456789abcdef";
+  char digits[16];
+  unsigned count = 0;
+  sheng_aks_diag_puts(out, limit, at, "0x");
+  do {
+    digits[count++] = hex[value & 0xfu];
+    value >>= 4;
+  } while (value != 0u);
+  while (count > 0 && *at < limit) out[(*at)++] = digits[--count];
+}
+static inline size_t sheng_aks_diag_text(const struct sheng_aks_diag *diag, char *out, size_t capacity) {
+  static const struct sheng_aks_diag none;
+  const struct sheng_aks_diag *d = diag ? diag : &none;
+  if (!out || capacity == 0) return 0;
+  if (capacity == 1) {out[0] = '\0'; return 0;}
+  const size_t limit = capacity - 2;
+  size_t at = 0;
+  sheng_aks_diag_puts(out, limit, &at, "enabled=");
+  sheng_aks_diag_putu(out, limit, &at, d->enabled);
+  sheng_aks_diag_puts(out, limit, &at, " stage=");
+  sheng_aks_diag_putu(out, limit, &at, d->stage);
+  sheng_aks_diag_puts(out, limit, &at, " lock_state=");
+  sheng_aks_diag_putu(out, limit, &at, d->lock_state);
+  sheng_aks_diag_puts(out, limit, &at, " per_user_not_found=");
+  sheng_aks_diag_putu(out, limit, &at, d->per_user_not_found);
+  sheng_aks_diag_puts(out, limit, &at, " opens=");
+  sheng_aks_diag_putu(out, limit, &at, d->opens);
+  sheng_aks_diag_puts(out, limit, &at, " refused_opens=");
+  sheng_aks_diag_putu(out, limit, &at, d->refused_opens);
+  sheng_aks_diag_puts(out, limit, &at, " calls=");
+  sheng_aks_diag_putu(out, limit, &at, d->calls);
+  sheng_aks_diag_puts(out, limit, &at, " user_calls=");
+  sheng_aks_diag_putu(out, limit, &at, d->user_calls);
+  sheng_aks_diag_puts(out, limit, &at, " overflow_calls=");
+  sheng_aks_diag_putu(out, limit, &at, d->overflow_calls);
+  sheng_aks_diag_puts(out, limit, &at, " last_overflow_sel=");
+  sheng_aks_diag_putx(out, limit, &at, d->last_overflow_sel);
+  sheng_aks_diag_puts(out, limit, &at, "\nselectors:");
+  unsigned any_sel = 0;
+  for (unsigned sel = 0; sel < SHENG_AKS_DIAG_SELECTORS; ++sel) {
+    if (!d->count[sel]) continue;
+    any_sel = 1;
+    sheng_aks_diag_puts(out, limit, &at, " ");
+    sheng_aks_diag_putu(out, limit, &at, sel);
+    sheng_aks_diag_puts(out, limit, &at, ":");
+    sheng_aks_diag_putu(out, limit, &at, d->count[sel]);
+    sheng_aks_diag_puts(out, limit, &at, ":");
+    sheng_aks_diag_putx(out, limit, &at, (uint32_t)d->last_rc[sel]);
+    if (d->user_count[sel]) {
+      sheng_aks_diag_puts(out, limit, &at, "/u");
+      sheng_aks_diag_putu(out, limit, &at, d->user_count[sel]);
+      sheng_aks_diag_puts(out, limit, &at, ":");
+      sheng_aks_diag_putx(out, limit, &at, (uint32_t)d->last_user_rc[sel]);
+    }
+  }
+  if (!any_sel) sheng_aks_diag_puts(out, limit, &at, " none");
+  sheng_aks_diag_puts(out, limit, &at, "\nrecent:");
+  unsigned any_ring = 0;
+  const uint32_t span = d->ring_seq < SHENG_AKS_DIAG_RING ? d->ring_seq : (uint32_t)SHENG_AKS_DIAG_RING;
+  for (uint32_t i = 0; i < span; ++i) {
+    const uint32_t s = d->ring_seq - span + 1u + i;
+    const struct sheng_aks_ring_entry *e = &d->ring[(s - 1u) & (SHENG_AKS_DIAG_RING - 1u)];
+    if (e->seq != s) continue;
+    any_ring = 1;
+    sheng_aks_diag_puts(out, limit, &at, " ");
+    sheng_aks_diag_putu(out, limit, &at, e->seq);
+    sheng_aks_diag_puts(out, limit, &at, ":pid=");
+    sheng_aks_diag_puti(out, limit, &at, e->pid);
+    sheng_aks_diag_puts(out, limit, &at, ":sel=");
+    sheng_aks_diag_putu(out, limit, &at, e->selector);
+    sheng_aks_diag_puts(out, limit, &at, ":in=");
+    if (e->in_count) sheng_aks_diag_puti(out, limit, &at, e->in0_i32);
+    else sheng_aks_diag_puts(out, limit, &at, "none");
+    sheng_aks_diag_puts(out, limit, &at, ":rc=");
+    sheng_aks_diag_putx(out, limit, &at, (uint32_t)e->rc);
+  }
+  if (!any_ring) sheng_aks_diag_puts(out, limit, &at, " none");
+  if (at == 0 || out[at - 1] != '\n') out[at++] = '\n';
+  out[at] = '\0';
+  return at;
+}
+#endif
+
+#define SHENG_AKS_LOAD(symbol) (&(symbol) ? __atomic_load_n(&(symbol), __ATOMIC_RELAXED) : 0u)
+extern _Bool native_aks_state_enabled(void) __attribute__((weak_import));
+extern uint32_t native_aks_lock_state(void) __attribute__((weak_import));
+extern int native_aks_per_user_not_found(void) __attribute__((weak_import));
+extern size_t native_aks_device_id(uint8_t *out, size_t capacity) __attribute__((weak_import));
+extern volatile uint32_t native_keyevents_stage __attribute__((weak_import));
+extern volatile uint32_t native_keyevents_refused_opens __attribute__((weak_import));
+extern volatile uint32_t native_aks_opens __attribute__((weak_import));
+extern volatile uint32_t native_aks_calls __attribute__((weak_import));
+extern volatile uint32_t native_aks_user_calls __attribute__((weak_import));
+extern volatile uint32_t native_aks_overflow_calls __attribute__((weak_import));
+extern volatile uint32_t native_aks_last_overflow_sel __attribute__((weak_import));
+extern volatile uint32_t native_aks_sel_count[SHENG_AKS_DIAG_SELECTORS] __attribute__((weak_import));
+extern volatile int32_t native_aks_sel_rc[SHENG_AKS_DIAG_SELECTORS] __attribute__((weak_import));
+extern volatile uint32_t native_aks_user_sel_count[SHENG_AKS_DIAG_SELECTORS] __attribute__((weak_import));
+extern volatile int32_t native_aks_user_sel_rc[SHENG_AKS_DIAG_SELECTORS] __attribute__((weak_import));
+extern volatile uint32_t native_aks_ring_seq __attribute__((weak_import));
+extern struct sheng_aks_ring_entry native_aks_ring[SHENG_AKS_DIAG_RING] __attribute__((weak_import));
+static size_t unixnu_aks_append_device_id(char *text, size_t at, size_t cap, const uint8_t *id, size_t id_len) {
+  if (!text || !id || !id_len || at + 16 >= cap) return at;
+  static const char hex[] BDE_DC = "0123456789abcdef";
+  const size_t limit = cap - 2;
+  sheng_aks_diag_puts(text, limit, &at, "device_id=");
+  for (size_t i = 0; i < id_len && at + 2 <= limit; ++i) {
+    text[at++] = hex[id[i] >> 4];
+    text[at++] = hex[id[i] & 0xfu];
+  }
+  text[at++] = '\n';
+  text[at] = '\0';
+  return at;
+}
+static int unixnu_aks_diag SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+  struct sheng_aks_diag *diag = IOMallocData(sizeof *diag);
+  char *text = IOMallocData(SHENG_AKS_DIAG_TEXT);
+  int error = ENOMEM;
+  if (diag && text) {
+    memset(diag, 0, sizeof *diag);
+    diag->enabled = &native_aks_state_enabled ? (uint32_t)native_aks_state_enabled() : 0u;
+    diag->stage = SHENG_AKS_LOAD(native_keyevents_stage);
+    diag->lock_state = &native_aks_lock_state ? native_aks_lock_state() : 0u;
+    diag->per_user_not_found = &native_aks_per_user_not_found ? (uint32_t)(native_aks_per_user_not_found() > 0) : 0u;
+    diag->opens = SHENG_AKS_LOAD(native_aks_opens);
+    diag->refused_opens = SHENG_AKS_LOAD(native_keyevents_refused_opens);
+    diag->calls = SHENG_AKS_LOAD(native_aks_calls);
+    diag->user_calls = SHENG_AKS_LOAD(native_aks_user_calls);
+    diag->overflow_calls = SHENG_AKS_LOAD(native_aks_overflow_calls);
+    diag->last_overflow_sel = SHENG_AKS_LOAD(native_aks_last_overflow_sel);
+    for (unsigned s = 0; s < SHENG_AKS_DIAG_SELECTORS; ++s) {
+      if (&native_aks_sel_count) diag->count[s] = __atomic_load_n(&native_aks_sel_count[s], __ATOMIC_RELAXED);
+      if (&native_aks_sel_rc) diag->last_rc[s] = __atomic_load_n(&native_aks_sel_rc[s], __ATOMIC_RELAXED);
+      if (&native_aks_user_sel_count) diag->user_count[s] = __atomic_load_n(&native_aks_user_sel_count[s], __ATOMIC_RELAXED);
+      if (&native_aks_user_sel_rc) diag->last_user_rc[s] = __atomic_load_n(&native_aks_user_sel_rc[s], __ATOMIC_RELAXED);
+    }
+    if (&native_aks_ring_seq && &native_aks_ring) {
+      diag->ring_seq = __atomic_load_n(&native_aks_ring_seq, __ATOMIC_ACQUIRE);
+      for (unsigned i = 0; i < SHENG_AKS_DIAG_RING; ++i) {
+        const uint32_t seq = __atomic_load_n(&native_aks_ring[i].seq, __ATOMIC_ACQUIRE);
+        struct sheng_aks_ring_entry copy = {
+            .pid = __atomic_load_n(&native_aks_ring[i].pid, __ATOMIC_RELAXED),
+            .selector = __atomic_load_n(&native_aks_ring[i].selector, __ATOMIC_RELAXED),
+            .in_count = __atomic_load_n(&native_aks_ring[i].in_count, __ATOMIC_RELAXED),
+            .in0_i32 = __atomic_load_n(&native_aks_ring[i].in0_i32, __ATOMIC_RELAXED),
+            .rc = __atomic_load_n(&native_aks_ring[i].rc, __ATOMIC_RELAXED),
+        };
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+        if (seq && __atomic_load_n(&native_aks_ring[i].seq, __ATOMIC_RELAXED) == seq) {
+          copy.seq = seq;
+          diag->ring[i] = copy;
+        }
+      }
+    }
+    size_t length = sheng_aks_diag_text(diag, text, SHENG_AKS_DIAG_TEXT);
+    if (&native_aks_device_id) {
+      uint8_t dev_id[32];
+      const size_t id_len = native_aks_device_id(dev_id, sizeof dev_id);
+      if (id_len > 0 && id_len <= sizeof dev_id) {
+        length = unixnu_aks_append_device_id(text, length, SHENG_AKS_DIAG_TEXT, dev_id, id_len);
+      }
+    }
+    error = SYSCTL_OUT(req, text, length);
+  }
+  if (diag) IOFreeData(diag, sizeof *diag);
+  if (text) IOFreeData(text, SHENG_AKS_DIAG_TEXT);
+  return error;
+}
+static const char d_aks_diag[] BDE_DC = "AppleKeyStoreState selector, per-user handle, device_id and recent-call telemetry";
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_aks_diag, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0,
+            unixnu_aks_diag, "A", d_aks_diag);
 
 extern void native_wifi_logf(int, const char *, ...) __attribute__((weak_import));
 /* Opt-in capture of the cache loader's own error log. Runs on the log writer,

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
 /* Portable HID policy: see NuwaSensorsHid.h. No floating point, no C library. */
 #include "NuwaSensorsHid.h"
+#include <stddef.h>
 
 /* Ambient-light ceiling reported to CoreBrightness, matching the SM8550 QSH ALS kit (SHENG_ALS_HID_MAX_LUX). */
 #define NSH_LIGHT_MAX_LUX 100000u
@@ -12,6 +13,7 @@ static const NuwaHidKind kKinds[NSH_KIND_COUNT] = {
     {0xff00, 0x04, 0xff00, 0x04, "Nuwa Ambient Light", "ADSP", 0},
     {0xff00, 0x08, 0xff00, 0x08, "Nuwa Proximity", "ADSP", 1},
     {0xff00, 0x0a, 0xff00, 0x0a, "Nuwa Magnetometer", "ADSP", 0},
+    {0xff0c, 0x0008, 0xff0c, 0x0008, "Nuwa Device Motion", "ADSP", 0},
 };
 
 const NuwaHidKind *nsh_kind(unsigned kind)
@@ -74,6 +76,20 @@ static const uint8_t kOrient[] = {
     0x95,0x02,0xb1,0x02
 
 /* Vendor-page application collections (PaganiSensors policy): 0xff00/0x04 light, 0xff00/0x08 proximity. */
+/* Device motion {0xff0c, 8}. Feature report 2 is ReportInterval + ReportLatency (8 bytes of payload).
+ * Input report 2 is 87 payload bytes. The 88-byte buffer passed to handleReport starts with 2, which is both
+ * the HID report id and CMDeviceMotionReport compass version 2. FuxiSensorsHidLog.c declares the input as
+ * report id 1 (0x85, 0x01) while SensorsCompass.c writes out[0] = 2 and neither dispatch nor handleReport
+ * rewrites that byte. Input and feature share id 2 and stay distinct report types, so a feature write is not
+ * parsed as the 87-byte input. */
+static const uint8_t kDevMotion[] = {
+    0x06,0x0c,0xff, 0x09,0x08, 0xa1,0x01,
+    0x85,0x02, 0x05,0x20, 0x0a,0x0e,0x03, 0x0a,0x1b,0x03, 0x15,0x00, 0x27,0xff,0xff,0xff,0x7f,
+    0x55,0x00, 0x75,0x20, 0x95,0x02, 0xb1,0x02,
+    0x85,0x02, 0x06,0x0c,0xff, 0x09,0x08, 0x15,0x00, 0x26,0xff,0x00, 0x75,0x08, 0x95,0x57, 0x81,0x02,
+    0xc0
+};
+
 static const uint8_t kLight[] = {0x06,0x00,0xff,0x09,0x04,0xa1,0x01, NSH_PROPERTIES, 0xc0};
 static const uint8_t kProx[] = {0x06,0x00,0xff,0x09,0x08,0xa1,0x01, NSH_PROPERTIES, 0xc0};
 #undef NSH_PROPERTIES
@@ -95,6 +111,7 @@ const uint8_t *nsh_kind_descriptor(unsigned kind, uint32_t *length)
     case NSH_KIND_LIGHT: bytes = kLight; size = (uint32_t)sizeof kLight; break;
     case NSH_KIND_PROX: bytes = kProx; size = (uint32_t)sizeof kProx; break;
     case NSH_KIND_MAG: bytes = kMag; size = (uint32_t)sizeof kMag; break;
+    case NSH_KIND_DEVMOTION: bytes = kDevMotion; size = (uint32_t)sizeof kDevMotion; break;
     default: break;
     }
     if (length) *length = size;
@@ -107,10 +124,11 @@ int nsh_combined_descriptor(unsigned kind, int sensor_only, uint8_t *out, uint32
     const uint8_t *motion = nsh_kind_descriptor(kind, &motion_length);
     const uint8_t *keyboard = nsh_keyboard_descriptor(&keyboard_length);
     if (!out || !motion) return -1;
-    const uint32_t total = motion_length + (sensor_only ? 0u : keyboard_length);
+    const int bare = sensor_only || kind == NSH_KIND_ORIENT || kind == NSH_KIND_DEVMOTION;
+    const uint32_t total = motion_length + (bare ? 0u : keyboard_length);
     if (total > capacity) return -1;
     uint32_t at = 0;
-    if (!sensor_only) {
+    if (!bare) {
         for (uint32_t i = 0; i < keyboard_length; ++i) out[at++] = keyboard[i];
     }
     for (uint32_t i = 0; i < motion_length; ++i) out[at++] = motion[i];
@@ -141,6 +159,14 @@ unsigned nsh_stamp_pairs(unsigned kind, uint16_t pairs[2][2])
     }
     if (kind == NSH_KIND_PROX) {
         pairs[0][0] = 0xff00; pairs[0][1] = 0x08;
+        return 1;
+    }
+    if (kind == NSH_KIND_ORIENT) {
+        pairs[0][0] = 0x0020; pairs[0][1] = 0x008a;
+        return 1;
+    }
+    if (kind == NSH_KIND_DEVMOTION) {
+        pairs[0][0] = 0xff0c; pairs[0][1] = 0x0008;
         return 1;
     }
     return 0;
@@ -279,6 +305,7 @@ int nsh_demand(unsigned kind, unsigned key, uint64_t value, uint32_t *demand)
     case NSH_KIND_ACCEL:
     case NSH_KIND_GYRO:
     case NSH_KIND_MAG:
+    case NSH_KIND_DEVMOTION:
         if (key != NSH_KEY_REPORT_INTERVAL) return 0;
         *demand = value > 0xffffffffu ? 0xffffffffu : (uint32_t)value;
         return 1;
@@ -289,4 +316,126 @@ int nsh_demand(unsigned kind, unsigned key, uint64_t value, uint32_t *demand)
     default:
         return 0;   /* ambient light: always on; orientation: computed from the accelerometer */
     }
+}
+
+static uint32_t nsh_le32(const uint8_t *p)
+{
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+int nsh_feature_demand(unsigned kind, const uint8_t *buf, size_t len, uint32_t *out_value)
+{
+    size_t offset = 0;
+    uint32_t value;
+    if (!buf || !out_value || !len) return 0;
+    if (buf[0] != 1 && buf[0] != 2) return 0;
+    offset = 1;
+    if (len <= offset) return 0;
+    if (kind == NSH_KIND_PROX) {
+        if (len - offset >= 4) value = nsh_le32(buf + offset);
+        else value = buf[offset];
+        *out_value = value ? 1u : 0u;
+        return 1;
+    }
+    if (kind != NSH_KIND_ACCEL && kind != NSH_KIND_GYRO && kind != NSH_KIND_MAG &&
+        kind != NSH_KIND_LIGHT && kind != NSH_KIND_DEVMOTION) return 0;
+    if (len - offset < 4) return 0;
+    *out_value = nsh_le32(buf + offset);
+    return 1;
+}
+
+typedef struct {
+    char *out;
+    size_t cap, len;
+    int overflow;
+} NshXml;
+
+static void nsh_xml_put(NshXml *x, const char *s)
+{
+    size_t i = 0;
+    if (!s) return;
+    for (; s[i]; ++i) {
+        if (x->len + 1 >= x->cap) {x->overflow = 1; return;}
+        x->out[x->len++] = s[i];
+    }
+}
+
+static void nsh_xml_u32(NshXml *x, uint32_t value)
+{
+    char digits[11];
+    unsigned n = 0, i;
+    do {
+        digits[n++] = (char)('0' + value % 10u);
+        value /= 10u;
+    } while (value && n < sizeof digits);
+    for (i = n; i > 0; --i) {
+        char one[2];
+        one[0] = digits[i - 1];
+        one[1] = 0;
+        nsh_xml_put(x, one);
+    }
+}
+
+static void nsh_xml_key_int(NshXml *x, const char *key, uint32_t value)
+{
+    nsh_xml_put(x, "<key>");
+    nsh_xml_put(x, key);
+    nsh_xml_put(x, "</key><integer>");
+    nsh_xml_u32(x, value);
+    nsh_xml_put(x, "</integer>");
+}
+
+size_t nsh_personalities_plist(uint32_t kind_mask, char *out, size_t cap)
+{
+    NshXml xml;
+    unsigned kind;
+    if (!out || !cap) return 0;
+    out[0] = 0;
+    xml.out = out;
+    xml.cap = cap;
+    xml.len = 0;
+    xml.overflow = 0;
+    nsh_xml_put(&xml, "<array>");
+    for (kind = 0; kind < NSH_KIND_COUNT; ++kind) {
+        uint16_t pairs[2][2];
+        unsigned npair, i;
+        const NuwaHidKind *k;
+        if (!(kind_mask & (1u << kind))) continue;
+        k = &kKinds[kind];
+        npair = nsh_stamp_pairs(kind, pairs);
+        if (!npair) {
+            pairs[0][0] = k->page;
+            pairs[0][1] = k->usage;
+            npair = 1;
+        }
+        nsh_xml_put(&xml, "<dict><key>IOClass</key><string>IOHIDEventDriver</string>"
+                          "<key>IOProviderClass</key><string>IOHIDInterface</string>"
+                          "<key>CFBundleIdentifier</key><string>com.apple.iokit.IOHIDFamily</string>");
+        nsh_xml_key_int(&xml, "IOProbeScore", 6000);
+        nsh_xml_put(&xml, "<key>IOPropertyMatch</key><dict><key>Product</key><string>");
+        nsh_xml_put(&xml, k->product);
+        nsh_xml_put(&xml, "</string></dict><key>Transport</key><string>");
+        nsh_xml_put(&xml, k->transport ? k->transport : "ADSP");
+        nsh_xml_put(&xml, "</string><key>DeviceUsagePairs</key><array>");
+        for (i = 0; i < npair; ++i) {
+            nsh_xml_put(&xml, "<dict>");
+            nsh_xml_key_int(&xml, "DeviceUsagePage", pairs[i][0]);
+            nsh_xml_key_int(&xml, "DeviceUsage", pairs[i][1]);
+            nsh_xml_put(&xml, "</dict>");
+        }
+        nsh_xml_put(&xml, "</array>");
+        nsh_xml_key_int(&xml, "PrimaryUsagePage", k->page);
+        nsh_xml_key_int(&xml, "PrimaryUsage", k->usage);
+        nsh_xml_put(&xml, "<key>Built-In</key><true/>");
+        if (k->placement) nsh_xml_key_int(&xml, "Placement", k->placement);
+        if (kind == NSH_KIND_PROX) nsh_xml_put(&xml, "<key>NeedsHostState</key><false/>");
+        nsh_xml_put(&xml, "</dict>");
+    }
+    nsh_xml_put(&xml, "</array>");
+    if (xml.overflow || xml.len + 1 > xml.cap) {
+        out[0] = 0;
+        return 0;
+    }
+    out[xml.len] = 0;
+    return xml.len;
 }

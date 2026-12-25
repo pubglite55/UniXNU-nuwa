@@ -121,3 +121,8 @@ nuwa-deferred-data-const.patch
 nuwa-staged-placeholder-cleanup.patch
 nuwa-32k-kernel-stack.patch
 native-union-root-checkdirs.patch
+nuwa-swapin-io-priority.patch
+nuwa-shared-region-slide-clamp.patch
+nuwa-dataprotect-create.patch
+nuwa-bindfs-volattr-uuid.patch
+nuwa-msgbuf-16m.patch

@@ -779,8 +779,14 @@ static void test_hid(void)
     const NuwaHidKind *light = nsh_kind(NSH_KIND_LIGHT);
     const NuwaHidKind *prox = nsh_kind(NSH_KIND_PROX);
     const NuwaHidKind *mag = nsh_kind(NSH_KIND_MAG);
-    CHECK(accel && gyro && orient && light && prox && mag);
+    const NuwaHidKind *devmotion = nsh_kind(NSH_KIND_DEVMOTION);
+    CHECK(accel && gyro && orient && light && prox && mag && devmotion);
     CHECK(nsh_kind(NSH_KIND_COUNT) == 0);
+    CHECK_EQ(NSH_KIND_COUNT, 7);
+    CHECK_EQ(NSH_KIND_DEVMOTION, 6);
+    CHECK_EQ(NSH_DEVMOTION_REPORT, 2);
+    CHECK_EQ(NSH_DEVMOTION_REPORT_BYTES, 88);
+    CHECK_EQ(NSH_DEVMOTION_REPORT_BYTES, NSC_COMPASS_REPORT_BYTES);
     CHECK_EQ(accel->page, 0xff00); CHECK_EQ(accel->usage, 3);
     CHECK_EQ(gyro->page, 0xff00); CHECK_EQ(gyro->usage, 9);
     CHECK_EQ(orient->page, 0x20); CHECK_EQ(orient->usage, 0x8a);
@@ -788,6 +794,9 @@ static void test_hid(void)
     CHECK_EQ(prox->page, 0xff00); CHECK_EQ(prox->usage, 8);
     CHECK_EQ(prox->placement, 1);
     CHECK_EQ(mag->page, 0xff00); CHECK_EQ(mag->usage, 0x0a);
+    CHECK_EQ(devmotion->page, 0xff0c); CHECK_EQ(devmotion->usage, 0x0008);
+    CHECK(strcmp(devmotion->product, "Nuwa Device Motion") == 0);
+    CHECK_EQ(devmotion->placement, 0);
     CHECK(strcmp(accel->transport, "ADSP") == 0);
 
     uint32_t klen = 0, alen = 0, glen = 0, olen = 0, llen = 0, plen = 0, mlen = 0;
@@ -798,7 +807,9 @@ static void test_hid(void)
     const uint8_t *ld = nsh_kind_descriptor(NSH_KIND_LIGHT, &llen);
     const uint8_t *pd = nsh_kind_descriptor(NSH_KIND_PROX, &plen);
     const uint8_t *md = nsh_kind_descriptor(NSH_KIND_MAG, &mlen);
-    CHECK(kbd && ad && gd && od && ld && pd && md);
+    uint32_t dmlen = 0;
+    const uint8_t *dmd = nsh_kind_descriptor(NSH_KIND_DEVMOTION, &dmlen);
+    CHECK(kbd && ad && gd && od && ld && pd && md && dmd);
     CHECK_EQ(klen, 73);
     CHECK_EQ(kbd[0], 0x05); CHECK_EQ(kbd[1], 0x01); CHECK_EQ(kbd[2], 0x09); CHECK_EQ(kbd[3], 0x06);
     CHECK_EQ(kbd[klen - 1], 0xc0);
@@ -814,6 +825,11 @@ static void test_hid(void)
     CHECK_EQ(plen, 33); CHECK_EQ(pd[4], 0x08);
     CHECK_EQ(mlen, 35); CHECK_EQ(md[2], 0xff); CHECK_EQ(md[4], 0x0a);
     CHECK_EQ(md[8], NSH_MAG_REPORT); CHECK_EQ(md[34], 0xc0);
+    CHECK_EQ(dmlen, 51);
+    CHECK_EQ(dmd[0], 0x06); CHECK_EQ(dmd[1], 0x0c); CHECK_EQ(dmd[2], 0xff);
+    CHECK_EQ(dmd[3], 0x09); CHECK_EQ(dmd[4], 0x08);
+    CHECK_EQ(dmd[7], 0x85); CHECK_EQ(dmd[8], NSH_DEVMOTION_REPORT);
+    CHECK_EQ(dmd[dmlen - 1], 0xc0);
     uint32_t bad_len = 123;
     CHECK(nsh_kind_descriptor(NSH_KIND_COUNT, &bad_len) == 0);
     CHECK_EQ(bad_len, 0);
@@ -833,6 +849,12 @@ static void test_hid(void)
     CHECK_EQ(nsh_combined_descriptor(NSH_KIND_MAG, 0, comb, sizeof comb, &clen), 0);
     CHECK_EQ(clen, klen + mlen);
     CHECK(memcmp(comb + klen, md, mlen) == 0);
+    /* Device motion never prepends the keyboard collection, even with sensor_only clear. */
+    CHECK_EQ(nsh_combined_descriptor(NSH_KIND_DEVMOTION, 0, comb, sizeof comb, &clen), 0);
+    CHECK_EQ(clen, dmlen);
+    CHECK(memcmp(comb, dmd, dmlen) == 0);
+    CHECK_EQ(nsh_combined_descriptor(NSH_KIND_DEVMOTION, 1, comb, sizeof comb, &clen), 0);
+    CHECK_EQ(clen, dmlen);
 
     uint16_t pairs[2][2];
     CHECK_EQ(nsh_stamp_pairs(NSH_KIND_ACCEL, pairs), 2);
@@ -840,7 +862,8 @@ static void test_hid(void)
     CHECK_EQ(pairs[1][0], 0x20); CHECK_EQ(pairs[1][1], 0x73);
     CHECK_EQ(nsh_stamp_pairs(NSH_KIND_GYRO, pairs), 2);
     CHECK_EQ(pairs[0][1], 9); CHECK_EQ(pairs[1][1], 0x7a);
-    CHECK_EQ(nsh_stamp_pairs(NSH_KIND_ORIENT, pairs), 0);
+    CHECK_EQ(nsh_stamp_pairs(NSH_KIND_ORIENT, pairs), 1);
+    CHECK_EQ(pairs[0][0], 0x20); CHECK_EQ(pairs[0][1], 0x8a);
     CHECK_EQ(nsh_stamp_pairs(NSH_KIND_LIGHT, pairs), 1);
     CHECK_EQ(pairs[0][0], 0xff00); CHECK_EQ(pairs[0][1], 4);
     CHECK_EQ(nsh_stamp_pairs(NSH_KIND_LIGHT, 0), 0);
@@ -848,6 +871,9 @@ static void test_hid(void)
     CHECK_EQ(pairs[0][0], 0xff00); CHECK_EQ(pairs[0][1], 8);
     CHECK_EQ(nsh_stamp_pairs(NSH_KIND_MAG, pairs), 1);
     CHECK_EQ(pairs[0][0], 0xff00); CHECK_EQ(pairs[0][1], 0x0a);
+    CHECK_EQ(nsh_stamp_pairs(NSH_KIND_DEVMOTION, pairs), 1);
+    CHECK_EQ(pairs[0][0], 0xff0c); CHECK_EQ(pairs[0][1], 0x0008);
+    CHECK_EQ(nsh_stamp_pairs(NSH_KIND_DEVMOTION, 0), 0);
 
     CHECK_EQ(nsh_fixed16_milli(65536), 1000);
     CHECK_EQ(nsh_fixed16_milli(-65536), -1000);
@@ -963,6 +989,24 @@ static void test_hid(void)
     CHECK(!nsh_demand(NSH_KIND_ACCEL, NSH_KEY_REPORT_INTERVAL, 1, 0));
     CHECK(nsh_demand(NSH_KIND_MAG, NSH_KEY_REPORT_INTERVAL, 40000, &demand) && demand == 40000);
     CHECK(!nsh_demand(NSH_KIND_MAG, NSH_KEY_DETECTION_MODE, 1, &demand));
+    CHECK(nsh_demand(NSH_KIND_DEVMOTION, NSH_KEY_REPORT_INTERVAL, 20000, &demand) && demand == 20000);
+    CHECK(!nsh_demand(NSH_KIND_DEVMOTION, NSH_KEY_DETECTION_MODE, 1, &demand));
+    /* Feature reports include their report id (1 or 2); the first u32 after it is ReportInterval / DetectionMode. */
+    const uint8_t feat_interval[] = {1, 0x40, 0x42, 0x0f, 0x00, 0x00, 0x00, 0x00, 0x00};
+    CHECK(nsh_feature_demand(NSH_KIND_ACCEL, feat_interval, sizeof feat_interval, &demand) && demand == 1000000u);
+    const uint8_t feat_dm[] = {2, 0x10, 0x27, 0x00, 0x00};
+    CHECK(nsh_feature_demand(NSH_KIND_DEVMOTION, feat_dm, sizeof feat_dm, &demand) && demand == 10000u);
+    CHECK(nsh_feature_demand(NSH_KIND_LIGHT, feat_interval, sizeof feat_interval, &demand) && demand == 1000000u);
+    const uint8_t feat_prox_on[] = {1, 0x01, 0x00, 0x00, 0x00};
+    CHECK(nsh_feature_demand(NSH_KIND_PROX, feat_prox_on, sizeof feat_prox_on, &demand) && demand == 1u);
+    const uint8_t feat_prox_off[] = {1, 0x00, 0x00, 0x00, 0x00};
+    CHECK(nsh_feature_demand(NSH_KIND_PROX, feat_prox_off, sizeof feat_prox_off, &demand) && demand == 0u);
+    const uint8_t feat_bad_id[] = {3, 0x40, 0x42, 0x0f, 0x00};
+    CHECK(!nsh_feature_demand(NSH_KIND_ACCEL, feat_bad_id, sizeof feat_bad_id, &demand));
+    CHECK(!nsh_feature_demand(NSH_KIND_ACCEL, feat_interval, 2, &demand));
+    CHECK(!nsh_feature_demand(NSH_KIND_ORIENT, feat_interval, sizeof feat_interval, &demand));
+    CHECK(!nsh_feature_demand(NSH_KIND_ACCEL, 0, 5, &demand));
+    CHECK(!nsh_feature_demand(NSH_KIND_ACCEL, feat_interval, sizeof feat_interval, 0));
 
     CHECK_EQ(nsh_gestalt_nodes(3, NSH_BIT(NSH_KIND_ACCEL) | NSH_BIT(NSH_KIND_GYRO)),
              NSH_NODE_ACCEL | NSH_NODE_GYRO);
@@ -972,6 +1016,29 @@ static void test_hid(void)
     CHECK_EQ(nsh_gestalt_nodes(1, NSH_BIT(NSH_KIND_ACCEL) | NSH_BIT(NSH_KIND_GYRO)), 0);
     CHECK_EQ(nsh_gestalt_nodes(3, NSH_BIT(NSH_KIND_ACCEL) | NSH_BIT(NSH_KIND_MAG)), NSH_NODE_ACCEL);
     CHECK_EQ(nsh_gestalt_nodes(3, 0), 0);
+
+    /* IOHIDEventDriver personalities: IOProbeScore 6000, one dictionary per requested kind. */
+    char xml[8192];
+    CHECK_EQ(nsh_personalities_plist(0, xml, sizeof xml), 15);
+    CHECK(strcmp(xml, "<array></array>") == 0);
+    CHECK_EQ(nsh_personalities_plist(0x7f, 0, sizeof xml), 0);
+    CHECK_EQ(nsh_personalities_plist(0x7f, xml, 0), 0);
+    CHECK_EQ(nsh_personalities_plist(0x7f, xml, 16), 0);
+    const size_t xml_len = nsh_personalities_plist(0x7f, xml, sizeof xml);
+    CHECK(xml_len > 0 && xml_len < sizeof xml);
+    CHECK(xml[0] == '<' && xml[xml_len] == 0);
+    CHECK(strstr(xml, "<key>IOClass</key><string>IOHIDEventDriver</string>") != 0);
+    CHECK(strstr(xml, "<key>IOProbeScore</key><integer>6000</integer>") != 0);
+    CHECK(strstr(xml, "Nuwa Device Motion") != 0);
+    CHECK(strstr(xml, "<integer>65292</integer>") != 0);   /* 0xff0c */
+    CHECK(strstr(xml, "<key>NeedsHostState</key><false/>") != 0);
+    CHECK(strstr(xml, "<key>Placement</key><integer>1</integer>") != 0);
+    size_t dicts = 0;
+    for (const char *p = xml; (p = strstr(p, "<key>IOClass</key>")) != 0; ++p) ++dicts;
+    CHECK_EQ((unsigned)dicts, 7u);
+    char one[2048];
+    const size_t one_len = nsh_personalities_plist(NSH_BIT(NSH_KIND_DEVMOTION), one, sizeof one);
+    CHECK(one_len > 0 && strstr(one, "Nuwa Device Motion") != 0 && strstr(one, "Nuwa Accelerometer") == 0);
 }
 
 static void test_mode_decode(void)
@@ -993,7 +1060,7 @@ static void test_mode_decode(void)
     /* 115 = 0x73: streams + orientation + ambient light + proximity. */
     nuwa_sns_mode_decode(115, &m);
     CHECK_EQ(m.mode, 3); CHECK_EQ(m.orient, 1); CHECK_EQ(m.light, 1); CHECK_EQ(m.prox, 1);
-    CHECK_EQ(m.sensor_only, 0); CHECK_EQ(m.rpc, 0);
+    CHECK_EQ(m.sensor_only, 0); CHECK_EQ(m.rpc, 0); CHECK_EQ(m.compass, 0);
     /* 0x100: FastRPC reverse file service only; low two bits 0 still coerce to services (mode 1). */
     nuwa_sns_mode_decode(0x100, &m);
     CHECK_EQ(m.mode, 1); CHECK_EQ(m.orient, 0); CHECK_EQ(m.light, 0); CHECK_EQ(m.prox, 0);
@@ -1001,14 +1068,36 @@ static void test_mode_decode(void)
     /* 371 = 0x173: 115 (streams + orientation + light + proximity) plus the RPC service bit. */
     nuwa_sns_mode_decode(371, &m);
     CHECK_EQ(m.mode, 3); CHECK_EQ(m.orient, 1); CHECK_EQ(m.light, 1); CHECK_EQ(m.prox, 1);
-    CHECK_EQ(m.sensor_only, 0); CHECK_EQ(m.rpc, 1);
+    CHECK_EQ(m.sensor_only, 0); CHECK_EQ(m.rpc, 1); CHECK_EQ(m.compass, 0);
+    /* 1011 = 0x3f3: 371 plus the sensor-only descriptor (0x80) and compass/device motion (0x200). */
+    nuwa_sns_mode_decode(1011, &m);
+    CHECK_EQ(m.mode, 3); CHECK_EQ(m.orient, 1); CHECK_EQ(m.light, 1); CHECK_EQ(m.prox, 1);
+    CHECK_EQ(m.sensor_only, 1); CHECK_EQ(m.rpc, 1); CHECK_EQ(m.compass, 1);
+    /* 0x200 alone: compass only; the low two bits still coerce to services. */
+    nuwa_sns_mode_decode(0x200, &m);
+    CHECK_EQ(m.mode, 1); CHECK_EQ(m.compass, 1); CHECK_EQ(m.sensor_only, 0); CHECK_EQ(m.rpc, 0);
     /* 99 = 0x63: streams + ambient light + proximity, no orientation service. */
     nuwa_sns_mode_decode(99, &m);
     CHECK_EQ(m.mode, 3); CHECK_EQ(m.orient, 0); CHECK_EQ(m.light, 1); CHECK_EQ(m.prox, 1);
     nuwa_sns_mode_decode(0x83, &m);
     CHECK_EQ(m.mode, 3); CHECK_EQ(m.light, 0); CHECK_EQ(m.prox, 0); CHECK_EQ(m.sensor_only, 1);
     nuwa_sns_mode_decode(0x80, &m);
-    CHECK_EQ(m.mode, 1); CHECK_EQ(m.sensor_only, 1);
+    CHECK_EQ(m.mode, 1); CHECK_EQ(m.sensor_only, 1); CHECK_EQ(m.compass, 0);
+}
+
+static void test_compass_basic(void)
+{
+    NscCompass c;
+    uint8_t report[NSC_COMPASS_REPORT_BYTES];
+    int32_t heading = 0;
+    nsc_compass_init(&c);
+    nsc_compass_set_mode(&c, NSC_COMPASS_MODE_FUSION);
+    /* No attitude source yet: the builder must not fabricate a report. */
+    CHECK_EQ(nsc_compass_build_report(&c, report, &heading), -1);
+    /* Fuxi layout: 88-byte compass v2 report on {0xff0c, 8}, report id 2. */
+    CHECK_EQ(NSC_COMPASS_REPORT_BYTES, 88u);
+    CHECK_EQ(NSH_DEVMOTION_REPORT_BYTES, NSC_COMPASS_REPORT_BYTES);
+    CHECK_EQ(NSH_DEVMOTION_REPORT, 2u);
 }
 
 /* ============================== pack + FastRPC tests ============================== */
@@ -3235,6 +3324,7 @@ int main(int argc, char **argv)
     test_proto();
     test_hid();
     test_mode_decode();
+    test_compass_basic();
     test_pack_rpc();
     test_ring();
     test_orientation();

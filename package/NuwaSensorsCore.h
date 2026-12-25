@@ -8,11 +8,15 @@
 #define NUWA_SENSORS_CORE_H
 #include <stdint.h>
 #include "NuwaSensorsProto.h"
+#include "NuwaSensorsCompass.h"
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-enum { NSK_ACCEL = 0, NSK_GYRO = 1, NSK_MAG = 2, NSK_LIGHT = 3, NSK_PROX = 4, NSK_PRESSURE = 5, NSK_COUNT = 6 };
+enum {
+    NSK_ACCEL = 0, NSK_GYRO = 1, NSK_MAG = 2, NSK_LIGHT = 3, NSK_PROX = 4, NSK_PRESSURE = 5,
+    NSK_ROTV = 6, NSK_MAGCAL = 7, NSK_COUNT = 8,
+};
 enum { NSC_MODE_SERVICES = 1, NSC_MODE_LOOKUP = 2, NSC_MODE_STREAM = 3 };
 enum { NSC_OFF = 0, NSC_ON_CHANGE = 1, NSC_STREAMING = 2 };
 enum {
@@ -43,12 +47,15 @@ typedef struct {
     void (*sample)(void *context, const NuwaSnsSample *sample);
     void (*found)(void *context, unsigned kind);
     void (*orientation)(void *context, int state);
+    /* 88-byte compass report. Byte 0 is the HID report id (2) and the compass version. */
+    void (*send_compass)(void *context, const uint8_t report[NSC_COMPASS_REPORT_BYTES]);
 } NuwaSnsOps;
 
 typedef struct {
     uint32_t mode;                        /* lowest two bits, with 0 coerced to 1 (NSC_MODE_SERVICES) */
     uint32_t orient, light, prox, sensor_only;   /* decoded sensors= argument flags */
     uint32_t rpc;                         /* 0x100: start the ADSP sensor-PD FastRPC reverse file service (default off) */
+    uint32_t compass;                     /* 0x200: fuse rotv + mag_cal into the 88-byte compass report */
 } NuwaSnsMode;
 
 typedef struct {
@@ -61,6 +68,8 @@ typedef struct {
     uint32_t orient;                      /* compute device orientation from the accelerometer */
     uint32_t hid_mask;                    /* NSH_BIT_* kinds whose streams/samples are wanted */
     uint32_t log;                         /* 0 failures, 1 rationed, 2 verbose */
+    uint32_t compass;                     /* 1: subscribe rotv (stream) and mag_cal (on change), emit compass reports */
+    uint32_t compass_mode;                /* NSC_COMPASS_MODE_FUSION (0) or NSC_COMPASS_MODE_ROTV (1) */
 } NuwaSnsConfig;
 
 typedef struct {
@@ -104,6 +113,8 @@ typedef struct {
     int orient_state, orient_candidate;
     uint64_t orient_since_ms;
     uint32_t samples[NSK_COUNT];
+    uint32_t compass_reports;             /* 88-byte reports handed to send_compass */
+    NscCompass compass;
     unsigned transitions, budget;
     char line[192];
 } NuwaSnsCore;
@@ -111,7 +122,7 @@ typedef struct {
 void nuwa_sns_config_defaults(NuwaSnsConfig *cfg);
 /* Decodes the sensors= bitmask: low 2 bits 1 services / 2 lookup / 3 streams (0 coerces to 1);
  * 0x10 orientation, 0x20 ambient light, 0x40 proximity, 0x80 sensor-only descriptor, 0x100 FastRPC
- * reverse file service (adsp_default_listener, default off). */
+ * reverse file service (adsp_default_listener, default off), 0x200 compass. */
 void nuwa_sns_mode_decode(unsigned mode, NuwaSnsMode *out);
 const char *nuwa_sns_kind_name(unsigned kind);
 void nuwa_sns_core_init(NuwaSnsCore *c, const NuwaSnsOps *ops, const NuwaSnsConfig *cfg);

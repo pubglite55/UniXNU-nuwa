@@ -10,6 +10,11 @@
 "soc_source" = "sm8550"
 "os_profile" = "ios-18.6.2-22G100"
 
+["arch"]
+# Explicit 4 KiB CPU page size for the 22G100 D64AP baseline. The official packaging template reads
+# [arch] page_size and otherwise defaults to 16384 (16 KiB); nuwa must never run 16 KiB CPU pages.
+"page_size" = 4096
+
 ["userdata"]
 # Dual-system layout: Android userdata 110.000 GiB at the head; the SHNGROOT root image
 # lives on the tail partition "unixnu" (114.074 GiB, 31,946,752..61,850,618).
@@ -92,22 +97,18 @@
   "use_contiguous_hint=0",
   "native-source-storage=1",
   "native-ufs-root=1",
-  "offline-mobile-graphics-load=1",
-  "offline-legacy-register=1",
-  "offline-legacy-gop=1",
-  "offline-legacy-unit-scale=3",
-  "offline-legacy-pm=1",
-  "offline-legacy-validate=1",
-  "offline-legacy-transfer=1",
-  "offline-legacy-cpu-present=1",
-  "offline-legacy-phase=4",
-  "offline-key-events=1",
+  # The 12 offline-* switches (offline-mobile-graphics-load, offline-legacy-register, offline-legacy-gop,
+  # offline-legacy-unit-scale=3, offline-legacy-pm, offline-legacy-validate, offline-legacy-transfer,
+  # offline-legacy-cpu-present, offline-legacy-phase=4, offline-key-events, offline-hid-input,
+  # offline-hid-home; 290 B) live in PE_builtin_boot_args (package/BootWatchdogPolicy.c). Every reader
+  # uses PE_parse_boot_argn, which falls through to the built-in string, so the 1000 B command line
+  # keeps only the switches that must win or that userspace reads from raw kern.bootargs.
   "aks=1",
   "aks-sls=3",
-  "offline-hid-input=1",
-  "offline-hid-home=1",
-  # SSC sensors: mode 3 streams + 0x10 orientation + 0x20 light + 0x40 proximity + 0x100 FastRPC reverse file service (0x173 = 371; rollback to 115).
-  "sensors=371",
+  # SSC sensors: mode 3 streams + 0x10 orientation + 0x20 light + 0x40 proximity + 0x80 sensor-only descriptor +
+  # 0x100 FastRPC reverse file service + 0x200 compass/device-motion HID (0x3f3 = 1011; rollback to 115).
+  "sensors=1011",
+  "sensors-prox-on=1",
   "touch=4",
   "touch-hid=1",
   "buttons=1",
@@ -435,20 +436,10 @@ QcaBluetooth = "build-nuwa-legacy-display-27.py"
   "use_contiguous_hint=0",
   "native-source-storage=1",
   "native-ufs-root=1",
-  "offline-mobile-graphics-load=1",
+  # Same 12 offline-* switches as the 22G100 default are supplied by PE_builtin_boot_args; this override
+  # keeps only the extra offline-mobile-graphics-client probe, which the 22G100 baseline does not set.
   "offline-mobile-graphics-client=1",
-  "offline-legacy-register=1",
-  "offline-legacy-gop=1",
-  "offline-legacy-unit-scale=3",
-  "offline-legacy-pm=1",
-  "offline-legacy-validate=1",
-  "offline-legacy-transfer=1",
-  "offline-legacy-cpu-present=1",
-  "offline-legacy-phase=4",
-  "offline-key-events=1",
   "aks=1",
-  "offline-hid-input=1",
-  "offline-hid-home=1",
   # SSC sensors: mode 3 streams + 0x10 orientation + 0x20 light + 0x40 proximity (0x73 = 115).
   "sensors=115",
   "touch=4",

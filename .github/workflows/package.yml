@@ -558,14 +558,25 @@ jobs:
           import pathlib, tomllib
           p = pathlib.Path('board.toml')
           text = p.read_text()
+          # Replace the default payload's usb=2 entry only. The 12 offline-* switches live in
+          # PE_builtin_boot_args, so the default command line is ~695 B and this swap (usb=2, 5 B,
+          # for qcom-usb-debug=1 + qcom-usb-ctl=1, 31 B) stays far under the 1000 B limit. The iOS 27
+          # override carries no usb=2, so it is untouched.
           old = '  "usb=2",\n'
           new = '  "qcom-usb-debug=1",\n  "qcom-usb-ctl=1",\n'
-          if old not in text:
-              raise SystemExit('Expected "usb=2" in board.toml kernel_args')
+          if text.count(old) != 1:
+              raise SystemExit(f'Expected exactly one "usb=2" kernel_args entry, found {text.count(old)}')
           updated = text.replace(old, new, 1)
-          p.write_text(updated)
           board = tomllib.loads(updated)
-          cmdline = ' '.join(board['payload']['kernel_args'])
+          args = board['payload']['kernel_args']
+          if args.count('usb=2') or 'qcom-usb-debug=1' not in args or 'qcom-usb-ctl=1' not in args:
+              raise SystemExit(f'usb_debug rewrite missed the default kernel_args: {args}')
+          for name, override in board.get('os_overrides', {}).items():
+              override_args = override.get('payload', {}).get('kernel_args', [])
+              if 'qcom-usb-debug=1' in override_args or 'qcom-usb-ctl=1' in override_args:
+                  raise SystemExit(f'usb_debug rewrite leaked into os override {name}')
+          p.write_text(updated)
+          cmdline = ' '.join(args)
           print(f'usb_debug enabled: kernel_args={len(cmdline)}/1000 B')
           if len(cmdline) >= 1000:
               raise SystemExit(f'kernel_args too long with usb_debug: {len(cmdline)} >= 1000')

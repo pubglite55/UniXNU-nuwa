@@ -585,6 +585,12 @@ static uint32_t color_info(const struct qcom_iris_session *s)
         primaries = s->color_primaries; transfer = s->transfer; matrix = s->matrix;
         full = s->full_range;
     }
+#ifdef QCOM_IRIS_ENABLE_ENCODER
+    if (s->color_range_set) {
+        signal = 1;
+        full = s->full_range ? 1u : 0u;
+    }
+#endif
     return (matrix & 0xff) | ((transfer << 8) & 0xff00) | ((primaries << 16) & 0xff0000) | ((described << 24) & 0x1000000) |
            ((full << 25) & 0x2000000) | ((UNSPECIFIED_COLOR_FORMAT << 26) & 0x1c000000) | ((signal << 29) & 0x20000000);
 }
@@ -648,10 +654,10 @@ static int config_param(struct qcom_iris_session *s, uint32_t type, bool input)
     }
     case HFI_PROP_AV1_FILM_GRAIN_PRESENT:
         s->src_subcr.film_grain = cap_value(s, QcomIrisCapFilmGrain);
-        return property_u32(s, type, port_of(s, true), HFI_PAYLOAD_U32, s->src_subcr.film_grain);
+        return property_u32(s, type, port_of(s, true), HFI_PAYLOAD_U32_ENUM, s->src_subcr.film_grain);
     case HFI_PROP_AV1_SUPER_BLOCK_ENABLED:
         s->src_subcr.super_block = cap_value(s, QcomIrisCapSuperBlock);
-        return property_u32(s, type, port_of(s, true), HFI_PAYLOAD_U32, s->src_subcr.super_block);
+        return property_u32(s, type, port_of(s, true), HFI_PAYLOAD_U32_ENUM, s->src_subcr.super_block);
     case HFI_PROP_OPB_ENABLE: return property_u32(s, type, port, HFI_PAYLOAD_U32, 1);   /* NV12 output: split mode */
     case HFI_PROP_COLOR_FORMAT:   /* iris_hfi_gen2_set_colorformat: NV12, or P010 for a 10-bit stream (linear, as NV12) */
         return property_u32(s, type, port, HFI_PAYLOAD_U32_ENUM,
@@ -663,24 +669,10 @@ static int config_param(struct qcom_iris_session *s, uint32_t type, bool input)
         uint32_t payload[2] = {stride << 16 | scanline, stride << 16 | scanline / 2};
         return property(s, type, port, HFI_PAYLOAD_64_PACKED, payload, 8);
     }
-    case HFI_PROP_UBWC_STRIDE_SCANLINE: {
-        if (s->encoder || s->codec != QcomIrisCodecAv1) return 0;   /* AV1 decoder only */
-        const bool p010 = (s->caps[QcomIrisCapBitDepth].value == BIT_DEPTH_10);
-        uint32_t y_stride, y_scan, uv_stride, uv_scan;
-        if (p010) {
-            y_stride = ALIGN_UP(ALIGN_UP(s->dst_width, 192u) * 4u / 3u, 256u);
-            y_scan = ALIGN_UP(s->dst_height, 16u);
-            uv_stride = y_stride;
-            uv_scan = ALIGN_UP((s->dst_height + 1u) >> 1, 16u);
-        } else {
-            y_stride = ALIGN_UP(s->dst_width, 128u);
-            y_scan = ALIGN_UP(s->dst_height, 32u);
-            uv_stride = y_stride;
-            uv_scan = ALIGN_UP((s->dst_height + 1u) >> 1, 32u);
-        }
-        uint32_t payload[2] = {(y_stride << 16) | y_scan, (uv_stride << 16) | uv_scan};
-        return property(s, type, port, HFI_PAYLOAD_64_PACKED, payload, 8);
-    }
+    case HFI_PROP_UBWC_STRIDE_SCANLINE:
+        /* iris_hfi_gen2_set_ubwc_stride_scanline: only sent for compressed UBWC output formats (QC08C/QC10C, 4x u32
+         * HFI_PAYLOAD_U32_ARRAY including metadata planes). QcomIris outputs linear NV12/P010 only, so omit it. */
+        return 0;
     case HFI_PROP_FRAME_RATE: return property_u32(s, type, port_of(s, false), HFI_PAYLOAD_Q16, s->frame_rate << 16);
     default: return 0;
     }
@@ -702,6 +694,7 @@ static const uint32_t enc_in[] = {HFI_PROP_COLOR_FORMAT, HFI_PROP_RAW_RESOLUTION
 static const uint32_t enc_out[] = {HFI_PROP_BITSTREAM_RESOLUTION, HFI_PROP_CROP_OFFSETS, HFI_PROP_FRAME_RATE};
 static const uint32_t dec_sub_in[] = {HFI_PROP_NO_OUTPUT};
 static const uint32_t dec_sub_out_avc[] = {HFI_PROP_PICTURE_TYPE, HFI_PROP_CABAC_SESSION};
+static const uint32_t dec_sub_out_av1[] = {HFI_PROP_PICTURE_TYPE, HFI_PROP_WORST_COMPRESSION_RATIO, HFI_PROP_WORST_COMPLEXITY_FACTOR};
 static const uint32_t dec_sub_out_other[] = {HFI_PROP_PICTURE_TYPE};
 
 static void input_params(const struct qcom_iris_session *s, const uint32_t **list, unsigned *n)
@@ -781,6 +774,7 @@ static int subscribe_property(struct qcom_iris_session *s, bool input)
     unsigned n;
     if (input) {list = dec_sub_in; n = COUNT(dec_sub_in);}
     else if (s->codec == QcomIrisCodecH264) {list = dec_sub_out_avc; n = COUNT(dec_sub_out_avc);}
+    else if (s->codec == QcomIrisCodecAv1) {list = dec_sub_out_av1; n = COUNT(dec_sub_out_av1);}
     else {list = dec_sub_out_other; n = COUNT(dec_sub_out_other);}
     uint32_t payload[8] = {HFI_MODE_PROPERTY};
     for (unsigned i = 0; i < n; ++i) payload[i + 1] = list[i];
@@ -981,6 +975,15 @@ int qcom_iris_encoder_set_format(struct qcom_iris_session *s, uint32_t w, uint32
     if (frame_rate) s->frame_rate = frame_rate;
     return 0;
 }
+#ifdef QCOM_IRIS_ENABLE_ENCODER
+int qcom_iris_encoder_set_color_range(struct qcom_iris_session *s, bool full_range)
+{
+    if (!s->encoder || input_streaming(s)) return -EINVAL_;
+    s->color_range_set = true;
+    s->full_range = full_range ? 1u : 0u;
+    return 0;
+}
+#endif
 
 /* iris_venc_streamon_input */
 int qcom_iris_encoder_start_input(struct qcom_iris_session *s)
@@ -1101,9 +1104,15 @@ static void handle_buffer(struct qcom_iris_session *s, const struct qcom_iris_hf
     const struct qcom_iris_hfi_buffer *b = &copy;
     const uint32_t type = driver_buffer_type(s, b->type);
     if (!type) return;
+#ifdef QCOM_IRIS_ENABLE_ENCODER
+    if ((p->port == HFI_PORT_NONE && b->type != HFI_BUFFER_PERSIST && b->type != HFI_BUFFER_ARP) ||
+        (p->port != HFI_PORT_BITSTREAM && p->port != HFI_PORT_RAW && b->type != HFI_BUFFER_PERSIST && b->type != HFI_BUFFER_ARP))
+        return;
+#else
     if ((p->port == HFI_PORT_NONE && b->type != HFI_BUFFER_PERSIST) ||
         (p->port != HFI_PORT_BITSTREAM && p->port != HFI_PORT_RAW && b->type != HFI_BUFFER_PERSIST))
         return;
+#endif
     struct qcom_iris_frame f = {0};
     f.index = b->index;
     f.device_addr = b->base_address;
@@ -1242,8 +1251,13 @@ static void handle_command(struct qcom_iris_session *s, const struct qcom_iris_h
         break;
     case HFI_CMD_STOP:
         /* iris_hfi_gen2_handle_session_stop: the raw port pauses the CAPTURE side, the bitstream port the OUTPUT side */
+#ifdef QCOM_IRIS_ENABLE_ENCODER
+        if (p->port == port_of(s, false)) change_sub_state(s, 0, QcomIrisSubOutputPause);
+        else if (p->port == port_of(s, true)) change_sub_state(s, 0, QcomIrisSubInputPause);
+#else
         if (p->port == HFI_PORT_RAW) change_sub_state(s, 0, QcomIrisSubOutputPause);
         else if (p->port == HFI_PORT_BITSTREAM) change_sub_state(s, 0, QcomIrisSubInputPause);
+#endif
         s->responded = true;
         if (s->ops->signal) s->ops->signal(s->ops->context, s);
         break;

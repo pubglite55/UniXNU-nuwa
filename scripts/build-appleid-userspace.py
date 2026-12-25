@@ -112,6 +112,7 @@ def main():
 
     # Root loopback TCP shell daemon for all non-macOS device targets.
     # Stock iOS 18.6.2 has no /bin/sh; unixnu-shd carries built-in commands plus exec/PTY support.
+    # package/NuwaRootShell.c provides a read-only sysctl <name> builtin (sysctlbyname, no write).
     shd_src = DEVICE / 'package/NuwaRootShell.c'
     shd_core = DEVICE / 'package/NuwaRootShellCore.h'
     for required in (shd_src, shd_core):

@@ -80,13 +80,12 @@ def main():
     # kernel linking succeeds and Apple ld -fixup_chains emits zero DYLD_CHAINED_IMPORT entries.
     cpu = (DEVICE / 'package/CpuFreqProbe.cpp').read_text(encoding='utf-8')
     thermal = (DEVICE / 'package/ThermalLevel.cpp').read_text(encoding='utf-8')
-    for needle in (
-        'volatile uint32_t sheng_bright_save = 1u;',
-        'bool sheng_sched_has_active_gpu_render(void) { return false; }',
-    ):
-        if needle not in cpu:
-            raise SystemExit(f'FAIL: CpuFreqProbe.cpp missing strong default {needle!r}')
-        checks += 1
+    if 'volatile uint32_t sheng_bright_save = 1u;' not in cpu:
+        raise SystemExit('FAIL: CpuFreqProbe.cpp missing strong default \'volatile uint32_t sheng_bright_save = 1u;\'')
+    checks += 1
+    if re.search(r'\bsheng_sched_has_active_gpu_render\s*\(', cpu):
+        raise SystemExit('FAIL: CpuFreqProbe.cpp must not define sheng_sched_has_active_gpu_render; patches/xnu-11417/sheng-edge-prime-cpu.patch owns the strong symbol')
+    checks += 1
     for forbidden in (
         'sheng_bright_save __attribute__((weak))',
         '__attribute__((weak)) bool sheng_sched_has_active_gpu_render',
@@ -94,6 +93,17 @@ def main():
         if forbidden in cpu:
             raise SystemExit(f'FAIL: CpuFreqProbe.cpp weak definition would emit chained import: {forbidden!r}')
         checks += 1
+    edge = (DEVICE / 'patches/xnu-11417/sheng-edge-prime-cpu.patch').read_text(encoding='utf-8')
+    edge_body = '\n'.join(
+        line[1:] for line in edge.replace('\r\n', '\n').split('\n')
+        if line.startswith('+') and not line.startswith('+++')
+    )
+    if 'bool\nsheng_sched_has_active_gpu_render(void)' not in edge_body:
+        raise SystemExit('FAIL: sheng-edge-prime-cpu.patch missing strong bool\\nsheng_sched_has_active_gpu_render(void)')
+    checks += 1
+    if re.search(r'__attribute__\(\(weak\)\)[^\n]{0,120}sheng_sched_has_active_gpu_render|sheng_sched_has_active_gpu_render[^\n]{0,120}__attribute__\(\(weak\)\)', edge_body):
+        raise SystemExit('FAIL: sheng-edge-prime-cpu.patch must not weak-define sheng_sched_has_active_gpu_render')
+    checks += 1
     if 'volatile uint32_t sheng_system_sleeping __attribute__((weak)) = 0;' not in thermal:
         raise SystemExit('FAIL: ThermalLevel.cpp missing weak sheng_system_sleeping default')
     checks += 1

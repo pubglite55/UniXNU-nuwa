@@ -16,7 +16,10 @@
 //     metadata (ExposureTime/Gain/ISO/Lux/Focus/ExifOrientation/WhiteBalanceGain).
 //   - Full FigCaptureDevice + FigCaptureStream CMBaseObject vtables with exact 22G100 arm64e PAC diversities.
 //
-// Phase 2B will swap frame production to live frames from SM8550 QcomCamera when camera=2/3.
+// Phase 2B kernel UserClient is AppleH16CamInUserClient (package/NuwaCameraService.cpp).
+// START_STREAM calls qcom_camera_phase2_open(). A non-zero return (IMX989/OV32C
+// missing init tables -> -6 / CCI2_ERR_NO_TABLE) keeps this HAL on the synthetic
+// pattern; get_info success alone is not a streaming success.
 #import <Foundation/Foundation.h>
 #import <CoreMedia/CoreMedia.h>
 #import <CoreVideo/CoreVideo.h>
@@ -1134,6 +1137,12 @@ static bool nuwa_try_fill_from_live(NuwaStreamStorage *st, CVPixelBufferRef pb,
         if (fps < 1u) fps = 1u;
         if (fps > 240u) fps = 240u;
         if (!nuwa_live_client_start(&sLiveClient, role, sw, sh, fps, 0u, &sid)) {
+            static int sLiveStartFailLog = 0;
+            if (__atomic_exchange_n(&sLiveStartFailLog, 1, __ATOMIC_RELAXED) == 0) {
+                const NuwaLiveSensorDesc *sd = nuwa_live_sensor_for_role(role);
+                nuwa_cam_log("live CAMSS start failed role=%d model=%s; qcom_camera_start did not stream (IMX989/OV32C init table missing if wide/front), synthetic kept",
+                             role, (sd && sd->sensor_model) ? sd->sensor_model : "?");
+            }
             os_unfair_lock_unlock(&sLiveLock);
             return false;
         }

@@ -414,6 +414,16 @@ int main(int argc, char **argv)
 
         assert(qcom_camera_copy_nv12(2u, nv12, 64u, 48u) == 0);
         assert(nv12[0] == 16u && nv12[64u * 48u] == 128u && nv12[64u * 48u + 1u] == 128u);
+        uint8_t *raw = static_cast<uint8_t *>(malloc(gLastDmaCapacity));
+        assert(raw != nullptr);
+        uint32_t rawW = 0u, rawH = 0u, rawStride = 0u, rawBayer = 99u, rawBytes = 0u;
+        assert(qcom_camera_copy_raw(2u, raw, static_cast<uint32_t>(gLastDmaCapacity),
+                                    &rawW, &rawH, &rawStride, &rawBayer, &rawBytes) == 0);
+        assert(rawW == S5KJN1_RAW_WIDTH && rawH == S5KJN1_RAW_HEIGHT);
+        assert(rawStride == S5KJN1_RAW_STRIDE && rawBytes == S5KJN1_RAW_BYTES);
+        assert(rawBayer == static_cast<uint32_t>(QCOM_CAM_BAYER_GRBG));
+        assert(raw[0] == 0u);
+        free(raw);
         uint8_t yuy2[64u * 48u * 2u]{};
         uint32_t lastSeq = 0u;
         assert(qcom_camera_copy_yuy2(2u, yuy2, 64u, 48u) == 0);
@@ -459,6 +469,25 @@ int main(int argc, char **argv)
         assert(info.front_streaming == 0u && info.sensors_awake == 0u);
         assert(*regWord(SM8550_CAM_PA_TLMM, NUWA_CAM_GPIO_RST_FRONT * 0x1000u + 4u) == 0u);
         assert((*regWord(SM8550_CAM_PA_CAMCC, CAMCC_MCLK4_CBCR) & 1u) == 0u);
+
+        /* Phase-2 open: wide IMX989 has no init table, so this is -6 / CCI2_ERR_NO_TABLE
+         * and not a streaming success. Tele (table present) can still return 0. */
+        int32_t pr = 99;
+        int32_t sr = 99;
+        uint32_t pe = 0u;
+        uint32_t se = 0u;
+        assert(qcom_camera_phase2_open(0u, &pr, &sr, &pe, &se) == -6);
+        assert(pr == 0 && sr == -6);
+        assert(se == CCI2_ERR_NO_TABLE);
+        qcom_camera_get_info(&info);
+        assert(info.rear_streaming == 0u);
+        uint8_t scratch[64]{};
+        uint32_t dummy = 0u;
+        assert(qcom_camera_copy_raw(0u, scratch, sizeof scratch, &dummy, &dummy, &dummy, &dummy, &dummy) != 0);
+        assert(qcom_camera_phase2_open(1u, nullptr, nullptr, nullptr, nullptr) == -6);
+        assert(qcom_camera_phase2_open(2u, &pr, &sr, &pe, &se) == 0);
+        assert(sr == 0);
+        qcom_camera_stop(2u);
 
         qcom_camera_idle();
         qcom_camera_shutdown();

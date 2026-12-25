@@ -21,15 +21,17 @@ static const char policy_head[] =
  "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
  "<plist version=\"1.0\"><dict>";
 static const char policy_watchdogd[]="<key>com.apple.watchdogd</key><true/>";
-// Bring-up isolation: hardware stacks show identityservicesd, contextstored and locationd in a
+// Bring-up isolation: hardware stacks show identityservicesd and contextstored in a
 // cycle of synchronous XPC waits. A disabled job makes its Mach service lookups fail instead of hang.
 // disable-jobs=<label>[,<label>...] (restricted label characters, bounded length).
 static const char policy_tail[]="</dict></plist>\n";
-// Keep locationd and CommCenter isolated; allow IDS/AMS engagement/ADID by default for Apple ID / iCloud.
+// locationd stays enabled: CLCompass7 and CLOrientationNotifier live in that job. An explicit
+// disable-jobs=com.apple.locationd (or enable-jobs=) still overrides this default.
+// Keep CommCenter isolated; allow IDS/AMS engagement/ADID by default for Apple ID / iCloud.
 // Pass nuwa-ids=0 to isolate identityservicesd explicitly if needed.
 static const char lite_ids_job[]="com.apple.identityservicesd";
 static const char lite_jobs[]=
- "com.apple.locationd,com.apple.CommCenter,"
+ "com.apple.CommCenter,"
  "com.apple.photoanalysisd,com.apple.mediaanalysisd,com.apple.mediastream.mstreamd,com.apple.icloud.searchpartyd,"
  "com.apple.findmy.findmybeaconingd,com.apple.familycircled,com.apple.financed,com.apple.softwareupdateservicesd,"
  "com.apple.ndoagent,com.apple.biomesyncd,com.apple.email.maild,com.apple.eyereliefd,"
@@ -71,7 +73,11 @@ static const char lite_jobs[]=
 // scaled timebase itself, signatures are authenticated per block at first use, the cover touchpad takes a lone contact, the
 // scheduler's two-cluster matrix, the boot payload's memory returned, the thermal probe (sampled every 100 ms) and the level macOS
 // reads from it, and the board clock. The Metal plugin reads its own switches from kern.bootargs, so they stay on the command line.
-char PE_builtin_boot_args[]="owner-staged-apps=1 owner-dataprotect=1 uefi-watchdog=1 appsync=1 sched_preemption_disable_debug_mode=0 interrupt-masked-debug-mode=0 validation_disables=0x11040 nuwa-panel-hz=120 nuwa-te-sync=1 vm_compressor=2 jetsam-min-mb=128 log-video=1 log-display=1 armcpu-psci-idle=1 gpu-dcvs-min=1 gpu-dcvs-active-min=2 nuwa-ir=3 nuwa-nfc=2 cpufreq-mem-tier-framing-min=0 gop-fence-missed-global=1 gpu-coherent=0 gpu-dcvs-display-wake=1"
+// The 12 offline-* switches moved here from board.toml kernel_args (290 B) are read only through PE_parse_boot_argn, which falls
+// through to this string, so nothing reads them off the raw command line. gpu-dcvs-display-wake=2 is the iOS interactive-frame
+// policy (ALWAYS): mode 1 (DESKTOP) suppresses the display-wait boost while a non-WindowServer GPU client renders, which is the
+// wrong floor for iOS frames. The command line still wins, so a boot entry can override any of these.
+char PE_builtin_boot_args[]="owner-staged-apps=1 owner-dataprotect=1 uefi-watchdog=1 appsync=1 sched_preemption_disable_debug_mode=0 interrupt-masked-debug-mode=0 validation_disables=0x11040 nuwa-panel-hz=120 nuwa-te-sync=1 vm_compressor=2 jetsam-min-mb=128 log-video=1 log-display=1 armcpu-psci-idle=1 gpu-dcvs-min=1 gpu-dcvs-active-min=2 nuwa-ir=3 nuwa-nfc=2 cpufreq-mem-tier-framing-min=0 gop-fence-missed-global=1 gpu-coherent=0 gpu-dcvs-display-wake=2 offline-mobile-graphics-load=1 offline-legacy-register=1 offline-legacy-gop=1 offline-legacy-unit-scale=3 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 offline-legacy-phase=4 offline-key-events=1 offline-hid-input=1 offline-hid-home=1"
 #if XNU_TARGET_OS_OSX
     " timebase-user=1 cs-lazy=1 keyboard-lone=1 armcpu-edge=1 boot-payload-release=1 thermal=1 thermal-ms=100 thermal-level=1 board-clock=7 gpu-pool=0"
 #endif

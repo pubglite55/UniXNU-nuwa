@@ -78,6 +78,7 @@ def main():
         PACKAGE / 'tests/nuwa_sensors_host.c',
         PACKAGE / 'NuwaSensorsProto.c',
         PACKAGE / 'NuwaSensorsCore.c',
+        PACKAGE / 'NuwaSensorsCompass.c',
         PACKAGE / 'NuwaSensorsHid.c',
         PACKAGE / 'NuwaSensorsPack.c',
         PACKAGE / 'NuwaSensorsRpc.c',

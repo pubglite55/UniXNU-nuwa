@@ -15,10 +15,13 @@ enum {
     kBudget = 160,
     kIdleMaxMs = 60000,
     kOrientIntervalUs = 40000,   /* accelerometer's slowest rate while orientation is computed: 25 Hz */
+    kCompassAccelGyroUs = 10000, /* 100 Hz accel+gyro while compass is enabled (UniXNU/QcomQshSensors) */
+    kCompassMagUs = 20000,       /* 50 Hz magnetometer while compass is enabled */
+    kCompassRotvUs = 20000,      /* rotv stream at 50 Hz while compass is enabled */
 };
 
-static const char *const kNames[NSK_COUNT] = {"accel", "gyro", "mag", "light", "prox", "pressure"};
-static const char *const kDefaultTypes[NSK_COUNT] = {"accel", "gyro", "", "ambient_light", "proximity", ""};
+static const char *const kNames[NSK_COUNT] = {"accel", "gyro", "mag", "light", "prox", "pressure", "rotv", "mag_cal"};
+static const char *const kDefaultTypes[NSK_COUNT] = {"accel", "gyro", "", "ambient_light", "proximity", "", "rotv", "mag_cal"};
 
 const char *nuwa_sns_kind_name(unsigned kind)
 {
@@ -135,6 +138,7 @@ void nuwa_sns_config_defaults(NuwaSnsConfig *cfg)
     for (unsigned k = 0; k < NSK_COUNT; ++k) copy_text(cfg->type[k], NSP_TYPE_MAX, kDefaultTypes[k]);
     cfg->hid_mask = NSH_BIT_ACCEL | NSH_BIT_GYRO;
     cfg->log = 1;
+    cfg->compass_mode = NSC_COMPASS_MODE_FUSION;
 }
 
 void nuwa_sns_mode_decode(unsigned mode, NuwaSnsMode *out)
@@ -146,6 +150,7 @@ void nuwa_sns_mode_decode(unsigned mode, NuwaSnsMode *out)
     out->prox = (mode & 0x40u) ? 1u : 0u;
     out->sensor_only = (mode & 0x80u) ? 1u : 0u;
     out->rpc = (mode & 0x100u) ? 1u : 0u;
+    out->compass = (mode & 0x200u) ? 1u : 0u;
 }
 
 void nuwa_sns_core_stage(NuwaSnsCore *c, int32_t stage, int32_t error)
@@ -246,6 +251,8 @@ static void restart(NuwaSnsCore *c)
     for (unsigned i = 0; i <= NSK_COUNT; ++i) c->lookup_tries[i] = 0;
     c->lookup_retry_at = 0;
     c->discovery_done = c->discovery_logged = 0;
+    nsc_compass_init(&c->compass);
+    nsc_compass_set_mode(&c->compass, c->cfg.compass_mode);
 }
 
 void nuwa_sns_core_init(NuwaSnsCore *c, const NuwaSnsOps *ops, const NuwaSnsConfig *cfg)
@@ -336,6 +343,53 @@ static void lookup_event(NuwaSnsCore *c, const NspEvent *e)
     }
 }
 
+
+static void emit_compass(NuwaSnsCore *c)
+{
+    uint8_t report[NSC_COMPASS_REPORT_BYTES];
+    if (!c->cfg.compass || !c->ops || !c->ops->send_compass) return;
+    if (nsc_compass_build_report(&c->compass, report, 0)) return;
+    c->compass_reports++;
+    c->ops->send_compass(c->ops->context, report);
+}
+
+static void rotv_event(NuwaSnsCore *c, const NspEvent *e)
+{
+    NuwaSnsSensor *s = &c->sensor[NSK_ROTV];
+    NspSensorEvent ev;
+    if (nsp_parse_sensor_event(e->payload, e->length, &ev)) {s->bad++; c->malformed++; return;}
+    if (ev.count < 4u) {s->bad++; return;}
+    if (nsc_compass_set_rotv(&c->compass, ev.data, (int32_t)ev.status)) {s->bad++; return;}
+    s->events++;
+    s->sample_ms = now_ms(c);
+    c->samples[NSK_ROTV]++;
+    if (!s->first_logged && ordinary(c)) {
+        s->first_logged = 1;
+        trace_line(c, "first", kNames[NSK_ROTV], ev.status, NULL, -1);
+    }
+    if (c->cfg.compass && c->cfg.compass_mode == NSC_COMPASS_MODE_ROTV && c->compass.rotv_valid) emit_compass(c);
+}
+
+static void cal_event(NuwaSnsCore *c, const NspEvent *e)
+{
+    NuwaSnsSensor *s = &c->sensor[NSK_MAGCAL];
+    NspCalEvent ev;
+    int32_t raw[3], mapped[3];
+    unsigned i;
+    if (nsp_parse_cal_event(e->payload, e->length, &ev)) {s->bad++; c->malformed++; return;}
+    if (ev.count < 3u) {s->bad++; return;}
+    for (i = 0; i < 3u; ++i) raw[i] = nsp_f32_fixed(ev.bias[i]);
+    nsp_axes_apply(&c->cfg.axes[NSK_MAG], raw, mapped); /* identity unless sensors-axes says otherwise */
+    nsc_compass_set_mag_cal(&c->compass, mapped, (int32_t)ev.status);
+    s->events++;
+    s->sample_ms = now_ms(c);
+    c->samples[NSK_MAGCAL]++;
+    if (!s->first_logged && ordinary(c)) {
+        s->first_logged = 1;
+        trace_line(c, "first", kNames[NSK_MAGCAL], ev.status, NULL, -1);
+    }
+}
+
 static void data_event(NuwaSnsCore *c, unsigned kind, const NspEvent *e)
 {
     NuwaSnsSensor *s = &c->sensor[kind];
@@ -362,6 +416,17 @@ static void data_event(NuwaSnsCore *c, unsigned kind, const NspEvent *e)
         s->skipped++;
         return;
     }
+    if (c->cfg.compass && kind == NSK_ACCEL) {
+        nsc_compass_set_accel(&c->compass, out.value);
+    } else if (c->cfg.compass && kind == NSK_GYRO) {
+        nsc_compass_set_gyro_ts(&c->compass, out.value, e->timestamp);
+        if (c->cfg.compass_mode == NSC_COMPASS_MODE_FUSION)
+            (void)nsc_compass_apply_gyro_bias(&c->compass, out.value, out.value);
+    } else if (c->cfg.compass && kind == NSK_MAG) {
+        nsc_compass_set_mag(&c->compass, out.value, out.status);
+        if (c->cfg.compass_mode == NSC_COMPASS_MODE_FUSION)
+            (void)nsc_compass_apply_mag_bias(&c->compass, out.value, out.value);
+    }
     s->events++;
     s->sample_ms = now_ms(c);
     s->last = out;
@@ -375,6 +440,13 @@ static void data_event(NuwaSnsCore *c, unsigned kind, const NspEvent *e)
         const int state = nuwa_sns_orient_update(&c->orient_state, &c->orient_candidate, &c->orient_since_ms,
                                                  out.value[0], out.value[1], out.value[2], now_ms(c));
         if (state >= 0 && c->ops && c->ops->orientation) c->ops->orientation(c->ops->context, state);
+    }
+    if (c->cfg.compass && kind == NSK_ACCEL && c->cfg.compass_mode == NSC_COMPASS_MODE_FUSION &&
+        c->sensor[NSK_MAG].active == NSC_OFF) {
+        emit_compass(c);
+    } else if (c->cfg.compass && kind == NSK_MAG && c->compass.accel_valid &&
+               (c->cfg.compass_mode == NSC_COMPASS_MODE_FUSION || !c->compass.rotv_valid)) {
+        emit_compass(c);
     }
 }
 
@@ -420,8 +492,13 @@ static void sensor_event(NuwaSnsCore *c, unsigned kind, const NspEvent *e)
         return;
     }
     case NSP_MSG_SENSOR_EVENT:
-        if (kind == NSK_PROX) {s->skipped++; return;}
+        if (kind == NSK_PROX || kind == NSK_MAGCAL) {s->skipped++; return;}
+        if (kind == NSK_ROTV) {rotv_event(c, e); return;}
         data_event(c, kind, e);
+        return;
+    case NSP_MSG_CAL_EVENT:
+        if (kind == NSK_MAGCAL) cal_event(c, e);
+        else s->skipped++;
         return;
     case NSP_MSG_PROXIMITY_EVENT:
     case NSP_MSG_PROXIMITY_RECURRENT:
@@ -574,14 +651,28 @@ static void desired(const NuwaSnsCore *c, unsigned kind, int *want, uint32_t *ra
     uint32_t interval = s->demand_us;
     *want = NSC_OFF;
     *rate = 0;
-    if (!(c->cfg.hid_mask & (1u << kind)) && !s->demand_us && !(kind == NSK_ACCEL && c->cfg.orient)) return;
+    const int compass_on = c->cfg.compass ? 1 : 0;
+    if (!(c->cfg.hid_mask & (1u << kind)) && !s->demand_us && !(kind == NSK_ACCEL && c->cfg.orient) &&
+        !(compass_on && (kind == NSK_ACCEL || kind == NSK_GYRO || kind == NSK_MAG || kind == NSK_ROTV || kind == NSK_MAGCAL)))
+        return;
     switch (kind) {
     case NSK_ACCEL:
     case NSK_GYRO:
     case NSK_MAG:
         if (c->cfg.motion_hz) interval = 1000000u / c->cfg.motion_hz ? 1000000u / c->cfg.motion_hz : 1;
+        if (compass_on && (kind == NSK_ACCEL || kind == NSK_GYRO) && (!interval || interval > kCompassAccelGyroUs))
+            interval = kCompassAccelGyroUs;
+        if (compass_on && kind == NSK_MAG && (!interval || interval > kCompassMagUs)) interval = kCompassMagUs;
         if (kind == NSK_ACCEL && c->cfg.orient && (!interval || interval > kOrientIntervalUs)) interval = kOrientIntervalUs;
         break;
+    case NSK_ROTV:
+        if (!compass_on) return;
+        interval = kCompassRotvUs;
+        break;
+    case NSK_MAGCAL:
+        if (!compass_on) return;
+        *want = NSC_ON_CHANGE;
+        return;
     case NSK_LIGHT:
         interval = 200000;
         break;
@@ -593,7 +684,7 @@ static void desired(const NuwaSnsCore *c, unsigned kind, int *want, uint32_t *ra
         break;
     }
     if (!interval) return;
-    const int on_change_kind = kind == NSK_LIGHT || kind == NSK_PROX;
+    const int on_change_kind = kind == NSK_LIGHT || kind == NSK_PROX || kind == NSK_MAGCAL;
     if (described ? s->attrs.stream_type == NSP_STREAM_ON_CHANGE : on_change_kind) {
         *want = NSC_ON_CHANGE;
         return;
@@ -610,6 +701,7 @@ static void step(NuwaSnsCore *c)
     if (c->cfg.mode >= NSC_MODE_LOOKUP && at >= c->lookup_retry_at) {
         for (unsigned k = 0; k < NSK_COUNT; ++k) {
             if (!c->cfg.type[k][0] || c->sensor[k].found || c->sensor[k].failed || (c->lookup_sent & (1u << k))) continue;
+            if ((k == NSK_ROTV || k == NSK_MAGCAL) && !c->cfg.compass) continue;
             uint8_t req[64];
             const uint32_t n = nsp_build_suid_req(req, sizeof req, c->cfg.type[k], 1, 1);
             if (!n || send_request(c, &nsp_suid_lookup, NSP_MSG_SUID_REQ, req, n, k)) c->lookup_retry_at = at + kSendRetryMs;

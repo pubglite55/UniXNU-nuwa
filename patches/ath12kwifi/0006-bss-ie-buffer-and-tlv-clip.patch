@@ -1,8 +1,8 @@
 diff --git a/include/nw_abi.h b/include/nw_abi.h
-index aa44948..b066610 100644
+index 0000000..0000001 100644
 --- a/include/nw_abi.h
 +++ b/include/nw_abi.h
-@@ -50,7 +50,7 @@ void nw_wifi_buffer_pool_trim(void);
+@@ -51,7 +51,7 @@
  struct nw_bss_info {
    uint8_t bssid[6]; uint8_t ssid_len; uint8_t ssid[32];
    uint32_t freq_mhz; int8_t signal_dbm; uint16_t caps, beacon_int; uint32_t age_ms;
@@ -12,10 +12,10 @@ index aa44948..b066610 100644
  enum { NW_STA_OFF, NW_STA_IDLE, NW_STA_SCANNING, NW_STA_AUTH, NW_STA_ASSOC, NW_STA_KEYS, NW_STA_UP };
  enum { NW_RES_OK = 0, NW_RES_NOT_FOUND = 1, NW_RES_TIMEOUT = 2, NW_RES_REJECTED = 3, NW_RES_BAD_KEY = 4, NW_RES_UNSUPPORTED = 5, NW_RES_FAILED = 6 };
 diff --git a/src/nw_mainline.c b/src/nw_mainline.c
-index 7fbeed2..848987e 100644
+index 0000000..0000001 100644
 --- a/src/nw_mainline.c
 +++ b/src/nw_mainline.c
-@@ -84,7 +84,11 @@ static void scan_snapshot(struct net_device *dev) {
+@@ -213,7 +213,11 @@
      out->freq_mhz = entry->pub.channel->center_freq;
      out->signal_dbm = rdev->wiphy.signal_type == CFG80211_SIGNAL_TYPE_MBM ? entry->pub.signal / 100 : entry->pub.signal;
      out->caps = entry->pub.capability; out->beacon_int = entry->pub.beacon_interval;
@@ -29,13 +29,13 @@ index 7fbeed2..848987e 100644
      if (ssid && ssid->datalen <= 32) { out->ssid_len = ssid->datalen; memcpy(out->ssid, ssid->data, ssid->datalen); }
    }
 diff --git a/src/nw_sta.c b/src/nw_sta.c
-index 01d9e6f..5841d1a 100644
+index 0000000..0000001 100644
 --- a/src/nw_sta.c
 +++ b/src/nw_sta.c
 @@ -11,7 +11,7 @@
  #include "nw_events.h"
  
- #define MAX_BSS 48
+ #define MAX_BSS 96
 -#define IE_MAX 384
 +#define IE_MAX 1536
  #define EAPOL_RETRY_MS 1500

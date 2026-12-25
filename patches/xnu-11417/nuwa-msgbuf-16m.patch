@@ -1,0 +1,17 @@
+Raise MAX_MSG_BSIZE dynamic cap from 1 MiB to 16 MiB (only allocates when msgbuf=
+boot-arg is explicitly passed; default static buffer remains CONFIG_MSG_BSIZE).
+Adopted from Kizashi3/UniXNU-houji houji-msgbuf-16m.patch.
+
+diff --git a/bsd/sys/msgbuf.h b/bsd/sys/msgbuf.h
+index 9645509..d0673e5 100644
+--- a/bsd/sys/msgbuf.h
++++ b/bsd/sys/msgbuf.h
+@@ -65,7 +65,7 @@
+ 
+ #include <sys/cdefs.h>
+ 
+-#define MAX_MSG_BSIZE   (1*1024*1024)
++#define MAX_MSG_BSIZE   (16*1024*1024)
+ struct  msgbuf {
+ #define MSG_MAGIC       0x063061
+ 	int             msg_magic;

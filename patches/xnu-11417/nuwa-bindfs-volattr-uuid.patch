@@ -1,0 +1,124 @@
+Preserve VOL_CAP_INT_ATTRLIST, forward lower timestamps/signature, and expose a
+deterministic per-mountpoint volume UUID in bindfs_vfs_getattr so CoreFoundation
+and LaunchServices validate /Applications and Cryptex bind mounts across boots.
+Extracted from Kizashi3/UniXNU-houji houji-ios18-apps-and-posterboard.patch (clean, no debug printfs).
+
+diff --git a/bsd/miscfs/bindfs/bind_vfsops.c b/bsd/miscfs/bindfs/bind_vfsops.c
+index f37c973..900cfc7 100644
+--- a/bsd/miscfs/bindfs/bind_vfsops.c
++++ b/bsd/miscfs/bindfs/bind_vfsops.c
+@@ -99,6 +99,10 @@ bindfs_vfs_getlowerattr(mount_t mp, struct vfs_attr * vfap, vfs_context_t ctx)
+ 	VFSATTR_WANTED(vfap, f_files);
+ 	VFSATTR_WANTED(vfap, f_ffree);
+ 	VFSATTR_WANTED(vfap, f_capabilities);
++	VFSATTR_WANTED(vfap, f_create_time);
++	VFSATTR_WANTED(vfap, f_modify_time);
++	VFSATTR_WANTED(vfap, f_signature);
++	VFSATTR_WANTED(vfap, f_uuid);
+ 
+ 	return vfs_getattr(mp, vfap, ctx);
+ }
+@@ -412,10 +416,13 @@ bindfs_vfs_getattr(struct mount * mp, struct vfs_attr * vfap, vfs_context_t ctx)
+ 
+ 	/* Set default capabilities in case the lower file system is gone */
+ 	memset(&capabilities, 0, sizeof(capabilities));
+-	capabilities.capabilities[VOL_CAPABILITIES_FORMAT] = VOL_CAP_FMT_FAST_STATFS | VOL_CAP_FMT_HIDDEN_FILES;
+-	capabilities.valid[VOL_CAPABILITIES_FORMAT]        = VOL_CAP_FMT_FAST_STATFS | VOL_CAP_FMT_HIDDEN_FILES;
++	capabilities.capabilities[VOL_CAPABILITIES_FORMAT]     = VOL_CAP_FMT_FAST_STATFS | VOL_CAP_FMT_HIDDEN_FILES;
++	capabilities.valid[VOL_CAPABILITIES_FORMAT]            = VOL_CAP_FMT_FAST_STATFS | VOL_CAP_FMT_HIDDEN_FILES;
++	capabilities.capabilities[VOL_CAPABILITIES_INTERFACES] = VOL_CAP_INT_ATTRLIST;
++	capabilities.valid[VOL_CAPABILITIES_INTERFACES]        = VOL_CAP_INT_ATTRLIST;
+ 
+-	if (bindfs_vfs_getlowerattr(vnode_mount(bind_mp->bindm_lowerrootvp), &vfa, ctx) == 0) {
++	int lower_ok = (bindfs_vfs_getlowerattr(vnode_mount(bind_mp->bindm_lowerrootvp), &vfa, ctx) == 0);
++	if (lower_ok) {
+ 		if (VFSATTR_IS_SUPPORTED(&vfa, f_capabilities)) {
+ 			memcpy(&capabilities, &vfa.f_capabilities, sizeof(capabilities));
+ 			/* File IDs are the lower file system's and bindfs_vget resolves them, so its persistent object IDs and paths
+@@ -424,22 +431,25 @@ bindfs_vfs_getattr(struct mount * mp, struct vfs_attr * vfap, vfs_context_t ctx)
+ 
+ 			capabilities.valid[VOL_CAPABILITIES_FORMAT] |= VOL_CAP_FMT_HIDDEN_FILES; /* Always support UF_HIDDEN */
+ 
+-			/* dont' support interfaces that only make sense on a writable file system
+-			 * or one with specific vnops implemented */
+-			capabilities.capabilities[VOL_CAPABILITIES_INTERFACES] = 0;
++			/* Keep VOL_CAP_INT_ATTRLIST enabled so CoreFoundation/LaunchServices volume validation
++			 * on /Applications and Cryptex bind mounts sees ATTRLIST supported. */
++			capabilities.capabilities[VOL_CAPABILITIES_INTERFACES] = VOL_CAP_INT_ATTRLIST;
+ 
+ 			capabilities.valid[VOL_CAPABILITIES_INTERFACES] &=
+-			    ~(VOL_CAP_INT_SEARCHFS | VOL_CAP_INT_ATTRLIST | VOL_CAP_INT_READDIRATTR | VOL_CAP_INT_EXCHANGEDATA |
++			    ~(VOL_CAP_INT_SEARCHFS | VOL_CAP_INT_READDIRATTR | VOL_CAP_INT_EXCHANGEDATA |
+ 			    VOL_CAP_INT_COPYFILE | VOL_CAP_INT_ALLOCATE | VOL_CAP_INT_VOL_RENAME | VOL_CAP_INT_ADVLOCK | VOL_CAP_INT_FLOCK);
++			capabilities.valid[VOL_CAPABILITIES_INTERFACES] |= VOL_CAP_INT_ATTRLIST;
+ 		}
+ 	}
+ 
+ 	if (VFSATTR_IS_ACTIVE(vfap, f_create_time)) {
+-		VFSATTR_RETURN(vfap, f_create_time, tzero);
++		VFSATTR_RETURN(vfap, f_create_time,
++		    (lower_ok && VFSATTR_IS_SUPPORTED(&vfa, f_create_time)) ? vfa.f_create_time : tzero);
+ 	}
+ 
+ 	if (VFSATTR_IS_ACTIVE(vfap, f_modify_time)) {
+-		VFSATTR_RETURN(vfap, f_modify_time, tzero);
++		VFSATTR_RETURN(vfap, f_modify_time,
++		    (lower_ok && VFSATTR_IS_SUPPORTED(&vfa, f_modify_time)) ? vfa.f_modify_time : tzero);
+ 	}
+ 
+ 	if (VFSATTR_IS_ACTIVE(vfap, f_access_time)) {
+@@ -492,17 +502,52 @@ bindfs_vfs_getattr(struct mount * mp, struct vfs_attr * vfap, vfs_context_t ctx)
+ 		VFSATTR_SET_SUPPORTED(vfap, f_capabilities);
+ 	}
+ 
++	if (VFSATTR_IS_ACTIVE(vfap, f_uuid)) {
++		/* Deterministic cross-reboot volume UUID per bind mount point for LaunchServices. */
++		uint8_t buuid[16];
++		memset(buuid, 0, sizeof(buuid));
++		if (lower_ok && VFSATTR_IS_SUPPORTED(&vfa, f_uuid)) {
++			memcpy(buuid, vfa.f_uuid, sizeof(buuid));
++		}
++		uint64_t h1 = 0xcbf29ce484222325ULL;
++		uint64_t h2 = 0x84222325cbf29ce4ULL;
++		const char *mnton = sp->f_mntonname;
++		for (size_t i = 0; mnton[i] != '\0' && i < MAXPATHLEN; ++i) {
++			uint8_t c = (uint8_t)mnton[i];
++			h1 = (h1 ^ c) * 0x100000001b3ULL;
++			h2 = (h2 ^ (uint8_t)(c ^ 0x5au)) * 0x100000001b3ULL;
++		}
++		for (size_t i = 0; i < 8; ++i) {
++			buuid[i] ^= (uint8_t)(h1 >> (i * 8));
++			buuid[8 + i] ^= (uint8_t)(h2 >> (i * 8));
++		}
++		buuid[6] = (uint8_t)((buuid[6] & 0x0fu) | 0x50u);
++		buuid[8] = (uint8_t)((buuid[8] & 0x3fu) | 0x80u);
++		memcpy(vfap->f_uuid, buuid, sizeof(vfap->f_uuid));
++		VFSATTR_SET_SUPPORTED(vfap, f_uuid);
++	}
++
++	if (VFSATTR_IS_ACTIVE(vfap, f_signature)) {
++		VFSATTR_RETURN(vfap, f_signature,
++		    (lower_ok && VFSATTR_IS_SUPPORTED(&vfa, f_signature)) ? vfa.f_signature : 0x4244u);
++	}
++
+ 	if (VFSATTR_IS_ACTIVE(vfap, f_attributes)) {
+ 		vol_attributes_attr_t * volattr = &vfap->f_attributes;
++		const attrgroup_t vmask = ATTR_VOL_FSTYPE | ATTR_VOL_SIGNATURE | ATTR_VOL_SIZE |
++		    ATTR_VOL_SPACEFREE | ATTR_VOL_SPACEAVAIL | ATTR_VOL_SPACEUSED | ATTR_VOL_IOBLOCKSIZE |
++		    ATTR_VOL_MOUNTPOINT | ATTR_VOL_NAME |
++		    ATTR_VOL_MOUNTFLAGS | ATTR_VOL_MOUNTEDDEVICE | ATTR_VOL_CAPABILITIES | ATTR_VOL_UUID |
++		    ATTR_VOL_ATTRIBUTES | ATTR_VOL_INFO;
+ 
+ 		volattr->validattr.commonattr = 0;
+-		volattr->validattr.volattr    = ATTR_VOL_NAME | ATTR_VOL_CAPABILITIES | ATTR_VOL_ATTRIBUTES;
++		volattr->validattr.volattr    = vmask;
+ 		volattr->validattr.dirattr    = 0;
+ 		volattr->validattr.fileattr   = 0;
+ 		volattr->validattr.forkattr   = 0;
+ 
+ 		volattr->nativeattr.commonattr = 0;
+-		volattr->nativeattr.volattr    = ATTR_VOL_NAME | ATTR_VOL_CAPABILITIES | ATTR_VOL_ATTRIBUTES;
++		volattr->nativeattr.volattr    = vmask;
+ 		volattr->nativeattr.dirattr    = 0;
+ 		volattr->nativeattr.fileattr   = 0;
+ 		volattr->nativeattr.forkattr   = 0;

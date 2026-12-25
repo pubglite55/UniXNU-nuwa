@@ -150,6 +150,124 @@ static void lid_status_cleared_open_or_closed(void)
     CHECK(sheng_sleep_clear_lid_status(0));
 }
 
+// Phone (nuwa, no lid sensor): mask every AP-targeted GPIO interrupt including GPIO 171 while keeping other processors' pins intact.
+static void tlmm_mask_all_for_phone_no_lid(void)
+{
+    uint32_t cfg[SHENG_SLEEP_GPIO_COUNT], out[SHENG_SLEEP_GPIO_COUNT];
+    fill(cfg);
+    cfg[10] = (0u << 5) | (1u << 2) | 1u;
+    cfg[11] = (4u << 5) | (3u << 2) | 1u;
+    sheng_sleep_tlmm_mask_all(cfg, out);
+    for (uint32_t i = 0; i < SHENG_SLEEP_GPIO_COUNT; ++i) {
+        if (i == 10 || i == 11) {
+            CHECK(out[i] == cfg[i]);
+        } else {
+            CHECK((out[i] & SHENG_SLEEP_INTR_ENABLE) == 0);
+            CHECK((out[i] | SHENG_SLEEP_INTR_ENABLE) == cfg[i]);
+        }
+    }
+    CHECK((out[SHENG_SLEEP_LID_GPIO] & SHENG_SLEEP_INTR_ENABLE) == 0);
+}
+
+// Mirror of BluetoothProbe.cpp's UART14 in-band sleep state machine (bt-sleep=1 opt-in gate, quiesce/resume, IBS fallback).
+struct bt_sleep_sim {
+    uint32_t sleep_enabled, started, sleep_requested, sleep_seq, sleep_acked;
+    int powered, gated, clocked, geni_state;
+    int sleep_quiesced, sleep_gated_by_us;
+    int clock_vote_rc;
+    unsigned vote_off_calls, vote_on_calls, fallback_quiesces, irq_masks, irq_unmasks, geni_resumes;
+};
+
+static void sim_bt_quiesce_worker(struct bt_sleep_sim *bt)
+{
+    if (!bt->sleep_quiesced) {
+        if (bt->powered) {
+            if (!bt->gated) {
+                bt->vote_off_calls++;
+                if (bt->clock_vote_rc == 0) {
+                    bt->gated = 1;
+                    bt->clocked = 0;
+                    bt->sleep_gated_by_us = 1;
+                } else {
+                    if (bt->geni_state == 2) { bt->fallback_quiesces++; bt->geni_state = 1; }
+                    bt->irq_masks++;
+                    if (bt->clocked) { bt->clocked = 0; bt->gated = 1; }
+                    bt->sleep_gated_by_us = 1;
+                }
+            } else {
+                bt->sleep_gated_by_us = 0;
+            }
+        }
+        bt->sleep_quiesced = 1;
+    }
+    bt->sleep_acked = bt->sleep_seq;
+}
+
+static void sim_bt_resume_worker(struct bt_sleep_sim *bt)
+{
+    if (!bt->sleep_quiesced) return;
+    bt->sleep_quiesced = 0;
+    if (!bt->powered) { bt->sleep_gated_by_us = 0; return; }
+    if (bt->sleep_gated_by_us) {
+        bt->sleep_gated_by_us = 0;
+        if (bt->gated) { bt->vote_on_calls++; bt->gated = 0; bt->clocked = 1; bt->geni_state = 2; }
+        else if (bt->geni_state == 1) { bt->geni_resumes++; bt->geni_state = 2; }
+        bt->irq_unmasks++;
+    }
+}
+
+static uint32_t sim_bt_request_quiesce(struct bt_sleep_sim *bt)
+{
+    if (!bt->sleep_enabled || !bt->started) return 0;
+    const uint32_t already = bt->sleep_requested;
+    bt->sleep_requested = 1u;
+    const uint32_t seq = already ? bt->sleep_seq : ++bt->sleep_seq;
+    sim_bt_quiesce_worker(bt);
+    return seq;
+}
+
+static void sim_bt_request_resume(struct bt_sleep_sim *bt)
+{
+    if (!bt->sleep_enabled) return;
+    bt->sleep_requested = 0u;
+    if (bt->started) sim_bt_resume_worker(bt);
+}
+
+static void bt_uart14_sleep_opt_in_and_state_machine(void)
+{
+    // Default OFF (bt-sleep unset): quiesce/resume are complete no-ops.
+    struct bt_sleep_sim bt;
+    memset(&bt, 0, sizeof bt);
+    bt.started = 1; bt.powered = 1; bt.clocked = 1; bt.geni_state = 2;
+    CHECK(sim_bt_request_quiesce(&bt) == 0);
+    CHECK(bt.sleep_requested == 0 && bt.sleep_quiesced == 0 && bt.gated == 0 && bt.vote_off_calls == 0);
+    sim_bt_request_resume(&bt);
+    CHECK(bt.vote_on_calls == 0 && bt.irq_unmasks == 0);
+
+    // Opt-in enabled (bt-sleep=1), normal IBS clockVote success + idempotent second quiesce + clean resume.
+    bt.sleep_enabled = 1;
+    const uint32_t s1 = sim_bt_request_quiesce(&bt);
+    CHECK(s1 == 1u && bt.sleep_acked == 1u && bt.sleep_quiesced == 1 && bt.sleep_gated_by_us == 1 && bt.gated == 1 && bt.vote_off_calls == 1);
+    const uint32_t s1_dup = sim_bt_request_quiesce(&bt);
+    CHECK(s1_dup == 1u && bt.vote_off_calls == 1);
+    sim_bt_request_resume(&bt);
+    CHECK(bt.sleep_requested == 0 && bt.sleep_quiesced == 0 && bt.sleep_gated_by_us == 0 && bt.gated == 0 && bt.vote_on_calls == 1 && bt.irq_unmasks == 1);
+
+    // Fallback path when IBS clockVote races (-EBUSY): forces UART14 quiesce, masks IRQ, gates clock, resumes cleanly.
+    bt.clock_vote_rc = -16;
+    const uint32_t s2 = sim_bt_request_quiesce(&bt);
+    CHECK(s2 == 2u && bt.sleep_acked == 2u && bt.fallback_quiesces == 1 && bt.irq_masks == 1 && bt.gated == 1 && bt.sleep_gated_by_us == 1);
+    sim_bt_request_resume(&bt);
+    CHECK(bt.sleep_quiesced == 0 && bt.gated == 0 && bt.vote_on_calls == 2 && bt.irq_unmasks == 2);
+
+    // Already gated by IBS before sleep: sleep_gated_by_us stays 0 so resume does not force UART14 awake.
+    bt.gated = 1; bt.clocked = 0; bt.clock_vote_rc = 0;
+    const uint32_t s3 = sim_bt_request_quiesce(&bt);
+    CHECK(s3 == 3u && bt.sleep_acked == 3u && bt.sleep_gated_by_us == 0);
+    sim_bt_request_resume(&bt);
+    CHECK(bt.sleep_quiesced == 0 && bt.gated == 1 && bt.vote_on_calls == 2);
+}
+
 int main(void)
 {
     tlmm_keep_only_lid();
@@ -169,6 +287,8 @@ int main(void)
     released_before_first_look();
     woke_by_names();
     lid_status_cleared_open_or_closed();
+    tlmm_mask_all_for_phone_no_lid();
+    bt_uart14_sleep_opt_in_and_state_machine();
     printf("%u checks\n", checks);
     return 0;
 }

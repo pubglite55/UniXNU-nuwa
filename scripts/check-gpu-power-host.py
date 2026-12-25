@@ -241,14 +241,12 @@ def main():
         # Strong (non-weak) definitions are required: Apple ld -fixup_chains emits a chained import
         # for weak function definitions, and XnuPrelink/kc_image.py rejects chained fixup imports.
         cpu = (PACKAGE / 'CpuFreqProbe.cpp').read_text(encoding='utf-8')
-        for needle in (
-            'volatile uint32_t sheng_bright_save = 1u;',
-            'sheng_sched_has_active_gpu_render(void)',
-            'bool sheng_sched_has_active_gpu_render(void) { return false; }',
-        ):
-            if needle not in cpu:
-                raise SystemExit(f'FAIL: CpuFreqProbe.cpp missing strong default {needle!r}')
-            checks += 1
+        if 'volatile uint32_t sheng_bright_save = 1u;' not in cpu:
+            raise SystemExit('FAIL: CpuFreqProbe.cpp missing strong default \'volatile uint32_t sheng_bright_save = 1u;\'')
+        checks += 1
+        if re.search(r'\bsheng_sched_has_active_gpu_render\s*\(', cpu):
+            raise SystemExit('FAIL: CpuFreqProbe.cpp must not define sheng_sched_has_active_gpu_render; patches/xnu-11417/sheng-edge-prime-cpu.patch owns the strong symbol')
+        checks += 1
         for forbidden in (
             'sheng_bright_save __attribute__((weak))',
             '__attribute__((weak)) bool sheng_sched_has_active_gpu_render',
@@ -256,15 +254,26 @@ def main():
             if forbidden in cpu:
                 raise SystemExit(f'FAIL: CpuFreqProbe.cpp weak definition would emit chained import: {forbidden!r}')
             checks += 1
+        edge = (DEVICE / 'patches/xnu-11417/sheng-edge-prime-cpu.patch').read_text(encoding='utf-8')
+        edge_body = '\n'.join(
+            line[1:] for line in edge.replace('\r\n', '\n').split('\n')
+            if line.startswith('+') and not line.startswith('+++')
+        )
+        if 'bool\nsheng_sched_has_active_gpu_render(void)' not in edge_body:
+            raise SystemExit('FAIL: sheng-edge-prime-cpu.patch missing strong bool\\nsheng_sched_has_active_gpu_render(void)')
+        checks += 1
+        if re.search(r'__attribute__\(\(weak\)\)[^\n]{0,120}sheng_sched_has_active_gpu_render|sheng_sched_has_active_gpu_render[^\n]{0,120}__attribute__\(\(weak\)\)', edge_body):
+            raise SystemExit('FAIL: sheng-edge-prime-cpu.patch must not weak-define sheng_sched_has_active_gpu_render')
+        checks += 1
         thermal = (PACKAGE / 'ThermalLevel.cpp').read_text(encoding='utf-8')
         if 'volatile uint32_t sheng_system_sleeping __attribute__((weak)) = 0;' not in thermal:
             raise SystemExit('FAIL: ThermalLevel.cpp missing weak sheng_system_sleeping default')
         checks += 1
         # Every weak_import sheng_* symbol referenced by GpuPowerProbe.cpp must have a definition
-        # in the linked archive (CpuFreqProbe/ThermalLevel) or a 0004 reference-kernel stub.
+        # in CpuFreqProbe/ThermalLevel or the XNU sheng-edge-prime-cpu patch (strong, not a stub).
         weak_refs = set(re.findall(r'extern\s+"C"\s+[^;\n]*\b(sheng_[a-z0-9_]+)\b[^;\n]*weak_import', probe))
         weak_refs |= set(re.findall(r'\b(sheng_sched_has_active_gpu_render)\b', probe))
-        definitions = cpu + '\n' + thermal
+        definitions = cpu + '\n' + thermal + '\n' + edge_body
         for sym in sorted(weak_refs):
             if sym not in definitions:
                 raise SystemExit(f'FAIL: GpuPowerProbe weak_import {sym} has no linked definition')
@@ -284,7 +293,12 @@ def main():
             'static char PE_builtin_boot_args[] =' + init + ';\n'
             'int main(void) {\n'
             '    const char *need[] = {"owner-staged-apps=1", "log-video=1", "log-display=1",\n'
-            '        "armcpu-psci-idle=1", "gpu-dcvs-min=1", "gpu-dcvs-active-min=2"};\n'
+            '        "armcpu-psci-idle=1", "gpu-dcvs-min=1", "gpu-dcvs-active-min=2",\n'
+            '        "gpu-dcvs-display-wake=2", "offline-mobile-graphics-load=1",\n'
+            '        "offline-legacy-register=1", "offline-legacy-gop=1", "offline-legacy-unit-scale=3",\n'
+            '        "offline-legacy-pm=1", "offline-legacy-validate=1", "offline-legacy-transfer=1",\n'
+            '        "offline-legacy-cpu-present=1", "offline-legacy-phase=4", "offline-key-events=1",\n'
+            '        "offline-hid-input=1", "offline-hid-home=1"};\n'
             '    for (unsigned i = 0; i < sizeof(need) / sizeof(need[0]); ++i) {\n'
             '        if (!strstr(PE_builtin_boot_args, need[i])) {\n'
             '            fprintf(stderr, "missing %s\\n", need[i]);\n'

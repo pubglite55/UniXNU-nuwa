@@ -1,23 +1,234 @@
-Prefer an idle Prime core on PSET_AMP_P when edge-prime-cpu=<cpu> is set.
+Prefer an idle Prime core on PSET_AMP_P when edge-prime-cpu=<cpu> is set,
+and track active GPU render client leases (250 ms lock-free seqlock table)
+for Prime core reservation and GpuPowerProbe/ArmCpu render-state consumers.
+Backported cleanly to xnu-11417 without xnu-12377 sched_clutch or struct thread ABI changes.
 
+diff --git a/osfmk/kern/sched_prim.c b/osfmk/kern/sched_prim.c
+index e48077a..ceae39c 100644
 --- a/osfmk/kern/sched_prim.c
 +++ b/osfmk/kern/sched_prim.c
-@@ -166,6 +166,27 @@
+@@ -277,6 +277,233 @@ TUNABLE_DEV_WRITEABLE(int, safe_fixed_multiplier, "safe_fixed_multiplier", SAFE_
  
  #define         MAX_POLL_QUANTA                 2
  TUNABLE(int, max_poll_quanta, "poll", MAX_POLL_QUANTA);
 +TUNABLE(int, sheng_edge_prime_cpu, "edge-prime-cpu", -1);
++TUNABLE(int, sheng_edge_gpu_render_boost, "edge-gpu-render-boost", 1);
++
++#define SHENG_GPU_RENDER_SLOTS 8
++struct sheng_gpu_render_slot {
++	uint32_t seq;
++	uint64_t tid;
++	uint64_t tg_id;
++	uint64_t expire_abs;
++};
++static struct sheng_gpu_render_slot sheng_gpu_render_slots[SHENG_GPU_RENDER_SLOTS];
++static uint32_t sheng_gpu_render_wlock;
++static uint64_t sheng_gpu_render_lease_abs;
++static uint64_t sheng_gpu_render_max_expire;
++
++void sheng_sched_note_gpu_client_thread(void);
++bool sheng_sched_has_active_gpu_render(void);
++bool sheng_sched_tg_is_gpu_render(uint64_t tg_id);
++
++void
++sheng_sched_note_gpu_client_thread(void)
++{
++	if (!sheng_edge_gpu_render_boost) {
++		return;
++	}
++	thread_t self = current_thread();
++	if (self == THREAD_NULL) {
++		return;
++	}
++	const uint64_t tid = thread_tid(self);
++	if (tid == 0) {
++		return;
++	}
++	uint64_t tg_id = 0;
++#if CONFIG_THREAD_GROUPS
++	struct thread_group *tg = thread_group_get(self);
++	if (tg != NULL) {
++		tg_id = thread_group_get_id(tg);
++	}
++#endif
++	uint64_t lease = os_atomic_load(&sheng_gpu_render_lease_abs, relaxed);
++	if (lease == 0) {
++		nanoseconds_to_absolutetime(250ULL * NSEC_PER_MSEC, &lease);
++		os_atomic_store(&sheng_gpu_render_lease_abs, lease, relaxed);
++	}
++	const uint64_t now = mach_absolute_time();
++	const uint64_t expire = now + lease;
++
++	disable_preemption();
++	if (!os_atomic_cmpxchg(&sheng_gpu_render_wlock, 0u, 1u, acquire)) {
++		enable_preemption();
++		return;
++	}
++	int target = -1;
++	int expired_slot = -1;
++	uint64_t oldest_exp = UINT64_MAX;
++	int oldest_slot = 0;
++	for (int i = 0; i < SHENG_GPU_RENDER_SLOTS; ++i) {
++		const uint64_t stid = sheng_gpu_render_slots[i].tid;
++		const uint64_t sexp = sheng_gpu_render_slots[i].expire_abs;
++		if (stid == tid) {
++			target = i;
++			break;
++		}
++		if (stid == 0 || sexp <= now) {
++			if (expired_slot < 0) {
++				expired_slot = i;
++			}
++		}
++		if (sexp < oldest_exp) {
++			oldest_exp = sexp;
++			oldest_slot = i;
++		}
++	}
++	if (target < 0) {
++		target = expired_slot >= 0 ? expired_slot : oldest_slot;
++	}
++	struct sheng_gpu_render_slot *s = &sheng_gpu_render_slots[target];
++	if (s->tid == tid && s->tg_id == tg_id) {
++		os_atomic_store(&s->expire_abs, expire, release);
++	} else {
++		const uint32_t seq = os_atomic_load(&s->seq, relaxed);
++		os_atomic_store(&s->seq, seq + 1u, relaxed);
++		os_atomic_thread_fence(release);
++		os_atomic_store(&s->tid, tid, relaxed);
++		os_atomic_store(&s->tg_id, tg_id, relaxed);
++		os_atomic_store(&s->expire_abs, expire, relaxed);
++		os_atomic_store(&s->seq, seq + 2u, release);
++	}
++	if (expire > os_atomic_load(&sheng_gpu_render_max_expire, relaxed)) {
++		os_atomic_store(&sheng_gpu_render_max_expire, expire, release);
++	}
++	os_atomic_store(&sheng_gpu_render_wlock, 0u, release);
++	enable_preemption();
++}
++
++bool
++sheng_sched_has_active_gpu_render(void)
++{
++	if (!sheng_edge_gpu_render_boost) {
++		return false;
++	}
++	const uint64_t max_exp = os_atomic_load(&sheng_gpu_render_max_expire, acquire);
++	return max_exp != 0 && mach_absolute_time() < max_exp;
++}
++
++bool
++sheng_sched_tg_is_gpu_render(uint64_t tg_id)
++{
++	if (!sheng_edge_gpu_render_boost || tg_id == 0) {
++		return false;
++	}
++	const uint64_t now = mach_absolute_time();
++	if (os_atomic_load(&sheng_gpu_render_max_expire, acquire) <= now) {
++		return false;
++	}
++	for (int i = 0; i < SHENG_GPU_RENDER_SLOTS; ++i) {
++		const struct sheng_gpu_render_slot *s = &sheng_gpu_render_slots[i];
++		const uint32_t s1 = os_atomic_load(&s->seq, acquire);
++		if ((s1 & 1u) != 0u) {
++			continue;
++		}
++		const uint64_t stg = os_atomic_load(&s->tg_id, relaxed);
++		const uint64_t sexp = os_atomic_load(&s->expire_abs, relaxed);
++		os_atomic_thread_fence(acquire);
++		const uint32_t s2 = os_atomic_load(&s->seq, relaxed);
++		if (s1 == s2 && stg == tg_id && sexp > now) {
++			return true;
++		}
++	}
++	return false;
++}
++
++#if __AMP__
++static inline bool
++sheng_sched_tid_is_gpu_render(uint64_t tid, uint64_t now)
++{
++	if (!sheng_edge_gpu_render_boost || tid == 0) {
++		return false;
++	}
++	if (os_atomic_load(&sheng_gpu_render_max_expire, acquire) <= now) {
++		return false;
++	}
++	for (int i = 0; i < SHENG_GPU_RENDER_SLOTS; ++i) {
++		const struct sheng_gpu_render_slot *s = &sheng_gpu_render_slots[i];
++		const uint32_t s1 = os_atomic_load(&s->seq, acquire);
++		if ((s1 & 1u) != 0u) {
++			continue;
++		}
++		const uint64_t stid = os_atomic_load(&s->tid, relaxed);
++		const uint64_t sexp = os_atomic_load(&s->expire_abs, relaxed);
++		os_atomic_thread_fence(acquire);
++		const uint32_t s2 = os_atomic_load(&s->seq, relaxed);
++		if (s1 == s2 && stid == tid && sexp > now) {
++			return true;
++		}
++	}
++	return false;
++}
++
++/* Returns 0 (other), 1 (foreground), 2 (UI-critical TG), or 3 (active GPU render thread). */
++static inline uint32_t
++sheng_sched_thread_prime_role(thread_t thread)
++{
++	if (thread == THREAD_NULL) {
++		return 0u;
++	}
++	if (sheng_edge_gpu_render_boost) {
++		const uint64_t now = mach_absolute_time();
++		if (sheng_sched_tid_is_gpu_render(thread_tid(thread), now)) {
++			return 3u;
++		}
++	}
++#if CONFIG_THREAD_GROUPS
++	struct thread_group *tg = thread_group_get(thread);
++	if (tg != NULL && (thread_group_get_flags(tg) & THREAD_GROUP_FLAGS_CRITICAL) != 0u) {
++		return 2u;
++	}
++#endif
++	if (thread->sched_pri >= BASEPRI_FOREGROUND) {
++		return 1u;
++	}
++	return 0u;
++}
++
++/* Reserve Prime core for active GPU render threads (role >= 3) while a lease is active and
++ * at least one Gold core is recommended; starvation-free and never blocks RT threads. */
++static inline bool
++sheng_prime_reserved_for_render(processor_set_t pset, thread_t thread, uint32_t role)
++{
++	if (pset == PROCESSOR_SET_NULL || pset->pset_type != PSET_AMP_P ||
++	    sheng_edge_prime_cpu < 0 || sheng_edge_prime_cpu >= 64 ||
++	    !sheng_edge_gpu_render_boost || thread->sched_pri >= BASEPRI_RTQUEUES || role >= 3u) {
++		return false;
++	}
++	return (pset->recommended_bitmask & ~(1ULL << sheng_edge_prime_cpu)) != 0 &&
++	       sheng_sched_has_active_gpu_render();
++}
++#endif /* __AMP__ */
 +
 +static inline int
-+sched_pick_idle_cpu(processor_set_t pset, uint64_t map, int last_chosen, bool use_next)
++sched_pick_idle_cpu(processor_set_t pset, uint64_t map, int last_chosen, bool use_next, thread_t thread)
 +{
 +#if __AMP__
-+	if (pset->pset_type == PSET_AMP_P && sheng_edge_prime_cpu >= 0 && sheng_edge_prime_cpu < 64 &&
-+	    (map & (1ULL << sheng_edge_prime_cpu)) != 0) {
-+		return sheng_edge_prime_cpu;
++	if (pset->pset_type == PSET_AMP_P && sheng_edge_prime_cpu >= 0 && sheng_edge_prime_cpu < 64) {
++		const uint64_t prime_bit = 1ULL << sheng_edge_prime_cpu;
++		const uint32_t role = sheng_sched_thread_prime_role(thread);
++		if (sheng_prime_reserved_for_render(pset, thread, role)) {
++			if ((map & ~prime_bit) != 0) {
++				map &= ~prime_bit;
++			}
++		} else if ((map & prime_bit) != 0) {
++			return sheng_edge_prime_cpu;
++		}
 +	}
 +#else
 +	(void)pset;
++	(void)thread;
 +#endif
 +	if (use_next) {
 +		int cpuid = lsb_next(map, last_chosen);
@@ -30,7 +241,32 @@ Prefer an idle Prime core on PSET_AMP_P when edge-prime-cpu=<cpu> is set.
  
  #define         SCHED_POLL_YIELD_SHIFT          4               /* 1/16 */
  int             sched_poll_yield_shift = SCHED_POLL_YIELD_SHIFT;
-@@ -5219,10 +5240,7 @@
+@@ -5836,6 +6063,24 @@ choose_processor(
+ 					 * that needn't be avoided, don't continue running on the same core.
+ 					 */
+ 					if (!(bit_test(processor->processor_set->perfcontrol_cpu_migration_bitmask, processor->cpu_id) && non_avoided_idle_map != 0)) {
++#if __AMP__
++						if (pset->pset_type == PSET_AMP_P && sheng_edge_prime_cpu >= 0 && sheng_edge_prime_cpu < 64 &&
++						    thread->sched_pri < BASEPRI_RTQUEUES) {
++							const uint64_t prime_bit = 1ULL << sheng_edge_prime_cpu;
++							const uint32_t role = sheng_sched_thread_prime_role(thread);
++							const uint64_t avail_idle = non_avoided_idle_map != 0 ? non_avoided_idle_map : idle_map;
++							if (role >= 3u && processor->cpu_id != sheng_edge_prime_cpu &&
++							    (avail_idle & prime_bit) != 0) {
++								return processor_array[sheng_edge_prime_cpu];
++							}
++							if (processor->cpu_id == sheng_edge_prime_cpu &&
++							    sheng_prime_reserved_for_render(pset, thread, role) &&
++							    (avail_idle & ~prime_bit) != 0) {
++								processor = PROCESSOR_NULL;
++								break;
++							}
++						}
++#endif
+ 						return processor;
+ 					}
+ 				}
+@@ -5985,10 +6230,7 @@ no_available_cpus:
  		/*
  		 * Look at the preferred cores first.
  		 */
@@ -38,11 +274,11 @@ Prefer an idle Prime core on PSET_AMP_P when edge-prime-cpu=<cpu> is set.
 -		if (cpuid < 0) {
 -			cpuid = lsb_first(preferred_idle_map);
 -		}
-+		int cpuid = sched_pick_idle_cpu(pset, preferred_idle_map, pset->cpu_preferred_last_chosen, true);
++		int cpuid = sched_pick_idle_cpu(pset, preferred_idle_map, pset->cpu_preferred_last_chosen, true, thread);
  		if (cpuid >= 0) {
  			processor = processor_array[cpuid];
  			pset->cpu_preferred_last_chosen = cpuid;
-@@ -5234,10 +5252,7 @@
+@@ -6000,10 +6242,7 @@ no_available_cpus:
  		 */
  		if (pset->perfcontrol_cpu_migration_bitmask != 0) {
  			uint64_t non_avoided_idle_map = idle_map & ~pset->perfcontrol_cpu_migration_bitmask;
@@ -50,16 +286,16 @@ Prefer an idle Prime core on PSET_AMP_P when edge-prime-cpu=<cpu> is set.
 -			if (cpuid < 0) {
 -				cpuid = lsb_first(non_avoided_idle_map);
 -			}
-+			cpuid = sched_pick_idle_cpu(pset, non_avoided_idle_map, pset->cpu_preferred_last_chosen, true);
++			cpuid = sched_pick_idle_cpu(pset, non_avoided_idle_map, pset->cpu_preferred_last_chosen, true, thread);
  			if (cpuid >= 0) {
  				processor = processor_array[cpuid];
  				pset->cpu_preferred_last_chosen = cpuid;
-@@ -5248,7 +5263,7 @@
+@@ -6014,7 +6253,7 @@ no_available_cpus:
  		/*
  		 * Fall back to any remaining idle cores if none of the preferred ones and non-avoided ones are available.
  		 */
 -		cpuid = lsb_first(idle_map);
-+		cpuid = sched_pick_idle_cpu(pset, idle_map, -1, false);
++		cpuid = sched_pick_idle_cpu(pset, idle_map, -1, false, thread);
  		if (cpuid >= 0) {
  			processor = processor_array[cpuid];
  			return processor;

@@ -1,16 +1,8 @@
-Open Wi-Fi control_port fix, omit empty password TLV, and join diagnostics (nuwa).
-
-- Only set assoc_request.crypto.control_port* for WPA/RSN/SAE (wpa_versions || akm || pairwise),
-  leaving control_port false for Open networks (key_mgmt=NONE) matching upstream driver_nl80211.
-- Omit NW_CONTROL_ATTR_PASSWORD on Open joins (password_length == 0).
-- Log secret-free auth/assoc/port/disconnect/scan-abort diagnostics.
-- Update cfg80211_control_test.c to verify both WPA (control_port=true) and Open (control_port=false).
-
 diff --git a/src/nw_cfg80211_control.c b/src/nw_cfg80211_control.c
-index 29c44db..06b134e 100644
+index 0000000..0000001 100644
 --- a/src/nw_cfg80211_control.c
 +++ b/src/nw_cfg80211_control.c
-@@ -180,6 +180,7 @@ static int authenticate(struct cfg80211_registered_device *rdev, const struct nw
+@@ -180,6 +180,7 @@
    if (!auth_request.bss) return -ENOENT;
    auth_request.ie = nw_control_get(request, NW_CONTROL_ATTR_IE, &auth_request.ie_len);
    int result = cfg80211_mlme_auth(rdev, primary, &auth_request);
@@ -18,7 +10,7 @@ index 29c44db..06b134e 100644
    cfg80211_put_bss(&rdev->wiphy, auth_request.bss);
    return result;
  }
-@@ -209,12 +210,18 @@ static int associate(struct cfg80211_registered_device *rdev, const struct nw_co
+@@ -209,12 +210,18 @@
    assoc_request.crypto.cipher_group = group;
    if (pairwise) { assoc_request.crypto.n_ciphers_pairwise = 1; assoc_request.crypto.ciphers_pairwise[0] = pairwise; }
    if (akm) { assoc_request.crypto.n_akm_suites = 1; assoc_request.crypto.akm_suites[0] = akm; }
@@ -43,25 +35,27 @@ index 29c44db..06b134e 100644
      /* Upstream uses a nonzero owner marker to route control-port frames.
       * The actual 64-bit owner is checked by the native broker above. */
 diff --git a/src/nw_mainline.c b/src/nw_mainline.c
-index 7fbeed2..dd09a33 100644
+index 0000000..0000001 100644
 --- a/src/nw_mainline.c
 +++ b/src/nw_mainline.c
-@@ -130,6 +130,7 @@ static void event(unsigned operation, int result, const struct nw_control_view *
+@@ -351,6 +351,7 @@
    struct net_device *dev = nw_cfg80211_primary();
    uint32_t value; size_t length;
    if (operation == NW_CONTROL_SCAN_DONE) {
 +    if (result != NW_CONTROL_OK) lx_log(4, "wifi: scan aborted status=%d", result);
-     if (dev) scan_snapshot(dev);
-     lx_shared_spin_lock(&boundary_lock); scan_waiting = false; if (status.state == NW_STA_SCANNING) status.state = NW_STA_IDLE; lx_shared_spin_unlock(&boundary_lock);
-     nw_wifi_stats.scans++; if (nw_events.scan_done) nw_events.scan_done(); return;
-@@ -146,10 +147,13 @@ static void event(unsigned operation, int result, const struct nw_control_view *
+     if (dev) {
+       scan_snapshot(dev);
+       apply_country_from_scan(dev);
+@@ -376,12 +377,15 @@
      break;
    }
    case NW_CONTROL_ASSOC_RESULT: {
 +    value = 0;
      if (nw_control_get_u32(view, NW_CONTROL_ATTR_STATUS_CODE, &value) || value) {
        join_waiting = false;
+       if (!ui.operation) { memzero_explicit(&ui, sizeof(ui)); ui.operation = NW_CONTROL_DISCONNECT_REQUEST; }
        clear_connection(NW_STA_IDLE); status.result = NW_RES_REJECTED;
+       sync_p2p_coex_locked();
 -      lx_shared_spin_unlock(&boundary_lock); if (nw_events.connect_done) nw_events.connect_done(NW_RES_REJECTED); return;
 +      lx_shared_spin_unlock(&boundary_lock);
 +      lx_log(4, "wifi: assoc rejected status=%u", value);
@@ -69,12 +63,13 @@ index 7fbeed2..dd09a33 100644
      }
      status.state = NW_STA_KEYS;
      const void *address = nw_control_get(view, NW_CONTROL_ATTR_BSSID, &length);
-@@ -158,13 +162,18 @@ static void event(unsigned operation, int result, const struct nw_control_view *
+@@ -390,14 +394,20 @@
      for (unsigned i = 0; i < bss_count; i++) if (ether_addr_equal(bsses[i].bssid, status.bssid)) { status.signal_dbm = bsses[i].signal_dbm; break; }
      if (!nw_control_get_u32(view, NW_CONTROL_ATTR_SIGNAL, &value) && (s32)value >= -127 && (s32)value < 0)
        status.signal_dbm = (s32)value;
 -    break;
 +    u32 assoc_freq = status.freq_mhz; s32 assoc_rssi = status.signal_dbm;
++    sync_p2p_coex_locked();
 +    lx_shared_spin_unlock(&boundary_lock);
 +    lx_log(6, "wifi: assoc ok freq=%u rssi=%d", assoc_freq, assoc_rssi);
 +    return;
@@ -83,6 +78,7 @@ index 7fbeed2..dd09a33 100644
      if (result && status.state != NW_STA_UP) {
        join_waiting = false;
        status.state = NW_STA_UP; status.result = NW_RES_OK;
+       sync_p2p_coex_locked();
 -      lx_shared_spin_unlock(&boundary_lock); if (nw_events.connect_done) nw_events.connect_done(NW_RES_OK); return;
 +      lx_shared_spin_unlock(&boundary_lock);
 +      lx_log(6, "wifi: port authorized=1 (link up)");
@@ -90,7 +86,7 @@ index 7fbeed2..dd09a33 100644
      }
      if (!result && status.state == NW_STA_UP) {
        clear_connection(NW_STA_IDLE); epoch++;
-@@ -189,6 +198,10 @@ static void event(unsigned operation, int result, const struct nw_control_view *
+@@ -429,6 +439,10 @@
      if (notify && nw_events.link_lost) {
        value = 0; nw_control_get_u32(view, NW_CONTROL_ATTR_REASON, &value); nw_events.link_lost(value);
      }
@@ -101,16 +97,16 @@ index 7fbeed2..dd09a33 100644
      if (failed_join && nw_events.connect_done) nw_events.connect_done(NW_RES_REJECTED);
      return;
    }
-@@ -201,6 +214,8 @@ static void event(unsigned operation, int result, const struct nw_control_view *
-       join_waiting = false;
-       clear_connection(NW_STA_IDLE); status.result = status_result(result);
-       int completion = status.result; lx_shared_spin_unlock(&boundary_lock);
+@@ -447,6 +461,8 @@
+       int completion = status.result;
+       sync_p2p_coex_locked();
+       lx_shared_spin_unlock(&boundary_lock);
 +      value = 0; nw_control_get_u32(view, NW_CONTROL_ATTR_REASON, &value);
 +      lx_log(4, "wifi: supplicant fail status=%d op=%u", result, value);
        if (nw_events.connect_done) nw_events.connect_done(completion); return;
      }
      break;
-@@ -398,7 +413,7 @@ void nw_mainline_run(void) {
+@@ -898,7 +914,7 @@
        if (!result) {
          nw_cfg80211_event_begin(&b, bytes, sizeof(bytes), pending.operation, 0);
          result = nw_control_put(&b, NW_CONTROL_ATTR_SSID, pending.ssid, pending.ssid_length) ||
@@ -120,10 +116,10 @@ index 7fbeed2..dd09a33 100644
            (pending.has_bssid && nw_control_put(&b, NW_CONTROL_ATTR_BSSID, pending.bssid, ETH_ALEN));
        }
 diff --git a/tests/cfg80211_control_test.c b/tests/cfg80211_control_test.c
-index 82749a5..a2bad51 100644
+index 0000000..0000001 100644
 --- a/tests/cfg80211_control_test.c
 +++ b/tests/cfg80211_control_test.c
-@@ -71,8 +71,13 @@ int cfg80211_mlme_auth(struct cfg80211_registered_device *device, struct net_dev
+@@ -74,8 +74,13 @@
  int cfg80211_mlme_assoc(struct cfg80211_registered_device *device, struct net_device *dev,
    struct cfg80211_assoc_request *request, struct netlink_ext_ack *extack) {
    (void)extack; locked(); assert(device == rdev && dev == primary && request->bss == &bss[0].pub);

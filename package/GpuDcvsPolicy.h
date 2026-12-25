@@ -9,6 +9,7 @@
 
 enum {
     SHENG_GPU_TOP = 8u,
+    SHENG_GPU_SPAN_MAX = 8u,
     SHENG_GPU_THERMAL_GROUP_GPU = 4u,
     SHENG_GPU_THERMAL_NONE = (-2147483647 - 1),
     SHENG_GPU_PM_AUTO = 0u,
@@ -18,6 +19,10 @@ enum {
     SHENG_GPU_DISPLAY_WAKE_DESKTOP = 1u,
     SHENG_GPU_DISPLAY_WAKE_ALWAYS = 2u
 };
+
+/* Upstream Linux drivers/gpu/drm/msm/msm_gpu_devfreq.c (.polling_ms = 50):
+ * a single sample >= 50 ms already covers a full devfreq evaluation window. */
+#define SHENG_GPU_POLL_WINDOW_NS 50000000ull
 
 #ifdef __APPLE__
 #define SHENG_GPU_RO_CONST __attribute__((section("__DATA_CONST,__const")))
@@ -63,6 +68,7 @@ typedef struct {
 typedef struct {
     unsigned down;
     bool cooling;
+    uint8_t warm_cap;
 } ShengGpuDcvsState;
 
 typedef struct {
@@ -121,6 +127,105 @@ static inline void sheng_gpu_dcvs_set_display_wake_mode(ShengGpuDcvsConfig *cfg,
     if (mode > SHENG_GPU_DISPLAY_WAKE_ALWAYS) mode = SHENG_GPU_DISPLAY_WAKE_ALWAYS;
     cfg->display_wake_mode = mode;
     cfg->display_wake = (mode != SHENG_GPU_DISPLAY_WAKE_OFF);
+}
+
+/* Default gpu-dcvs-display-wake mode:
+ * - macOS (XNU_TARGET_OS_OSX): DESKTOP (1) suppresses display_wake during non-WindowServer 3D apps.
+ * - iOS (!XNU_TARGET_OS_OSX): ALWAYS (2) because SpringBoard, MobileSafari, and WebKit.GPU submit
+ *   Metal directly (isRenderServer() only excludes backboardd), so DESKTOP mode would suppress
+ *   display_wake during interactive UI/browser frames. */
+static inline unsigned sheng_gpu_dcvs_default_display_wake_mode(bool is_osx)
+{
+    return is_osx ? SHENG_GPU_DISPLAY_WAKE_DESKTOP : SHENG_GPU_DISPLAY_WAKE_ALWAYS;
+}
+
+typedef struct {
+    uint64_t busy[SHENG_GPU_SPAN_MAX];
+    uint64_t ns[SHENG_GPU_SPAN_MAX];
+    uint64_t work[SHENG_GPU_SPAN_MAX];
+    unsigned span;
+    unsigned at;
+    unsigned active_mask;
+} ShengGpuDcvsSpan;
+
+typedef struct {
+    uint64_t sum_busy;
+    uint64_t sum_ns;
+    uint64_t sum_work;
+    uint64_t need_mhz;
+    uint32_t busy_pm;
+    unsigned span_active;
+} ShengGpuDcvsSpanSample;
+
+static inline void sheng_gpu_dcvs_span_reset(ShengGpuDcvsSpan *s)
+{
+    if (!s) return;
+    for (unsigned i = 0u; i < SHENG_GPU_SPAN_MAX; ++i) {
+        s->busy[i] = 0ull;
+        s->ns[i] = 0ull;
+        s->work[i] = 0ull;
+    }
+    s->at = 0u;
+    s->active_mask = 0u;
+}
+
+static inline void sheng_gpu_dcvs_span_init(ShengGpuDcvsSpan *s, unsigned span)
+{
+    if (!s) return;
+    if (span < 1u) span = 1u;
+    if (span > SHENG_GPU_SPAN_MAX) span = SHENG_GPU_SPAN_MAX;
+    s->span = span;
+    sheng_gpu_dcvs_span_reset(s);
+}
+
+/* Record one GPU busy sample into the rolling span window (msm_gpu_devfreq .polling_ms = 50 parity).
+ * When a single sample already spans >= 50 ms (e.g. 100 ms idle-floor poll), clear prior stale slots
+ * and active_mask before recording so a burst is judged directly against the 50% busy formula
+ * (need = sum_work * 2 / sum_ns) instead of being diluted 3x-7x across prior 100 ms idle sleeps.
+ * Likewise, clear any prior >= 50 ms slow-poll slot when resuming fast (< 50 ms) polling. */
+static inline ShengGpuDcvsSpanSample sheng_gpu_dcvs_span_record(
+    ShengGpuDcvsSpan *s,
+    uint64_t busy_ns,
+    uint64_t ns,
+    uint32_t cur_mhz,
+    bool active)
+{
+    ShengGpuDcvsSpanSample out = {0ull, 0ull, 0ull, 0ull, 0u, 0u};
+    if (!s || !ns) return out;
+    unsigned span = s->span;
+    if (span < 1u) span = 1u;
+    if (span > SHENG_GPU_SPAN_MAX) span = SHENG_GPU_SPAN_MAX;
+    s->span = span;
+    if (busy_ns > ns) busy_ns = ns;
+
+    bool clear_prior = (ns >= SHENG_GPU_POLL_WINDOW_NS);
+    if (!clear_prior) {
+        for (unsigned i = 0u; i < span; ++i) {
+            if (s->ns[i] >= SHENG_GPU_POLL_WINDOW_NS) {
+                clear_prior = true;
+                break;
+            }
+        }
+    }
+    if (clear_prior) sheng_gpu_dcvs_span_reset(s);
+
+    s->busy[s->at] = busy_ns;
+    s->ns[s->at] = ns;
+    s->work[s->at] = busy_ns * (uint64_t)cur_mhz;
+    s->at = (s->at + 1u) % span;
+    s->active_mask = ((s->active_mask << 1) | (active ? 1u : 0u)) & ((1u << span) - 1u);
+
+    for (unsigned i = 0u; i < span; ++i) {
+        out.sum_busy += s->busy[i];
+        out.sum_ns += s->ns[i];
+        out.sum_work += s->work[i];
+    }
+    out.span_active = s->active_mask;
+    if (out.sum_ns) {
+        out.busy_pm = (uint32_t)(out.sum_busy * 1000ull / out.sum_ns);
+        out.need_mhz = (out.sum_work * 2ull) / out.sum_ns;
+    }
+    return out;
 }
 
 static inline void sheng_gpu_dcvs_set_cpuss_thermal_cap(ShengGpuDcvsConfig *cfg, bool enabled)
@@ -248,7 +353,7 @@ static inline unsigned sheng_gpu_dcvs_poll_ms(bool panel_off, bool idle_at_floor
 
 static inline bool sheng_gpu_dcvs_eligible(const ShengGpuDcvsConfig *cfg, bool cooling, int32_t gpu_mc, unsigned cur)
 {
-    const unsigned top = (cfg->max_level >= 1u && cfg->max_level <= SHENG_GPU_TOP) ? cfg->max_level : static_cast<unsigned>(SHENG_GPU_TOP);
+    const unsigned top = (cfg->max_level >= 1u && cfg->max_level <= SHENG_GPU_TOP) ? cfg->max_level : (unsigned)SHENG_GPU_TOP;
     const int32_t resume_mc = cfg->max_mc - cfg->hyst_mc;
     return cfg->display_wake && !cooling && (gpu_mc == SHENG_GPU_THERMAL_NONE || gpu_mc < resume_mc) && cur < top;
 }
@@ -259,7 +364,7 @@ static inline ShengGpuDcvsDecision sheng_gpu_dcvs_decide(
     ShengGpuDcvsState *st)
 {
     ShengGpuDcvsDecision out = {in->cur, 0u, false, false, false, false};
-    const unsigned top = (cfg->max_level >= 1u && cfg->max_level <= SHENG_GPU_TOP) ? cfg->max_level : static_cast<unsigned>(SHENG_GPU_TOP);
+    const unsigned top = (cfg->max_level >= 1u && cfg->max_level <= SHENG_GPU_TOP) ? cfg->max_level : (unsigned)SHENG_GPU_TOP;
     const unsigned tfloor = (cfg->thermal_floor >= 1u && cfg->thermal_floor <= cfg->floor) ? cfg->thermal_floor : cfg->floor;
     const bool display_bound = cfg->display_wake && in->active && in->disp_age_ns <= cfg->display_bound_ns;
 
@@ -327,8 +432,13 @@ static inline ShengGpuDcvsDecision sheng_gpu_dcvs_decide(
      * (L1 = 220 MHz / 2.14 GB/s under runtime effective config) until <= 90 C. */
     const int32_t resume_mc = cfg->max_mc - cfg->hyst_mc;
     if (in->gpu_mc != SHENG_GPU_THERMAL_NONE) {
-        if (in->gpu_mc >= cfg->max_mc) st->cooling = true;
-        else if (in->gpu_mc <= resume_mc) st->cooling = false;
+        if (in->gpu_mc >= cfg->max_mc) {
+            st->cooling = true;
+            st->warm_cap = 0u;
+        } else if (in->gpu_mc <= resume_mc) {
+            st->cooling = false;
+            st->warm_cap = 0u;
+        }
         if (st->cooling) {
             if (out.want > tfloor) {
                 out.want = tfloor;
@@ -342,6 +452,19 @@ static inline ShengGpuDcvsDecision sheng_gpu_dcvs_decide(
             const uint32_t step = (span_levels * headroom + (uint32_t)cfg->hyst_mc / 2u) / (uint32_t)cfg->hyst_mc;
             unsigned limit = warm_floor + (unsigned)step;
             if (limit > top) limit = top;
+            /* Match SM8550 DTS 1 C hysteresis before relaxing an active intermediate warm cap. */
+            if (st->warm_cap != 0u && limit > st->warm_cap) {
+                const int32_t hyst_mc = in->gpu_mc + 1000;
+                if (hyst_mc >= cfg->max_mc) {
+                    limit = st->warm_cap;
+                } else {
+                    const uint32_t h_head = (uint32_t)(cfg->max_mc - hyst_mc);
+                    const uint32_t h_step = (span_levels * h_head + (uint32_t)cfg->hyst_mc / 2u) / (uint32_t)cfg->hyst_mc;
+                    const unsigned h_limit = warm_floor + (unsigned)h_step;
+                    if (h_limit <= st->warm_cap) limit = st->warm_cap;
+                }
+            }
+            st->warm_cap = limit < top ? (uint8_t)limit : 0u;
             if (out.want > limit) {
                 out.want = limit;
                 out.reason = 3u;
@@ -350,6 +473,7 @@ static inline ShengGpuDcvsDecision sheng_gpu_dcvs_decide(
         }
     } else {
         st->cooling = false;
+        st->warm_cap = 0u;
     }
     return out;
 }

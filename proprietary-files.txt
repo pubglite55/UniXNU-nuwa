@@ -11,3 +11,37 @@ nanosic/MCU_Upgrade.bin|9eb7213603474d926d3af1124d3c14d63cbfc58ea2f7f7d9fedc0880
 
 # Video
 qcom/sm8550/sheng/vpu30_4v.mbn|56c41b7b28694d261af67db40fa64a6f7076709171876fcc3abf0ce411506edb
+
+# Additional firmware provenance (managed by dedicated manifests/fetchers, not scripts/extract-files.py).
+# Commented out so scripts/extract-files.py (without --section) does not attempt to fetch non-sheng-firmware
+# paths from the @fetch URL above, while preserving exact provenance and SHA-256 digests in one place.
+
+# GPU (Adreno 740 GMU / SQE / ZAP)
+# Manifest/fetcher: UniXNU scripts/data/adreno-inputs.json -> scripts/fetch-adreno-inputs.py -> .cache/firmware/sheng-gpu/
+# Consumer: scripts/build-adreno740-kits.py
+# Source: https://github.com/ianchb/sheng-firmware (tree 2c1e2729a085c7f0470c855d236e49455c4601f0)
+# Note: a740_zap.mbn is currently the sheng-signed ZAP image; nuwa stock ZAP extraction is tracked in porting.toml.
+# qcom/gmu_gen70200.bin|1a2a419c39046d3141fc5fed5aa7f971de2db40cc7a1d89693c3e26fad64dd98 (66844 bytes)
+# qcom/a740_sqe.fw|6d38046654333a6a5a4ee77ab67abc24e3c0c5c68237513afe98e94da8fc9fcc (75380 bytes)
+# qcom/sm8550/sheng/a740_zap.mbn|4fd56fefa82c82a677b6ce09f24368cba47ed1b110d38860196787fb85cc17b4 (12088 bytes)
+
+# WCN7850 (ath12k Wi-Fi)
+# Manifest/fetcher: firmware/wcn7850/manifest.json -> scripts/build-wifi-userspace.py -> .cache/firmware/wcn7850/
+# Source: https://gitlab.com/kernel-firmware/linux-firmware (revision a4ce85e98a33fa1021c31d1887fc2dffed27e8dd, ath12k/WCN7850/hw2.0)
+# Provenance: Matches installed sheng WFW1 firmware, verified by read-only SHA-256 comparison on 2026-11-04.
+# ath12k/WCN7850/hw2.0/amss.bin|43aadfd3df887f27de74020273aee484bac6a31dd53068f91baf2a9b094d6a68 (6090816 bytes)
+# ath12k/WCN7850/hw2.0/m3.bin|0e72f44df7defc269fe92dcea25d4d409046c04b77d41c510c52879b3dfc1055 (299660 bytes)
+# ath12k/WCN7850/hw2.0/board-2.bin|6a98237c743d864773a547e81e23f0c6dc721dcd7331926bee7381e2152e00fd (2431968 bytes)
+
+# Bluetooth (QCA WCN7850 / WCN6750)
+# Manifest/stager: firmware/bluetooth/manifest.json -> scripts/stage-bluetooth-firmware.py -> .cache/firmware/qca/
+# Source: https://github.com/ianchb/sheng-firmware (commit 053da477a5c338ac28d7c1c869e8c3ff7ca24d11, qca/)
+# qca/hmtbtfw20.tlv|e757354efe4af4260b47ca98da9023e8d90120f3652e836dfb2b72c5d9fb2720 (231484 bytes)
+# qca/hmtnv20.bin|8c54ce84da45b71d8d5ec4063cd3d508a4083e0dd0dfb9e11fb7baed383a51e4 (9036 bytes)
+
+# Sensors (QSH SSC registry pack)
+# Manifest/stager: firmware/sensors/manifest.json -> scripts/stage-sensors-pack.py (committed at firmware/sensors/pack.bin)
+# Format: SSCPACK1 (69 entries: 61 files, 8 dirs; kernel path /private/var/ngpu/firmware/sensors/pack.bin)
+# Source: nuwa super.img dump ROM OS3.0.312.0.WMBCNXM (/odm/etc/sensors/config, /vendor/etc/sensors), packed with UniXNU/QcomQshSensors c6d6e7a
+# Provenance: [unverified] whether ROM OS3.0.312.0.WMBCNXM matches the ROM installed on the target nuwa phone.
+# firmware/sensors/pack.bin|3dc82ba6ff4da9bfdd389004fb2794cf30172e292209b35e12e65e93c0c84673 (194080 bytes)
