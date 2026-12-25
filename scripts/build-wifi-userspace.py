@@ -14,6 +14,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
+import urllib.error
 import urllib.request
 
 root = Path(__file__).resolve().parents[1]
@@ -42,10 +44,32 @@ for name, expected in firmware_manifest.items():
     if source.is_file():
         data = source.read_bytes()
     else:
-        url = (firmware_identity['repository'].rstrip('/') + '/-/raw/' + firmware_identity['revision']
-               + '/' + firmware_identity['directory'].strip('/') + '/' + name)
-        with urllib.request.urlopen(url, timeout=60) as response:
-            data = response.read()
+        directory = firmware_identity['directory'].strip('/')
+        revision = firmware_identity['revision']
+        repository = firmware_identity['repository'].rstrip('/')
+        candidates = [repository + '/-/raw/' + revision + '/' + directory + '/' + name]
+        if repository == 'https://gitlab.com/kernel-firmware/linux-firmware':
+            candidates.append(
+                'https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/'
+                + directory + '/' + name + '?id=' + revision)
+        data = None
+        failure = None
+        for attempt in range(4):
+            url = candidates[attempt % len(candidates)]
+            try:
+                with urllib.request.urlopen(url, timeout=120) as response:
+                    data = response.read()
+                if len(data) != expected['bytes'] or hashlib.sha256(data).hexdigest() != expected['sha256']:
+                    data = None
+                    raise OSError('WCN7850 firmware differs from manifest: ' + name)
+                break
+            except (OSError, TimeoutError, urllib.error.URLError) as error:
+                failure = error
+                print(f'WCN7850 firmware download {name} attempt {attempt + 1}/4 {url}: {error}', file=sys.stderr)
+                if attempt + 1 < 4:
+                    time.sleep((2, 5, 10)[attempt])
+        if data is None:
+            raise SystemExit('WCN7850 firmware download failed: ' + name + ': ' + str(failure))
     if len(data) != expected['bytes'] or hashlib.sha256(data).hexdigest() != expected['sha256']:
         raise SystemExit("WCN7850 firmware differs from manifest: " + name)
     if not source.is_file():
