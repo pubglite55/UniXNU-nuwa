@@ -215,6 +215,7 @@ uint32_t gConnectedApPhyCaps = WIFI_PHY_NONE;
 nw_bss_info gConnectedBss;
 bool gConnectedBssValid;
 char gLastCountry[3];
+bool gAwdlEnabled;  // BSS zero: AWDL stays off unless publish_awdl0 runs (boot-arg awdl=1 only)
 uint64_t continuous_ms() { uint64_t ns = 0; absolutetime_to_nanoseconds(mach_continuous_time(), &ns); return ns / 1000000; }
 bool gUserJoin;  // the wireless daemon joined, left or switched the radio itself: the unattended test join steps aside
 uint32_t gAssociateRequested;  // atomic: the wireless daemon asked for a join since the last power-on; gates the boot auto-join nudge
@@ -625,7 +626,10 @@ void on_rx_packet(void *context, size_t length, nw_packet_reader reader) {
 }
 int flat_read(void *context, size_t offset, void *destination, size_t length) { memcpy(destination, static_cast<uint8_t *>(context) + offset, length); return 0; }
 void on_rx(const uint8_t *eth, size_t length) { on_rx_packet(const_cast<uint8_t *>(eth), length, flat_read); }
-const struct nw_wifi_events gEvents = { on_scan_done, on_connect_done, on_link_lost, on_rx, flush_rx, on_rx_packet, on_link_update };
+const struct nw_wifi_events gEvents = {
+  on_scan_done, on_connect_done, on_link_lost, on_rx, flush_rx, on_rx_packet, on_link_update,
+  nullptr,  // rx_packet_ex optional; station RX stays on on_rx_packet. AWDL frames use nw_wifi_awdl_events.
+};
 
 // ---- the interface ----
 int mbuf_read(void *context, size_t offset, void *destination, size_t length) { return mbuf_copydata(static_cast<mbuf_t>(context), offset, length, destination); }

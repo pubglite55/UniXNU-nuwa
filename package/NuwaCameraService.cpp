@@ -75,7 +75,7 @@ class AppleH16CamIn : public IOService {
 public:
     bool startCamera();
     IOReturn setProperties(OSObject *properties) override;
-    IOReturn newUserClient(task_t owningTask, void *securityID, UInt32 type, IOUserClient **handler) override;
+    IOReturn newUserClient(task_t owningTask, void *securityID, UInt32 type, OSDictionary *properties, IOUserClient **handler) override;
     void noteOpen(int open_rc, int probe_rc, int start_rc, uint32_t probe_err, uint32_t sensor_err);
 };
 
@@ -431,8 +431,9 @@ IOReturn AppleH16CamIn::setProperties(OSObject *properties)
     return kIOReturnSuccess;
 }
 
-IOReturn AppleH16CamIn::newUserClient(task_t owningTask, void *securityID, UInt32 type, IOUserClient **handler)
+IOReturn AppleH16CamIn::newUserClient(task_t owningTask, void *securityID, UInt32 type, OSDictionary *properties, IOUserClient **handler)
 {
+    (void)properties;
     if (!handler || type != 0u) return kIOReturnUnsupported;
     AppleH16CamInUserClient *uc = OSTypeAlloc(AppleH16CamInUserClient);
     if (!uc) return kIOReturnNoMemory;
