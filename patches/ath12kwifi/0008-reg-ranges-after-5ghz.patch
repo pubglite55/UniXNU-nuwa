@@ -1,0 +1,121 @@
+diff --git a/tools/patches/ath12k-reg-ranges-per-radio.patch b/tools/patches/ath12k-reg-ranges-per-radio.patch
+index 88cb254..8c75282 100644
+--- a/tools/patches/ath12k-reg-ranges-per-radio.patch
++++ b/tools/patches/ath12k-reg-ranges-per-radio.patch
+@@ -56,22 +56,22 @@ Subject: [PATCH] wifi: ath12k: keep per-radio regulatory frequency ranges and pr
+  						  reg_cap->low_5ghz_chan,
+ --- a/reg.c
+ +++ b/reg.c
+-@@ -299,34 +299,51 @@
++@@ -299,43 +299,51 @@ int ath12k_regd_update(struct ath12k *ar, bool init)
+  	ar->freq_range.end_freq = 0;
+  
+  	if (supported_bands & WMI_HOST_WLAN_2GHZ_CAP) {
+ +		const struct ath12k_reg_freq *reg_2g = &ab->reg_freq_2ghz[ar->pdev_idx];
+ +
+  		if (ab->hw_params->single_pdev_only) {
+--			phy_id = ar->pdev->cap.band[WMI_HOST_WLAN_2GHZ_CAP].phy_id;
+-+			phy_id = ar->pdev->cap.band[NL80211_BAND_2GHZ].phy_id;
++ 			phy_id = ar->pdev->cap.band[NL80211_BAND_2GHZ].phy_id;
+  			reg_cap = &ab->hal_reg_cap[phy_id];
+  		}
+  
+ -		freq_low = max(reg_cap->low_2ghz_chan, ab->reg_freq_2ghz.start_freq);
+ -		freq_high = min(reg_cap->high_2ghz_chan, ab->reg_freq_2ghz.end_freq);
+ -
+--		ath12k_mac_update_freq_range(ar, freq_low, freq_high);
++-		if (freq_low <= freq_high)
++-			ath12k_mac_update_freq_range(ar, freq_low, freq_high);
+ +		if (reg_2g->start_freq < reg_2g->end_freq) {
+ +			freq_low = max(reg_cap->low_2ghz_chan, reg_2g->start_freq);
+ +			freq_high = min(reg_cap->high_2ghz_chan, reg_2g->end_freq);
+@@ -80,20 +80,21 @@ Subject: [PATCH] wifi: ath12k: keep per-radio regulatory frequency ranges and pr
+ +		}
+  	}
+  
+--	if (supported_bands & WMI_HOST_WLAN_5GHZ_CAP && !ar->supports_6ghz) {
++-	if (supported_bands & WMI_HOST_WLAN_5GHZ_CAP &&
++-	    (ab->hw_params->single_pdev_only || !ar->supports_6ghz)) {
+ +	if (supported_bands & WMI_HOST_WLAN_5GHZ_CAP) {
+ +		const struct ath12k_reg_freq *reg_5g = &ab->reg_freq_5ghz[ar->pdev_idx];
+ +
+  		if (ab->hw_params->single_pdev_only) {
+--			phy_id = ar->pdev->cap.band[WMI_HOST_WLAN_5GHZ_CAP].phy_id;
+-+			phy_id = ar->pdev->cap.band[NL80211_BAND_5GHZ].phy_id;
++ 			phy_id = ar->pdev->cap.band[NL80211_BAND_5GHZ].phy_id;
+  			reg_cap = &ab->hal_reg_cap[phy_id];
+  		}
+  
+ -		freq_low = max(reg_cap->low_5ghz_chan, ab->reg_freq_5ghz.start_freq);
+ -		freq_high = min(reg_cap->high_5ghz_chan, ab->reg_freq_5ghz.end_freq);
+ -
+--		ath12k_mac_update_freq_range(ar, freq_low, freq_high);
++-		if (freq_low <= freq_high)
++-			ath12k_mac_update_freq_range(ar, freq_low, freq_high);
+ +		if (reg_5g->start_freq < reg_5g->end_freq) {
+ +			freq_low = max(reg_cap->low_5ghz_chan, reg_5g->start_freq);
+ +			freq_high = min(reg_cap->high_5ghz_chan, reg_5g->end_freq);
+@@ -103,16 +104,19 @@ Subject: [PATCH] wifi: ath12k: keep per-radio regulatory frequency ranges and pr
+  	}
+  
+  	if (supported_bands & WMI_HOST_WLAN_5GHZ_CAP && ar->supports_6ghz) {
+--		freq_low = max(reg_cap->low_5ghz_chan, ab->reg_freq_6ghz.start_freq);
+--		freq_high = min(reg_cap->high_5ghz_chan, ab->reg_freq_6ghz.end_freq);
+ +		const struct ath12k_reg_freq *reg_6g = &ab->reg_freq_6ghz[ar->pdev_idx];
+- 
+--		ath12k_mac_update_freq_range(ar, freq_low, freq_high);
+-+		if (ab->hw_params->single_pdev_only) {
+-+			phy_id = ar->pdev->cap.band[NL80211_BAND_6GHZ].phy_id;
+-+			reg_cap = &ab->hal_reg_cap[phy_id];
+-+		}
+ +
++ 		if (ab->hw_params->single_pdev_only) {
++-			phy_id = ar->pdev->cap.band[NL80211_BAND_5GHZ].phy_id;
+++			phy_id = ar->pdev->cap.band[NL80211_BAND_6GHZ].phy_id;
++ 			reg_cap = &ab->hal_reg_cap[phy_id];
++ 		}
++ 
++-		freq_low = max(reg_cap->low_5ghz_chan, ab->reg_freq_6ghz.start_freq);
++-		freq_high = min(reg_cap->high_5ghz_chan, ab->reg_freq_6ghz.end_freq);
++-
++-		if (freq_low <= freq_high)
++-			ath12k_mac_update_freq_range(ar, freq_low, freq_high);
+ +		if (reg_6g->start_freq < reg_6g->end_freq) {
+ +			freq_low = max(reg_cap->low_5ghz_chan, reg_6g->start_freq);
+ +			freq_high = min(reg_cap->high_5ghz_chan, reg_6g->end_freq);
+@@ -122,7 +126,7 @@ Subject: [PATCH] wifi: ath12k: keep per-radio regulatory frequency ranges and pr
+  	}
+  
+  	/* If one of the radios within ah has already updated the regd for
+-@@ -711,12 +728,16 @@
++@@ -720,12 +728,16 @@ ath12k_reg_build_regd(struct ath12k_base *ab,
+  
+  	/* Reset start and end frequency for each band
+  	 */
+@@ -145,7 +149,7 @@ Subject: [PATCH] wifi: ath12k: keep per-radio regulatory frequency ranges and pr
+  
+  	/* Update reg_rules[] below. Firmware is expected to
+  	 * send these rules in order(2G rules first and then 5G)
+-@@ -728,7 +749,8 @@
++@@ -737,7 +749,8 @@ ath12k_reg_build_regd(struct ath12k_base *ab,
+  			max_bw = min_t(u16, reg_rule->max_bw,
+  				       reg_info->max_bw_2g);
+  			flags = ath12k_get_bw_reg_flags(reg_info->max_bw_2g);
+@@ -155,7 +159,7 @@ Subject: [PATCH] wifi: ath12k: keep per-radio regulatory frequency ranges and pr
+  		} else if (reg_info->num_5g_reg_rules &&
+  			   (j < reg_info->num_5g_reg_rules)) {
+  			reg_rule = reg_info->reg_rules_5g_ptr + j++;
+-@@ -743,7 +765,8 @@
++@@ -752,7 +765,8 @@ ath12k_reg_build_regd(struct ath12k_base *ab,
+  			 */
+  			flags = NL80211_RRF_AUTO_BW |
+  				ath12k_get_bw_reg_flags(reg_info->max_bw_5g);
+@@ -165,7 +169,7 @@ Subject: [PATCH] wifi: ath12k: keep per-radio regulatory frequency ranges and pr
+  		} else if (reg_info->is_ext_reg_event && reg_6ghz_number &&
+  			   (k < reg_6ghz_number)) {
+  			reg_rule = reg_rule_6ghz + k++;
+-@@ -752,7 +775,8 @@
++@@ -761,7 +775,8 @@ ath12k_reg_build_regd(struct ath12k_base *ab,
+  				ath12k_get_bw_reg_flags(max_bw_6ghz);
+  			if (reg_rule->psd_flag)
+  				flags |= NL80211_RRF_PSD;
