@@ -252,7 +252,9 @@ extern "C" int nuwa_sensors_rpc_start(uint32_t log_level) {
     uint64_t pa = kArenaPa;
     if (PE_parse_boot_argn("sensors-rpc-pa", &pa, sizeof pa) && pa) gArenaPa = pa;
     else gArenaPa = kArenaPa;
-    if ((gArenaPa & kPageMask) || (SSR_ARENA_BYTES & (uint32_t)kPageMask) || (SSR_BOUNCE & (uint32_t)kPageMask) ||
+    // SSR_ARENA_BYTES and SSR_BOUNCE 4 KiB alignment is statically enforced above; checking them in
+    // a runtime logical '||' trips Apple Clang -Werror,-Wconstant-logical-operand.
+    if ((gArenaPa & kPageMask) != 0 ||
         gArenaPa >= 0x100000000ULL || gArenaPa > 0x100000000ULL - SSR_ARENA_BYTES) {
         IOLog("[nuwa-sensors] rpc bad arena %#llx\n", gArenaPa);
         native_sensors_rpc[0] = -1;

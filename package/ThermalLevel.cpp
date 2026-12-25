@@ -27,8 +27,8 @@ extern volatile int32_t native_thermal_now[THERMAL_GROUPS];
 extern volatile int32_t native_battery_stats[16];
 // Weak default (0) so static kernel linking succeeds when no sleep-state publisher is linked.
 volatile uint32_t sheng_system_sleeping __attribute__((weak)) = 0;
-// Weak default (0) overridden by ThermalProbe.cpp's stateful pmk8550_xo_therm tier (0/1/2).
-volatile uint32_t native_fuxi_xo_tier __attribute__((weak)) = 0;
+// Strong default (0) until ThermalProbe.cpp wires pmk8550_xo_therm tier (0/1/2); avoids weak-def chained imports.
+volatile uint32_t native_fuxi_xo_tier = 0;
 void sheng_thermal_sample(void);
 int proc_selfpid(void);
 // This file's classes: the build takes the initializer out of __mod_init_func, the probe runs it.
