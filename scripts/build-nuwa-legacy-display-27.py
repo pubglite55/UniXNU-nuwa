@@ -556,7 +556,8 @@ for stem, extra in (
     run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func', f'--globalize-symbol=__GLOBAL__sub_I_{stem}.cpp',
          OUT / (stem + '.o'), late_obj])
     hw_objects.append(late_obj)
-for stem in ('GeniI2c', 'MhiBoot', 'ShengGpr', 'ShengAudioReach', 'NuwaCs35l41'):
+for stem in ('GeniI2c', 'MhiBoot', 'ShengGpr', 'ShengAudioReach', 'NuwaCs35l41', 'ShengScm'):
+    # ShengScm.c: the board's yielding-SCM lock shared by AdspProbe/GpuPowerProbe/VideoProbe (ShengScm.h).
     compile_c(KITS / (stem + '.c'), OUT / (stem + '.o'))
     hw_objects.append(OUT / (stem + '.o'))
 # IR blaster: the ported GENI SPI master (drivers/QcomGeniSpi, UniXNU/QcomGeniSpi eac47ba) and the nuwa board probe.
@@ -1049,6 +1050,8 @@ sources = [
     KITS / 'QcomQmp.c',
     KITS / 'QcomRpmh.c',
     KITS / 'BootResetCore.h',
+    KITS / 'ShengScm.c',
+    KITS / 'ShengScm.h',
     KITS / 'ShengSleep.cpp',
     KITS / 'ShengSleep.h',
     KITS / 'BacklightProbe.cpp',

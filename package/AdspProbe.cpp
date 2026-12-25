@@ -27,6 +27,7 @@ extern "C" {
 #include "QcomQmp.h"
 #include "QcomRpmh.h"
 #include "QcomScm.h"
+#include "ShengScm.h"
 #include "QcomSmem.h"
 #include "QcomSmp2p.h"
 #include "ShengAdsp.h"
@@ -258,12 +259,15 @@ int vote(uint32_t lcx, uint32_t lmx) {
 }
 
 // ---- secure world calls ----
+// Yielding PAS calls, all on the ADSP thread: each attempt holds the board's SCM lock through its resumes (ShengScm.h), not
+// across the busy pause.
 struct ScmResult {int64_t x0; uint64_t x1;};
 ScmResult scm(uint32_t command, uint32_t arginfo, uint64_t a, uint64_t b, uint64_t c) {
     ScmResult result = {-1, 0};
     for (unsigned busy = 0; busy < 20; ++busy) {
         uint64_t function = qcom_scm_fn(QCOM_SCM_SVC_PIL, command), session = 0;
         unsigned resumes = 0;
+        sheng_scm_lock();
         for (;;) {
             register uint64_t x0 __asm__("x0") = function, x1 __asm__("x1") = arginfo, x2 __asm__("x2") = a, x3 __asm__("x3") = b,
                               x4 __asm__("x4") = c, x5 __asm__("x5") = 0, x6 __asm__("x6") = session, x7 __asm__("x7") = 0;
@@ -274,6 +278,7 @@ ScmResult scm(uint32_t command, uint32_t arginfo, uint64_t a, uint64_t b, uint64
             function = QCOM_SCM_INTERRUPTED;  // resume the interrupted call in its session
             session = x6;
         }
+        sheng_scm_unlock();
         if (result.x0 != QCOM_SCM_V2_EBUSY) break;
         IOSleep(30);
     }

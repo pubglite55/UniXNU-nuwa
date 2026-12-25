@@ -15,6 +15,20 @@ extern "C" {
 #include "NuwaHapticsCore.h"
 }
 
+// Shared SPMI PMIC-arbiter (EE 0) serialization with NuwaFlashProbe.cpp. Both probes issue
+// commands through the same arbiter v7 windows; two commands in flight at once returned
+// BR_STATUS_ERRORS (rc=2) at t=18 s on d202b9c. Every br_read8/br_write8 transaction takes
+// this gate, so the haptics and flashlight probes can both initialize at 500 ms safely.
+static IOLock *gSpmGate;
+
+extern "C" void nuwa_spmi_arb_lock(void) {
+    if (gSpmGate) IOLockLock(gSpmGate);
+}
+
+extern "C" void nuwa_spmi_arb_unlock(void) {
+    if (gSpmGate) IOLockUnlock(gSpmGate);
+}
+
 // [0] stage (0 off, 1 mapped, 2 apids found, 3 hw ready, negative error step),
 // [1] cfg APID, [2] ptn APID, [3] hbst APID, [4] cfg_rev2 << 8 | ptn_rev2,
 // [5] is_hv | clamp_5v << 1 | fault << 8, [6] taps_ok, [7] pulses_ok, [8] errors, [9] last_rc
@@ -72,22 +86,26 @@ int findPpid(uint32_t ppid, int *owner_out) {
 int spmiRead8(void *, nuwa_hap_block_t blk, uint8_t reg, uint8_t *val) {
     const unsigned idx = static_cast<unsigned>(blk);
     if (idx >= 3u || gApid[idx] < 0) return -19;
+    nuwa_spmi_arb_lock();
     int rc = br_read8(gObs.va, &gArb, gApid[idx], reg, val);
     for (unsigned retry = 0; rc == 2 && retry < 3u; ++retry) {
         IODelay(50);
         rc = br_read8(gObs.va, &gArb, gApid[idx], reg, val);
     }
+    nuwa_spmi_arb_unlock();
     return rc;
 }
 
 int spmiWrite8(void *, nuwa_hap_block_t blk, uint8_t reg, uint8_t val) {
     const unsigned idx = static_cast<unsigned>(blk);
     if (idx >= 3u || gApid[idx] < 0 || gOwner[idx] != gArb.ee) return -13;
+    nuwa_spmi_arb_lock();
     int rc = br_write8(gChn.va, gApid[idx], reg, val);
     for (unsigned retry = 0; rc == 2 && retry < 3u; ++retry) {
         IODelay(50);
         rc = br_write8(gChn.va, gApid[idx], reg, val);
     }
+    nuwa_spmi_arb_unlock();
     return rc;
 }
 
@@ -115,7 +133,10 @@ void fail(int step, int rc) {
 
 void workerThread(void *, wait_result_t) {
     thread_set_thread_name(current_thread(), "nuwa-haptics");
-    IOSleep(18000);
+    // 500 ms: the SPMI arbiter v7 MMIO is initialized by UEFI; this makes the PM8550B
+    // HAP525_HV ready well before VirtualAudio's ~5.4 s startup window (fuxi
+    // QcomPmicHaptics@f215329 parity; was 18000 ms, which missed the window).
+    IOSleep(500);
 
     gArb.ee = 0;
     if (!mapWindow(gCore, kCore, 0x3000) || !mapWindow(gCnfg, kCnfg, 0x4000)) { fail(1, -12); return; }
@@ -154,7 +175,7 @@ void workerThread(void *, wait_result_t) {
     syncStats(rc);
     if (rc) { fail(5, rc); return; }
 
-    native_haptics_stats[0] = 3;
+    __atomic_store_n(&native_haptics_stats[0], 3, __ATOMIC_RELEASE);
     printf("[nuwa-haptics] PM8550B HAP525_HV ready (130Hz/2200mV): apid=(%d,%d,%d) rev=(%u.%u,ptn=%u,hbst=%#x) hv=%u clamp5v=%u fault=%#x\n",
            gApid[0], gApid[1], gApid[2], gDev.cfg_rev2, gDev.cfg_rev1, gDev.ptn_rev2,
            gDev.hbst_rev, gDev.is_hv, gDev.clamp_5v, gDev.last_fault);
@@ -233,6 +254,7 @@ void workerThread(void *, wait_result_t) {
 extern "C" void nuwa_haptics_probe(void) {
     static bool started = false;
     if (started) return;
+    if (!gSpmGate) gSpmGate = IOLockAlloc();
     int mode = 1;
     PE_parse_boot_argn("haptics", &mode, sizeof(mode));
     if (mode <= 0) {
@@ -252,7 +274,7 @@ extern "C" void nuwa_haptics_probe(void) {
 }
 
 extern "C" int nuwa_haptics_tap(uint32_t strength_milli) {
-    if (native_haptics_stats[0] < 3 || !gLock) return -19;
+    if (__atomic_load_n(&native_haptics_stats[0], __ATOMIC_ACQUIRE) < 3 || !gLock) return -19;
     IOLockLock(gLock);
     gReq.pending = 1;
     gReq.is_tap = 1;
@@ -264,7 +286,7 @@ extern "C" int nuwa_haptics_tap(uint32_t strength_milli) {
 }
 
 extern "C" int nuwa_haptics_pulse(uint32_t strength_milli, uint32_t duration_ms) {
-    if (native_haptics_stats[0] < 3 || !gLock) return -19;
+    if (__atomic_load_n(&native_haptics_stats[0], __ATOMIC_ACQUIRE) < 3 || !gLock) return -19;
     IOLockLock(gLock);
     gReq.pending = 1;
     gReq.is_tap = 0;
@@ -276,7 +298,7 @@ extern "C" int nuwa_haptics_pulse(uint32_t strength_milli, uint32_t duration_ms)
 }
 
 extern "C" int nuwa_haptics_set(uint32_t amp, uint32_t duration_ms) {
-    if (native_haptics_stats[0] < 3 || !gLock) return -19;
+    if (__atomic_load_n(&native_haptics_stats[0], __ATOMIC_ACQUIRE) < 3 || !gLock) return -19;
     if (amp == 0u || duration_ms == 0u) {
         IOLockLock(gLock);
         gReq.stream_pending = 0;

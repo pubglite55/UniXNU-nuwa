@@ -320,9 +320,10 @@ int powerRails(bool shared, bool pcie, bool on = true) {
     // so the active ones are 0 to 2; sleep and wake TCSs are only run by the solver on a low power entry or exit
     const unsigned tcs = 0;
     native_wifi_stats[21] = r[0];
-    // the done interrupt of the active TCSs stays enabled, as the RSC driver leaves it: the latch in the status register needs it.
+    // Enable only TCS 0's completion latch and never touch TCS 2's IRQ bit (shared by CpuFreq/Audio/Touch
+    // via status polling; enabling bit 2 causes an unhandled level-IRQ storm on CPU 0).
     // [26] the DRV's TCS configuration register (TCS count per DRV, commands per TCS), [27] the interrupt enable register afterwards, [28] the DRV id
-    r[kRscTcs / 4] = 7u;
+    r[kRscTcs / 4] = (r[kRscTcs / 4] & ~0x4u) | 1u;
     __asm__ volatile("dsb sy" ::: "memory");
     native_wifi_stats[26] = r[0x0c / 4];
     native_wifi_stats[27] = r[kRscTcs / 4];

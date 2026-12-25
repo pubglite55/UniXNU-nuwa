@@ -242,6 +242,9 @@ struct MemBcmState {
     bool ready;
     bool inFlight;
     unsigned inFlightCmds;
+    uint64_t inFlightStartNs;
+    uint32_t timeouts;
+    uint32_t fails;
     uint32_t pendingTier, pendingMc0, pendingSh0, pendingAcv;
     uint32_t tier, mc0Vote, sh0Vote, acvVote, sends;
 };
@@ -457,9 +460,21 @@ void initMemBcm() {
     if (!gMemBcm.rscMap) return;
     gMemBcm.rscVa = static_cast<uintptr_t>(gMemBcm.rscMap->getVirtualAddress());
     gMemBcm.layout = qcom_rsc_layout(rd32(gMemBcm.rscVa, 0));
+    if (sm8550_apps_smmu_lock && sm8550_apps_smmu_unlock) {
+        AppsSmmuLock tcsInitOwner;
+        if (tcsInitOwner.ready()) {
+            // Shared TCS 2 never enables RSC_DRV_IRQ_ENABLE bit 2: AdspProbe's SPI 5 handler only services TCS 1,
+            // and an enabled bit 2 raises an unhandled level-IRQ storm on CPU 0.
+            wr32(gMemBcm.rscVa, kRscTcsOffset, rd32(gMemBcm.rscVa, kRscTcsOffset) & ~(1u << kRscSharedTcs));
+        }
+    }
     gMemBcm.ready = true;
 }
 
+// Shared TCS 2 does not enable RSC_DRV_IRQ_ENABLE bit 2 (AdspProbe's SPI 5 handler only services TCS 1;
+// enabling bit 2 would trigger an unhandled level-IRQ storm on CPU 0). Confirm completion via either
+// irq_status (if enabled) or the per-TCS hardware status (CONTROLLER_IDLE bit 0) plus CMD_STATUS_COMPL
+// (BIT(16) at cmd_data + 4, matching Linux drivers/soc/qcom/rpmh-rsc.c) for every enabled command slot.
 bool memBcmTcsComplete(unsigned cmdCount) {
     const uint32_t tcsBit = 1u << kRscSharedTcs;
     if (rd32(gMemBcm.rscVa, kRscTcsOffset + gMemBcm.layout.irq_status) & tcsBit) return true;
@@ -473,24 +488,44 @@ bool memBcmTcsComplete(unsigned cmdCount) {
     return cmdCount > 0;
 }
 
+uint64_t bcmNowNs() {
+    uint64_t ns = 0;
+    absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
+    return ns;
+}
+
 void reclaimMemBcmInFlight() {
     if (!gMemBcm.ready || !gMemBcm.rscVa || !gMemBcm.inFlight) return;
-    if (!memBcmTcsComplete(gMemBcm.inFlightCmds)) return;
+    // The governor thread retains the shared SMMU lock until completion; never reacquire here.
+    const bool completed = memBcmTcsComplete(gMemBcm.inFlightCmds);
+    if (!completed) {
+        const uint64_t elapsed = bcmNowNs() - gMemBcm.inFlightStartNs;
+        if (elapsed < 200000000ull) return;
+        // Never leak sm8550_apps_smmu_lock forever if the TCS completion status never latches.
+        ++gMemBcm.timeouts;
+        ++gMemBcm.fails;
+        printf("[nuwa-cpufreq] memBcm TCS timeout after %llu ms (to=%u), releasing AppsSmmuLock\n",
+               (unsigned long long)(elapsed / 1000000ull), gMemBcm.timeouts);
+    }
     QcomRpmhWrite writes[16];
     const unsigned m = qcom_rpmh_finish(&gMemBcm.layout, kRscSharedTcs, writes, 16);
     for (unsigned i = 0; i < m; ++i) wr32(gMemBcm.rscVa, kRscTcsOffset + writes[i].offset, writes[i].value);
-    gMemBcm.tier = gMemBcm.pendingTier;
-    gMemBcm.mc0Vote = gMemBcm.pendingMc0;
-    gMemBcm.sh0Vote = gMemBcm.pendingSh0;
-    gMemBcm.acvVote = gMemBcm.pendingAcv;
-    ++gMemBcm.sends;
+    if (completed) {
+        gMemBcm.tier = gMemBcm.pendingTier;
+        gMemBcm.mc0Vote = gMemBcm.pendingMc0;
+        gMemBcm.sh0Vote = gMemBcm.pendingSh0;
+        gMemBcm.acvVote = gMemBcm.pendingAcv;
+        ++gMemBcm.sends;
+    }
     gMemBcm.inFlight = false;
     gMemBcm.inFlightCmds = 0;
+    gMemBcm.inFlightStartNs = 0;
     if (sm8550_apps_smmu_unlock) sm8550_apps_smmu_unlock();
 }
 
 bool applyMemBcmTier(uint32_t tier) {
     if (!gMemBcm.ready || !gMemBcm.rscVa || tier > 2) return false;
+    if (!sm8550_apps_smmu_lock || !sm8550_apps_smmu_unlock) return false;
     reclaimMemBcmInFlight();
     if (gMemBcm.inFlight) return false;
     static constexpr uint64_t kTierKBps[3] = {0ull, 34400000ull, 68800000ull};
@@ -537,23 +572,31 @@ bool applyMemBcmTier(uint32_t tier) {
     }
     AppsSmmuLock tcsOwner;
     if (!tcsOwner.ready()) return false;
+    wr32(gMemBcm.rscVa, kRscTcsOffset, rd32(gMemBcm.rscVa, kRscTcsOffset) & ~(1u << kRscSharedTcs));
     QcomRpmhWrite writes[16];
     const unsigned n = qcom_rpmh_active_request(&gMemBcm.layout, kRscSharedTcs, addrs, vals, count, writes, 16);
     if (!n) return false;
     for (unsigned i = 0; i < n; ++i) wr32(gMemBcm.rscVa, kRscTcsOffset + writes[i].offset, writes[i].value);
     gMemBcm.inFlight = true;
     gMemBcm.inFlightCmds = count;
+    gMemBcm.inFlightStartNs = bcmNowNs();
     gMemBcm.pendingTier = tier;
     gMemBcm.pendingMc0 = mc0Vote;
     gMemBcm.pendingSh0 = sh0Vote;
     gMemBcm.pendingAcv = acvVote;
+    // This governor thread keeps ownership even when hardware completion is delayed; the 200 ms timeout in
+    // reclaimMemBcmInFlight() releases sm8550_apps_smmu_lock if the TCS completion status never latches.
     tcsOwner.transfer();
     bool done = memBcmTcsComplete(count);
+    for (unsigned spins = 0; !done && spins < 50; ++spins) {
+        IODelay(10);
+        done = memBcmTcsComplete(count);
+    }
     for (unsigned tries = 0; !done && tries < 10; ++tries) {
         IOSleep(1);
         done = memBcmTcsComplete(count);
     }
-    if (!done) return false;
+    if (!done) { ++gMemBcm.fails; return false; }
     reclaimMemBcmInFlight();
     return true;
 }

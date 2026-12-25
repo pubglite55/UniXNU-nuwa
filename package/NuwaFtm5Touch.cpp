@@ -194,7 +194,10 @@ bool rpmhEnableRails() {
                 break;
             }
         }
-        wr32(tcsBase, 0x00u, rd32(tcsBase, 0x00u) | 7u);
+        // Only the chosen TCS needs its completion latch; never enable the shared TCS 2 IRQ bit
+        // (AdspProbe's SPI 5 handler services only TCS 1; bit 2 would raise an unhandled level-IRQ storm on CPU 0).
+        const uint32_t irqBit = chosen == 2u ? 0u : (1u << chosen);
+        wr32(tcsBase, 0x00u, (rd32(tcsBase, 0x00u) & ~0x4u) | irqBit);
         // Enable VDD (ldob12 1.8V) then AVDD (ldom6 3.2V).
         rpmhSend1(tcsBase, chosen, ldob12 + 8u, 7u);
         rpmhSend1(tcsBase, chosen, ldob12 + 0u, 1800u);
