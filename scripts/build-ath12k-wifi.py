@@ -108,7 +108,10 @@ for o in raw_objects:
         if len(parts) == 3 and parts[2] not in keep:
             names.add(parts[2])
 mapping = out / 'rename.txt'
-mapping.write_text(''.join(f'{n} _nwk{n}\n' for n in sorted(names)))
+renames = [f'{n} _nwk{n}\n' for n in sorted(names)]
+mapping.write_text(''.join(renames))
+# WifiAwdl also imports XNU symbols. Only apply the private WiFi ABI renames to it.
+(out / 'wifi-abi-rename.txt').write_text(''.join(row for row in renames if row.startswith('_nw_wifi_')))
 for o in objs:
     shutil.copyfile(raw / o.name, o)
     subprocess.run([str(llvm / 'llvm-objcopy'), f'--redefine-syms={mapping}', str(o)], check=True)

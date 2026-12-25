@@ -575,6 +575,7 @@ wifi_objects = [
     if line.startswith('OBJ ')
 ]
 hw_objects += wifi_objects
+run([llvm / 'llvm-objcopy', '--redefine-syms=' + str(OUT / 'ath12k-wifi/wifi-abi-rename.txt'), OUT / 'WifiAwdl.o'])
 
 # QcaBluetooth is an embedded component in the assembled 22G100 tree.
 # USB builds the shared clock/lock provider, storage builds BluetoothFirmware.c.
