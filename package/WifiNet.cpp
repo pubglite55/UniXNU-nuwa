@@ -1236,6 +1236,8 @@ void publish_registry(const char *ifname) {
   controller->release();
 }
 
+}  // namespace
+
 namespace {
 ifnet_t gAwdlIf;
 uint8_t gAwdlMac[6];
@@ -1680,7 +1682,6 @@ extern "C" void sheng_ethernet_awdl_post_event(uint32_t code, const void *payloa
   IOLockUnlock(lock);
 }
 
-}  // namespace
 #endif  // !SHENG_WIFI_ETHERNET
 namespace {
 
