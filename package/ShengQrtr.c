@@ -217,10 +217,16 @@ void sheng_qrtr_sensor_bind(const ShengQrtrSensor *sensor)
 
 int sheng_qrtr_sensor_send(const uint8_t *data, uint32_t length)
 {
-    if (!data || !length || !__atomic_load_n(&gSensorUp, __ATOMIC_ACQUIRE)) return -1;
-    const uint32_t node = __atomic_load_n(&gSensorNode, __ATOMIC_RELAXED);
-    const uint32_t port = __atomic_load_n(&gSensorPort, __ATOMIC_RELAXED);
-    return qcom_qrtr_send_data(&gQrtr, SHENG_QRTR_SENSOR_PORT, node, port, data, length);
+    int rc = -1;
+    if (data && length && __atomic_load_n(&gSensorUp, __ATOMIC_ACQUIRE)) {
+        const uint32_t node = __atomic_load_n(&gSensorNode, __ATOMIC_RELAXED);
+        const uint32_t port = __atomic_load_n(&gSensorPort, __ATOMIC_RELAXED);
+        rc = qcom_qrtr_send_data(&gQrtr, SHENG_QRTR_SENSOR_PORT, node, port, data, length);
+    }
+    /* Refresh even when the send is refused or the service is down: otherwise qrtr.tx stays stale until the next RX. */
+    native_qrtr_stats[4] = (int32_t)__atomic_load_n(&gQrtr.tx_packets, __ATOMIC_RELAXED);
+    native_qrtr_stats[5] = (int32_t)__atomic_load_n(&gQrtr.tx_refused, __ATOMIC_RELAXED);
+    return rc;
 }
 
 int sheng_qrtr_sensor_status(uint32_t *node, uint32_t *port, uint32_t *instance, uint32_t *generation)

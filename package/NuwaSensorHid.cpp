@@ -61,6 +61,7 @@ constexpr const char *kSpuPluginPath = "AppleSPU.kext/PlugIns/AppleSPULib.plugin
 IOService *gDriver[NSH_KIND_COUNT];
 alignas(16) uintptr_t gDriverTable[2 + kNuwaDriverSlotCount];
 volatile uint32_t gDriverTableReady;
+uintptr_t gOriginalDriverVtable;
 NuwaSensorHidDemandFn gDemand;
 volatile int32_t gLux = -1;
 volatile int32_t gProximity = -1;
@@ -199,17 +200,20 @@ IOReturn dispatchEventAction(OSObject *, void *driver, void *event, void *, void
     return kIOReturnSuccess;
 }
 
-bool buildDriverTable()
+bool buildDriverTable(const uintptr_t *original)
 {
     if (__atomic_load_n(&gDriverTableReady, __ATOMIC_ACQUIRE)) return true;
+    if (!original) return false;
     static_assert(kNuwaDriverSlotCount > kNuwaDriverCopyEventSlot, "event driver table too small");
-    const uintptr_t *original = reinterpret_cast<const uintptr_t *>(kNuwaOriginalHidDriverVtable);
+    /* original is the live (KASLR-slid) table. Slot targets already include that slide; only the two
+       qualified 22G100 hooks are replaced. No new PAC slot is introduced. */
+    gOriginalDriverVtable = reinterpret_cast<uintptr_t>(original);
     gDriverTable[0] = original[-2];
     gDriverTable[1] = original[-1];
     const uintptr_t set_properties = stripIa(reinterpret_cast<uintptr_t>(&hookSetProperties));
     const uintptr_t copy_event = stripIa(reinterpret_cast<uintptr_t>(&hookCopyEvent));
     for (unsigned i = 0; i < kNuwaDriverSlotCount; ++i) {
-        uintptr_t target = kNuwaDriverSlotTargets[i];
+        uintptr_t target = stripIa(original[i]);
         if (i == kNuwaDriverSetPropertiesSlot) target = set_properties;
         else if (i == kNuwaDriverCopyEventSlot) target = copy_event;
         const uintptr_t slot = reinterpret_cast<uintptr_t>(&gDriverTable[2 + i]);
@@ -219,18 +223,29 @@ bool buildDriverTable()
     return true;
 }
 
-bool qualifyDriver(IOService *driver)
+bool qualifyDriver(IOService *driver, const uintptr_t **out_table)
 {
-    const uintptr_t vptr = __atomic_load_n(reinterpret_cast<uintptr_t *>(driver), __ATOMIC_ACQUIRE);
-    if (stripDa(vptr) != kNuwaOriginalHidDriverVtable) return false;
+    if (!driver || !out_table) return false;
+    const OSMetaClass *meta = driver->getMetaClass();
+    const char *name = meta ? meta->getClassName() : nullptr;
+    if (!name || strcmp(name, "IOHIDEventDriver") != 0) return false;
     static_assert(kNuwaDriverDispatchSlot == 198u, "dispatchEvent slot");
-    const uintptr_t *table = reinterpret_cast<const uintptr_t *>(kNuwaOriginalHidDriverVtable);
+    static_assert(kNuwaDriverSetPropertiesSlot == 44u, "setProperties slot");
+    static_assert(kNuwaDriverCopyEventSlot == 201u, "copyEvent slot");
+    const uintptr_t vptr = __atomic_load_n(reinterpret_cast<uintptr_t *>(driver), __ATOMIC_ACQUIRE);
+    const uintptr_t live_vtable = stripDa(vptr);
+    const intptr_t slide = static_cast<intptr_t>(live_vtable - kNuwaOriginalHidDriverVtable);
+    if ((static_cast<uintptr_t>(slide) & 0xfffu) != 0u) return false;
+    const uintptr_t *table = reinterpret_cast<const uintptr_t *>(live_vtable);
     for (unsigned i = 0; i < kNuwaDriverSlotCount; ++i) {
         const uintptr_t entry = table[i];
-        if (stripIa(entry) != kNuwaDriverSlotTargets[i]) return false;
+        const uintptr_t target = stripIa(entry);
+        const uintptr_t slid = kNuwaDriverSlotTargets[i] + static_cast<uintptr_t>(slide);
+        if (target != slid) return false;
         const uint64_t modifier = blendModifier(reinterpret_cast<uintptr_t>(&table[i]), kNuwaDriverSlotDiversities[i]);
-        if (signIa(kNuwaDriverSlotTargets[i], modifier) != entry) return false;
+        if (signIa(target, modifier) != entry) return false;
     }
+    *out_table = table;
     return true;
 }
 
@@ -254,7 +269,7 @@ void unbindDriver(unsigned kind)
     if (!driver) return;
     const uintptr_t vptr = __atomic_load_n(reinterpret_cast<uintptr_t *>(driver), __ATOMIC_ACQUIRE);
     if (stripDa(vptr) == reinterpret_cast<uintptr_t>(&gDriverTable[2]))
-        storeVptr(driver, kNuwaOriginalHidDriverVtable);
+        storeVptr(driver, gOriginalDriverVtable);
     driver->release();
 }
 
@@ -387,7 +402,8 @@ class NuwaSensorHid : public IOHIDDevice {
 #if NUWA_HID_EVENT_ABI
         if (kind == NSH_KIND_LIGHT || kind == NSH_KIND_PROX) {
             IOService *service = OSDynamicCast(IOService, driver);
-            if (service && qualifyDriver(service) && buildDriverTable()) {
+            const uintptr_t *live = nullptr;
+            if (service && qualifyDriver(service, &live) && buildDriverTable(live)) {
                 service->retain();
                 __atomic_store_n(&gDriver[kind], service, __ATOMIC_RELEASE);
                 storeVptr(service, reinterpret_cast<uintptr_t>(&gDriverTable[2]));

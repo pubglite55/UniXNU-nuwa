@@ -1039,6 +1039,23 @@ static void test_hid(void)
     char one[2048];
     const size_t one_len = nsh_personalities_plist(NSH_BIT(NSH_KIND_DEVMOTION), one, sizeof one);
     CHECK(one_len > 0 && strstr(one, "Nuwa Device Motion") != 0 && strstr(one, "Nuwa Accelerometer") == 0);
+    /* Accel/gyro personalities match the descriptor interface (0x20/0x73, 0x20/0x7a), not the stamped 0xff00 identity. */
+    char accel_xml[2048], gyro_xml[2048], light_xml[2048];
+    CHECK(nsh_personalities_plist(NSH_BIT(NSH_KIND_ACCEL), accel_xml, sizeof accel_xml) > 0);
+    CHECK(strstr(accel_xml, "<key>PrimaryUsagePage</key><integer>32</integer>") != 0);
+    CHECK(strstr(accel_xml, "<key>PrimaryUsage</key><integer>115</integer>") != 0);
+    CHECK(strstr(accel_xml, "<key>DeviceUsagePage</key><integer>65280</integer>") != 0);
+    CHECK(strstr(accel_xml, "<key>DeviceUsage</key><integer>3</integer>") != 0);
+    CHECK(strstr(accel_xml, "<key>DeviceUsagePage</key><integer>32</integer>") != 0);
+    CHECK(strstr(accel_xml, "<key>DeviceUsage</key><integer>115</integer>") != 0);
+    CHECK(nsh_personalities_plist(NSH_BIT(NSH_KIND_GYRO), gyro_xml, sizeof gyro_xml) > 0);
+    CHECK(strstr(gyro_xml, "<key>PrimaryUsagePage</key><integer>32</integer>") != 0);
+    CHECK(strstr(gyro_xml, "<key>PrimaryUsage</key><integer>122</integer>") != 0);
+    CHECK(strstr(gyro_xml, "<key>DeviceUsage</key><integer>9</integer>") != 0);
+    CHECK(strstr(gyro_xml, "<key>DeviceUsage</key><integer>122</integer>") != 0);
+    CHECK(nsh_personalities_plist(NSH_BIT(NSH_KIND_LIGHT), light_xml, sizeof light_xml) > 0);
+    CHECK(strstr(light_xml, "<key>PrimaryUsagePage</key><integer>65280</integer>") != 0);
+    CHECK(strstr(light_xml, "<key>PrimaryUsage</key><integer>4</integer>") != 0);
 }
 
 static void test_mode_decode(void)
@@ -2149,7 +2166,10 @@ static void test_qrtr_sensor(void)
     /* client request leaves from local port 2 to the service */
     const uint8_t request[] = {0x00, 0x01, 0x02, 0x03, 0x04};
     const int before = gFakeTxCount;
+    const int32_t tx_before = native_qrtr_stats[4];
     CHECK_EQ(sheng_qrtr_sensor_send(request, sizeof request), 0);
+    CHECK_EQ(native_qrtr_stats[4], tx_before + 1);
+    CHECK_EQ(native_qrtr_stats[5], 0);
     CHECK_EQ(gFakeTxCount, before + 1);
     const uint8_t *sent = gFakeTx[before];
     CHECK_EQ(get32t(sent + 4), 1);

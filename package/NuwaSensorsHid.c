@@ -424,8 +424,11 @@ size_t nsh_personalities_plist(uint32_t kind_mask, char *out, size_t cap)
             nsh_xml_put(&xml, "</dict>");
         }
         nsh_xml_put(&xml, "</array>");
-        nsh_xml_key_int(&xml, "PrimaryUsagePage", k->page);
-        nsh_xml_key_int(&xml, "PrimaryUsage", k->usage);
+        /* Match the IOHIDInterface parsed from the report descriptor (collection page/usage:
+           accel 0x20/0x73, gyro 0x20/0x7a). The Apple identity (k->page/k->usage, 0xff00/3 and
+           0xff00/9) stays in DeviceUsagePairs and is stamped onto the driver after it attaches. */
+        nsh_xml_key_int(&xml, "PrimaryUsagePage", k->collection_page);
+        nsh_xml_key_int(&xml, "PrimaryUsage", k->collection_usage);
         nsh_xml_put(&xml, "<key>Built-In</key><true/>");
         if (k->placement) nsh_xml_key_int(&xml, "Placement", k->placement);
         if (kind == NSH_KIND_PROX) nsh_xml_put(&xml, "<key>NeedsHostState</key><false/>");
