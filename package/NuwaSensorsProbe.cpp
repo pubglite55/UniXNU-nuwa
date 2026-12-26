@@ -33,6 +33,7 @@ namespace {
 static_assert(SHENG_QRTR_SENSOR_CONNS == NSC_CONNS, "sensor QRTR ports");
 
 Nsring *gRing;
+uint8_t gPacket[NSRING_PACKET];
 IOSimpleLock *gRingLock;
 volatile uint32_t gWakePending;
 volatile int gCallbacksOff;
@@ -116,11 +117,6 @@ void sensorReceiveConn(void *, unsigned conn, const uint8_t *data, uint32_t leng
         }
     }
     __atomic_fetch_sub(&gCallbacksActive, 1u, __ATOMIC_ACQ_REL);
-}
-
-void sensorReceive(void *context, const uint8_t *data, uint32_t length)
-{
-    sensorReceiveConn(context, 0, data, length);
 }
 
 /* One atomic snapshot of the service transition: the owner thread never reads generation/up/node/port/instance from
@@ -260,15 +256,14 @@ void sensorThread(void *, wait_result_t)
             if (nsh_core_kind(k, &core_kind)) nuwa_sns_core_demand(&gCore, core_kind, value);
         }
         for (;;) {
-            uint8_t packet[NSRING_PACKET];
             uint32_t length = 0;
             uint32_t conn = 0;
             IOSimpleLockLock(gRingLock);
-            if (!gRing || nsring_pop_conn(gRing, packet, sizeof packet, &length, &conn) != NSRING_OK) length = 0;
+            if (!gRing || nsring_pop_conn(gRing, gPacket, sizeof gPacket, &length, &conn) != NSRING_OK) length = 0;
             IOSimpleLockUnlock(gRingLock);
             if (!length) break;
             native_sensors_stats[3] = native_sensors_stats[3] + 1;
-            nuwa_sns_core_receive_conn(&gCore, conn, packet, length);
+            nuwa_sns_core_receive_conn(&gCore, conn, gPacket, length);
         }
         nuwa_sns_core_tick(&gCore);
         nuwa_sensor_hid_poll();
