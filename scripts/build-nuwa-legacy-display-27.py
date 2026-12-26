@@ -535,6 +535,39 @@ run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func', '--global
      OUT / 'ShengBattery.o', battery_late])
 adsp_objects[adsp_cpp.index('ShengBattery')] = battery_late
 
+# SM8550 X70 baseband (opt-in baseband=1; absent or 0 is a no-op): X70 transport + IPA SMMU + CommCenter
+# bridge, linked behind -DNUWA_BASEBAND=1. Deduplicated against the copies already in the link:
+# QcomSmem/QcomMdt/QcomSmp2p/QcomQmp/QcomRpmh (package/) and ArmSmmu4K* (kits/ArmSmmu4K) are not compiled
+# again; the driver's GLINK symbols are sdx70_glink_* so they cannot collide with package/QcomGlink.c.
+# NuwaBasebandProbe.cpp is the board adapter (UFS FAT firmware, RMTFS RAM overlay, APPS SMMU lock).
+# QcomSdx70Mpss.o defines nuwa_baseband_ipcc_armed / nuwa_modem_ipcc_irq, so the NuwaStage1Stubs.cpp
+# defaults are compiled out with -DNUWA_BASEBAND=1 (see stub_flags). -Wno-error: the ported driver is
+# built with warnings visible but not fatal (same as the fuxi baseband build).
+baseband_objects = []
+if BUILD == '22G100':
+    BASEBAND = DEVICE / 'drivers/QcomSdx70Baseband'
+    baseband_flags = ('-I', str(BASEBAND / 'include'), '-I', str(BASEBAND / 'transport'),
+                      '-I', str(BASEBAND / 'ipa'), '-I', str(BASEBAND / 'commcenter'),
+                      '-I', str(BASEBAND / 'ims'), '-DKERNEL=1', '-DNUWA_BASEBAND_RUNTIME_CHIP', '-Wno-error')
+    for stem in ('QcomGlink', 'QcomQrtr', 'QcomRmtfs', 'QcomTftp'):
+        compile_c(BASEBAND / 'transport' / (stem + '.c'), OUT / (stem + '.bb.o'), extra=baseband_flags)
+        baseband_objects.append(OUT / (stem + '.bb.o'))
+    compile_c(BASEBAND / 'ipa' / 'QcomIpaSmmu.c', OUT / 'QcomIpaSmmu.bb.o', extra=baseband_flags)
+    baseband_objects.append(OUT / 'QcomIpaSmmu.bb.o')
+    compile_cpp(BASEBAND / 'transport' / 'QcomSdx70Mpss.cpp', OUT / 'QcomSdx70Mpss.o', baseband_flags)
+    compile_cpp(BASEBAND / 'commcenter' / 'coachz_baseband.cpp', OUT / 'coachz_baseband.o', baseband_flags)
+    baseband_late = OUT / 'coachz_baseband.late.o'
+    run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func',
+         '--globalize-symbol=__GLOBAL__sub_I_coachz_baseband.cpp',
+         OUT / 'coachz_baseband.o', baseband_late])
+    compile_c(KITS / 'NuwaBasebandGate.c', OUT / 'NuwaBasebandGate.o')
+    compile_cpp(KITS / 'NuwaBasebandProbe.cpp', OUT / 'NuwaBasebandProbe.o',
+                ('-I', str(BASEBAND / 'include'), '-I', str(BASEBAND / 'transport'),
+                 '-I', str(BASEBAND / 'ipa'), '-I', str(BASEBAND / 'commcenter'),
+                 '-I', str(BASEBAND / 'ims'), '-DKERNEL=1', '-DNUWA_BASEBAND_RUNTIME_CHIP', '-Wno-error'))
+    baseband_objects = [OUT / 'QcomSdx70Mpss.o', baseband_late, *baseband_objects,
+                        OUT / 'NuwaBasebandGate.o', OUT / 'NuwaBasebandProbe.o']
+
 WIFI = Path(os.environ.get('ATH12K_WIFI_DIR') or DEVICE / 'drivers/Ath12kWifi')
 require((WIFI / 'include/nw_abi.h').exists(), 'Ath12kWifi module directory')
 hw_objects = []
@@ -607,7 +640,7 @@ if BUILD == '22G100':
     compile_cpp(KITS / 'NuwaRtcPersist.cpp', OUT / 'NuwaRtcPersist.o', ('-I', str(KITS)))
     rtc_objects = [OUT / 'NuwaRtcPersist.o']
     rtc_sources = [KITS / 'NuwaRtcPersist.cpp', KITS / 'NuwaRtcOffsetCore.h', KITS / 'BoardClock.h']
-    stub_flags = ('-DNUWA_QCA_BLUETOOTH=1', '-DNUWA_VIDEO=1', '-DNUWA_RTC_PERSIST=1')
+    stub_flags = ('-DNUWA_QCA_BLUETOOTH=1', '-DNUWA_VIDEO=1', '-DNUWA_RTC_PERSIST=1', '-DNUWA_BASEBAND=1')
     bt_sources = [builder, qca / 'tools/source-lock.json', qca / 'tools/prepare-linux.py',
                   KITS / 'BluetoothProbe.cpp', KITS / 'BluetoothFirmware.h', KITS / 'BluetoothHciTrace.h',
                   KITS / 'SmmuBypass.h',
@@ -950,7 +983,7 @@ run(['xcrun', 'ar', 'rcs', archive, late, OUT / 'original-bindings.o', OUT / 'or
      hid_late, OUT / 'hid-bindings.o', OUT / 'hid-addresses.o', *hid_event_objects, OUT / 'HidInputProbe.o',
      nuwa_sensor_hid_late, OUT / 'NuwaSensorsProbe.o',
      OUT / 'ButtonProbe.o', OUT / 'NuwaFtm5Touch.o', OUT / 'CpuFreqProbe.o',
-     OUT / 'ThermalProbe.o', OUT / 'NuwaPanelProbe.o', OUT / 'NuwaHapticsProbe.o', OUT / 'NuwaFlashProbe.o', OUT / 'NuwaNfcProbe.o', *rtc_objects, OUT / 'GpuPowerProbe.o', OUT / 'NuwaStage1Stubs.o', *adsp_objects, *hw_objects, *video_objects, *usb_objects])
+     OUT / 'ThermalProbe.o', OUT / 'NuwaPanelProbe.o', OUT / 'NuwaHapticsProbe.o', OUT / 'NuwaFlashProbe.o', OUT / 'NuwaNfcProbe.o', *rtc_objects, OUT / 'GpuPowerProbe.o', OUT / 'NuwaStage1Stubs.o', *adsp_objects, *hw_objects, *video_objects, *usb_objects, *baseband_objects])
 
 if BUILD == '22G100':
     symbols = run(['xcrun', 'nm', '-gU', archive], text=True).splitlines()
@@ -1038,6 +1071,14 @@ sources = [
     KITS / 'GpuDcvsPolicy.h',
     KITS / 'GpuPowerBoard.h',
     KITS / 'NuwaBasebandGate.h',
+    KITS / 'NuwaBasebandGate.c',
+    KITS / 'NuwaBasebandProbe.cpp',
+    DEVICE / 'drivers/QcomSdx70Baseband/transport/QcomGlink.c',
+    DEVICE / 'drivers/QcomSdx70Baseband/transport/QcomQrtr.c',
+    DEVICE / 'drivers/QcomSdx70Baseband/transport/QcomRmtfs.c',
+    DEVICE / 'drivers/QcomSdx70Baseband/transport/QcomTftp.c',
+    DEVICE / 'drivers/QcomSdx70Baseband/transport/QcomSdx70Mpss.cpp',
+    DEVICE / 'drivers/QcomSdx70Baseband/commcenter/coachz_baseband.cpp',
     KITS / 'NuwaModemReserved.h',
     KITS / 'NuwaStage1Stubs.cpp',
     KITS / 'AdspProbe.cpp',

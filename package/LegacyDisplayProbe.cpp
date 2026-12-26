@@ -589,6 +589,7 @@ extern "C" void nuwa_flash_probe(void) __attribute__((weak_import));
 extern "C" void nuwa_nfc_probe(void) __attribute__((weak_import));
 extern "C" void nuwa_camera_probe(void) __attribute__((weak_import));
 extern "C" void nuwa_ir_probe(void) __attribute__((weak_import));
+extern "C" void nuwa_baseband_probe(void) __attribute__((weak_import));  // NuwaBasebandProbe.cpp, baseband=1
 extern void sheng_buttons_probe(void);
 extern void sheng_backlight_probe(void);
 extern "C" void sheng_keyboard_probe(void) __attribute__((weak_import));
@@ -685,6 +686,7 @@ void native_legacy_display_late_probe(void) {
     if (sheng_usb_probe) sheng_usb_probe();
     if (sheng_ethernet_probe) sheng_ethernet_probe();
     sheng_adsp_probe();
+    if (nuwa_baseband_probe) nuwa_baseband_probe();
     sheng_battery_probe();
     sheng_audio_probe();
     nuwa_haptics_probe();

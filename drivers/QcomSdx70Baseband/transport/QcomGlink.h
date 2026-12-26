@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
 /* GLINK over shared memory: the native GLINK protocol (version handshake, channel open/close, receive intents, data, done) on a pair of
- * SMEM FIFOs. Event driven and allocation free: the owner calls qcom_glink_poll whenever the remote rings the GLINK doorbell (and after
+ * SMEM FIFOs. Event driven and allocation free: the owner calls sdx70_glink_poll whenever the remote rings the GLINK doorbell (and after
  * sending), every call does a bounded amount of work, and nothing here waits. A send that cannot go out yet (no remote intent, no FIFO
  * room) returns QcomGlinkAgain and the owner tries again on the next event; an intent is asked for once per pending send. */
 #ifndef QCOM_GLINK_H
@@ -83,25 +83,25 @@ typedef struct {
 } QcomGlink;
 
 /* Sets up the link on its FIFOs (rx may have no data yet: the remote makes its FIFO later) and resets the indices we own. */
-void qcom_glink_init(QcomGlink *g, QcomGlinkFifo tx, QcomGlinkFifo rx, void (*kick)(void *), void *kick_context);
+void sdx70_glink_init(QcomGlink *g, QcomGlinkFifo tx, QcomGlinkFifo rx, void (*kick)(void *), void *kick_context);
 /* Reconnect the application endpoint to a live remote. Preserve FIFO indices,
  * close the previous local channels (bit N means channel N), then reopen clients. */
-int qcom_glink_reconnect(QcomGlink *g, QcomGlinkFifo tx, QcomGlinkFifo rx, void (*kick)(void *), void *context, uint32_t channels);
+int sdx70_glink_reconnect(QcomGlink *g, QcomGlinkFifo tx, QcomGlinkFifo rx, void (*kick)(void *), void *context, uint32_t channels);
 /* The remote's FIFO once it exists. */
-void qcom_glink_set_rx(QcomGlink *g, volatile uint8_t *data, uint32_t length);
+void sdx70_glink_set_rx(QcomGlink *g, volatile uint8_t *data, uint32_t length);
 /* Registers a channel by name with intent_count receive buffers of intent_size bytes in storage. open_now: we send OPEN ourselves;
  * otherwise we answer when the remote opens it. */
-QcomGlinkChannel *qcom_glink_channel(QcomGlink *g, const char *name, uint32_t intent_size, uint32_t intent_count, uint8_t *storage,
+QcomGlinkChannel *sdx70_glink_channel(QcomGlink *g, const char *name, uint32_t intent_size, uint32_t intent_count, uint8_t *storage,
                                      const QcomGlinkClient *client, void *context, int open_now);
 /* Sends VERSION (once) and any channel OPEN that is due, then handles every complete message in the receive FIFO. Returns the number of
  * messages handled or QcomGlinkCorrupt. Rings the remote when anything was written. */
-int qcom_glink_poll(QcomGlink *g);
+int sdx70_glink_poll(QcomGlink *g);
 /* Queues one message on an open channel (single chunk, up to the remote intent size). */
-int qcom_glink_send(QcomGlink *g, QcomGlinkChannel *channel, const void *data, uint32_t length);
+int sdx70_glink_send(QcomGlink *g, QcomGlinkChannel *channel, const void *data, uint32_t length);
 
 /* FIFO primitives, exposed for the tests. */
-uint32_t qcom_glink_rx_avail(const QcomGlinkFifo *f);
-uint32_t qcom_glink_tx_avail(const QcomGlinkFifo *f);
+uint32_t sdx70_glink_rx_avail(const QcomGlinkFifo *f);
+uint32_t sdx70_glink_tx_avail(const QcomGlinkFifo *f);
 
 #ifdef __cplusplus
 }

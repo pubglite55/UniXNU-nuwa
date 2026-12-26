@@ -139,6 +139,9 @@ extern volatile int32_t native_qrtr_stats[16] __attribute__((weak_import));
 extern char native_qrtr_text[96] __attribute__((weak_import));
 extern volatile uint32_t native_thermal_info[9] __attribute__((weak_import));
 extern volatile int32_t native_thermal_now[8] __attribute__((weak_import));
+// Baseband Stage 1B: QcomSdx70Mpss.cpp native_sdx70_boot_stats and NuwaBasebandProbe.cpp native_nuwa_baseband_stats.
+extern volatile int32_t native_sdx70_boot_stats[16] __attribute__((weak_import));
+extern volatile int32_t native_nuwa_baseband_stats[8] __attribute__((weak_import));
 static size_t unixnu_als_diag_format(
     const volatile int32_t *s,
     const volatile int32_t *rpc,
@@ -148,6 +151,8 @@ static size_t unixnu_als_diag_format(
     const char *qtext,
     const volatile uint32_t *tinfo,
     const volatile int32_t *tnow,
+    const volatile int32_t *bb,
+    const volatile int32_t *bbp,
     char *text,
     size_t cap) {
   if (!text || cap == 0) return 0;
@@ -205,6 +210,21 @@ static size_t unixnu_als_diag_format(
                      tnow[0], tnow[1], tnow[2], tnow[3], tnow[4], tnow[5], tnow[6], tnow[7]);
     if (n > 0) at += (size_t)n < cap - at ? (size_t)n : cap - at - 1;
   }
+  if (bb) {
+    static const char f_bb[] BDE_DC =
+      "baseband: st=%d rc=%d dsm=%d rmtfs=%d dtb=%d dauth=%d minit=%d mauth=%d iauth=%d qmp=%d smp2p=%d glink=%d svc=%d ipa=%d gsi=%d cc=%d\n";
+    int n = snprintf(text + at, cap - at, f_bb,
+                     bb[0], bb[1], bb[2], bb[3], bb[4], bb[5], bb[6], bb[7],
+                     bb[8], bb[9], bb[10], bb[11], bb[12], bb[13], bb[14], bb[15]);
+    if (n > 0) at += (size_t)n < cap - at ? (size_t)n : cap - at - 1;
+  }
+  if (bbp) {
+    static const char f_bbp[] BDE_DC =
+      "baseband-probe: st=%d rc=%d efs=%d tstat=%d twr=%d tmiss=%d fat=%d lock=%d\n";
+    int n = snprintf(text + at, cap - at, f_bbp,
+                     bbp[0], bbp[1], bbp[2], bbp[3], bbp[4], bbp[5], bbp[6], bbp[7]);
+    if (n > 0) at += (size_t)n < cap - at ? (size_t)n : cap - at - 1;
+  }
 #ifdef __clang__
 #pragma clang diagnostic pop
 #endif
@@ -225,6 +245,8 @@ static int unixnu_als_diag SYSCTL_HANDLER_ARGS {
       &native_qrtr_text ? native_qrtr_text : NULL,
       &native_thermal_info ? native_thermal_info : NULL,
       &native_thermal_now ? native_thermal_now : NULL,
+      &native_sdx70_boot_stats ? native_sdx70_boot_stats : NULL,
+      &native_nuwa_baseband_stats ? native_nuwa_baseband_stats : NULL,
       text, cap);
   int error = ENOTSUP;
   if (at) error = SYSCTL_OUT(req, text, at + 1);

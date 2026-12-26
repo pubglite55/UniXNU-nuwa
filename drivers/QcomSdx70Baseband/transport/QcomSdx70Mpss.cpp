@@ -1976,7 +1976,7 @@ static void radioResponse(unsigned i, uint32_t node, uint32_t port, const uint8_
 static int qrtrLinkSend(void *, uint32_t, uint32_t, uint32_t, const void *pkt, uint32_t len)
 {
     if (!gIpcrtrCh) return -1;
-    return qcom_glink_send(&gGlink, gIpcrtrCh, pkt, len) == QcomGlinkOk ? 0 : -1;
+    return sdx70_glink_send(&gGlink, gIpcrtrCh, pkt, len) == QcomGlinkOk ? 0 : -1;
 }
 
 static int tftpSendBridge(void *, uint32_t local, uint32_t node, uint32_t port,
@@ -2614,9 +2614,9 @@ static void mpssWorkerMain(void *, wait_result_t)
         auto *rx_buf = has_rx ? (gSmemW.va + rx_off) : nullptr;
         QcomGlinkFifo txf = { &desc[1], &desc[0], tx_buf, tx_sz };
         QcomGlinkFifo rxf = { &desc[3], &desc[2], rx_buf, has_rx ? rx_sz : 0u };
-        qcom_glink_init(&gGlink, txf, rxf, ipccRingGlink, nullptr);
+        sdx70_glink_init(&gGlink, txf, rxf, ipccRingGlink, nullptr);
         static const QcomGlinkClient client = { onGlinkState, onGlinkRx };
-        gIpcrtrCh = qcom_glink_channel(&gGlink, "IPCRTR",
+        gIpcrtrCh = sdx70_glink_channel(&gGlink, "IPCRTR",
                                        QCOM_SDX70_IPCRTR_INTENT_SIZE,
                                        QCOM_SDX70_IPCRTR_INTENT_COUNT,
                                        gIpcrtrIntents, &client, nullptr, 1);
@@ -2628,7 +2628,7 @@ static void mpssWorkerMain(void *, wait_result_t)
     unsigned earlySamples = 0;
     for (;;) {
         pollSmp2p();
-        (void)qcom_glink_poll(&gGlink);
+        (void)sdx70_glink_poll(&gGlink);
         if (__atomic_load_n(&gGlinkUp, __ATOMIC_ACQUIRE)) {
             if (!gQrtr.hello_sent) sendInitialQrtrHello();
             if (gQrtr.hello_reply_owed) (void)qrtr_flush_hello_reply(&gQrtr);

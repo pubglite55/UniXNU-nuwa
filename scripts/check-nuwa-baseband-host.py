@@ -118,6 +118,53 @@ def main():
     if 'extern "C" volatile int nuwa_baseband_ipcc_armed = 0;' not in mpss:
         raise SystemExit("QcomSdx70Mpss.cpp missing nuwa_baseband_ipcc_armed definition")
 
+    # ---- Stage 1B kernel-link wiring: symbol dedup + board probe ----
+    build = (ROOT / "scripts" / "build-nuwa-legacy-display-27.py").read_text(encoding="utf-8")
+    for needle in ("drivers/QcomSdx70Baseband", "NuwaBasebandProbe.cpp", "NuwaBasebandGate.c",
+                   "QcomSdx70Mpss.cpp", "coachz_baseband.cpp", "-DNUWA_BASEBAND=1",
+                   "-DNUWA_BASEBAND_RUNTIME_CHIP", "baseband_objects"):
+        if needle not in build:
+            raise SystemExit(f"build-nuwa-legacy-display-27.py missing Stage 1B wiring: {needle}")
+    start = build.find("SM8550 X70 baseband (opt-in")
+    end = build.find("WIFI = Path(", start)
+    block = build[start:end] if start >= 0 and end > start else ""
+    if not block:
+        raise SystemExit("build-nuwa-legacy-display-27.py missing the Stage 1B baseband block")
+    for dup in ("QcomSmem.c", "QcomMdt.c", "QcomSmp2p.c", "QcomQmp.c", "QcomRpmh.c",
+                "ArmSmmu4K.c", "ArmSmmu4KContext.c", "ArmSmmu4KProgram.c"):
+        if dup in block:
+            raise SystemExit(f"Stage 1B baseband block compiles a duplicated source: {dup}")
+    for needed in ("QcomGlink", "QcomQrtr", "QcomRmtfs", "QcomTftp", "QcomIpaSmmu.c"):
+        if needed not in block:
+            raise SystemExit(f"Stage 1B baseband block missing source: {needed}")
+    glink_h = (DRV / "transport" / "QcomGlink.h").read_text(encoding="utf-8")
+    if "qcom_glink_" in glink_h:
+        raise SystemExit("QcomGlink.h still declares qcom_glink_* (must be sdx70_glink_*)")
+    if "sdx70_glink_init" not in glink_h or "sdx70_glink_init" not in mpss:
+        raise SystemExit("sdx70_glink_init missing from QcomGlink.h or QcomSdx70Mpss.cpp")
+    probe = (PKG / "NuwaBasebandProbe.cpp").read_text(encoding="utf-8")
+    for needle in ("void nuwa_baseband_probe(void)", "qcom_sdx70_start", "nuwa_baseband_enabled_value",
+                   "native_ufs_part_find", "native_ufs_part_read", "sm8550_apps_smmu_lock",
+                   "0x9c900000ULL", "0x00280000u", "image/modem.mdt"):
+        if needle not in probe:
+            raise SystemExit(f"NuwaBasebandProbe.cpp missing {needle}")
+    if 'PE_parse_boot_argn("baseband"' not in probe:
+        raise SystemExit("NuwaBasebandProbe.cpp does not gate on the baseband= boot argument")
+    legacy = (PKG / "LegacyDisplayProbe.cpp").read_text(encoding="utf-8")
+    if "nuwa_baseband_probe" not in legacy or "if (nuwa_baseband_probe) nuwa_baseband_probe();" not in legacy:
+        raise SystemExit("LegacyDisplayProbe.cpp does not call the weak nuwa_baseband_probe hook")
+    if "#ifndef NUWA_BASEBAND" not in stubs:
+        raise SystemExit("NuwaStage1Stubs.cpp must keep the NUWA_BASEBAND=0 strong defaults")
+    # The two gate functions are defined in C (NuwaBasebandGate.c) but called from C++ (QcomSdx70Mpss.cpp and
+    # coachz_baseband.cpp via coachz_bb_sahara.h): both headers must declare them with C linkage.
+    gate_h = (PKG / "NuwaBasebandGate.h").read_text(encoding="utf-8")
+    if "extern \"C\"" not in gate_h:
+        raise SystemExit("NuwaBasebandGate.h must wrap nuwa_baseband_active_chip_id/install_chip_id in extern \"C\"")
+    sahara = (DRV / "commcenter" / "coachz_bb_sahara.h").read_text(encoding="utf-8")
+    if "extern \"C\"" not in sahara:
+        raise SystemExit("coachz_bb_sahara.h must wrap nuwa_baseband_active_chip_id in extern \"C\"")
+    print("PASS Stage 1B wiring (dedup + NuwaBasebandProbe + NUWA_BASEBAND=1)")
+
     print("PASS duplicate-symbol and strong-stub check (Sm8550Gcc.c sole lock owner)")
     print("PASS nuwa baseband host")
 

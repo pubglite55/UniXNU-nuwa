@@ -32,6 +32,10 @@ on:
         description: "Make USB CDC-ACM serial debug log (qcom-usb-debug=1) the default boot entry"
         type: boolean
         default: false
+      baseband:
+        description: "Append baseband=1 to the default kernel_args (Stage 1B MPSS PIL + QMI/SIM test; default off)"
+        type: boolean
+        default: false
       absinthe_relay:
         description: "Optional Mac/PC Absinthe relay host[:port] written to etc/absinthe-relay.txt"
         type: string
@@ -624,6 +628,34 @@ jobs:
           print(f'usb_debug enabled: kernel_args={len(cmdline)}/1000 B')
           if len(cmdline) >= 1000:
               raise SystemExit(f'kernel_args too long with usb_debug: {len(cmdline)} >= 1000')
+          PY
+      - name: enable baseband stage 1b test mode
+        if: ${{ inputs.baseband }}
+        working-directory: device
+        run: |
+          python3 - <<'PY'
+          import pathlib, tomllib
+          p = pathlib.Path('board.toml')
+          text = p.read_text()
+          anchor = '  "sensors=1011",\n'
+          if text.count(anchor) != 1:
+              raise SystemExit(f'Expected exactly one sensors=1011 kernel_args entry, found {text.count(anchor)}')
+          if '  "baseband=1",\n' in text:
+              raise SystemExit('baseband=1 already present in board.toml')
+          updated = text.replace(anchor, anchor + '  "baseband=1",\n', 1)
+          board = tomllib.loads(updated)
+          args = board['payload']['kernel_args']
+          if args.count('baseband=1') != 1 or args.count('sensors=1011') != 1:
+              raise SystemExit(f'baseband rewrite missed the default kernel_args: {args}')
+          for name, override in board.get('os_overrides', {}).items():
+              override_args = override.get('payload', {}).get('kernel_args', [])
+              if 'baseband=1' in override_args:
+                  raise SystemExit(f'baseband rewrite leaked into os override {name}')
+          p.write_text(updated)
+          cmdline = ' '.join(args)
+          print(f'baseband enabled: kernel_args={len(cmdline)}/1000 B')
+          if len(cmdline) >= 1000:
+              raise SystemExit(f'kernel_args too long with baseband: {len(cmdline)} >= 1000')
           PY
       - name: package
         working-directory: device

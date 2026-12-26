@@ -5,15 +5,18 @@ Host mode (default) builds the portable archive used by the unit tests.
 --kernel lists the Stage 1B candidate sources. It does not pass baseband=1 and
 it does not edit board.toml, porting.toml, or build-nuwa-legacy-display-27.py.
 
-Stage 1B kernel-link prerequisites before compiling into build-nuwa-legacy-display-27.py:
+Stage 1B kernel-link prerequisites (wired in build-nuwa-legacy-display-27.py, BUILD=22G100):
   1. sm8550_apps_smmu_lock/unlock are already provided by kits/Sm8550Platform/Sm8550Gcc.c
      (do NOT add a second definition).
-  2. Prefix or deduplicate QcomGlink/QcomSmem/QcomMdt/QcomSmp2p/QcomQmp/QcomRpmh and
-     ArmSmmu4K symbols against package/Qcom*.c and kits/ArmSmmu4K/ to avoid link collisions.
-  3. Strip coachz_baseband.cpp __DATA,__mod_init_func into a .late.o (coachz_bb_pdp.cpp
-     is included by coachz_baseband.cpp, not compiled separately).
-  4. Define -DNUWA_BASEBAND=1 when linking QcomSdx70Mpss.o so package/NuwaStage1Stubs.cpp
-     yields nuwa_baseband_ipcc_armed and nuwa_modem_ipcc_irq to QcomSdx70Mpss.o.
+  2. QcomSmem/QcomMdt/QcomSmp2p/QcomQmp/QcomRpmh and ArmSmmu4K* are deduplicated against
+     package/Qcom*.c and kits/ArmSmmu4K/ (not compiled again); the driver QcomGlink.c symbols are
+     renamed sdx70_glink_* so package/QcomGlink.c (ADSP) stays intact.
+  3. coachz_baseband.cpp __DATA,__mod_init_func is stripped into coachz_baseband.late.o
+     (MarblePdp.cpp is included by coachz_baseband.cpp, not compiled separately).
+  4. -DNUWA_BASEBAND=1 makes package/NuwaStage1Stubs.cpp yield nuwa_baseband_ipcc_armed and
+     nuwa_modem_ipcc_irq to QcomSdx70Mpss.o; NuwaBasebandProbe.cpp is the board adapter.
+  5. -DNUWA_BASEBAND_RUNTIME_CHIP makes coachz_bb_sahara.h resolve cbs_effective_chip_id() through
+     nuwa_baseband_active_chip_id() (baseband-chip-id= boot arg, else QCOM_SDX70_DEFAULT_CHIP_ID).
 """
 import argparse
 import os
@@ -28,27 +31,22 @@ OUT = ROOT / "build" / "nuwa-baseband"
 
 KERNEL_C = [
     DRV / "ipa" / "QcomIpaSmmu.c",
-    DRV / "ipa" / "ArmSmmu4K.c",
-    DRV / "ipa" / "ArmSmmu4KContext.c",
-    DRV / "ipa" / "ArmSmmu4KAudit.c",
-    DRV / "ipa" / "ArmSmmu4KProgram.c",
-    DRV / "ipa" / "ArmSmmu4KMmio.c",
-    DRV / "ipa" / "ArmSmmu4KTableMemory.c",
     DRV / "transport" / "QcomGlink.c",
     DRV / "transport" / "QcomQrtr.c",
     DRV / "transport" / "QcomRmtfs.c",
     DRV / "transport" / "QcomTftp.c",
-    DRV / "transport" / "QcomMdt.c",
-    DRV / "transport" / "QcomSmem.c",
-    DRV / "transport" / "QcomSmp2p.c",
-    DRV / "transport" / "QcomQmp.c",
-    DRV / "transport" / "QcomRpmh.c",
     PKG / "NuwaBasebandGate.c",
 ]
 KERNEL_CPP = [
     DRV / "transport" / "QcomSdx70Mpss.cpp",
     DRV / "commcenter" / "coachz_baseband.cpp",
+    PKG / "NuwaBasebandProbe.cpp",
 ]
+# Not compiled again (identical copies already linked by the kernel build):
+#   drivers/QcomSdx70Baseband/transport/{QcomSmem,QcomMdt,QcomSmp2p,QcomQmp,QcomRpmh}.c  -> package/Qcom*.c
+#   drivers/QcomSdx70Baseband/ipa/ArmSmmu4K*.c                                        -> kits/ArmSmmu4K/
+# The driver QcomGlink.c exports sdx70_glink_* (renamed from qcom_glink_*) so it can coexist with
+# package/QcomGlink.c (the ADSP copy, which has qcom_glink_poll_limit and a different channel layout).
 
 
 def kernel_list():

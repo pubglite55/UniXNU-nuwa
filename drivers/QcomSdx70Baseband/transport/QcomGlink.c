@@ -17,7 +17,7 @@ static uint32_t le32(const uint8_t *p) {return (uint32_t)p[0] | (uint32_t)p[1] <
 static void put32(uint8_t *p, uint32_t v) {p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24);}
 static size_t name_length(const char *s) {size_t n = 0; while (n < QCOM_GLINK_NAME - 1 && s[n]) ++n; return n;}
 
-uint32_t qcom_glink_rx_avail(const QcomGlinkFifo *f)
+uint32_t sdx70_glink_rx_avail(const QcomGlinkFifo *f)
 {
     if (!f->data || !f->length) return 0;
     const uint32_t head = *f->head, tail = *f->tail;
@@ -25,7 +25,7 @@ uint32_t qcom_glink_rx_avail(const QcomGlinkFifo *f)
     return head >= tail ? head - tail : f->length - tail + head;
 }
 
-uint32_t qcom_glink_tx_avail(const QcomGlinkFifo *f)
+uint32_t sdx70_glink_tx_avail(const QcomGlinkFifo *f)
 {
     const uint32_t head = *f->head, tail = *f->tail;
     if (head >= f->length || tail >= f->length) return 0;
@@ -68,7 +68,7 @@ static void tx_write(QcomGlink *g, const uint8_t *header, uint32_t header_length
 
 static int tx(QcomGlink *g, const uint8_t *header, uint32_t header_length, const uint8_t *data, uint32_t data_length)
 {
-    if (align8(header_length + data_length) > qcom_glink_tx_avail(&g->tx)) return QcomGlinkAgain;
+    if (align8(header_length + data_length) > sdx70_glink_tx_avail(&g->tx)) return QcomGlinkAgain;
     tx_write(g, header, header_length, data, data_length);
     return QcomGlinkOk;
 }
@@ -94,11 +94,11 @@ static void initialize(QcomGlink *g, QcomGlinkFifo txf, QcomGlinkFifo rxf, void 
     barrier();
 }
 
-void qcom_glink_init(QcomGlink *g, QcomGlinkFifo txf, QcomGlinkFifo rxf, void (*kick)(void *), void *context)
+void sdx70_glink_init(QcomGlink *g, QcomGlinkFifo txf, QcomGlinkFifo rxf, void (*kick)(void *), void *context)
 {
     initialize(g, txf, rxf, kick, context, 1);
 }
-int qcom_glink_reconnect(QcomGlink *g, QcomGlinkFifo txf, QcomGlinkFifo rxf, void (*kick)(void *), void *context, uint32_t channels)
+int sdx70_glink_reconnect(QcomGlink *g, QcomGlinkFifo txf, QcomGlinkFifo rxf, void (*kick)(void *), void *context, uint32_t channels)
 {
     initialize(g, txf, rxf, kick, context, 0);
     g->version_sent = g->version_agreed = 1;
@@ -109,13 +109,13 @@ int qcom_glink_reconnect(QcomGlink *g, QcomGlinkFifo txf, QcomGlinkFifo rxf, voi
     return QcomGlinkOk;
 }
 
-void qcom_glink_set_rx(QcomGlink *g, volatile uint8_t *data, uint32_t length)
+void sdx70_glink_set_rx(QcomGlink *g, volatile uint8_t *data, uint32_t length)
 {
     g->rx.data = data;
     g->rx.length = length;
 }
 
-QcomGlinkChannel *qcom_glink_channel(QcomGlink *g, const char *name, uint32_t intent_size, uint32_t intent_count, uint8_t *storage,
+QcomGlinkChannel *sdx70_glink_channel(QcomGlink *g, const char *name, uint32_t intent_size, uint32_t intent_count, uint8_t *storage,
                                      const QcomGlinkClient *client, void *context, int open_now)
 {
     if (!name || !client || intent_count > QCOM_GLINK_MAX_LOCAL_INTENTS || (intent_count && (!storage || !intent_size))) return 0;
@@ -158,7 +158,7 @@ static int send_open(QcomGlink *g, QcomGlinkChannel *c)
     const uint32_t n = (uint32_t)name_length(c->name) + 1;
     m[0] = QCOM_GLINK_OPEN; m[1] = 0; m[2] = (uint8_t)c->lcid; m[3] = (uint8_t)(c->lcid >> 8);
     put32(m + 4, n);
-    if (align8(8 + n) > qcom_glink_tx_avail(&g->tx)) return QcomGlinkAgain;
+    if (align8(8 + n) > sdx70_glink_tx_avail(&g->tx)) return QcomGlinkAgain;
     tx_write(g, m, 8, (const uint8_t *)c->name, n);
     c->open_sent = 1;
     return QcomGlinkOk;
@@ -291,7 +291,7 @@ static void note_unknown(QcomGlink *g, const char *name)
 }
 static int receive_one(QcomGlink *g)
 {
-    const uint32_t avail = qcom_glink_rx_avail(&g->rx);
+    const uint32_t avail = sdx70_glink_rx_avail(&g->rx);
     uint8_t m[8];
     if (avail < 8) return 0;
     rx_peek(&g->rx, 0, m, 8);
@@ -446,7 +446,7 @@ static int receive_one(QcomGlink *g)
     return 1;
 }
 
-int qcom_glink_poll(QcomGlink *g)
+int sdx70_glink_poll(QcomGlink *g)
 {
     if (g->broken) return QcomGlinkCorrupt;
     int handled = 0;
@@ -464,7 +464,7 @@ int qcom_glink_poll(QcomGlink *g)
     return handled;
 }
 
-int qcom_glink_send(QcomGlink *g, QcomGlinkChannel *c, const void *data, uint32_t length)
+int sdx70_glink_send(QcomGlink *g, QcomGlinkChannel *c, const void *data, uint32_t length)
 {
     if (!g || !c || (!data && length)) return QcomGlinkArgument;
     if (g->broken || !c->up) return QcomGlinkNotOpen;

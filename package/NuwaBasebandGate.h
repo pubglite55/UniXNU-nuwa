@@ -42,6 +42,12 @@ static inline uint32_t nuwa_baseband_resolve_chip_id(int present, uint32_t value
     return QCOM_SDX70_DEFAULT_CHIP_ID;
 }
 
+#ifdef __cplusplus
+extern "C" {
+#endif
 uint32_t nuwa_baseband_active_chip_id(void);
 void nuwa_baseband_install_chip_id(int present, uint32_t value);
+#ifdef __cplusplus
+}
+#endif
 #endif

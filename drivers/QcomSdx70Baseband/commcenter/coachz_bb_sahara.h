@@ -42,7 +42,13 @@
 /* Runtime override is opt-in (-DNUWA_BASEBAND_RUNTIME_CHIP). Otherwise this is CBS_CHIP_ID.
  * D64AP 22G100 does not prove either id. [待实机验证] */
 #if defined(NUWA_BASEBAND_RUNTIME_CHIP)
+#ifdef __cplusplus
+extern "C" {
+#endif
 uint32_t nuwa_baseband_active_chip_id(void);
+#ifdef __cplusplus
+}
+#endif
 #endif
 static inline uint32_t cbs_effective_chip_id(void)
 {
