@@ -106,6 +106,7 @@ arm64-ccidx-cache-info.patch
 sheng-edge-prime-cpu.patch
 arm64-hotpath-cache-idle.patch
 arm64-memorystatus-idle-warn.patch
+nuwa-jetsam-anti-respring.patch
 arm64-ui-critical-tg-ageout.patch
 nuwa-union-one-volume.patch
 nuwa-gear-pict-data.patch

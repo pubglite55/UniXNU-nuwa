@@ -1,0 +1,194 @@
+diff --git a/bsd/kern/kern_memorystatus.c b/bsd/kern/kern_memorystatus.c
+--- a/bsd/kern/kern_memorystatus.c
++++ b/bsd/kern/kern_memorystatus.c
+@@ -1108,6 +1108,12 @@
+ 
+ /* If set, kill swappable processes when we're low on swap space. Currently off until we can allocate more swap space (rdar://87800902) */
+ TUNABLE(bool, jetsam_kill_on_low_swap, "jetsam_kill_on_low_swap", false);
++
++/* nuwa anti-respring. 0 disables. max-pri is exclusive (default < 140). */
++TUNABLE(int, jetsam_settle_enable, "jetsam-settle-enable", 1);
++TUNABLE(int, jetsam_settle_max_pri, "jetsam-settle-max-pri", 140);
++TUNABLE(int, jetsam_settle_max_ms, "jetsam-settle-max-ms", 250);
++TUNABLE(int, jetsam_settle_step_ms, "jetsam-settle-step-ms", 25);
+ 
+ /*
+  * Global switch for enabling fast jetsam. Fast jetsam is
+@@ -5312,28 +5318,15 @@
+ 
+ 
+ /*
+- * Toggle the P_MEMSTAT_SKIP bit.
+- * Takes the proc_list_lock.
++ * nuwa: no-op on every config. A DEVELOPMENT kernel otherwise sets
++ * P_MEMSTAT_SKIP and one multi-GB app is skipped until jetsam reaches
++ * SpringBoard. Apple RELEASE already ignores this call.
+  */
+ void
+ proc_memstat_skip(proc_t p, boolean_t set)
+ {
+-#if DEVELOPMENT || DEBUG
+-	if (p) {
+-		proc_list_lock();
+-		if (set == TRUE) {
+-			p->p_memstat_state |= P_MEMSTAT_SKIP;
+-		} else {
+-			p->p_memstat_state &= ~P_MEMSTAT_SKIP;
+-		}
+-		proc_list_unlock();
+-	}
+-#else
+-#pragma unused(p, set)
+-	/*
+-	 * do nothing
+-	 */
+-#endif /* DEVELOPMENT || DEBUG */
++	(void)p;
++	(void)set;
+ 	return;
+ }
+ 
+@@ -6476,6 +6469,64 @@
+ 	return retval;
+ }
+ 
++
++#if CONFIG_JETSAM
++/*
++ * After a foreground-band kill, poll the real memorystatus health check
++ * every 25 ms until it clears or jetsam-settle-max-ms elapses.
++ * priority >= jetsam-settle-max-pri (default 140) is not delayed: on 22G100
++ * locationd/apsd are 140, SpringBoard 160, backboardd 170, CommCenter 190.
++ * Caller must not hold proc_list_lock across delay_for_interval().
++ * Bands and the 25 ms step follow the hakios settle idea
++ * (GIT-LINCC/nx789j-hakios-ios26); this is an xnu-11417 original. The hakios
++ * reaper threshold is omitted (8 GiB board) and there is no page-size conversion.
++ */
++extern bool nuwa_memorystatus_is_healthy(void);
++
++static void
++nuwa_jetsam_settle_after_fg_kill(int32_t priority)
++{
++	int max_ms;
++	int waited;
++
++	if (!jetsam_settle_enable || jetsam_settle_max_pri <= 0) {
++		return;
++	}
++	if (priority < JETSAM_PRIORITY_FOREGROUND ||
++	    priority >= jetsam_settle_max_pri) {
++		return;
++	}
++	max_ms = jetsam_settle_max_ms;
++	if (max_ms < 0) {
++		max_ms = 0;
++	}
++	if (max_ms > 2000) {
++		max_ms = 2000;
++	}
++	waited = 0;
++	while (!nuwa_memorystatus_is_healthy()) {
++		int step;
++
++		if (waited >= max_ms) {
++			break;
++		}
++		step = jetsam_settle_step_ms;
++		if (step <= 0 || step > 250) {
++			step = 25;
++		}
++		if (step == 25) {
++			delay_for_interval(25u, (uint32_t)NSEC_PER_MSEC);
++		} else {
++			delay_for_interval((uint32_t)step, (uint32_t)NSEC_PER_MSEC);
++		}
++		waited += step;
++		if (waited < 0) {
++			break;
++		}
++	}
++}
++#endif /* CONFIG_JETSAM */
++
+ /*
+  * Jetsam the first process in the queue.
+  */
+@@ -6650,6 +6701,10 @@
+ 					if (priority) {
+ 						*priority = aPid_ep;
+ 					}
++#if CONFIG_JETSAM
++					/* proc_list_lock was dropped before the kill. */
++					nuwa_jetsam_settle_after_fg_kill((int32_t)aPid_ep);
++#endif /* CONFIG_JETSAM */
+ 				} else {
+ 					/* purged */
+ 					proc_list_lock();
+@@ -6982,6 +7037,10 @@
+ 				p = NULL;
+ 				killed = FALSE;
+ 
++#if CONFIG_JETSAM
++				/* proc_list_lock is not held; take it again after the settle. */
++				nuwa_jetsam_settle_after_fg_kill(aPid_ep);
++#endif /* CONFIG_JETSAM */
+ 				/*
+ 				 * Continue the killing spree.
+ 				 */
+@@ -7158,6 +7217,10 @@
+ 					proc_list_unlock();
+ 				} else {
+ 					*memory_reclaimed = footprint_in_bytes;
++#if CONFIG_JETSAM
++					/* proc_list_lock was dropped before the hiwat kill. */
++					nuwa_jetsam_settle_after_fg_kill((int32_t)aPid_ep);
++#endif /* CONFIG_JETSAM */
+ 				}
+ 				proc_rele(p);
+ 				goto exit;
+diff --git a/osfmk/kern/task.c b/osfmk/kern/task.c
+--- a/osfmk/kern/task.c
++++ b/osfmk/kern/task.c
+@@ -448,6 +448,7 @@
+ 
+ TUNABLE(bool, disable_exc_resource, "disable_exc_resource", false); /* Global override to suppress EXC_RESOURCE for resource monitor violations. */
+ TUNABLE(bool, disable_exc_resource_during_audio, "disable_exc_resource_during_audio", true); /* Global override to suppress EXC_RESOURCE while audio is active */
++TUNABLE(int, jetsam_corpse_min_mb, "jetsam-corpse-min-mb", 1024); /* Suppress EXC_RESOURCE corpse fork at or above this many MB. 0 disables. */
+ 
+ ledger_amount_t max_task_footprint = 0;  /* Per-task limit on physical memory consumption in bytes     */
+ unsigned int max_task_footprint_warning_level = 0;  /* Per-task limit warning percentage */
+@@ -7305,6 +7306,11 @@
+ 		if (disable_exc_resource_during_audio && audio_active) {
+ 			printf("process %s[%d] crossed memory high watermark (%d MB); EXC_RESOURCE "
+ 			    "suppressed due to audio playback.\n", procname, pid, max_footprint_mb);
++		} else if (jetsam_corpse_min_mb > 0 &&
++		    max_footprint_mb >= jetsam_corpse_min_mb) {
++			printf("process %s[%d] crossed memory high watermark (%d MB); EXC_RESOURCE "
++			    "corpse fork suppressed (>=%d MB)\n",
++			    procname, pid, max_footprint_mb, jetsam_corpse_min_mb);
+ 		} else {
+ 			task_enqueue_exception_with_corpse(task, EXC_RESOURCE,
+ 			    code, EXCEPTION_CODE_MAX, NULL, FALSE);
+diff --git a/bsd/kern/kern_memorystatus_policy.c b/bsd/kern/kern_memorystatus_policy.c
+--- a/bsd/kern/kern_memorystatus_policy.c
++++ b/bsd/kern/kern_memorystatus_policy.c
+@@ -129,6 +129,19 @@
+ #endif /* CONFIG_JETSAM */
+ }
+ 
++/*
++ * nuwa: one-shot health sample for the jetsam settle loop.
++ * memorystatus_health_check() is static; this is the callable form.
++ */
++bool nuwa_memorystatus_is_healthy(void);
++bool
++nuwa_memorystatus_is_healthy(void)
++{
++	memorystatus_system_health_t status;
++
++	memorystatus_health_check(&status);
++	return memorystatus_is_system_healthy(&status);
++}
+ 
+ #pragma mark Memorystatus Thread Actions
+ 

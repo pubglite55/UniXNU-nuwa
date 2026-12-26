@@ -1,18 +1,21 @@
 Prefer an idle Prime core on PSET_AMP_P when edge-prime-cpu=<cpu> is set,
 and track active GPU render client leases (250 ms lock-free seqlock table)
 for Prime core reservation and GpuPowerProbe/ArmCpu render-state consumers.
+Background threads (role < 3, sched_pri <= 20, or <= 10 during an active GPU
+render lease) stay off Prime CPU 7 when any other idle CPU exists.
 Backported cleanly to xnu-11417 without xnu-12377 sched_clutch or struct thread ABI changes.
 
 diff --git a/osfmk/kern/sched_prim.c b/osfmk/kern/sched_prim.c
 index e48077a..ceae39c 100644
 --- a/osfmk/kern/sched_prim.c
 +++ b/osfmk/kern/sched_prim.c
-@@ -277,6 +277,233 @@ TUNABLE_DEV_WRITEABLE(int, safe_fixed_multiplier, "safe_fixed_multiplier", SAFE_
+@@ -277,6 +277,246 @@ TUNABLE_DEV_WRITEABLE(int, safe_fixed_multiplier, "safe_fixed_multiplier", SAFE_
  
  #define         MAX_POLL_QUANTA                 2
  TUNABLE(int, max_poll_quanta, "poll", MAX_POLL_QUANTA);
 +TUNABLE(int, sheng_edge_prime_cpu, "edge-prime-cpu", -1);
 +TUNABLE(int, sheng_edge_gpu_render_boost, "edge-gpu-render-boost", 1);
++TUNABLE(int, sheng_edge_bg_iso, "edge-bg-prime-iso", 1);
 +
 +#define SHENG_GPU_RENDER_SLOTS 8
 +struct sheng_gpu_render_slot {
@@ -209,6 +212,13 @@ index e48077a..ceae39c 100644
 +	return (pset->recommended_bitmask & ~(1ULL << sheng_edge_prime_cpu)) != 0 &&
 +	       sheng_sched_has_active_gpu_render();
 +}
++
++/* pri <= 20 off Prime; active GPU render relaxes that to pri <= 10 (UT 11..20). */
++static inline int
++sheng_edge_bg_iso_max_pri(void)
++{
++	return sheng_sched_has_active_gpu_render() ? 10 : 20;
++}
 +#endif /* __AMP__ */
 +
 +static inline int
@@ -218,6 +228,11 @@ index e48077a..ceae39c 100644
 +	if (pset->pset_type == PSET_AMP_P && sheng_edge_prime_cpu >= 0 && sheng_edge_prime_cpu < 64) {
 +		const uint64_t prime_bit = 1ULL << sheng_edge_prime_cpu;
 +		const uint32_t role = sheng_sched_thread_prime_role(thread);
++		if (sheng_edge_bg_iso && role < 3u && thread != THREAD_NULL &&
++		    thread->sched_pri <= sheng_edge_bg_iso_max_pri() &&
++		    (map & ~prime_bit) != 0) {
++			map &= ~prime_bit;
++		}
 +		if (sheng_prime_reserved_for_render(pset, thread, role)) {
 +			if ((map & ~prime_bit) != 0) {
 +				map &= ~prime_bit;
@@ -241,7 +256,7 @@ index e48077a..ceae39c 100644
  
  #define         SCHED_POLL_YIELD_SHIFT          4               /* 1/16 */
  int             sched_poll_yield_shift = SCHED_POLL_YIELD_SHIFT;
-@@ -5836,6 +6063,24 @@ choose_processor(
+@@ -5836,6 +6063,32 @@ choose_processor(
  					 * that needn't be avoided, don't continue running on the same core.
  					 */
  					if (!(bit_test(processor->processor_set->perfcontrol_cpu_migration_bitmask, processor->cpu_id) && non_avoided_idle_map != 0)) {
@@ -257,6 +272,14 @@ index e48077a..ceae39c 100644
 +							}
 +							if (processor->cpu_id == sheng_edge_prime_cpu &&
 +							    sheng_prime_reserved_for_render(pset, thread, role) &&
++							    (avail_idle & ~prime_bit) != 0) {
++								processor = PROCESSOR_NULL;
++								break;
++							}
++							if (sheng_edge_bg_iso &&
++							    processor->cpu_id == sheng_edge_prime_cpu &&
++							    role < 3u &&
++							    thread->sched_pri <= sheng_edge_bg_iso_max_pri() &&
 +							    (avail_idle & ~prime_bit) != 0) {
 +								processor = PROCESSOR_NULL;
 +								break;

@@ -2382,8 +2382,12 @@ void gpuDcvsThread(void *, wait_result_t) {
         const uint32_t powerMode = bootArg("gpu-dcvs-power-mode", SHENG_GPU_PM_AUTO);
         const bool panelOff = !dispOn || (&native_legacy_panel_off && __atomic_load_n(&native_legacy_panel_off, __ATOMIC_ACQUIRE) != 0);
         const uint32_t thermLevel = &sheng_thermal_pressure_level ? __atomic_load_n(&sheng_thermal_pressure_level, __ATOMIC_ACQUIRE) : 0u;
+        static struct sheng_gpu_thermal_slew thermSlew = {-1, 0, 0};
+        uint64_t thermSlewNs = 0;
+        absolutetime_to_nanoseconds(t, &thermSlewNs);
+        const int32_t thermSlewed = sheng_gpu_thermal_slew_step(&thermSlew, (int32_t)thermLevel, thermSlewNs);
         const bool activeGpuRender = (&sheng_sched_has_active_gpu_render != nullptr) && sheng_sched_has_active_gpu_render();
-        cfg = sheng_gpu_dcvs_effective_config_ex(&baseCfg, powerMode, panelOff, thermLevel, activeGpuRender);
+        cfg = sheng_gpu_dcvs_effective_config_ex(&baseCfg, powerMode, panelOff, (uint32_t)thermSlewed, activeGpuRender);
         const bool brightSaveOn = (&sheng_bright_save != nullptr && __atomic_load_n(&sheng_bright_save, __ATOMIC_ACQUIRE) != 0u);
         sheng_gpu_dcvs_apply_bright_save(&cfg, powerMode, panelOff, activeGpuRender, brightSaveOn);
         gDcvsDisplayWake = cfg.display_wake;

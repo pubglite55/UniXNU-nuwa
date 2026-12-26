@@ -478,4 +478,74 @@ static inline ShengGpuDcvsDecision sheng_gpu_dcvs_decide(
     return out;
 }
 
+/* Thermal-level slew in front of sheng_gpu_dcvs_effective_config_ex().
+ * The effective-config signature is unchanged: pass the slewed level in.
+ * Cool-down steps at most -1 level per 500 ms. Heat into levels 1..2 needs
+ * two consecutive samples. Level >= 3 jumps immediately.
+ * Zero-init last_level is nominal 0. last_level < 0 is the same start. */
+#define SHENG_GPU_THERMAL_SLEW_STEP_NS 500000000ull
+
+struct sheng_gpu_thermal_slew {
+    int32_t last_level;
+    uint64_t last_change_ns;
+    uint8_t up_streak;
+};
+
+static inline int32_t sheng_gpu_thermal_slew_clamp(int32_t level)
+{
+    if (level < 0) {
+        return 0;
+    }
+    if (level > 4) {
+        return 4;
+    }
+    return level;
+}
+
+static inline int32_t sheng_gpu_thermal_slew_step(
+    struct sheng_gpu_thermal_slew *st, int32_t requested, uint64_t now_ns)
+{
+    requested = sheng_gpu_thermal_slew_clamp(requested);
+    if (st == NULL) {
+        return requested;
+    }
+    if (st->last_level < 0) {
+        st->last_level = 0;
+        st->last_change_ns = 0;
+        st->up_streak = 0;
+    }
+    if (requested == st->last_level) {
+        st->up_streak = 0;
+        return st->last_level;
+    }
+    if (requested > st->last_level) {
+        if (requested >= 3) {
+            st->last_level = requested;
+            st->last_change_ns = now_ns;
+            st->up_streak = 0;
+            return st->last_level;
+        }
+        if (st->up_streak < 255u) {
+            st->up_streak++;
+        }
+        if (st->up_streak >= 2u) {
+            st->last_level = requested;
+            st->last_change_ns = now_ns;
+            st->up_streak = 0;
+        }
+        return st->last_level;
+    }
+    st->up_streak = 0;
+    if (now_ns < st->last_change_ns ||
+        (now_ns - st->last_change_ns) < SHENG_GPU_THERMAL_SLEW_STEP_NS) {
+        return st->last_level;
+    }
+    st->last_level -= 1;
+    if (st->last_level < requested) {
+        st->last_level = requested;
+    }
+    st->last_change_ns = now_ns;
+    return st->last_level;
+}
+
 #endif /* SHENG_GPU_DCVS_POLICY_H */
