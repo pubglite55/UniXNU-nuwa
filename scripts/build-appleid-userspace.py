@@ -47,6 +47,8 @@ def main():
                         help='Build Redwood pure C++20 fuxi-anisetted automatically if --anisetted-bin is omitted')
     parser.add_argument('--sapd-bin', type=Path, default=None,
                         help='Optional prebuilt arm64 fuxi-sapd executable (on-device FairPlay SAP Mescal signer)')
+    parser.add_argument('--nacd-bin', type=Path, default=None,
+                        help='Optional prebuilt arm64 redwood_nacd executable (loopback Redwood NAC/APNS daemon)')
     parser.add_argument('--fp-engines-dir', type=Path, default=None,
                         help='Optional directory containing libCoreFP.so / libstoreapi.so for fuxi-sapd')
     args = parser.parse_args()
@@ -102,6 +104,9 @@ def main():
     cdhashes = {'libFuxiAppleID.dylib': dylib_cdhash}
 
     relay = (args.absinthe_relay or os.environ.get('NUWA_ABSINTHE_RELAY', '')).strip()
+    if not relay and args.nacd_bin is not None:
+        # FuxiAppleID reads /private/var/ngpu/etc/absinthe-relay.txt; point it at the local redwood_nacd.
+        relay = '127.0.0.1:19836'
     if relay:
         etc_dir = out / 'etc'
         etc_dir.mkdir(parents=True, exist_ok=True)
@@ -278,6 +283,56 @@ def main():
         directories['daemons'] = 'daemons'
         files['daemons/org.unixnu.fuxi.sapd.plist'] = hashlib.sha256(sap_job_path.read_bytes()).hexdigest()
 
+    if args.nacd_bin is not None:
+        nacd_src = args.nacd_bin.expanduser().resolve()
+        if not nacd_src.is_file():
+            raise SystemExit(f'Missing redwood_nacd binary: {nacd_src}')
+        nacd_dst = bin_dir / 'redwood_nacd'
+        shutil.copy2(nacd_src, nacd_dst)
+        nacd_dst.chmod(0o755)
+        nacd_ent = out / 'nacd-entitlements.plist'
+        nacd_ent.write_bytes(plistlib.dumps({
+            'com.apple.private.security.no-container': True,
+            'dynamic-codesigning': True,
+            'com.apple.security.cs.allow-jit': True,
+            'com.apple.security.cs.allow-unsigned-executable-memory': True,
+        }))
+        subprocess.run([
+            'codesign', '--force', '--sign', '-', '--pagesize', '4096',
+            '--identifier', 'org.unixnu.redwood.nacd',
+            '--entitlements', str(nacd_ent),
+            str(nacd_dst),
+        ], check=True)
+        subprocess.run(['codesign', '--verify', '--strict', str(nacd_dst)], check=True)
+        cdhashes['redwood_nacd'] = cdhash_of(nacd_dst)
+        directories['wifi-bin'] = 'bin'
+        files['bin/redwood_nacd'] = hashlib.sha256(nacd_dst.read_bytes()).hexdigest()
+
+        nacd_job = {
+            'Label': 'org.unixnu.redwood.nacd',
+            'ProgramArguments': [
+                '/usr/libexec/redwood_nacd',
+                '--state-dir', '/private/var/db/fuxi-redwood-adi/nac',
+                '--port', '19836',
+            ],
+            'RunAtLoad': True,
+            'KeepAlive': True,
+            'EnablePressuredExit': False,
+            'ProcessType': 'Adaptive',
+            'JetsamProperties': {
+                'ActiveSoftMemoryLimit': 48,
+                'InactiveHardMemoryLimit': 32,
+                'JetsamMemoryLimit': 48,
+                'JetsamPriority': 100,
+            },
+            'ThrottleInterval': 3,
+            'UserName': 'root',
+        }
+        nacd_job_path = daemons_dir / 'org.unixnu.redwood.nacd.plist'
+        nacd_job_path.write_bytes(plistlib.dumps(nacd_job))
+        directories['daemons'] = 'daemons'
+        files['daemons/org.unixnu.redwood.nacd.plist'] = hashlib.sha256(nacd_job_path.read_bytes()).hexdigest()
+
     if args.fp_engines_dir is not None:
         eng_src = args.fp_engines_dir.expanduser().resolve()
         if not eng_src.is_dir():
@@ -298,6 +353,7 @@ def main():
         'files': files,
         'absinthe_relay': relay,
         'sapd': args.sapd_bin is not None,
+        'nacd': args.nacd_bin is not None,
         'fp_engines': args.fp_engines_dir is not None,
     }
     (out / 'report.json').write_text(json.dumps(report, indent=2) + '\n')

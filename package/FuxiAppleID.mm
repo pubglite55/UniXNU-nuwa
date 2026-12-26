@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Fuxi iOS 27 Apple ID / Activation / Keychain / AMS / Absinthe compatibility dylib.
 // Injected into mobileactivationd, akd, accountsd, appleaccountd, appstored, itunesstored,
-// amsaccountsd, jetpackassetd, Preferences, AppStore, MobileStore, and Podcasts via kernel FUXI_P_LCOMPAT.
+// amsaccountsd, jetpackassetd, Preferences, AppStore, MobileStore, Podcasts, and apsd via kernel FUXI_P_LCOMPAT.
 #import <Foundation/Foundation.h>
 #import <Security/Security.h>
 #include <arpa/inet.h>
@@ -12,6 +12,7 @@
 #include <poll.h>
 #include <pthread.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/time.h>
 #include <unistd.h>
 #include <mach-o/dyld.h>
@@ -37,6 +38,7 @@ enum : unsigned {
     kRoleAnisette     = 1u << 5,
     kRoleMescal       = 1u << 6,
     kRoleStoreCatalog = 1u << 7,
+    kRolePush         = 1u << 8,
 };
 
 static unsigned gRoles = kRoleNone;
@@ -2515,6 +2517,20 @@ static void fuxi_swizzle(Class cls, const char *selName, IMP replacement, IMP *o
 
 static BOOL gHookedHactivate;
 
+/* kRolePush (apsd) hooks are defined in section 5 below; declare them before
+ * fuxi_install_hooks() so the kRolePush branch can reference them (same
+ * pattern as the fuxi_install_akd_aps_hook forward declaration below). */
+static IMP gOrigApsUtilBaaEnabled, gOrigApsUtilUseMulti, gOrigApsUtilDevIdSupported, gOrigApsUtilAlbertSupported;
+static IMP gOrigApsKcCopyIdentity, gOrigApsKcHasUnderlyingChanged;
+static BOOL gHookedApsUtilBaaEnabled, gHookedApsUtilUseMulti, gHookedApsUtilDevIdSupported, gHookedApsUtilAlbertSupported;
+static BOOL gHookedApsKcCopyIdentity, gHookedApsKcHasUnderlyingChanged;
+static BOOL fuxi_aps_util_baa_enabled(id self, SEL _cmd);
+static BOOL fuxi_aps_util_use_multi(id self, SEL _cmd);
+static BOOL fuxi_aps_util_dev_id_supported(id self, SEL _cmd);
+static BOOL fuxi_aps_util_albert_supported(id self, SEL _cmd);
+static void fuxi_aps_kc_copy_identity(id self, SEL _cmd, SecIdentityRef *outIdentity);
+static BOOL fuxi_aps_kc_has_underlying_changed(id self, SEL _cmd);
+
 static void fuxi_install_hooks(void) {
     os_unfair_lock_lock(&gLock);
 
@@ -2741,6 +2757,23 @@ static void fuxi_install_hooks(void) {
         }
     }
 
+    if (gRoles & kRolePush) {
+        /* 22G100 apsd: the four APSIdentityUtilities probes are instance methods
+         * (the metaclass only exposes +sharedInstance), matching donor is_class_method=false. */
+        Class apsUtil = objc_getClass("APSIdentityUtilities");
+        if (apsUtil) {
+            fuxi_swizzle(apsUtil, "baaPushIdentityEnabled", (IMP)fuxi_aps_util_baa_enabled, &gOrigApsUtilBaaEnabled, &gHookedApsUtilBaaEnabled, "-[APSIdentityUtilities baaPushIdentityEnabled]");
+            fuxi_swizzle(apsUtil, "useMultiIdentityProvider", (IMP)fuxi_aps_util_use_multi, &gOrigApsUtilUseMulti, &gHookedApsUtilUseMulti, "-[APSIdentityUtilities useMultiIdentityProvider]");
+            fuxi_swizzle(apsUtil, "deviceIdentitySupported", (IMP)fuxi_aps_util_dev_id_supported, &gOrigApsUtilDevIdSupported, &gHookedApsUtilDevIdSupported, "-[APSIdentityUtilities deviceIdentitySupported]");
+            fuxi_swizzle(apsUtil, "albertIdentitySupported", (IMP)fuxi_aps_util_albert_supported, &gOrigApsUtilAlbertSupported, &gHookedApsUtilAlbertSupported, "-[APSIdentityUtilities albertIdentitySupported]");
+        }
+        Class apsKc = objc_getClass("APSKeychainClientIdentityProvider");
+        if (apsKc) {
+            fuxi_swizzle(apsKc, "_copyClientIdentityFromKeychain:", (IMP)fuxi_aps_kc_copy_identity, &gOrigApsKcCopyIdentity, &gHookedApsKcCopyIdentity, "-[APSKeychainClientIdentityProvider _copyClientIdentityFromKeychain:]");
+            fuxi_swizzle(apsKc, "hasUnderlyingIdentityChanged", (IMP)fuxi_aps_kc_has_underlying_changed, &gOrigApsKcHasUnderlyingChanged, &gHookedApsKcHasUnderlyingChanged, "-[APSKeychainClientIdentityProvider hasUnderlyingIdentityChanged]");
+        }
+    }
+
     os_unfair_lock_unlock(&gLock);
 }
 
@@ -2849,6 +2882,210 @@ static void fuxi_install_akd_aps_hook(void) {
     }
     done = true;
     os_log_error(gLog, "FuxiAppleID: hooked AKAppleIDPushHelperService in akd (count=%d, fast-nil + cmd100 guard)", cnt);
+}
+
+// ============================================================================
+// 5. apsd Standalone P12 Client Identity (kRolePush, apsd only)
+// ============================================================================
+/* Loads the standalone APNs identity minted by redwood_nacd:
+ *   /private/var/db/fuxi-redwood-adi/apns_identity.p12 (primary)
+ *   /private/var/mobile/Library/ApplePushService/apns_identity.p12 (fallback)
+ * via SecPKCS12Import with an empty passphrase and serves the cached
+ * SecIdentityRef from APSKeychainClientIdentityProvider. While a P12 identity
+ * is loaded, APSIdentityUtilities reports BAA/MultiIdentityProvider off and
+ * albertIdentitySupported on; when the file is absent every hook falls back to
+ * the original implementation (native apsd behavior, no crash in sandbox). */
+static pthread_mutex_t gApsdIdMu = PTHREAD_MUTEX_INITIALIZER;
+static SecIdentityRef gApsdIdentity = NULL;
+static int64_t gApsdLastAttemptMs = 0;
+static BOOL gApsdLoggedMiss = NO;
+
+/* gOrigAps* / gHookedAps* are declared before fuxi_install_hooks() above. */
+
+#define FUXI_APSD_P12_MIN_BYTES 128
+#define FUXI_APSD_P12_MAX_BYTES 65536
+#define FUXI_APSD_RETRY_TTL_MS 5000LL
+
+static BOOL fuxi_apsd_cache_fresh(int64_t cachedAtMs, int64_t nowMs, int64_t ttlMs) {
+    if (cachedAtMs <= 0 || ttlMs <= 0 || nowMs < cachedAtMs) return NO;
+    return (nowMs - cachedAtMs) < ttlMs;
+}
+
+static BOOL fuxi_apsd_read_p12_file(const char *path, uint8_t *buf, size_t cap, size_t *outLen, int *outErrno) {
+    if (outLen) *outLen = 0;
+    if (outErrno) *outErrno = 0;
+    if (!path || !buf || cap == 0) return NO;
+    int fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) {
+        if (outErrno) *outErrno = errno;
+        return NO;
+    }
+    struct stat st;
+    if (fstat(fd, &st) != 0) {
+        if (outErrno) *outErrno = errno;
+        close(fd);
+        return NO;
+    }
+    int64_t fsize = (int64_t)st.st_size;
+    if ((st.st_mode & S_IFMT) != S_IFREG ||
+        (st.st_mode & (S_IWGRP | S_IROTH | S_IWOTH)) != 0 ||
+        fsize < FUXI_APSD_P12_MIN_BYTES || fsize > (int64_t)cap) {
+        if (outErrno) *outErrno = EACCES;
+        close(fd);
+        return NO;
+    }
+    size_t target = (size_t)fsize;
+    size_t off = 0;
+    while (off < target) {
+        ssize_t r = read(fd, buf + off, target - off);
+        if (r < 0 && errno == EINTR) continue;
+        if (r <= 0) {
+            if (outErrno) *outErrno = (r < 0) ? errno : EIO;
+            close(fd);
+            return NO;
+        }
+        off += (size_t)r;
+    }
+    close(fd);
+    if (outLen) *outLen = off;
+    return YES;
+}
+
+static void fuxi_apsd_load_p12_locked(void) {
+    static const char *const kPaths[2] = {
+        "/private/var/db/fuxi-redwood-adi/apns_identity.p12",
+        "/private/var/mobile/Library/ApplePushService/apns_identity.p12",
+    };
+    uint8_t *buf = (uint8_t *)malloc(FUXI_APSD_P12_MAX_BYTES);
+    if (!buf) return;
+    size_t len = 0;
+    int chosen = -1;
+    int lastErr = ENOENT;
+    for (int i = 0; i < 2; ++i) {
+        int err = 0;
+        if (fuxi_apsd_read_p12_file(kPaths[i], buf, FUXI_APSD_P12_MAX_BYTES, &len, &err)) {
+            chosen = i;
+            break;
+        }
+        if (err != 0) lastErr = err;
+    }
+    if (chosen < 0) {
+        memset(buf, 0, FUXI_APSD_P12_MAX_BYTES);
+        free(buf);
+        if (!gApsdLoggedMiss && lastErr != ENOENT) {
+            gApsdLoggedMiss = YES;
+            os_log_error(gLog, "FuxiAppleID: apsd P12 unreadable errno=%d (native identity path)", lastErr);
+        }
+        return;
+    }
+    @autoreleasepool {
+        NSData *p12 = [NSData dataWithBytes:buf length:len];
+        NSDictionary *opts = @{ (__bridge id)kSecImportExportPassphrase : @"" };
+        CFArrayRef items = NULL;
+        OSStatus st = SecPKCS12Import((__bridge CFDataRef)p12, (__bridge CFDictionaryRef)opts, &items);
+        if (st == errSecSuccess && items != NULL) {
+            CFIndex cnt = CFArrayGetCount(items);
+            for (CFIndex idx = 0; idx < cnt; ++idx) {
+                CFTypeRef elem = CFArrayGetValueAtIndex(items, idx);
+                if (!elem || CFGetTypeID(elem) != CFDictionaryGetTypeID()) continue;
+                CFTypeRef val = CFDictionaryGetValue((CFDictionaryRef)elem, kSecImportItemIdentity);
+                if (!val || CFGetTypeID(val) != SecIdentityGetTypeID()) continue;
+                SecIdentityRef ident = (SecIdentityRef)val;
+                SecCertificateRef cert = NULL;
+                SecKeyRef pkey = NULL;
+                OSStatus certSt = SecIdentityCopyCertificate(ident, &cert);
+                OSStatus keySt = SecIdentityCopyPrivateKey(ident, &pkey);
+                if (certSt == errSecSuccess && cert != NULL && keySt == errSecSuccess && pkey != NULL) {
+                    gApsdIdentity = (SecIdentityRef)CFRetain(ident);
+                    os_log(gLog, "FuxiAppleID: apsd loaded standalone P12 identity path=%{public}s bytes=%lu",
+                           kPaths[chosen], (unsigned long)len);
+                } else {
+                    os_log_error(gLog, "FuxiAppleID: apsd P12 identity invalid cert_st=%d key_st=%d",
+                                 (int)certSt, (int)keySt);
+                }
+                if (cert != NULL) CFRelease(cert);
+                if (pkey != NULL) CFRelease(pkey);
+                if (gApsdIdentity != NULL) break;
+            }
+            CFRelease(items);
+        } else {
+            os_log_error(gLog, "FuxiAppleID: apsd SecPKCS12Import failed path=%{public}s status=%d bytes=%lu",
+                         kPaths[chosen], (int)st, (unsigned long)len);
+        }
+    }
+    memset(buf, 0, FUXI_APSD_P12_MAX_BYTES);
+    free(buf);
+}
+
+static SecIdentityRef fuxi_apsd_copy_cached_identity(void) {
+    if (!(gRoles & kRolePush)) return NULL;
+    pthread_mutex_lock(&gApsdIdMu);
+    if (gApsdIdentity != NULL) {
+        SecIdentityRef out = (SecIdentityRef)CFRetain(gApsdIdentity);
+        pthread_mutex_unlock(&gApsdIdMu);
+        return out;
+    }
+    int64_t nowMs = fuxi_monotonic_ms();
+    if (gApsdLastAttemptMs == 0 || !fuxi_apsd_cache_fresh(gApsdLastAttemptMs, nowMs, FUXI_APSD_RETRY_TTL_MS)) {
+        gApsdLastAttemptMs = nowMs;
+        fuxi_apsd_load_p12_locked();
+    }
+    SecIdentityRef out = (gApsdIdentity != NULL) ? (SecIdentityRef)CFRetain(gApsdIdentity) : NULL;
+    pthread_mutex_unlock(&gApsdIdMu);
+    return out;
+}
+
+static BOOL fuxi_apsd_has_identity(void) {
+    SecIdentityRef ident = fuxi_apsd_copy_cached_identity();
+    if (ident != NULL) {
+        CFRelease(ident);
+        return YES;
+    }
+    return NO;
+}
+
+static BOOL fuxi_aps_util_baa_enabled(id self, SEL _cmd) {
+    if (fuxi_apsd_has_identity()) return NO;
+    auto orig = (BOOL (*)(id, SEL))gOrigApsUtilBaaEnabled;
+    return orig ? orig(self, _cmd) : NO;
+}
+
+static BOOL fuxi_aps_util_use_multi(id self, SEL _cmd) {
+    if (fuxi_apsd_has_identity()) return NO;
+    auto orig = (BOOL (*)(id, SEL))gOrigApsUtilUseMulti;
+    return orig ? orig(self, _cmd) : NO;
+}
+
+static BOOL fuxi_aps_util_dev_id_supported(id self, SEL _cmd) {
+    if (fuxi_apsd_has_identity()) return NO;
+    auto orig = (BOOL (*)(id, SEL))gOrigApsUtilDevIdSupported;
+    return orig ? orig(self, _cmd) : NO;
+}
+
+static BOOL fuxi_aps_util_albert_supported(id self, SEL _cmd) {
+    if (fuxi_apsd_has_identity()) return YES;
+    auto orig = (BOOL (*)(id, SEL))gOrigApsUtilAlbertSupported;
+    return orig ? orig(self, _cmd) : NO;
+}
+
+static void fuxi_aps_kc_copy_identity(id self, SEL _cmd, SecIdentityRef *outIdentity) {
+    SecIdentityRef ident = fuxi_apsd_copy_cached_identity();
+    if (ident != NULL) {
+        if (outIdentity != NULL) {
+            *outIdentity = ident;
+        } else {
+            CFRelease(ident);
+        }
+        return;
+    }
+    auto orig = (void (*)(id, SEL, SecIdentityRef *))gOrigApsKcCopyIdentity;
+    if (orig) orig(self, _cmd, outIdentity);
+}
+
+static BOOL fuxi_aps_kc_has_underlying_changed(id self, SEL _cmd) {
+    if (fuxi_apsd_has_identity()) return NO;
+    auto orig = (BOOL (*)(id, SEL))gOrigApsKcHasUnderlyingChanged;
+    return orig ? orig(self, _cmd) : NO;
 }
 
 #define FUXI_VCP_HEVC_CFG_PATH "/System/Library/MediaCapture/vcp_hevc.cfg"
@@ -3154,6 +3391,8 @@ __attribute__((constructor)) static void fuxi_appleid_init(void) {
     } else if (!strcmp(prog, "akd")) {
         gRoles = kRoleKeychain | kRoleAnisette;
         fuxi_install_akd_aps_hook();
+    } else if (!strcmp(prog, "apsd")) {
+        gRoles = kRolePush;
     } else if (!strcmp(prog, "accountsd")) {
         gRoles = kRoleKeychain | kRoleAbsinthe | kRoleBagShim | kRoleFairPlayUA | kRoleAnisette | kRoleMescal | kRoleStoreCatalog;
     } else if (!strcmp(prog, "appstored") || !strcmp(prog, "itunesstored") ||

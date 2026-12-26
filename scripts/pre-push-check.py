@@ -614,6 +614,8 @@ def check_host_tests():
     if cxx:
         bb_cmd += ['--cxx', cxx]
     print(f'  {run_cmd(bb_cmd).strip().splitlines()[-1]}')
+    redwood_nacd = run_cmd([sys.executable, str(DEVICE / 'scripts/check-nuwa-redwood-nacd-host.py')]).strip().splitlines()[-1]
+    print(f'  {redwood_nacd}')
 
 
 def check_symbol_hygiene():

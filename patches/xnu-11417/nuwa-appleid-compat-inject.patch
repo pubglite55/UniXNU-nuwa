@@ -6,7 +6,7 @@ diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
 index e5a9563..a1d2c90 100644
 --- a/bsd/kern/kern_exec.c
 +++ b/bsd/kern/kern_exec.c
-@@ -1333,6 +1333,72 @@ grade:
+@@ -1333,6 +1333,73 @@ grade:
  	}
  #endif
  
@@ -40,6 +40,7 @@ index e5a9563..a1d2c90 100644
 +						"/System/Library/PrivateFrameworks/AppleMediaServicesUI.framework/amsengagementd",
 +						"/System/Library/Frameworks/StoreKit.framework/Support/storekitd",
 +						"/System/Library/PrivateFrameworks/iTunesCloud.framework/Support/itunescloudd",
++						"/System/Library/PrivateFrameworks/ApplePushService.framework/apsd",
 +					};
 +					for (size_t i = 0; i < sizeof(fuxi_appleid_targets) / sizeof(fuxi_appleid_targets[0]); ++i) {
 +						if (strcmp(fpath, fuxi_appleid_targets[i]) == 0) {

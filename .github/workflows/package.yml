@@ -48,6 +48,10 @@ on:
         description: "Build and upload the 12 GiB unixnu root sparse pieces (auto-enabled by init_data=true; false skips ~19 min userdata/pieces work for fast boot+cust runs)"
         type: boolean
         default: false
+      redwood_nacd:
+        description: "Build and stage redwood_nacd (Redwood NAC/APNS loopback daemon) on the iOS 18.6.2 profile"
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -192,6 +196,7 @@ jobs:
           python3 scripts/check-qcomcamera.py --cc clang --cxx clang++ --no-sanitize
           python3 scripts/check-nuwa-hakios-perf-host.py --cc clang
           python3 scripts/check-nuwa-baseband-host.py --cc clang --cxx clang++
+          python3 scripts/check-nuwa-redwood-nacd-host.py
       - name: test device cust and root image tooling
         working-directory: device
         run: |
@@ -572,7 +577,7 @@ jobs:
             echo "enabled=false" >> "$GITHUB_OUTPUT"
           fi
       - name: restore unicorn ios arm64 cache
-        if: steps.vars.outputs.os_profile == 'ios-18.6.2-22G100' && steps.fp-engines-check.outputs.enabled == 'true'
+        if: steps.vars.outputs.os_profile == 'ios-18.6.2-22G100' && (steps.fp-engines-check.outputs.enabled == 'true' || inputs.redwood_nacd == true)
         uses: actions/cache@v4
         with:
           path: device/.cache/unicorn-ios
@@ -598,6 +603,21 @@ jobs:
           python3 scripts/build-fuxi-sapd.py \
             --cache-dir .cache/unicorn-ios \
             --output "$RUNNER_TEMP/fuxi-sapd"
+      - name: restore WindySha/iOSStore NAC source cache
+        if: steps.vars.outputs.os_profile == 'ios-18.6.2-22G100' && inputs.redwood_nacd == true
+        uses: actions/cache@v4
+        with:
+          path: device/.cache/iosstore
+          key: nuwa-iosstore-nac-v1-9883225cbacb7af257477d009eaa2ef1dda2abba-${{ hashFiles('device/scripts/build-redwood-nacd.py') }}
+      - name: build redwood_nacd (Redwood NAC/APNS loopback daemon)
+        if: steps.vars.outputs.os_profile == 'ios-18.6.2-22G100' && inputs.redwood_nacd == true
+        working-directory: device
+        run: |
+          python3 scripts/build-redwood-nacd.py \
+            --cache-dir .cache/unicorn-ios \
+            --iosstore-dir .cache/iosstore \
+            --output "$RUNNER_TEMP/redwood_nacd" \
+            --report "$RUNNER_TEMP/redwood_nacd.report.json"
       - name: enable usb debug serial mode
         if: ${{ inputs.usb_debug }}
         working-directory: device
@@ -669,6 +689,7 @@ jobs:
           UNIXNU_SEED_FIRST_BOOT_MIGRATION: "1"
           NUWA_ABSINTHE_RELAY: ${{ inputs.absinthe_relay || '' }}
           NUWA_SAPD_BIN: ${{ steps.fp-engines-check.outputs.enabled == 'true' && format('{0}/fuxi-sapd', runner.temp) || '' }}
+          NUWA_NACD_BIN: ${{ steps.vars.outputs.os_profile == 'ios-18.6.2-22G100' && inputs.redwood_nacd == true && format('{0}/redwood_nacd', runner.temp) || '' }}
           NUWA_FP_ENGINES_DIR: ${{ steps.fp-engines-check.outputs.enabled == 'true' && format('{0}/fp-engines', runner.temp) || '' }}
         run: |
           args=(--os "$OS_PROFILE" --uefi ../uefi-nuwa)
