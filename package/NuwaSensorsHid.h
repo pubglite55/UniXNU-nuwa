@@ -17,7 +17,8 @@ extern "C" {
 
 enum {
     NSH_KIND_ACCEL = 0, NSH_KIND_GYRO = 1, NSH_KIND_ORIENT = 2, NSH_KIND_LIGHT = 3, NSH_KIND_PROX = 4,
-    NSH_KIND_MAG = 5, NSH_KIND_DEVMOTION = 6, NSH_KIND_COUNT = 7,
+    NSH_KIND_MAG = 5, NSH_KIND_DEVMOTION = 6, NSH_KIND_DEVMOTION_9AXIS = 7, NSH_KIND_DEVMOTION_6AXIS = 8,
+    NSH_KIND_COUNT = 9,
 };
 #define NSH_BIT(kind) (1u << (kind))
 #define NSH_PROXIMITY_NEAR 0x40u   /* backboardd's object-present mask */

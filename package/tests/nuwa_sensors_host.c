@@ -789,10 +789,14 @@ static void test_hid(void)
     const NuwaHidKind *prox = nsh_kind(NSH_KIND_PROX);
     const NuwaHidKind *mag = nsh_kind(NSH_KIND_MAG);
     const NuwaHidKind *devmotion = nsh_kind(NSH_KIND_DEVMOTION);
-    CHECK(accel && gyro && orient && light && prox && mag && devmotion);
+    const NuwaHidKind *devmotion9 = nsh_kind(NSH_KIND_DEVMOTION_9AXIS);
+    const NuwaHidKind *devmotion6 = nsh_kind(NSH_KIND_DEVMOTION_6AXIS);
+    CHECK(accel && gyro && orient && light && prox && mag && devmotion && devmotion9 && devmotion6);
     CHECK(nsh_kind(NSH_KIND_COUNT) == 0);
-    CHECK_EQ(NSH_KIND_COUNT, 7);
+    CHECK_EQ(NSH_KIND_COUNT, 9);
     CHECK_EQ(NSH_KIND_DEVMOTION, 6);
+    CHECK_EQ(NSH_KIND_DEVMOTION_9AXIS, 7);
+    CHECK_EQ(NSH_KIND_DEVMOTION_6AXIS, 8);
     CHECK_EQ(NSH_DEVMOTION_REPORT, 2);
     CHECK_EQ(NSH_DEVMOTION_REPORT_BYTES, 100);
     CHECK_EQ(NSH_DEVMOTION_REPORT_BYTES, NSC_COMPASS_REPORT_BYTES);
@@ -806,6 +810,12 @@ static void test_hid(void)
     CHECK_EQ(devmotion->page, 0xff0c); CHECK_EQ(devmotion->usage, 0x0008);
     CHECK(strcmp(devmotion->product, "Nuwa Device Motion") == 0);
     CHECK_EQ(devmotion->placement, 0);
+    CHECK_EQ(devmotion9->page, 0xff0c); CHECK_EQ(devmotion9->usage, 0x0004);
+    CHECK(strcmp(devmotion9->product, "Nuwa Device Motion 9Axis") == 0);
+    CHECK_EQ(devmotion9->placement, 0);
+    CHECK_EQ(devmotion6->page, 0xff0c); CHECK_EQ(devmotion6->usage, 0x0005);
+    CHECK(strcmp(devmotion6->product, "Nuwa Device Motion 6Axis") == 0);
+    CHECK_EQ(devmotion6->placement, 0);
     CHECK(strcmp(accel->transport, "ADSP") == 0);
 
     uint32_t klen = 0, alen = 0, glen = 0, olen = 0, llen = 0, plen = 0, mlen = 0;
@@ -816,9 +826,11 @@ static void test_hid(void)
     const uint8_t *ld = nsh_kind_descriptor(NSH_KIND_LIGHT, &llen);
     const uint8_t *pd = nsh_kind_descriptor(NSH_KIND_PROX, &plen);
     const uint8_t *md = nsh_kind_descriptor(NSH_KIND_MAG, &mlen);
-    uint32_t dmlen = 0;
+    uint32_t dmlen = 0, dm9len = 0, dm6len = 0;
     const uint8_t *dmd = nsh_kind_descriptor(NSH_KIND_DEVMOTION, &dmlen);
-    CHECK(kbd && ad && gd && od && ld && pd && md && dmd);
+    const uint8_t *dm9d = nsh_kind_descriptor(NSH_KIND_DEVMOTION_9AXIS, &dm9len);
+    const uint8_t *dm6d = nsh_kind_descriptor(NSH_KIND_DEVMOTION_6AXIS, &dm6len);
+    CHECK(kbd && ad && gd && od && ld && pd && md && dmd && dm9d && dm6d);
     CHECK_EQ(klen, 73);
     CHECK_EQ(kbd[0], 0x05); CHECK_EQ(kbd[1], 0x01); CHECK_EQ(kbd[2], 0x09); CHECK_EQ(kbd[3], 0x06);
     CHECK_EQ(kbd[klen - 1], 0xc0);
@@ -860,6 +872,16 @@ static void test_hid(void)
     }
     CHECK(saw_vendor_phys);
     CHECK(saw_motion_100);
+    CHECK_EQ(dm9len, 59);
+    CHECK_EQ(dm9d[0], 0x06); CHECK_EQ(dm9d[1], 0x0c); CHECK_EQ(dm9d[2], 0xff);
+    CHECK_EQ(dm9d[3], 0x09); CHECK_EQ(dm9d[4], 0x04);
+    CHECK_EQ(dm9d[44], 0x09); CHECK_EQ(dm9d[45], 0x04);
+    CHECK_EQ(dm9d[54], 0x64); CHECK_EQ(dm9d[dm9len - 1], 0xc0);
+    CHECK_EQ(dm6len, 59);
+    CHECK_EQ(dm6d[0], 0x06); CHECK_EQ(dm6d[1], 0x0c); CHECK_EQ(dm6d[2], 0xff);
+    CHECK_EQ(dm6d[3], 0x09); CHECK_EQ(dm6d[4], 0x05);
+    CHECK_EQ(dm6d[44], 0x09); CHECK_EQ(dm6d[45], 0x05);
+    CHECK_EQ(dm6d[54], 0x64); CHECK_EQ(dm6d[dm6len - 1], 0xc0);
     uint32_t bad_len = 123;
     CHECK(nsh_kind_descriptor(NSH_KIND_COUNT, &bad_len) == 0);
     CHECK_EQ(bad_len, 0);
@@ -885,6 +907,12 @@ static void test_hid(void)
     CHECK(memcmp(comb, dmd, dmlen) == 0);
     CHECK_EQ(nsh_combined_descriptor(NSH_KIND_DEVMOTION, 1, comb, sizeof comb, &clen), 0);
     CHECK_EQ(clen, dmlen);
+    CHECK_EQ(nsh_combined_descriptor(NSH_KIND_DEVMOTION_9AXIS, 0, comb, sizeof comb, &clen), 0);
+    CHECK_EQ(clen, dm9len);
+    CHECK(memcmp(comb, dm9d, dm9len) == 0);
+    CHECK_EQ(nsh_combined_descriptor(NSH_KIND_DEVMOTION_6AXIS, 0, comb, sizeof comb, &clen), 0);
+    CHECK_EQ(clen, dm6len);
+    CHECK(memcmp(comb, dm6d, dm6len) == 0);
 
     uint16_t pairs[2][2];
     CHECK_EQ(nsh_stamp_pairs(NSH_KIND_ACCEL, pairs), 2);
@@ -904,6 +932,10 @@ static void test_hid(void)
     CHECK_EQ(nsh_stamp_pairs(NSH_KIND_DEVMOTION, pairs), 1);
     CHECK_EQ(pairs[0][0], 0xff0c); CHECK_EQ(pairs[0][1], 0x0008);
     CHECK_EQ(nsh_stamp_pairs(NSH_KIND_DEVMOTION, 0), 0);
+    CHECK_EQ(nsh_stamp_pairs(NSH_KIND_DEVMOTION_9AXIS, pairs), 1);
+    CHECK_EQ(pairs[0][0], 0xff0c); CHECK_EQ(pairs[0][1], 0x0004);
+    CHECK_EQ(nsh_stamp_pairs(NSH_KIND_DEVMOTION_6AXIS, pairs), 1);
+    CHECK_EQ(pairs[0][0], 0xff0c); CHECK_EQ(pairs[0][1], 0x0005);
 
     CHECK_EQ(nsh_fixed16_milli(65536), 1000);
     CHECK_EQ(nsh_fixed16_milli(-65536), -1000);
@@ -1021,11 +1053,17 @@ static void test_hid(void)
     CHECK(!nsh_demand(NSH_KIND_MAG, NSH_KEY_DETECTION_MODE, 1, &demand));
     CHECK(nsh_demand(NSH_KIND_DEVMOTION, NSH_KEY_REPORT_INTERVAL, 20000, &demand) && demand == 20000);
     CHECK(!nsh_demand(NSH_KIND_DEVMOTION, NSH_KEY_DETECTION_MODE, 1, &demand));
+    CHECK(nsh_demand(NSH_KIND_DEVMOTION_9AXIS, NSH_KEY_REPORT_INTERVAL, 20000, &demand) && demand == 20000);
+    CHECK(!nsh_demand(NSH_KIND_DEVMOTION_9AXIS, NSH_KEY_DETECTION_MODE, 1, &demand));
+    CHECK(nsh_demand(NSH_KIND_DEVMOTION_6AXIS, NSH_KEY_REPORT_INTERVAL, 20000, &demand) && demand == 20000);
+    CHECK(!nsh_demand(NSH_KIND_DEVMOTION_6AXIS, NSH_KEY_DETECTION_MODE, 1, &demand));
     /* Feature reports include their report id (1 or 2); the first u32 after it is ReportInterval / DetectionMode. */
     const uint8_t feat_interval[] = {1, 0x40, 0x42, 0x0f, 0x00, 0x00, 0x00, 0x00, 0x00};
     CHECK(nsh_feature_demand(NSH_KIND_ACCEL, feat_interval, sizeof feat_interval, &demand) && demand == 1000000u);
     const uint8_t feat_dm[] = {2, 0x10, 0x27, 0x00, 0x00};
     CHECK(nsh_feature_demand(NSH_KIND_DEVMOTION, feat_dm, sizeof feat_dm, &demand) && demand == 10000u);
+    CHECK(nsh_feature_demand(NSH_KIND_DEVMOTION_9AXIS, feat_dm, sizeof feat_dm, &demand) && demand == 10000u);
+    CHECK(nsh_feature_demand(NSH_KIND_DEVMOTION_6AXIS, feat_dm, sizeof feat_dm, &demand) && demand == 10000u);
     CHECK(nsh_feature_demand(NSH_KIND_LIGHT, feat_interval, sizeof feat_interval, &demand) && demand == 1000000u);
     const uint8_t feat_prox_on[] = {1, 0x01, 0x00, 0x00, 0x00};
     CHECK(nsh_feature_demand(NSH_KIND_PROX, feat_prox_on, sizeof feat_prox_on, &demand) && demand == 1u);
@@ -1048,29 +1086,44 @@ static void test_hid(void)
     CHECK_EQ(nsh_gestalt_nodes(3, 0), 0);
 
     /* IOHIDEventDriver personalities: IOProbeScore 6000, one dictionary per requested kind. */
-    char xml[8192];
+    char xml[16384];
+    const uint32_t all_kinds_mask = (1u << NSH_KIND_COUNT) - 1u;
+    CHECK_EQ(all_kinds_mask, 0x1ffu);
     CHECK_EQ(nsh_personalities_plist(0, xml, sizeof xml), 15);
     CHECK(strcmp(xml, "<array></array>") == 0);
-    CHECK_EQ(nsh_personalities_plist(0x7f, 0, sizeof xml), 0);
-    CHECK_EQ(nsh_personalities_plist(0x7f, xml, 0), 0);
-    CHECK_EQ(nsh_personalities_plist(0x7f, xml, 16), 0);
-    const size_t xml_len = nsh_personalities_plist(0x7f, xml, sizeof xml);
+    CHECK_EQ(nsh_personalities_plist(all_kinds_mask, 0, sizeof xml), 0);
+    CHECK_EQ(nsh_personalities_plist(all_kinds_mask, xml, 0), 0);
+    CHECK_EQ(nsh_personalities_plist(all_kinds_mask, xml, 16), 0);
+    const size_t xml_len = nsh_personalities_plist(all_kinds_mask, xml, sizeof xml);
     CHECK(xml_len > 0 && xml_len < sizeof xml);
     CHECK(xml[0] == '<' && xml[xml_len] == 0);
     CHECK(strstr(xml, "<key>IOClass</key><string>IOHIDEventDriver</string>") != 0);
     CHECK(strstr(xml, "<key>IOProbeScore</key><integer>6000</integer>") != 0);
     CHECK(strstr(xml, "Nuwa Device Motion") != 0);
+    CHECK(strstr(xml, "Nuwa Device Motion 9Axis") != 0);
+    CHECK(strstr(xml, "Nuwa Device Motion 6Axis") != 0);
     CHECK(strstr(xml, "<integer>65292</integer>") != 0);   /* 0xff0c */
+    CHECK(strstr(xml, "<integer>4278976520</integer>") != 0); /* 0xff0c0008 */
+    CHECK(strstr(xml, "<integer>4278976516</integer>") != 0); /* 0xff0c0004 */
+    CHECK(strstr(xml, "<integer>4278976517</integer>") != 0); /* 0xff0c0005 */
     CHECK(strstr(xml, "<key>NeedsHostState</key><false/>") != 0);
     CHECK(strstr(xml, "<key>Placement</key><integer>1</integer>") != 0);
     size_t dicts = 0;
     for (const char *p = xml; (p = strstr(p, "<key>IOClass</key>")) != 0; ++p) ++dicts;
-    CHECK_EQ((unsigned)dicts, 7u);
+    CHECK_EQ((unsigned)dicts, 9u);
     char one[2048];
     const size_t one_len = nsh_personalities_plist(NSH_BIT(NSH_KIND_DEVMOTION), one, sizeof one);
     CHECK(one_len > 0 && strstr(one, "Nuwa Device Motion") != 0 && strstr(one, "Nuwa Accelerometer") == 0);
     CHECK(strstr(one, "<key>PrimaryVendorEvents</key>") != 0);
     CHECK(strstr(one, "<integer>4278976520</integer>") != 0);
+    const size_t dm9_len = nsh_personalities_plist(NSH_BIT(NSH_KIND_DEVMOTION_9AXIS), one, sizeof one);
+    CHECK(dm9_len > 0 && strstr(one, "Nuwa Device Motion 9Axis") != 0);
+    CHECK(strstr(one, "<key>PrimaryUsage</key><integer>4</integer>") != 0);
+    CHECK(strstr(one, "<integer>4278976516</integer>") != 0);
+    const size_t dm6_len = nsh_personalities_plist(NSH_BIT(NSH_KIND_DEVMOTION_6AXIS), one, sizeof one);
+    CHECK(dm6_len > 0 && strstr(one, "Nuwa Device Motion 6Axis") != 0);
+    CHECK(strstr(one, "<key>PrimaryUsage</key><integer>5</integer>") != 0);
+    CHECK(strstr(one, "<integer>4278976517</integer>") != 0);
     /* Accel/gyro personalities match the descriptor interface (0x20/0x73, 0x20/0x7a), not the stamped 0xff00 identity. */
     char accel_xml[2048], gyro_xml[2048], light_xml[2048];
     CHECK(nsh_personalities_plist(NSH_BIT(NSH_KIND_ACCEL), accel_xml, sizeof accel_xml) > 0);
@@ -1167,6 +1220,27 @@ static void test_compass_basic(void)
     CHECK_EQ(nsc_compass_set_rotv(&c, rotv_enu_90, 2), 0);
     CHECK_EQ(nsc_compass_build_report(&c, report, &heading2), 0);
     CHECK(heading2 != heading);
+
+    /* Cold-boot FUSION rotv-stuck guard: if ADSP rotv freezes while rotating, fall back to gyro+accel fusion. */
+    const int32_t gyro_yaw[3] = {0, 0, 65536}; /* +1 rad/s around Z */
+    uint64_t ts = 19200000ull; /* 1 s in 19.2 MHz QTimer ticks */
+    for (unsigned step = 0; step < 30u; ++step) {
+        ts += 384000ull; /* +20 ms (50 Hz) */
+        nsc_compass_set_gyro_ts(&c, gyro_yaw, ts);
+        CHECK_EQ(nsc_compass_set_rotv(&c, rotv_enu_90, 2), 0);
+    }
+    CHECK_EQ(c.rotv_stuck, 1);
+    CHECK_EQ(c.rotv_valid, 0);
+    int32_t heading3 = 0;
+    CHECK_EQ(nsc_compass_build_report(&c, report, &heading3), 0);
+    /* Integrate a few more rotating frames after rotv froze and verify heading keeps advancing. */
+    for (unsigned step = 0; step < 10u; ++step) {
+        ts += 384000ull;
+        nsc_compass_set_gyro_ts(&c, gyro_yaw, ts);
+    }
+    int32_t heading4 = 0;
+    CHECK_EQ(nsc_compass_build_report(&c, report, &heading4), 0);
+    CHECK(heading4 != heading3);
 }
 
 /* ============================== pack + FastRPC tests ============================== */

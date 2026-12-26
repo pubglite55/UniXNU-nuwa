@@ -384,6 +384,7 @@ extern "C" void nuwa_sensors_probe_start(void *resource, unsigned mode)
     const struct {unsigned kind; unsigned flag;} devices[] = {
         {NSH_KIND_ACCEL, 1}, {NSH_KIND_GYRO, 1}, {NSH_KIND_MAG, 1}, {NSH_KIND_ORIENT, wantOrient},
         {NSH_KIND_LIGHT, wantLight}, {NSH_KIND_PROX, wantProx}, {NSH_KIND_DEVMOTION, decoded.compass},
+        {NSH_KIND_DEVMOTION_9AXIS, decoded.compass}, {NSH_KIND_DEVMOTION_6AXIS, decoded.compass},
     };
     for (unsigned i = 0; i < sizeof devices / sizeof devices[0]; ++i) {
         if (!devices[i].flag) continue;

@@ -2114,7 +2114,9 @@ nsc_compass_set_rotv(NscCompass *state, const uint32_t quat_bits[4], int32_t acc
     state->rotv_acc = accuracy;
     state->last_rotv_heading_mdeg = heading_from_quat_q30(normalized);
 
-    if (state->compass_mode != NSC_COMPASS_MODE_ROTV) {
+    const int use_rotv_source = (state->compass_mode == NSC_COMPASS_MODE_ROTV) ||
+                                (!state->has_trusted_mag_cal && !state->has_default_mag_bias);
+    if (!use_rotv_source) {
         for (unsigned idx = 0; idx < 4u; ++idx) {
             state->rotv_q[idx] = normalized[idx];
             state->rotv_prev_q[idx] = normalized[idx];

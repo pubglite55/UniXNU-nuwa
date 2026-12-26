@@ -134,7 +134,7 @@ SYSCTL_PROC(_kern, OID_AUTO, unixnu_ufs_readv, CTLTYPE_INT | CTLFLAG_RW | CTLFLA
 extern volatile int32_t native_sensors_stats[16] __attribute__((weak_import));
 extern volatile int32_t native_sensors_rpc[10] __attribute__((weak_import));
 extern char native_sensors_text[96] __attribute__((weak_import));
-extern volatile uint32_t native_sensor_hid[7][5] __attribute__((weak_import));
+extern volatile uint32_t native_sensor_hid[9][5] __attribute__((weak_import));
 extern volatile int32_t native_qrtr_stats[16] __attribute__((weak_import));
 extern char native_qrtr_text[96] __attribute__((weak_import));
 extern volatile uint32_t native_thermal_info[9] __attribute__((weak_import));
@@ -178,7 +178,7 @@ static size_t unixnu_als_diag_format(
   }
   if (hid) {
     static const char f_hid[] BDE_DC = "sensor-hid: k%u st=%u ok=%u err=%u wait=%u rc=%x\n";
-    for (unsigned k = 0; k < 7u && at + 1 < cap; ++k) {
+    for (unsigned k = 0; k < 9u && at + 1 < cap; ++k) {
       int n = snprintf(text + at, cap - at, f_hid,
                        k, hid[k][0], hid[k][1], hid[k][2], hid[k][3], hid[k][4]);
       if (n > 0) at += (size_t)n < cap - at ? (size_t)n : cap - at - 1;
@@ -213,7 +213,7 @@ static size_t unixnu_als_diag_format(
 }
 static int unixnu_als_diag SYSCTL_HANDLER_ARGS {
 #pragma unused(oidp, arg1, arg2)
-  const size_t cap = 1536u;
+  const size_t cap = 2048u;
   char *text = IOMallocData(cap);
   if (!text) return ENOMEM;
   const size_t at = unixnu_als_diag_format(

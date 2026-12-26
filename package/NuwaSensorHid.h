@@ -40,8 +40,8 @@ int nuwa_sensor_hid_poll_pending(void);
 
 /* [kind][0] status (1 started, 2 refused, 3 bound, 4 bound with IOHIDEvent hooks for light/prox), [1] reports accepted
  * (light/prox: events dispatched), [2] refused (light/prox: hook qualification or event errors), [3] dropped (no driver),
- * [4] last result. First dimension is NSH_KIND_COUNT (7, including device motion). */
-extern volatile uint32_t native_sensor_hid[7][5];
+ * [4] last result. First dimension is NSH_KIND_COUNT (9, including 0xff0c/8, 0xff0c/4, and 0xff0c/5 device motion). */
+extern volatile uint32_t native_sensor_hid[9][5];
 /* 100-byte device-motion report (22G100 CMDeviceMotionReport::Compass v2), byte 0 = version 2. */
 void nuwa_sensor_hid_send_compass(const uint8_t report[100]);
 /* Copy live counters onto the orientation device, or the accelerometer if orientation is absent. */

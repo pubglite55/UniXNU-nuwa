@@ -273,7 +273,7 @@ void native_hid_input_probe(void) {
                         char *xml=(char *)IOMallocData(16384);
                         if(xml) {
                             OSString *err=nullptr;
-                            OSObject *o=nsh_personalities_plist(0x7fu,xml,16384)?OSUnserializeXML(xml,&err):nullptr;
+                            OSObject *o=nsh_personalities_plist((1u << NSH_KIND_COUNT) - 1u,xml,16384)?OSUnserializeXML(xml,&err):nullptr;
                             OSArray *a=OSDynamicCast(OSArray,o);
                             const bool added=a && gIOCatalogue->addDrivers(a,true);
                             IOLog("[nuwa-hid] sensor personalities %u added %d %s\n",a?a->getCount():0,added,err?err->getCStringNoCopy():"");

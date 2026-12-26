@@ -14,7 +14,14 @@ static const NuwaHidKind kKinds[NSH_KIND_COUNT] = {
     {0xff00, 0x08, 0xff00, 0x08, "Nuwa Proximity", "ADSP", 1},
     {0xff00, 0x0a, 0xff00, 0x0a, "Nuwa Magnetometer", "ADSP", 0},
     {0xff0c, 0x0008, 0xff0c, 0x0008, "Nuwa Device Motion", "ADSP", 0},
+    {0xff0c, 0x0004, 0xff0c, 0x0004, "Nuwa Device Motion 9Axis", "ADSP", 0},
+    {0xff0c, 0x0005, 0xff0c, 0x0005, "Nuwa Device Motion 6Axis", "ADSP", 0},
 };
+
+static int nsh_is_devmotion(unsigned kind)
+{
+    return kind == NSH_KIND_DEVMOTION || kind == NSH_KIND_DEVMOTION_9AXIS || kind == NSH_KIND_DEVMOTION_6AXIS;
+}
 
 const NuwaHidKind *nsh_kind(unsigned kind)
 {
@@ -77,19 +84,24 @@ static const uint8_t kOrient[] = {
     0x95,0x02,0xb1,0x02
 
 /* Vendor-page application collections (PaganiSensors policy): 0xff00/0x04 light, 0xff00/0x08 proximity. */
-/* Device motion {0xff0c, 8}. Feature report 2 is ReportInterval + ReportLatency (8 bytes of payload).
- * IOHIDEventDriver::parseVendorMessageElement only accepts a vendor input whose immediate parent is
- * Application or Physical 0xff00/0x23. handleReport strips report id 0x02 before copying the element, so the
- * input is 100 bytes (22G100 CMDeviceMotionReport::Compass v2: 88B base + 12B magBiasEstVar[3], byte 0 = 2)
- * inside Physical(0xff00, 0x23). The caller prepends report id 0x02 and submits 101 bytes. */
-static const uint8_t kDevMotion[] = {
-    0x06,0x0c,0xff, 0x09,0x08, 0xa1,0x01,
-    0x85,0x02, 0x05,0x20, 0x0a,0x0e,0x03, 0x0a,0x1b,0x03, 0x15,0x00, 0x27,0xff,0xff,0xff,0x7f,
-    0x55,0x00, 0x75,0x20, 0x95,0x02, 0xb1,0x02,
-    0x85,0x02, 0x06,0x00,0xff, 0x09,0x23, 0xa1,0x00,
-    0x06,0x0c,0xff, 0x09,0x08, 0x15,0x00, 0x26,0xff,0x00, 0x75,0x08, 0x95,0x64, 0x81,0x02,
+/* Device motion {0xff0c, 8} (locationd CLCompass7), {0xff0c, 4} (CoreMotion CLSensorFusionService9AxisSPU,
+ * used by Compass/Maps/Weather), and {0xff0c, 5} (CoreMotion CLSensorFusionService6AxisSPU, used by Measure/ARKit).
+ * Feature report 2 is ReportInterval + ReportLatency (8 bytes of payload). IOHIDEventDriver::parseVendorMessageElement
+ * only accepts a vendor input whose immediate parent is Application or Physical 0xff00/0x23. handleReport strips
+ * report id 0x02 before copying the element, so the input is 100 bytes (22G100 CMDeviceMotionReport v2: 88B base +
+ * 12B magBiasEstVar[3], byte 0 = 2) inside Physical(0xff00, 0x23). The caller prepends report id 0x02 and submits
+ * 101 bytes. */
+#define NSH_DEVMOTION_DESC(u) \
+    0x06,0x0c,0xff, 0x09,(u), 0xa1,0x01, \
+    0x85,0x02, 0x05,0x20, 0x0a,0x0e,0x03, 0x0a,0x1b,0x03, 0x15,0x00, 0x27,0xff,0xff,0xff,0x7f, \
+    0x55,0x00, 0x75,0x20, 0x95,0x02, 0xb1,0x02, \
+    0x85,0x02, 0x06,0x00,0xff, 0x09,0x23, 0xa1,0x00, \
+    0x06,0x0c,0xff, 0x09,(u), 0x15,0x00, 0x26,0xff,0x00, 0x75,0x08, 0x95,0x64, 0x81,0x02, \
     0xc0, 0xc0
-};
+static const uint8_t kDevMotion[] = { NSH_DEVMOTION_DESC(0x08) };
+static const uint8_t kDevMotion9Axis[] = { NSH_DEVMOTION_DESC(0x04) };
+static const uint8_t kDevMotion6Axis[] = { NSH_DEVMOTION_DESC(0x05) };
+#undef NSH_DEVMOTION_DESC
 
 static const uint8_t kLight[] = {0x06,0x00,0xff,0x09,0x04,0xa1,0x01, NSH_PROPERTIES, 0xc0};
 static const uint8_t kProx[] = {0x06,0x00,0xff,0x09,0x08,0xa1,0x01, NSH_PROPERTIES, 0xc0};
@@ -113,6 +125,8 @@ const uint8_t *nsh_kind_descriptor(unsigned kind, uint32_t *length)
     case NSH_KIND_PROX: bytes = kProx; size = (uint32_t)sizeof kProx; break;
     case NSH_KIND_MAG: bytes = kMag; size = (uint32_t)sizeof kMag; break;
     case NSH_KIND_DEVMOTION: bytes = kDevMotion; size = (uint32_t)sizeof kDevMotion; break;
+    case NSH_KIND_DEVMOTION_9AXIS: bytes = kDevMotion9Axis; size = (uint32_t)sizeof kDevMotion9Axis; break;
+    case NSH_KIND_DEVMOTION_6AXIS: bytes = kDevMotion6Axis; size = (uint32_t)sizeof kDevMotion6Axis; break;
     default: break;
     }
     if (length) *length = size;
@@ -125,7 +139,7 @@ int nsh_combined_descriptor(unsigned kind, int sensor_only, uint8_t *out, uint32
     const uint8_t *motion = nsh_kind_descriptor(kind, &motion_length);
     const uint8_t *keyboard = nsh_keyboard_descriptor(&keyboard_length);
     if (!out || !motion) return -1;
-    const int bare = sensor_only || kind == NSH_KIND_ORIENT || kind == NSH_KIND_DEVMOTION;
+    const int bare = sensor_only || kind == NSH_KIND_ORIENT || nsh_is_devmotion(kind);
     const uint32_t total = motion_length + (bare ? 0u : keyboard_length);
     if (total > capacity) return -1;
     uint32_t at = 0;
@@ -168,6 +182,14 @@ unsigned nsh_stamp_pairs(unsigned kind, uint16_t pairs[2][2])
     }
     if (kind == NSH_KIND_DEVMOTION) {
         pairs[0][0] = 0xff0c; pairs[0][1] = 0x0008;
+        return 1;
+    }
+    if (kind == NSH_KIND_DEVMOTION_9AXIS) {
+        pairs[0][0] = 0xff0c; pairs[0][1] = 0x0004;
+        return 1;
+    }
+    if (kind == NSH_KIND_DEVMOTION_6AXIS) {
+        pairs[0][0] = 0xff0c; pairs[0][1] = 0x0005;
         return 1;
     }
     return 0;
@@ -321,6 +343,8 @@ int nsh_demand(unsigned kind, unsigned key, uint64_t value, uint32_t *demand)
     case NSH_KIND_GYRO:
     case NSH_KIND_MAG:
     case NSH_KIND_DEVMOTION:
+    case NSH_KIND_DEVMOTION_9AXIS:
+    case NSH_KIND_DEVMOTION_6AXIS:
         if (key != NSH_KEY_REPORT_INTERVAL) return 0;
         *demand = value > 0xffffffffu ? 0xffffffffu : (uint32_t)value;
         return 1;
@@ -353,7 +377,7 @@ int nsh_feature_demand(unsigned kind, const uint8_t *buf, size_t len, uint32_t *
         return 1;
     }
     if (kind != NSH_KIND_ACCEL && kind != NSH_KIND_GYRO && kind != NSH_KIND_MAG &&
-        kind != NSH_KIND_LIGHT && kind != NSH_KIND_DEVMOTION) return 0;
+        kind != NSH_KIND_LIGHT && !nsh_is_devmotion(kind)) return 0;
     if (len - offset < 4) return 0;
     *out_value = nsh_le32(buf + offset);
     return 1;
@@ -444,10 +468,11 @@ size_t nsh_personalities_plist(uint32_t kind_mask, char *out, size_t cap)
            0xff00/9) stays in DeviceUsagePairs and is stamped onto the driver after it attaches. */
         nsh_xml_key_int(&xml, "PrimaryUsagePage", k->collection_page);
         nsh_xml_key_int(&xml, "PrimaryUsage", k->collection_usage);
-        /* 0xff0c0008: IOHIDEventDriver routes this usage straight to the primary vendor-message element. */
-        if (kind == NSH_KIND_DEVMOTION) {
+        /* 0xff0c0008 / 0xff0c0004 / 0xff0c0005: IOHIDEventDriver routes these usages straight to the primary
+           vendor-message element. */
+        if (nsh_is_devmotion(kind)) {
             nsh_xml_put(&xml, "<key>PrimaryVendorEvents</key><array><integer>");
-            nsh_xml_u32(&xml, 0xff0c0008u);
+            nsh_xml_u32(&xml, ((uint32_t)k->page << 16) | (uint32_t)k->usage);
             nsh_xml_put(&xml, "</integer></array>");
         }
         nsh_xml_put(&xml, "<key>Built-In</key><true/>");

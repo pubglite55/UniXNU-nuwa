@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
-/* Pure-integer CMDeviceMotionReport::Compass v2 (100-byte, iOS 18.6.2 22G100) builder for {0xff0c, 8}.
+/* Pure-integer CMDeviceMotionReport v2 (100-byte, iOS 18.6.2 22G100) builder for {0xff0c, 8}
+ * (locationd CLCompass7), {0xff0c, 4} (CoreMotion CLSensorFusionService9AxisSPU), and {0xff0c, 5}
+ * (CoreMotion CLSensorFusionService6AxisSPU).
  * Hard-iron bias: has_default_mag_bias is always 0. NSC_COMPASS_BIAS_MAGCAL (live sns_mag_cal)
  * or NSC_COMPASS_BIAS_NONE only. Algorithm thresholds match UniXNU/QcomQshSensors.
  *
