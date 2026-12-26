@@ -168,6 +168,8 @@ def main():
         raise SystemExit("QcomModemWdsSession.h must guard <sys/errno.h> under #ifdef KERNEL for XNU kernel builds")
     if "volatile int32_t native_nuwa_baseband_stats[8] = {" not in probe:
         raise SystemExit("NuwaBasebandProbe.cpp must define (not just extern-declare) native_nuwa_baseband_stats[8]")
+    if "sheng_scm_yielding(" in mpss and "static inline int sheng_scm_yielding(" not in mpss and "ShengScm.h" not in mpss:
+        raise SystemExit("QcomSdx70Mpss.cpp calls sheng_scm_yielding without defining it or including ShengScm.h")
     print("PASS Stage 1B wiring (dedup + NuwaBasebandProbe + NUWA_BASEBAND=1)")
 
     print("PASS duplicate-symbol and strong-stub check (Sm8550Gcc.c sole lock owner)")

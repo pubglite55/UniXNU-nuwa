@@ -392,6 +392,9 @@ struct ScmResult { int64_t x0; uint64_t x1; };
 
 extern "C" void sheng_scm_lock(void) __attribute__((weak_import));
 extern "C" void sheng_scm_unlock(void) __attribute__((weak_import));
+#ifndef SHENG_SCM_H
+static inline int sheng_scm_yielding(uint64_t function) { return !(function & 0x80000000u); }
+#endif
 static ScmResult smcCall(uint32_t svc, uint32_t cmd, uint32_t arginfo,
                          uint64_t a, uint64_t b, uint64_t c, uint64_t d)
 {
