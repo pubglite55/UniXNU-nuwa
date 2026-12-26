@@ -240,10 +240,15 @@ bool qualifyDriver(IOService *driver, const uintptr_t **out_table)
     for (unsigned i = 0; i < kNuwaDriverSlotCount; ++i) {
         const uintptr_t entry = table[i];
         const uintptr_t target = stripIa(entry);
-        const uintptr_t slid = kNuwaDriverSlotTargets[i] + static_cast<uintptr_t>(slide);
-        if (target != slid) return false;
+        /* Every slot keeps its 22G100 PAC diversity. XnuPrelink rebinds the 151 OSObject/IOService
+           slots onto this kernel, so only the three IOHIDFamily methods still sit at fixture+slide. */
+        if (!entry || !target) return false;
         const uint64_t modifier = blendModifier(reinterpret_cast<uintptr_t>(&table[i]), kNuwaDriverSlotDiversities[i]);
         if (signIa(target, modifier) != entry) return false;
+        if (i == kNuwaDriverSetPropertiesSlot || i == kNuwaDriverDispatchSlot || i == kNuwaDriverCopyEventSlot) {
+            const uintptr_t slid = kNuwaDriverSlotTargets[i] + static_cast<uintptr_t>(slide);
+            if (target != slid) return false;
+        }
     }
     *out_table = table;
     return true;
