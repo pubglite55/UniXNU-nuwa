@@ -40,6 +40,10 @@ on:
         description: "Optional URL to Apple Music arm64-v8a archive containing libCoreFP.so & libstoreapi.so (overrides FUXI_FP_ENGINES_URL secret)"
         type: string
         default: ""
+      build_userdata_root:
+        description: "Build and upload the 12 GiB unixnu root sparse pieces (auto-enabled by init_data=true; false skips ~19 min userdata/pieces work for fast boot+cust runs)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -61,14 +65,23 @@ jobs:
           if [ "$OS_PROFILE" = "ios-27.0.1-24A446" ]; then
             DEFCONFIG="nuwa_ios27"
             SEED_PREFIX="nuwa-ios27-data-seed-v2"
+            RUNTIME_TARGET="ios27"
           else
             DEFCONFIG="nuwa_ios18"
             SEED_PREFIX="nuwa-ios18-data-seed-v2"
+            RUNTIME_TARGET="ios18"
+          fi
+          if [ "${{ inputs.build_userdata_root }}" = "true" ] || [ "${{ inputs.init_data }}" = "true" ] || [ "${{ github.event_name }}" = "push" ]; then
+            BUILD_USERDATA="true"
+          else
+            BUILD_USERDATA="false"
           fi
           {
             echo "os_profile=$OS_PROFILE"
             echo "defconfig=$DEFCONFIG"
             echo "seed_prefix=$SEED_PREFIX"
+            echo "runtime_target=$RUNTIME_TARGET"
+            echo "build_userdata=$BUILD_USERDATA"
           } >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
         with:
@@ -289,6 +302,14 @@ jobs:
           submodules: false
       - name: uefi-nuwa Binaries submodule
         run: git -C uefi-nuwa submodule update --init Binaries
+      - name: record pinned checkout revisions
+        id: pins
+        run: |
+          {
+            echo "unixnu_sha=$(git -C UniXNU rev-parse --short=12 HEAD)"
+            echo "nativemetal_sha=$(git -C UniXNU/drivers/NativeMetal rev-parse --short=12 HEAD)"
+            echo "uefi_sha=$(git -C uefi-nuwa rev-parse --short=12 HEAD)"
+          } >> "$GITHUB_OUTPUT"
       - name: select Xcode
         id: xcode
         run: |
@@ -318,6 +339,7 @@ jobs:
           key: rustup-1.98.0-v1-${{ runner.os }}-${{ runner.arch }}
       - name: tools
         run: |
+          echo "runner hw: ncpu=$(sysctl -n hw.ncpu) physicalcpu=$(sysctl -n hw.physicalcpu) memsize=$(sysctl -n hw.memsize)"
           export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_UPGRADE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1
           BREW_PREFIX="$(brew --prefix)"
           if [ "$(uname -m)" = "x86_64" ]; then
@@ -509,7 +531,27 @@ jobs:
             UniXNU/out/nuwa/${{ steps.vars.outputs.os_profile }}/${{ steps.vars.outputs.defconfig }}/tree/build/xnu/fileset-reference/mach.release.bcm2837.unstripped.json
             UniXNU/out/nuwa/${{ steps.vars.outputs.os_profile }}/${{ steps.vars.outputs.defconfig }}/tree/build/xnu/fileset-reference/source-sha256.json
             UniXNU/out/nuwa/${{ steps.vars.outputs.os_profile }}/${{ steps.vars.outputs.defconfig }}/tree/build/xnu/fileset-reference/*/source-sha256.json
-          key: fileset-ref-v1-${{ steps.vars.outputs.os_profile }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode.outputs.id }}-${{ hashFiles('device/patches/xnu-11417/**', 'device/unixnu-patches/**', 'device/configs/*_defconfig', 'device/feeds.toml') }}
+          key: fileset-ref-v1-${{ steps.vars.outputs.os_profile }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode.outputs.id }}-${{ steps.pins.outputs.unixnu_sha }}-${{ hashFiles('device/patches/xnu-11417/**', 'device/unixnu-patches/**', 'device/configs/*_defconfig', 'device/feeds.toml') }}
+      - name: restore runtime compiler cache
+        id: runtime-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            UniXNU/out/nuwa/${{ steps.vars.outputs.os_profile }}/${{ steps.vars.outputs.defconfig }}/tree/.cache/mesa-work
+            UniXNU/out/nuwa/${{ steps.vars.outputs.os_profile }}/${{ steps.vars.outputs.defconfig }}/tree/.cache/mesa-venv
+            UniXNU/out/nuwa/${{ steps.vars.outputs.os_profile }}/${{ steps.vars.outputs.defconfig }}/tree/build/mesa-tu-${{ steps.vars.outputs.runtime_target }}
+            UniXNU/out/nuwa/${{ steps.vars.outputs.os_profile }}/${{ steps.vars.outputs.defconfig }}/tree/build/mesa-compiler-host
+            UniXNU/out/nuwa/${{ steps.vars.outputs.os_profile }}/${{ steps.vars.outputs.defconfig }}/tree/build/native-metal-plugin-${{ steps.vars.outputs.runtime_target }}/cargo-target
+            UniXNU/out/nuwa/${{ steps.vars.outputs.os_profile }}/${{ steps.vars.outputs.defconfig }}/tree/build/native-metal-plugin-${{ steps.vars.outputs.runtime_target }}/rust-source-stamp.json
+            ~/.cargo/registry/cache
+          key: runtime-v1-${{ steps.vars.outputs.os_profile }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode.outputs.id }}-${{ steps.pins.outputs.unixnu_sha }}-${{ steps.pins.outputs.nativemetal_sha }}-${{ hashFiles('device/board.toml', 'device/patches/nativemetal/**', 'device/unixnu-patches/0003-*.patch', 'device/unixnu-patches/0014-*.patch', 'UniXNU/scripts/build-native-metal-plugin.py', 'UniXNU/scripts/build-turnip-darwin.py', 'UniXNU/scripts/data/adreno-compiler-inputs.json') }}
+      - name: restore uefi build cache
+        id: uefi-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            uefi-nuwa/Build
+          key: uefi-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode.outputs.id }}-${{ steps.pins.outputs.uefi_sha }}-${{ hashFiles('device/board.toml') }}
       - name: prepare pinned nuwa VPU firmware
         if: steps.vars.outputs.os_profile == 'ios-18.6.2-22G100'
         working-directory: device
@@ -589,6 +631,7 @@ jobs:
           UNIXNU_UNIQUE_CHIP_ID: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
           GITHUB_TOKEN: ${{ github.token }}
           INIT_DATA: ${{ inputs.init_data }}
+          BUILD_USERDATA: ${{ steps.vars.outputs.build_userdata }}
           OS_PROFILE: ${{ steps.vars.outputs.os_profile }}
           DEFCONFIG_STEM: ${{ steps.vars.outputs.defconfig }}
           UNIXNU_SEED_FIRST_BOOT_MIGRATION: "1"
@@ -601,16 +644,20 @@ jobs:
           if [ "$INIT_DATA" = true ] && [ ! -f "$seed" ]; then
             args+=(--init-data)
           fi
+          echo "== package.sh start $(date -u +%Y-%m-%dT%H:%M:%SZ) =="
           scripts/package.sh "${args[@]}"
+          echo "== package.sh done  $(date -u +%Y-%m-%dT%H:%M:%SZ) =="
           built="../UniXNU/out/nuwa/${OS_PROFILE}/${DEFCONFIG_STEM}"
-          python3 ../UniXNU/unixnu build userdata --os "$OS_PROFILE" -D "$PWD"
-          # Kernel/runtime inputs and the root image are already produced; drop the
-          # large IPSW caches before assembling the sparse root pieces.
-          rm -rf ../UniXNU/out/ipsw
-          python3 scripts/build-cust-image.py --payload "$built/payload/payload.img" --output "$built/payload/cust.img"
-          python3 scripts/build-unixnu-root-image.py --image "$built/userdata/userdata-root.img" --policies "scripts/policies/${OS_PROFILE}" --board board.toml --sparse-dir "$built/userdata/sparse" --sparse-pieces 32 --expect-image-bytes 12471762944 --expect-manifest-sha256 6c4769d2b1180f380965658ef0db417dce133fa415e3bdd16dde5a28af4411f7 --expect-image-sha256 54afec58feeee6ce7d2e14b6b2412e551c24791b385a9f150512a452be0c9dcf
-          rm -f "$built/userdata/userdata-root.img"
-          python3 - "$built/userdata" <<'PY'
+          if [ "$BUILD_USERDATA" = true ]; then
+            echo "== userdata start $(date -u +%Y-%m-%dT%H:%M:%SZ) =="
+            python3 ../UniXNU/unixnu build userdata --os "$OS_PROFILE" -D "$PWD"
+            # Kernel/runtime inputs and the root image are already produced; drop the
+            # large IPSW caches before assembling the sparse root pieces.
+            rm -rf ../UniXNU/out/ipsw
+            python3 scripts/build-cust-image.py --payload "$built/payload/payload.img" --output "$built/payload/cust.img"
+            python3 scripts/build-unixnu-root-image.py --image "$built/userdata/userdata-root.img" --policies "scripts/policies/${OS_PROFILE}" --board board.toml --sparse-dir "$built/userdata/sparse" --sparse-pieces 32 --expect-image-bytes 12471762944 --expect-manifest-sha256 6c4769d2b1180f380965658ef0db417dce133fa415e3bdd16dde5a28af4411f7 --expect-image-sha256 54afec58feeee6ce7d2e14b6b2412e551c24791b385a9f150512a452be0c9dcf
+            rm -f "$built/userdata/userdata-root.img"
+            python3 - "$built/userdata" <<'PY'
           import json, pathlib, shutil, sys
           base = pathlib.Path(sys.argv[1])
           sparse = base / 'sparse'
@@ -625,6 +672,12 @@ jobs:
               shutil.move(str(sparse / entry['file']), str(base / bucket / entry['file']))
           sparse.rmdir()
           PY
+            echo "== userdata done  $(date -u +%Y-%m-%dT%H:%M:%SZ) =="
+          else
+            rm -rf ../UniXNU/out/ipsw
+            python3 scripts/build-cust-image.py --payload "$built/payload/payload.img" --output "$built/payload/cust.img"
+            echo "== skipped userdata/sparse pieces (build_userdata_root=false) =="
+          fi
       - name: test 22G100 Bluetooth controller, packed firmware and native services
         if: steps.vars.outputs.os_profile == 'ios-18.6.2-22G100'
         working-directory: device
@@ -667,6 +720,50 @@ jobs:
             UniXNU/out/nuwa/${{ steps.vars.outputs.os_profile }}/${{ steps.vars.outputs.defconfig }}/tree/build/xnu/fileset-reference/source-sha256.json
             UniXNU/out/nuwa/${{ steps.vars.outputs.os_profile }}/${{ steps.vars.outputs.defconfig }}/tree/build/xnu/fileset-reference/*/source-sha256.json
           key: ${{ steps.fileset-ref-cache.outputs.cache-primary-key }}
+      - name: check runtime compiler cache size cap
+        id: runtime-cache-cap
+        if: steps.runtime-cache.outputs.cache-hit != 'true'
+        run: |
+          tree="UniXNU/out/nuwa/${{ steps.vars.outputs.os_profile }}/${{ steps.vars.outputs.defconfig }}/tree"
+          rt="${{ steps.vars.outputs.runtime_target }}"
+          kb=$(du -sk "$tree/.cache/mesa-work" "$tree/.cache/mesa-venv" "$tree/build/mesa-tu-$rt" "$tree/build/mesa-compiler-host" "$tree/build/native-metal-plugin-$rt/cargo-target" "$tree/build/native-metal-plugin-$rt/rust-source-stamp.json" "$HOME/.cargo/registry/cache" 2>/dev/null | awk '{s+=$1} END {print s+0}')
+          echo "runtime-cache-kib=$kb (cap=1572864 KiB / 1536 MiB)"
+          if [ "$kb" -gt 0 ] && [ "$kb" -le 1572864 ]; then
+            echo "save=yes" >> "$GITHUB_OUTPUT"
+          else
+            echo "save=no" >> "$GITHUB_OUTPUT"
+          fi
+      - name: save runtime compiler cache
+        if: steps.runtime-cache.outputs.cache-hit != 'true' && steps.runtime-cache-cap.outputs.save == 'yes'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            UniXNU/out/nuwa/${{ steps.vars.outputs.os_profile }}/${{ steps.vars.outputs.defconfig }}/tree/.cache/mesa-work
+            UniXNU/out/nuwa/${{ steps.vars.outputs.os_profile }}/${{ steps.vars.outputs.defconfig }}/tree/.cache/mesa-venv
+            UniXNU/out/nuwa/${{ steps.vars.outputs.os_profile }}/${{ steps.vars.outputs.defconfig }}/tree/build/mesa-tu-${{ steps.vars.outputs.runtime_target }}
+            UniXNU/out/nuwa/${{ steps.vars.outputs.os_profile }}/${{ steps.vars.outputs.defconfig }}/tree/build/mesa-compiler-host
+            UniXNU/out/nuwa/${{ steps.vars.outputs.os_profile }}/${{ steps.vars.outputs.defconfig }}/tree/build/native-metal-plugin-${{ steps.vars.outputs.runtime_target }}/cargo-target
+            UniXNU/out/nuwa/${{ steps.vars.outputs.os_profile }}/${{ steps.vars.outputs.defconfig }}/tree/build/native-metal-plugin-${{ steps.vars.outputs.runtime_target }}/rust-source-stamp.json
+            ~/.cargo/registry/cache
+          key: ${{ steps.runtime-cache.outputs.cache-primary-key }}
+      - name: check uefi build cache size cap
+        id: uefi-cache-cap
+        if: steps.uefi-cache.outputs.cache-hit != 'true'
+        run: |
+          kb=$(du -sk uefi-nuwa/Build 2>/dev/null | awk '{s+=$1} END {print s+0}')
+          echo "uefi-cache-kib=$kb (cap=1572864 KiB / 1536 MiB)"
+          if [ "$kb" -gt 0 ] && [ "$kb" -le 1572864 ]; then
+            echo "save=yes" >> "$GITHUB_OUTPUT"
+          else
+            echo "save=no" >> "$GITHUB_OUTPUT"
+          fi
+      - name: save uefi build cache
+        if: steps.uefi-cache.outputs.cache-hit != 'true' && steps.uefi-cache-cap.outputs.save == 'yes'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            uefi-nuwa/Build
+          key: ${{ steps.uefi-cache.outputs.cache-primary-key }}
       - name: installation seed backup
         if: always() && hashFiles(format('UniXNU/out/nuwa/{0}/{1}/runtime/data.dbr', steps.vars.outputs.os_profile, steps.vars.outputs.defconfig)) != ''
         uses: actions/upload-artifact@v4
@@ -711,6 +808,7 @@ jobs:
             UniXNU/out/nuwa/*/*/userdata/userdata-root.json
             UniXNU/out/nuwa/*/*/userdata/unixnu-root-v2.json
       - name: unixnu root pieces a
+        if: steps.vars.outputs.build_userdata == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: unixnu-pieces-a-${{ steps.vars.outputs.os_profile }}
@@ -720,6 +818,7 @@ jobs:
           path: |
             UniXNU/out/nuwa/*/*/userdata/sparse-a/*
       - name: unixnu root pieces b
+        if: steps.vars.outputs.build_userdata == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: unixnu-pieces-b-${{ steps.vars.outputs.os_profile }}
