@@ -794,7 +794,7 @@ static void test_hid(void)
     CHECK_EQ(NSH_KIND_COUNT, 7);
     CHECK_EQ(NSH_KIND_DEVMOTION, 6);
     CHECK_EQ(NSH_DEVMOTION_REPORT, 2);
-    CHECK_EQ(NSH_DEVMOTION_REPORT_BYTES, 88);
+    CHECK_EQ(NSH_DEVMOTION_REPORT_BYTES, 100);
     CHECK_EQ(NSH_DEVMOTION_REPORT_BYTES, NSC_COMPASS_REPORT_BYTES);
     CHECK_EQ(accel->page, 0xff00); CHECK_EQ(accel->usage, 3);
     CHECK_EQ(gyro->page, 0xff00); CHECK_EQ(gyro->usage, 9);
@@ -851,15 +851,15 @@ static void test_hid(void)
     CHECK_EQ(dmd[3], 0x09); CHECK_EQ(dmd[4], 0x08);
     CHECK_EQ(dmd[7], 0x85); CHECK_EQ(dmd[8], NSH_DEVMOTION_REPORT);
     CHECK_EQ(dmd[dmlen - 1], 0xc0);
-    int saw_vendor_phys = 0, saw_motion_88 = 0;
+    int saw_vendor_phys = 0, saw_motion_100 = 0;
     for (uint32_t i = 0; i + 6 < dmlen; ++i) {
         if (dmd[i] == 0x06 && dmd[i + 1] == 0x00 && dmd[i + 2] == 0xff && dmd[i + 3] == 0x09 &&
             dmd[i + 4] == 0x23 && dmd[i + 5] == 0xa1 && dmd[i + 6] == 0x00) saw_vendor_phys = 1;
-        if (i + 3 < dmlen && dmd[i] == 0x75 && dmd[i + 1] == 0x08 && dmd[i + 2] == 0x95 && dmd[i + 3] == 0x58)
-            saw_motion_88 = 1;
+        if (i + 3 < dmlen && dmd[i] == 0x75 && dmd[i + 1] == 0x08 && dmd[i + 2] == 0x95 && dmd[i + 3] == 0x64)
+            saw_motion_100 = 1;
     }
     CHECK(saw_vendor_phys);
-    CHECK(saw_motion_88);
+    CHECK(saw_motion_100);
     uint32_t bad_len = 123;
     CHECK(nsh_kind_descriptor(NSH_KIND_COUNT, &bad_len) == 0);
     CHECK_EQ(bad_len, 0);
@@ -1144,10 +1144,29 @@ static void test_compass_basic(void)
     nsc_compass_set_mode(&c, NSC_COMPASS_MODE_FUSION);
     /* No attitude source yet: the builder must not fabricate a report. */
     CHECK_EQ(nsc_compass_build_report(&c, report, &heading), -1);
-    /* Fuxi layout: 88-byte compass v2 report on {0xff0c, 8}, report id 2. */
-    CHECK_EQ(NSC_COMPASS_REPORT_BYTES, 88u);
+    /* 22G100 layout: 100-byte compass v2 report (88B base + 12B magBiasEstVar[3]) on {0xff0c, 8}, report id 2. */
+    CHECK_EQ(NSC_COMPASS_REPORT_BYTES, 100u);
     CHECK_EQ(NSH_DEVMOTION_REPORT_BYTES, NSC_COMPASS_REPORT_BYTES);
     CHECK_EQ(NSH_DEVMOTION_REPORT, 2u);
+
+    /* Cold-boot FUSION without stored PCB bias or sns_mag_cal yet: live ADSP rotv must supply heading & north flags. */
+    const int32_t accel[3] = {0, 0, -65536};
+    const uint32_t rotv_enu_id[4] = {0u, 0u, 0u, 0x3f800000u}; /* ENU identity (qx=0,qy=0,qz=0,qw=1) -> +Y North */
+    nsc_compass_set_accel(&c, accel);
+    CHECK_EQ(nsc_compass_set_rotv(&c, rotv_enu_id, 2), 0);
+    CHECK_EQ(nsc_compass_build_report(&c, report, &heading), 0);
+    CHECK_EQ(report[0], 2u);
+    CHECK_EQ(report[1], 5u);
+    const uint16_t flags = (uint16_t)report[2] | ((uint16_t)report[3] << 8);
+    CHECK((flags & 0x0100u) != 0); /* kCompassFlagInit (checked by 22G100 locationd 0x100266a30) */
+    CHECK((flags & 0x2408u) == 0x2408u); /* kCompassFlagNorth | kCompassFlagCompassCal | kCompassFlagYaw */
+    for (unsigned i = 0x58u; i < 0x64u; ++i) CHECK_EQ(report[i], 0u); /* magBiasEstVar[3] */
+    /* Rotate 90 deg around Z in ENU (qz=sin45, qw=cos45) and verify heading changes accordingly. */
+    const uint32_t rotv_enu_90[4] = {0u, 0u, 0x3f3504f3u, 0x3f3504f3u};
+    int32_t heading2 = 0;
+    CHECK_EQ(nsc_compass_set_rotv(&c, rotv_enu_90, 2), 0);
+    CHECK_EQ(nsc_compass_build_report(&c, report, &heading2), 0);
+    CHECK(heading2 != heading);
 }
 
 /* ============================== pack + FastRPC tests ============================== */

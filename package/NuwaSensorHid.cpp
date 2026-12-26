@@ -4,7 +4,7 @@
  * orientation 0x20/0x8a report 5 with the 0xff15/2 timestamp child). The keyboard collection comes first so the generic HID
  * event personality takes the service; once IOHIDEventDriver has attached, its primary usage is stamped to the Apple
  * identity clients look up (0xff00/3 accel, 0xff00/9 gyro, 0xff00/0x0a magnetometer, 0x20/0x8a orientation, 0xff00/4 light,
- * 0xff00/8 proximity, 0xff0c/8 device motion with the 88-byte compass v2 report id 2). Feature reports reach the demand callback through setReport and PrimaryUsagePage/PrimaryUsage are stamped before IOHIDDevice::start. Ambient light and proximity carry the PaganiSensors policy descriptors and, on the qualified 22G100
+ * 0xff00/8 proximity, 0xff0c/8 device motion with the 100-byte compass v2 report id 2). Feature reports reach the demand callback through setReport and PrimaryUsagePage/PrimaryUsage are stamped before IOHIDDevice::start. Ambient light and proximity carry the PaganiSensors policy descriptors and, on the qualified 22G100
  * build, dispatch IOHIDEvent type 12 (integer lux) / type 14 (proximity) built with the original constructors through a
  * PAC-signed copy of the original IOHIDEventDriver table whose setProperties/copyEvent slots are hooked; copyEvent replays
  * the last real sample for CoreBrightness. Primary usage is set before IOHIDDevice::start and HIDDefaultBehavior is left unset; the orientation device also
@@ -632,7 +632,8 @@ public:
     {
         if (kind != NSH_KIND_DEVMOTION || !bytes) return;
         (void)ensureDriver();
-        /* handleReport strips the report id, so the vendor element is the 88 bytes after 0x02. */
+        /* handleReport strips the report id, so the vendor element is the 100 bytes after 0x02 (22G100 v2). */
+        static_assert(NSH_DEVMOTION_REPORT_BYTES + 1u <= kReportCap, "devmotion report fits in reportBuf");
         uint8_t framed[NSH_DEVMOTION_REPORT_BYTES + 1];
         framed[0] = (uint8_t)NSH_DEVMOTION_REPORT;
         memcpy(framed + 1, bytes, NSH_DEVMOTION_REPORT_BYTES);
@@ -793,7 +794,7 @@ extern "C" void nuwa_sensor_hid_set_demand(NuwaSensorHidDemandFn fn)
     __atomic_store_n(&gDemand, fn, __ATOMIC_RELEASE);
 #endif
 }
-extern "C" void nuwa_sensor_hid_send_compass(const uint8_t report[88])
+extern "C" void nuwa_sensor_hid_send_compass(const uint8_t report[100])
 {
     NuwaSensorHid::feedCompass(report);
 }

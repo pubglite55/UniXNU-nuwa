@@ -1,16 +1,14 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
-/* Pure-integer CMDeviceMotionReport::Compass v2 (88-byte) builder for {0xff0c, 8}.
+/* Pure-integer CMDeviceMotionReport::Compass v2 (100-byte, iOS 18.6.2 22G100) builder for {0xff0c, 8}.
  * Hard-iron bias: has_default_mag_bias is always 0. NSC_COMPASS_BIAS_MAGCAL (live sns_mag_cal)
  * or NSC_COMPASS_BIAS_NONE only. Algorithm thresholds match UniXNU/QcomQshSensors.
  *
- * Pure-integer CMDeviceMotionReport::Compass v2 (88-byte) builder for iOS 16.7.16 locationd CLCompass7 ({0xff0c, 8}).
- *
  * Reference:
- *   - iOS 16.7.16 (20H392) locationd CLCompass7::onDeviceMotionServiceIohidEvent (0x1006bd9cc)
- *     -> CMDeviceMotionReport unpack (0x1002152fc / 0x1006be77c, version=2 => 88 bytes)
- *     -> CLCompass7::populateMotionType (0x1006bdc60), attitude-to-gravity (0x1007b41e4),
- *        and attitude-to-north row0 (0x1007b4274) proving Apple NWU (+X=North, +Y=West, +Z=Up).
- *   - Qualcomm ADSP SSC akm_rotv (9-axis ENU quaternion qx,qy,qz,qw via msg 1025, converted
+ *   - iOS 18.6.2 (22G100) /usr/libexec/locationd CLCompass7::onDeviceMotionServiceIohidEvent (0x100266800)
+ *     -> CMDeviceMotionReport size table (0x101b773c8: v1=5, v2=100, v3=52, v4=52)
+ *     -> Visitor v2 memcpy (0x100991e3c: 100 bytes) + populateMotionType (0x100266c30):
+ *        0x00..0x57 match iOS 16.7.16 v2 layout, 0x58..0x63 append float magBiasEstVar[3].
+ *   - Qualcomm ADSP SSC rotv/akm_rotv (9-axis ENU quaternion qx,qy,qz,qw via msg 1025, converted
  *     to Apple NWU via q_z(-90 deg) * q_enu), sns_mag_cal (hard-iron bias uT via msg 1022),
  *     and 8-sample magnetometer moving average matching Xiaomi sensors.ssc.so.
  *   - Built under XNU -mgeneral-regs-only: zero hardware float or SIMD operations.
@@ -22,7 +20,7 @@
 extern "C" {
 #endif
 
-#define NSC_COMPASS_REPORT_BYTES 88u
+#define NSC_COMPASS_REPORT_BYTES 100u
 #define NSC_COMPASS_MAG_AVG_WIN 8u
 #define NSC_COMPASS_POSE_HIST_WIN 16u
 
@@ -171,7 +169,7 @@ void nsc_compass_set_mag_cal(NscCompass *state, const int32_t bias_q16[3], int32
 int nsc_compass_set_rotv(NscCompass *state, const uint32_t quat_bits[4], int32_t accuracy);
 void nsc_compass_rotv_bounced(NscCompass *state);
 
-/* Builds an 88-byte CMDeviceMotionReport::Compass v2 payload. Returns 0 on success, -1 if no attitude source yet. */
+/* Builds a 100-byte CMDeviceMotionReport::Compass v2 payload. Returns 0 on success, -1 if no attitude source yet. */
 int nsc_compass_build_report(NscCompass *state, uint8_t out[NSC_COMPASS_REPORT_BYTES], int32_t *heading_mdeg_out);
 
 /* Pure-integer math helpers exposed for host verification. */

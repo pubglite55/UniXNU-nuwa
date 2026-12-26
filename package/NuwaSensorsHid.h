@@ -28,7 +28,7 @@ enum {
 #define NSH_GYRO_REPORT 6u
 #define NSH_MAG_REPORT 7u
 #define NSH_DEVMOTION_REPORT 2u
-#define NSH_DEVMOTION_REPORT_BYTES 88u
+#define NSH_DEVMOTION_REPORT_BYTES 100u
 
 typedef struct {
     uint16_t page, usage;                 /* identity stamped on the event driver and its interface */

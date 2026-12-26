@@ -939,7 +939,9 @@ nsc_compass_apply_mag_bias(const NscCompass *state, const int32_t raw_q16[3], in
     }
     /* During magnetic disturbance or yaw rejection, emit the gyro-aligned clean Earth vector
      * instead of leaking unsubtracted PCB bias (~507 uT) or nearby-magnet spikes to FuxiSensorMag. */
-    if (state->compass_mode == NSC_COMPASS_MODE_ROTV && state->rotv_valid) {
+    if ((state->compass_mode == NSC_COMPASS_MODE_ROTV ||
+         (!state->has_trusted_mag_cal && !state->has_default_mag_bias)) &&
+        state->rotv_valid) {
         compute_synth_mag_q16(state, state->rotv_q, out_q16);
         return 1;
     }
@@ -2217,12 +2219,22 @@ nsc_compass_build_report(NscCompass *state, uint8_t out[NSC_COMPASS_REPORT_BYTES
     int used_fallback_mag = 0;
     int yaw_innov_rejected = 0;
 
-    if (state->compass_mode == NSC_COMPASS_MODE_ROTV && state->rotv_valid) {
+    if ((state->compass_mode == NSC_COMPASS_MODE_ROTV ||
+         (!state->has_trusted_mag_cal && !state->has_default_mag_bias)) &&
+        state->rotv_valid) {
         for (unsigned idx = 0; idx < 4u; ++idx) {
             quat_q30[idx] = state->rotv_q[idx];
         }
         used_rotv = 1;
         refresh_active_bias(state);
+        if (state->compass_mode == NSC_COMPASS_MODE_FUSION) {
+            /* Keep fallback_q aligned with live ADSP rotv while awaiting cold-boot sns_mag_cal. */
+            for (unsigned idx = 0; idx < 4u; ++idx) {
+                state->fallback_q[idx] = state->rotv_q[idx];
+            }
+            state->fallback_valid = 1;
+            state->fallback_seeded_from_rotv = 1;
+        }
     } else {
         int32_t meas_q30[4];
         int accel_steady = 0;
@@ -2420,6 +2432,8 @@ nsc_compass_build_report(NscCompass *state, uint8_t out[NSC_COMPASS_REPORT_BYTES
     for (unsigned idx = 0; idx < 3u; ++idx) {
         write_le32(out + 0x4c + idx * 4u, nsc_compass_float_signed(bias_q16[idx], kQ16One));
     }
+    /* Bytes 0x58..0x63 hold float magBiasEstVar[3] (12 bytes required by iOS 18.6.2 22G100
+     * locationd CMDeviceMotionReport v2 size table = 100 B); already zero-initialized above. */
 
     state->last_heading_mdeg = heading_mdeg;
     state->emitted++;

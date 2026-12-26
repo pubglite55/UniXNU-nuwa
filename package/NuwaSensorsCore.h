@@ -48,7 +48,7 @@ typedef struct {
     void (*sample)(void *context, const NuwaSnsSample *sample);
     void (*found)(void *context, unsigned kind);
     void (*orientation)(void *context, int state);
-    /* 88-byte compass report. Byte 0 is the HID report id (2) and the compass version. */
+    /* 100-byte compass report (22G100 CMDeviceMotionReport::Compass v2). Byte 0 is version 2. */
     void (*send_compass)(void *context, const uint8_t report[NSC_COMPASS_REPORT_BYTES]);
     /* Per-connection send. conn 0 is lookup; conn 1 + kind is that sensor. Null falls back to send. */
     int (*send_conn)(void *context, unsigned conn, const uint8_t *data, uint32_t length);
@@ -67,7 +67,7 @@ typedef struct {
     uint32_t mode;                        /* lowest two bits, with 0 coerced to 1 (NSC_MODE_SERVICES) */
     uint32_t orient, light, prox, sensor_only;   /* decoded sensors= argument flags */
     uint32_t rpc;                         /* 0x100: start the ADSP sensor-PD FastRPC reverse file service (default off) */
-    uint32_t compass;                     /* 0x200: fuse rotv + mag_cal into the 88-byte compass report */
+    uint32_t compass;                     /* 0x200: fuse rotv + mag_cal into the 100-byte compass report */
 } NuwaSnsMode;
 
 typedef struct {
@@ -122,7 +122,7 @@ typedef struct {
     int orient_state, orient_candidate;
     uint64_t orient_since_ms;
     uint32_t samples[NSK_COUNT];
-    uint32_t compass_reports;             /* 88-byte reports handed to send_compass */
+    uint32_t compass_reports;             /* 100-byte reports handed to send_compass */
     NscCompass compass;
     unsigned transitions, budget;
     char line[192];
