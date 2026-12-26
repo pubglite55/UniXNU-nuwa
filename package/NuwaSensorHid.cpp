@@ -312,11 +312,19 @@ class NuwaSensorHid : public IOHIDDevice {
     bool counted = false;
     bool eventDriverFound = false;
     int lastOrient = -1;
+    int lastSentOrient = -1;
     bool hasOrient = false;
     bool orientDelivered = false;
+    IOBufferMemoryDescriptor *reportBuf = nullptr;
+    static constexpr uint32_t kReportCap = 128;
 
     IOReturn submitReport(const uint8_t *bytes, uint32_t length)
     {
+        if (reportBuf && bytes && length && length <= reportBuf->getCapacity() &&
+            reportBuf->writeBytes(0, bytes, length) == length) {
+            reportBuf->setLength(length);
+            return handleReport(reportBuf, kIOHIDReportTypeInput, 0);
+        }
         IOBufferMemoryDescriptor *buffer = IOBufferMemoryDescriptor::withBytes(bytes, length, kIODirectionNone);
         const IOReturn result = buffer ? handleReport(buffer, kIOHIDReportTypeInput, 0) : kIOReturnNoMemory;
         OSSafeReleaseNULL(buffer);
@@ -433,7 +441,7 @@ class NuwaSensorHid : public IOHIDDevice {
         native_sensor_hid[kind][4] = (uint32_t)result;
     }
 
-    void sendOrientation()
+    void sendOrientation(bool forceClear = false)
     {
         if (kind != NSH_KIND_ORIENT || !hasOrient) return;
         if (!ensureDriver()) {native_sensor_hid[kind][3] = native_sensor_hid[kind][3] + 1u; return;}
@@ -445,12 +453,20 @@ class NuwaSensorHid : public IOHIDDevice {
         gOrientLast[0] = (uint8_t)lastOrient;
         memcpy(gOrientLast + 1, &us, 8);
         __atomic_store_n(&gOrientLastValid, 1u, __ATOMIC_RELEASE);
+        /* IOHIDEventDriver emits Orientation only on a rising edge (value && !preValue).
+         * Replays of the same face bit must clear first or the edge never fires. */
+        if (forceClear || lastSentOrient == lastOrient) {
+            uint8_t clearReport[10];
+            if (nsh_orient_clear_report(us, clearReport) == 10)
+                (void)submitReport(clearReport, 10);
+        }
         uint8_t report[10];
-        const int length = nsh_orient_report(lastOrient, ticks, report);
+        const int length = nsh_orient_report(lastOrient, us, report);
         if (length != 10) return;
         const IOReturn result = submitReport(report, (uint32_t)length);
         if (result == kIOReturnSuccess) {
             orientDelivered = true;
+            lastSentOrient = lastOrient;
             native_sensor_hid[kind][1] = native_sensor_hid[kind][1] + 1u;
             __atomic_store_n(&gOrientPending, 0, __ATOMIC_RELEASE);
         } else {
@@ -556,6 +572,8 @@ public:
     {
         const NuwaHidKind *k = nsh_kind(kind);
         if (!k || !gLoop) return false;
+        if (!reportBuf)
+            reportBuf = IOBufferMemoryDescriptor::withCapacity(kReportCap, kIODirectionNone);
         setProperty("Built-In", kOSBooleanTrue);
         if (k->placement) setProperty("Placement", (unsigned long long)k->placement, 32);
         setProperty("PrimaryUsagePage", (unsigned long long)k->page, 32);
@@ -566,7 +584,7 @@ public:
             OSString *path = OSString::withCString(kSpuPluginPath);
             const bool ready = types && path && types->setObject(kSpuPluginType, path) &&
                                setProperty("IOCFPlugInTypes", types) &&
-                               setProperty("NativeSandboxGrantProcess", "backboardd,locationd");
+                               setProperty("NativeSandboxGrantProcess", "*");
             OSSafeReleaseNULL(types);
             OSSafeReleaseNULL(path);
             if (!ready) return false;
@@ -596,6 +614,7 @@ public:
         }
         counted = false;
         if (wasCounted) __atomic_fetch_sub(&gLiveDevices, 1u, __ATOMIC_ACQ_REL);
+        OSSafeReleaseNULL(reportBuf);
         /* Complete base IOHIDDevice teardown while gLoop is still valid; the shared work loop is released only
          * after the last live sensor device has finished free(). */
         IOHIDDevice::free();
@@ -613,7 +632,11 @@ public:
     {
         if (kind != NSH_KIND_DEVMOTION || !bytes) return;
         (void)ensureDriver();
-        const IOReturn result = submitReport(bytes, NSH_DEVMOTION_REPORT_BYTES);
+        /* handleReport strips the report id, so the vendor element is the 88 bytes after 0x02. */
+        uint8_t framed[NSH_DEVMOTION_REPORT_BYTES + 1];
+        framed[0] = (uint8_t)NSH_DEVMOTION_REPORT;
+        memcpy(framed + 1, bytes, NSH_DEVMOTION_REPORT_BYTES);
+        const IOReturn result = submitReport(framed, NSH_DEVMOTION_REPORT_BYTES + 1);
         if (result == kIOReturnSuccess) native_sensor_hid[kind][1] = native_sensor_hid[kind][1] + 1u;
         else native_sensor_hid[kind][2] = native_sensor_hid[kind][2] + 1u;
         native_sensor_hid[kind][4] = (uint32_t)result;
@@ -627,7 +650,7 @@ public:
     static IOReturn orientReplayAction(OSObject *owner, void *, void *, void *, void *)
     {
         NuwaSensorHid *self = OSDynamicCast(NuwaSensorHid, owner);
-        if (self && self->hasOrient) self->sendOrientation();
+        if (self && self->hasOrient) self->sendOrientation(true);
         return kIOReturnSuccess;
     }
     static void feedCompass(const uint8_t *bytes)

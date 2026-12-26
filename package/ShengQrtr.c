@@ -92,11 +92,16 @@ static void sync_sensor_service(void)
 
 static void sensorReceive(void *context, QcomQrtr *q, uint32_t port, uint32_t node, uint32_t from, const uint8_t *data, uint32_t length)
 {
-    (void)context; (void)q; (void)port;
+    (void)context; (void)q;
     if (!__atomic_load_n(&gSensorUp, __ATOMIC_ACQUIRE) || node != __atomic_load_n(&gSensorNode, __ATOMIC_RELAXED) ||
         from != __atomic_load_n(&gSensorPort, __ATOMIC_RELAXED)) {gSensorStale++; return;}
     const ShengQrtrSensor *ops = sensor_ops();
-    if (ops && ops->receive) ops->receive(ops->context, data, length);
+    if (!ops) return;
+    if (port < SHENG_QRTR_SENSOR_PORT) return;
+    const unsigned conn = port - SHENG_QRTR_SENSOR_PORT;
+    if (conn >= SHENG_QRTR_SENSOR_CONNS) return;
+    if (ops->receive_conn) ops->receive_conn(ops->context, conn, data, length);
+    else if (conn == 0 && ops->receive) ops->receive(ops->context, data, length);
 }
 
 static int send(void *context, const uint8_t *packet, uint32_t length)
@@ -190,8 +195,9 @@ void sheng_qrtr_start(void)
     gSensorEvents = 0;
     qcom_qrtr_init(&gQrtr, kLocalNode, send, NULL);
     qcom_qrtr_add_service(&gQrtr, QCOM_SERVLOC_SERVICE, QCOM_SERVLOC_INSTANCE, kLocatorPort, locator, NULL);
-    qcom_qrtr_add_client(&gQrtr, SHENG_QRTR_SENSOR_PORT, sensorReceive, NULL);
-    gChannel = sheng_adsp_channel("IPCRTR", 1024, 8, 0, &client, NULL);
+    for (unsigned conn = 0; conn < SHENG_QRTR_SENSOR_CONNS; ++conn)
+        qcom_qrtr_add_client(&gQrtr, SHENG_QRTR_SENSOR_PORT + conn, sensorReceive, NULL);
+    gChannel = sheng_adsp_channel("IPCRTR", 2048, 12, 0, &client, NULL);
     native_qrtr_stats[0] = gChannel ? 1 : -1;
 }
 
@@ -215,18 +221,23 @@ void sheng_qrtr_sensor_bind(const ShengQrtrSensor *sensor)
     }
 }
 
-int sheng_qrtr_sensor_send(const uint8_t *data, uint32_t length)
+int sheng_qrtr_sensor_send_conn(unsigned conn, const uint8_t *data, uint32_t length)
 {
     int rc = -1;
-    if (data && length && __atomic_load_n(&gSensorUp, __ATOMIC_ACQUIRE)) {
+    if (conn < SHENG_QRTR_SENSOR_CONNS && data && length && __atomic_load_n(&gSensorUp, __ATOMIC_ACQUIRE)) {
         const uint32_t node = __atomic_load_n(&gSensorNode, __ATOMIC_RELAXED);
         const uint32_t port = __atomic_load_n(&gSensorPort, __ATOMIC_RELAXED);
-        rc = qcom_qrtr_send_data(&gQrtr, SHENG_QRTR_SENSOR_PORT, node, port, data, length);
+        rc = qcom_qrtr_send_data(&gQrtr, SHENG_QRTR_SENSOR_PORT + conn, node, port, data, length);
     }
     /* Refresh even when the send is refused or the service is down: otherwise qrtr.tx stays stale until the next RX. */
     native_qrtr_stats[4] = (int32_t)__atomic_load_n(&gQrtr.tx_packets, __ATOMIC_RELAXED);
     native_qrtr_stats[5] = (int32_t)__atomic_load_n(&gQrtr.tx_refused, __ATOMIC_RELAXED);
     return rc;
+}
+
+int sheng_qrtr_sensor_send(const uint8_t *data, uint32_t length)
+{
+    return sheng_qrtr_sensor_send_conn(0, data, length);
 }
 
 int sheng_qrtr_sensor_status(uint32_t *node, uint32_t *port, uint32_t *instance, uint32_t *generation)

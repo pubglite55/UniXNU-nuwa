@@ -60,13 +60,14 @@ static const uint8_t kGyro[] = {
 };
 
 /* Device orientation 0x20/0x8a, report 5: seven one-bit flags (0xff0c usages 0x64..0x6a) and an AppleVendor Message
- * collection (0xff00/0x23) holding one 64-bit 0xff15/2 timestamp element (locationd's sample time child). */
+ * collection (0xff00/0x23) holding eight 0xff15/2 bytes (locationd's sample time). ReportSize 64 makes IOHIDParser mark
+ * the element VariableSize and hidutil reports Length -1, so the timestamp is ReportCount 8, ReportSize 8. */
 static const uint8_t kOrient[] = {
     0x05,0x20,0x09,0x8a,0xa1,0x01,0x85,0x05,
     0x06,0x0c,0xff,0x19,0x64,0x29,0x6a,0x15,0x00,0x25,0x01,0x75,0x01,0x95,0x07,0x81,0x02,
     0x75,0x01,0x95,0x01,0x81,0x03,
     0x06,0x00,0xff,0x09,0x23,0xa1,0x00,
-    0x06,0x15,0xff,0x09,0x02,0x15,0x00,0x26,0xff,0x00,0x75,0x40,0x95,0x01,0x81,0x02,
+    0x15,0x00,0x26,0xff,0x00,0x06,0x15,0xff,0x09,0x02,0x95,0x08,0x75,0x08,0x81,0x02,
     0xc0,0xc0
 };
 
@@ -77,17 +78,17 @@ static const uint8_t kOrient[] = {
 
 /* Vendor-page application collections (PaganiSensors policy): 0xff00/0x04 light, 0xff00/0x08 proximity. */
 /* Device motion {0xff0c, 8}. Feature report 2 is ReportInterval + ReportLatency (8 bytes of payload).
- * Input report 2 is 87 payload bytes. The 88-byte buffer passed to handleReport starts with 2, which is both
- * the HID report id and CMDeviceMotionReport compass version 2. FuxiSensorsHidLog.c declares the input as
- * report id 1 (0x85, 0x01) while SensorsCompass.c writes out[0] = 2 and neither dispatch nor handleReport
- * rewrites that byte. Input and feature share id 2 and stay distinct report types, so a feature write is not
- * parsed as the 87-byte input. */
+ * IOHIDEventDriver::parseVendorMessageElement only accepts a vendor input whose immediate parent is
+ * Application or Physical 0xff00/0x23. handleReport strips report id 0x02 before copying the element, so the
+ * input is 88 bytes (CMDeviceMotionReport v2, whose first byte is also 2) inside Physical(0xff00, 0x23).
+ * The caller prepends report id 0x02 and submits 89 bytes. Input and feature share id 2 and stay distinct types. */
 static const uint8_t kDevMotion[] = {
     0x06,0x0c,0xff, 0x09,0x08, 0xa1,0x01,
     0x85,0x02, 0x05,0x20, 0x0a,0x0e,0x03, 0x0a,0x1b,0x03, 0x15,0x00, 0x27,0xff,0xff,0xff,0x7f,
     0x55,0x00, 0x75,0x20, 0x95,0x02, 0xb1,0x02,
-    0x85,0x02, 0x06,0x0c,0xff, 0x09,0x08, 0x15,0x00, 0x26,0xff,0x00, 0x75,0x08, 0x95,0x57, 0x81,0x02,
-    0xc0
+    0x85,0x02, 0x06,0x00,0xff, 0x09,0x23, 0xa1,0x00,
+    0x06,0x0c,0xff, 0x09,0x08, 0x15,0x00, 0x26,0xff,0x00, 0x75,0x08, 0x95,0x58, 0x81,0x02,
+    0xc0, 0xc0
 };
 
 static const uint8_t kLight[] = {0x06,0x00,0xff,0x09,0x04,0xa1,0x01, NSH_PROPERTIES, 0xc0};
@@ -215,12 +216,26 @@ int nsh_pack_motion_report(unsigned kind, int32_t x, int32_t y, int32_t z, uint8
     return 7;
 }
 
+static void nsh_orient_stamp(uint64_t timestamp, uint8_t out[8])
+{
+    for (unsigned i = 0; i < 8; ++i) out[i] = (uint8_t)(timestamp >> (8 * i));
+}
+
 int nsh_orient_report(int state, uint64_t timestamp, uint8_t out[10])
 {
     if (!out || state < 0 || state > 6) return 0;
     out[0] = (uint8_t)NSH_ORIENT_REPORT;
     out[1] = (uint8_t)(1u << state);
-    for (unsigned i = 0; i < 8; ++i) out[2 + i] = (uint8_t)(timestamp >> (8 * i));
+    nsh_orient_stamp(timestamp, out + 2);
+    return 10;
+}
+
+int nsh_orient_clear_report(uint64_t timestamp, uint8_t out[10])
+{
+    if (!out) return 0;
+    out[0] = (uint8_t)NSH_ORIENT_REPORT;
+    out[1] = 0;
+    nsh_orient_stamp(timestamp, out + 2);
     return 10;
 }
 
@@ -429,6 +444,12 @@ size_t nsh_personalities_plist(uint32_t kind_mask, char *out, size_t cap)
            0xff00/9) stays in DeviceUsagePairs and is stamped onto the driver after it attaches. */
         nsh_xml_key_int(&xml, "PrimaryUsagePage", k->collection_page);
         nsh_xml_key_int(&xml, "PrimaryUsage", k->collection_usage);
+        /* 0xff0c0008: IOHIDEventDriver routes this usage straight to the primary vendor-message element. */
+        if (kind == NSH_KIND_DEVMOTION) {
+            nsh_xml_put(&xml, "<key>PrimaryVendorEvents</key><array><integer>");
+            nsh_xml_u32(&xml, 0xff0c0008u);
+            nsh_xml_put(&xml, "</integer></array>");
+        }
         nsh_xml_put(&xml, "<key>Built-In</key><true/>");
         if (k->placement) nsh_xml_key_int(&xml, "Placement", k->placement);
         if (kind == NSH_KIND_PROX) nsh_xml_put(&xml, "<key>NeedsHostState</key><false/>");

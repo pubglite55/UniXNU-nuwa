@@ -18,6 +18,8 @@ enum {
     kCompassAccelGyroUs = 10000, /* 100 Hz accel+gyro while compass is enabled (UniXNU/QcomQshSensors) */
     kCompassMagUs = 20000,       /* 50 Hz magnetometer while compass is enabled */
     kCompassRotvUs = 20000,      /* rotv stream at 50 Hz while compass is enabled */
+    kCompassMinIntervalUs = 20000, /* cap rotv streaming at 50 Hz */
+    kCompassMaxIntervalUs = 100000, /* floor rotv streaming at 10 Hz when an interval is given */
 };
 
 static const char *const kNames[NSK_COUNT] = {"accel", "gyro", "mag", "light", "prox", "pressure", "rotv", "mag_cal"};
@@ -206,25 +208,45 @@ int nuwa_sns_orient_update(int *state, int *candidate, uint64_t *since_ms, int32
 }
 
 /* ---- requests ---- */
-static int send_request(NuwaSnsCore *c, const NspSuid *suid, uint32_t msg_id, const uint8_t *payload, uint32_t length,
-                        uint32_t arg)
+static int conn_busy(const NuwaSnsCore *c, unsigned conn)
+{
+    if (conn >= NSC_CONNS || c->conn[conn].pending) return 1;
+    /* One in-flight request on the shared port unless the owner gave a per-connection send. */
+    if (!(c->ops && c->ops->send_conn)) {
+        for (unsigned i = 0; i < NSC_CONNS; ++i)
+            if (c->conn[i].pending) return 1;
+    }
+    return 0;
+}
+
+static int send_request(NuwaSnsCore *c, unsigned conn, const NspSuid *suid, uint32_t msg_id, const uint8_t *payload,
+                        uint32_t length, uint32_t arg)
 {
     uint8_t message[160], qmi[200];
+    NuwaSnsConn *k;
     const uint32_t n = nsp_build_client_request(message, sizeof message, suid, msg_id, NSP_DELIVERY_WAKEUP, payload, length, -1);
-    uint16_t txn = (uint16_t)(c->next_txn + 1);
+    uint16_t txn;
+    uint32_t q;
+    int rc;
+    if (conn >= NSC_CONNS) {c->failures++; return -1;}
+    k = &c->conn[conn];
+    txn = (uint16_t)(k->next_txn + 1);
     if (!txn) txn = 1;
-    const uint32_t q = n ? nsp_build_qmi_request(qmi, sizeof qmi, txn, message, n, 0) : 0;
+    q = n ? nsp_build_qmi_request(qmi, sizeof qmi, txn, message, n, 0) : 0;
     if (!q) {c->failures++; return -1;}
-    if (!c->ops || !c->ops->send || c->ops->send(c->ops->context, qmi, q)) {
+    if (c->ops && c->ops->send_conn) rc = c->ops->send_conn(c->ops->context, conn, qmi, q);
+    else if (c->ops && c->ops->send) rc = c->ops->send(c->ops->context, qmi, q);
+    else rc = -1;
+    if (rc) {
         c->refused++;
         return -1;
     }
-    c->next_txn = txn;
-    c->pending = 1;
-    c->pending_txn = txn;
-    c->pending_msg = msg_id;
-    c->pending_arg = arg;
-    c->sent_ms = now_ms(c);
+    k->next_txn = txn;
+    k->pending = 1;
+    k->pending_txn = txn;
+    k->pending_msg = msg_id;
+    k->pending_arg = arg;
+    k->sent_ms = now_ms(c);
     c->sent++;
     return 0;
 }
@@ -234,7 +256,7 @@ static void step(NuwaSnsCore *c);
 
 static void restart(NuwaSnsCore *c)
 {
-    c->pending = 0;
+    for (unsigned i = 0; i < NSC_CONNS; ++i) c->conn[i].pending = 0;
     for (unsigned k = 0; k < NSK_COUNT; ++k) {
         NuwaSnsSensor *s = &c->sensor[k];
         const uint32_t demand = s->demand_us;
@@ -578,15 +600,18 @@ static void sensor_stream_answer(NuwaSnsCore *c, unsigned kind, uint32_t msg, in
     if (s->tries <= 2) trace_line(c, "stream retry", kNames[kind], (int64_t)s->tries, NULL, -1);
 }
 
-static void handle_response(NuwaSnsCore *c, const NspQmi *m)
+static void handle_response(NuwaSnsCore *c, unsigned conn, const NspQmi *m)
 {
-    if (!c->pending || m->transaction != c->pending_txn) {c->unexpected++; return;}
-    c->pending = 0;
+    NuwaSnsConn *k;
+    if (conn >= NSC_CONNS) {c->unexpected++; return;}
+    k = &c->conn[conn];
+    if (!k->pending || m->transaction != k->pending_txn) {c->unexpected++; return;}
+    k->pending = 0;
     c->responses++;
     NspQmiResponse r;
     const int parsed = !nsp_qmi_response(m, &r);
     const int ok = parsed && nsp_response_ok(&r);
-    const uint32_t msg = c->pending_msg, arg = c->pending_arg;
+    const uint32_t msg = k->pending_msg, arg = k->pending_arg;
     const uint64_t at = now_ms(c);
     if (!ok) c->refused++;
     if (msg == NSP_MSG_SUID_REQ) {
@@ -615,16 +640,51 @@ static void handle_response(NuwaSnsCore *c, const NspQmi *m)
     }
 }
 
+static void dispatch_qmi(NuwaSnsCore *c, unsigned conn, const NspQmi *m)
+{
+    if (m->type == NSP_QMI_RESPONSE && m->message == NSP_QMI_REQ) handle_response(c, conn, m);
+    else if (m->type == NSP_QMI_INDICATION && (m->message == NSP_QMI_REPORT || m->message == NSP_QMI_JUMBO_REPORT)) handle_report(c, m);
+    else c->unexpected++;
+    step(c);
+}
+
+void nuwa_sns_core_receive_conn(NuwaSnsCore *c, unsigned conn, const uint8_t *data, uint32_t length)
+{
+    NspQmi m;
+    if (!c || !data || conn >= NSC_CONNS) return;
+    if (!c->up) {c->stale++; return;}
+    if (nsp_qmi_parse(data, length, &m)) {c->malformed++; return;}
+    dispatch_qmi(c, conn, &m);
+}
+
 void nuwa_sns_core_receive(NuwaSnsCore *c, const uint8_t *data, uint32_t length)
 {
     NspQmi m;
+    unsigned conn = NSC_CONN_LOOKUP;
     if (!c || !data) return;
     if (!c->up) {c->stale++; return;}
     if (nsp_qmi_parse(data, length, &m)) {c->malformed++; return;}
-    if (m.type == NSP_QMI_RESPONSE && m.message == NSP_QMI_REQ) handle_response(c, &m);
-    else if (m.type == NSP_QMI_INDICATION && (m.message == NSP_QMI_REPORT || m.message == NSP_QMI_JUMBO_REPORT)) handle_report(c, &m);
-    else c->unexpected++;
-    step(c);
+    if (m.type == NSP_QMI_RESPONSE && m.message == NSP_QMI_REQ) {
+        for (unsigned i = 0; i < NSC_CONNS; ++i) {
+            if (c->conn[i].pending && c->conn[i].pending_txn == m.transaction) {conn = i; break;}
+        }
+    }
+    dispatch_qmi(c, conn, &m);
+}
+
+static uint32_t rate_bounds(const NuwaSnsSensor *s, uint32_t *low, uint32_t *high)
+{
+    uint32_t lo = 0, hi = 0, n = 0;
+    for (unsigned i = 0; i < s->attrs.rate_count; ++i) {
+        const uint32_t r = s->attrs.rates[i];
+        if (!nsp_f32_positive(r)) continue;
+        if (!lo || r < lo) lo = r;
+        if (r > hi) hi = r;
+        n++;
+    }
+    *low = lo;
+    *high = hi;
+    return n;
 }
 
 static uint32_t pick_rate(const NuwaSnsSensor *s, uint32_t interval_us)
@@ -633,7 +693,14 @@ static uint32_t pick_rate(const NuwaSnsSensor *s, uint32_t interval_us)
     if (mhz < 1000) mhz = 1000;
     if (mhz > 500000) mhz = 500000;
     const uint32_t want = nsp_f32_from_ratio(mhz, 1000);
+    uint32_t low = 0, high = 0;
     if (s->attr_state != 2 || !s->attrs.rate_count) return want;
+    /* Two published rates are a continuous [min, max], not a menu that jumps to the top. */
+    if (s->attrs.rate_count == 2 && rate_bounds(s, &low, &high) && low) {
+        if (want < low) return low;
+        if (want > high) return high;
+        return want;
+    }
     uint32_t best = 0, top = 0;
     for (unsigned i = 0; i < s->attrs.rate_count; ++i) {
         const uint32_t r = s->attrs.rates[i];
@@ -642,6 +709,33 @@ static uint32_t pick_rate(const NuwaSnsSensor *s, uint32_t interval_us)
         if (r >= want && (!best || r < best)) best = r;
     }
     return best ? best : top ? top : want;
+}
+
+static uint32_t pick_rotv_rate(const NuwaSnsSensor *s, uint32_t interval_us)
+{
+    uint32_t clamped_us = interval_us;
+    uint32_t low = 0, high = 0;
+    const uint32_t fifty = nsp_f32_from_ratio(50000, 1000);
+    if (!clamped_us || clamped_us > kCompassMaxIntervalUs) clamped_us = kCompassMaxIntervalUs;
+    if (clamped_us < kCompassMinIntervalUs) clamped_us = kCompassMinIntervalUs;
+    const uint32_t want = nsp_f32_from_ratio(1000000000ull / clamped_us, 1000);
+    if (s->attr_state != 2 || !s->attrs.rate_count) return want;
+    if (!rate_bounds(s, &low, &high) || !low) return want;
+    if (s->attrs.rate_count == 2) {
+        if (want < low) return low;
+        if (want > high) return high;
+        return want;
+    }
+    uint32_t best = 0, under_cap = 0;
+    for (unsigned i = 0; i < s->attrs.rate_count; ++i) {
+        const uint32_t r = s->attrs.rates[i];
+        if (!nsp_f32_positive(r)) continue;
+        if (r >= want && r <= fifty && (!best || r < best)) best = r;
+        if (r <= fifty && r > under_cap) under_cap = r;
+    }
+    if (best) return best;
+    if (under_cap) return under_cap;
+    return low;
 }
 
 static void desired(const NuwaSnsCore *c, unsigned kind, int *want, uint32_t *rate)
@@ -690,21 +784,22 @@ static void desired(const NuwaSnsCore *c, unsigned kind, int *want, uint32_t *ra
         return;
     }
     *want = NSC_STREAMING;
-    *rate = pick_rate(s, interval);
+    *rate = kind == NSK_ROTV ? pick_rotv_rate(s, interval) : pick_rate(s, interval);
 }
 
 static void step(NuwaSnsCore *c)
 {
-    if (!c->up || c->pending) return;
+    if (!c->up) return;
     const uint64_t at = now_ms(c);
     /* 1. SUID discovery for configured types that have no accepted request yet. */
-    if (c->cfg.mode >= NSC_MODE_LOOKUP && at >= c->lookup_retry_at) {
+    if (!conn_busy(c, NSC_CONN_LOOKUP) && c->cfg.mode >= NSC_MODE_LOOKUP && at >= c->lookup_retry_at) {
         for (unsigned k = 0; k < NSK_COUNT; ++k) {
             if (!c->cfg.type[k][0] || c->sensor[k].found || c->sensor[k].failed || (c->lookup_sent & (1u << k))) continue;
             if ((k == NSK_ROTV || k == NSK_MAGCAL) && !c->cfg.compass) continue;
             uint8_t req[64];
             const uint32_t n = nsp_build_suid_req(req, sizeof req, c->cfg.type[k], 1, 1);
-            if (!n || send_request(c, &nsp_suid_lookup, NSP_MSG_SUID_REQ, req, n, k)) c->lookup_retry_at = at + kSendRetryMs;
+            if (!n || send_request(c, NSC_CONN_LOOKUP, &nsp_suid_lookup, NSP_MSG_SUID_REQ, req, n, k))
+                c->lookup_retry_at = at + kSendRetryMs;
             return;
         }
     }
@@ -717,6 +812,8 @@ static void step(NuwaSnsCore *c)
     for (unsigned k = 0; k < NSK_COUNT; ++k) {
         NuwaSnsSensor *s = &c->sensor[k];
         if (!s->found || s->failed) continue;
+        const unsigned conn = 1u + k;
+        if (conn_busy(c, conn)) continue;
         if (s->attr_state == 1) {
             if (at < s->attr_deadline) continue;
             if (s->attr_tries >= kAttrTries) {s->attr_state = 3; s->retry_at = 0;}
@@ -727,7 +824,7 @@ static void step(NuwaSnsCore *c)
         if (at < s->retry_at) continue;
         if (s->attr_state == 0) {
             if (s->attr_tries >= kAttrTries) {s->attr_state = 3; continue;}
-            if (send_request(c, &s->suid, NSP_MSG_ATTR_REQ, 0, 0, k)) {
+            if (send_request(c, conn, &s->suid, NSP_MSG_ATTR_REQ, 0, 0, k)) {
                 s->retry_at = at + kSendRetryMs;
                 return;
             }
@@ -743,13 +840,13 @@ static void step(NuwaSnsCore *c)
         if (want == s->active && (want != NSC_STREAMING || want_rate == s->active_rate)) continue;
         int rc;
         if (want == NSC_OFF) {
-            rc = send_request(c, &s->suid, NSP_MSG_DISABLE_REQ, 0, 0, k);
+            rc = send_request(c, conn, &s->suid, NSP_MSG_DISABLE_REQ, 0, 0, k);
         } else if (want == NSC_ON_CHANGE) {
-            rc = send_request(c, &s->suid, NSP_MSG_ON_CHANGE_CONFIG, 0, 0, k);
+            rc = send_request(c, conn, &s->suid, NSP_MSG_ON_CHANGE_CONFIG, 0, 0, k);
         } else {
             uint8_t config[16];
             const uint32_t n = nsp_build_sensor_config(config, sizeof config, want_rate);
-            rc = send_request(c, &s->suid, NSP_MSG_SENSOR_CONFIG, config, n, k);
+            rc = send_request(c, conn, &s->suid, NSP_MSG_SENSOR_CONFIG, config, n, k);
         }
         if (rc) {s->retry_at = at + kSendRetryMs; return;}
         s->requested = want;
@@ -761,23 +858,26 @@ static void step(NuwaSnsCore *c)
 static void timeouts(NuwaSnsCore *c)
 {
     const uint64_t at = now_ms(c);
-    if (!c->pending || at - c->sent_ms < kResponseMs) return;
-    c->pending = 0;
-    c->timeouts++;
-    c->failures++;
-    const uint32_t msg = c->pending_msg, arg = c->pending_arg;
-    if (msg == NSP_MSG_SUID_REQ) {
-        const unsigned idx = arg < NSK_COUNT ? arg : NSK_COUNT;
-        c->lookup_tries[idx]++;
-        c->lookup_retry_at = at + backoff_ms(c->lookup_tries[idx]);
-    } else if (msg == NSP_MSG_ATTR_REQ) {
-        if (arg < NSK_COUNT) {
-            NuwaSnsSensor *s = &c->sensor[arg];
-            if (s->attr_tries >= kAttrTries) {s->attr_state = 3; s->retry_at = 0;}
-            else {s->attr_state = 0; s->retry_at = at + backoff_ms(s->attr_tries);}
+    for (unsigned i = 0; i < NSC_CONNS; ++i) {
+        NuwaSnsConn *k = &c->conn[i];
+        if (!k->pending || at - k->sent_ms < kResponseMs) continue;
+        k->pending = 0;
+        c->timeouts++;
+        c->failures++;
+        const uint32_t msg = k->pending_msg, arg = k->pending_arg;
+        if (msg == NSP_MSG_SUID_REQ) {
+            const unsigned idx = arg < NSK_COUNT ? arg : NSK_COUNT;
+            c->lookup_tries[idx]++;
+            c->lookup_retry_at = at + backoff_ms(c->lookup_tries[idx]);
+        } else if (msg == NSP_MSG_ATTR_REQ) {
+            if (arg < NSK_COUNT) {
+                NuwaSnsSensor *s = &c->sensor[arg];
+                if (s->attr_tries >= kAttrTries) {s->attr_state = 3; s->retry_at = 0;}
+                else {s->attr_state = 0; s->retry_at = at + backoff_ms(s->attr_tries);}
+            }
+        } else if (arg < NSK_COUNT) {
+            sensor_stream_answer(c, arg, msg, 0, 1);
         }
-    } else if (arg < NSK_COUNT) {
-        sensor_stream_answer(c, arg, msg, 0, 1);
     }
 }
 
@@ -803,14 +903,25 @@ void nuwa_sns_core_tick(NuwaSnsCore *c)
 
 uint32_t nuwa_sns_core_idle_ms(const NuwaSnsCore *c)
 {
+    uint32_t best;
+    int pending;
+    uint64_t at;
     if (!c || !c->up) return kIdleMaxMs;
-    if (c->pending) {
-        const uint64_t at = now_ms(c);
-        if (at >= c->sent_ms + kResponseMs) return 1;
-        const uint64_t left = c->sent_ms + kResponseMs - at;
-        return (uint32_t)(left < 200 ? left : 200);
+    best = 200;
+    pending = 0;
+    at = now_ms(c);
+    for (unsigned i = 0; i < NSC_CONNS; ++i) {
+        const NuwaSnsConn *k = &c->conn[i];
+        uint64_t left;
+        uint32_t slice;
+        if (!k->pending) continue;
+        pending = 1;
+        if (at >= k->sent_ms + kResponseMs) return 1;
+        left = k->sent_ms + kResponseMs - at;
+        slice = (uint32_t)(left < 200 ? left : 200);
+        if (slice < best) best = slice;
     }
-    return 100;
+    return pending ? best : 100;
 }
 
 void nuwa_sns_core_demand(NuwaSnsCore *c, unsigned kind, uint32_t interval_us)

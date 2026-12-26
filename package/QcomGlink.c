@@ -166,11 +166,29 @@ static void reset_channel(QcomGlinkChannel *c)
 {
     c->open_acked = c->remote_open = c->up = c->intent_asked = 0;
     c->open_sent = c->initiator ? 0 : 2;
-    for (unsigned i = 0; i < QCOM_GLINK_MAX_LOCAL_INTENTS; ++i) c->local[i].advertised = c->local[i].busy = 0, c->local[i].fill = 0;
+    for (unsigned i = 0; i < QCOM_GLINK_MAX_LOCAL_INTENTS; ++i) {
+        c->local[i].advertised = 0;
+        c->local[i].busy = 0;
+        c->local[i].fill = 0;
+        c->local[i].rx_done_pending = 0;
+    }
     for (unsigned i = 0; i < QCOM_GLINK_MAX_REMOTE_INTENTS; ++i) c->remote[i].valid = 0;
 }
 
 /* Channel bring-up and our intents: whatever is due and fits in the FIFO now. */
+static int flush_rx_done(QcomGlink *g, QcomGlinkChannel *c)
+{
+    const int reuse = (g->features & QCOM_GLINK_FEATURE_INTENT_REUSE) != 0;
+    for (unsigned k = 0; k < c->intent_count; ++k) {
+        if (!c->local[k].rx_done_pending) continue;
+        if (command(g, reuse ? QCOM_GLINK_RX_DONE_W_REUSE : QCOM_GLINK_RX_DONE, c->lcid, k + 1) != QcomGlinkOk)
+            return QcomGlinkAgain;
+        c->local[k].rx_done_pending = 0;
+        if (!reuse) c->local[k].advertised = 0;
+    }
+    return QcomGlinkOk;
+}
+
 static void progress(QcomGlink *g)
 {
     if (!g->version_sent) {
@@ -181,6 +199,7 @@ static void progress(QcomGlink *g)
     for (unsigned i = 0; i < QCOM_GLINK_MAX_CHANNELS; ++i) {
         QcomGlinkChannel *c = &g->channel[i];
         if (!c->used) continue;
+        if (flush_rx_done(g, c)) return;
         if (c->open_sent == 0 || (c->open_sent == 2 && c->remote_open)) {
             if (send_open(g, c)) return;
         }
@@ -224,7 +243,9 @@ static int handle_data(QcomGlink *g, uint16_t cmd, uint32_t rcid, uint32_t liid,
                 fill = 0;
                 /* The intent is ours again once the remote knows it is done; with reuse it stays advertised. */
                 const int reuse = (g->features & QCOM_GLINK_FEATURE_INTENT_REUSE) != 0;
-                if (command(g, reuse ? QCOM_GLINK_RX_DONE_W_REUSE : QCOM_GLINK_RX_DONE, c->lcid, liid) == QcomGlinkOk && !reuse)
+                if (command(g, reuse ? QCOM_GLINK_RX_DONE_W_REUSE : QCOM_GLINK_RX_DONE, c->lcid, liid) != QcomGlinkOk)
+                    c->local[index].rx_done_pending = 1;
+                else if (!reuse)
                     c->local[index].advertised = 0;
             }
         }
@@ -398,14 +419,14 @@ static int receive_one(QcomGlink *g)
     return 1;
 }
 
-int qcom_glink_poll(QcomGlink *g)
+int qcom_glink_poll_limit(QcomGlink *g, uint32_t max_messages)
 {
-    if (g->broken) return QcomGlinkCorrupt;
+    if (!g || g->broken) return QcomGlinkCorrupt;
     int handled = 0;
     g->notify_sent = 0;
     progress(g);
-    /* Bounded: at most one FIFO's worth of minimal messages per call. */
-    for (uint32_t budget = g->rx.length / 8 + 1; g->rx.data && budget; --budget) {
+    /* Bounded by the caller. A zero budget still runs progress (RESUME_TX / intent return) and reads nothing. */
+    for (uint32_t budget = max_messages; g->rx.data && budget; --budget) {
         const int rc = receive_one(g);
         if (rc < 0) {g->broken = 1; handled = rc; break;}
         if (!rc) break;
@@ -414,6 +435,12 @@ int qcom_glink_poll(QcomGlink *g)
     if (!g->broken) progress(g);
     if (g->kick_pending && g->kick) {g->kick_pending = 0; g->kick(g->kick_context);}
     return handled;
+}
+
+int qcom_glink_poll(QcomGlink *g)
+{
+    if (!g) return QcomGlinkArgument;
+    return qcom_glink_poll_limit(g, g->rx.length / 8u + 1u);
 }
 
 int qcom_glink_send(QcomGlink *g, QcomGlinkChannel *c, const void *data, uint32_t length)

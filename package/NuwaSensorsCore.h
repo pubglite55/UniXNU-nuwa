@@ -19,6 +19,7 @@ enum {
 };
 enum { NSC_MODE_SERVICES = 1, NSC_MODE_LOOKUP = 2, NSC_MODE_STREAM = 3 };
 enum { NSC_OFF = 0, NSC_ON_CHANGE = 1, NSC_STREAMING = 2 };
+enum { NSC_CONN_LOOKUP = 0, NSC_CONNS = 1 + NSK_COUNT };
 enum {
     NSH_BIT_ACCEL = 1u << NSK_ACCEL, NSH_BIT_GYRO = 1u << NSK_GYRO, NSH_BIT_MAG = 1u << NSK_MAG,
     NSH_BIT_LIGHT = 1u << NSK_LIGHT, NSH_BIT_PROX = 1u << NSK_PROX, NSH_BIT_PRESSURE = 1u << NSK_PRESSURE,
@@ -49,7 +50,18 @@ typedef struct {
     void (*orientation)(void *context, int state);
     /* 88-byte compass report. Byte 0 is the HID report id (2) and the compass version. */
     void (*send_compass)(void *context, const uint8_t report[NSC_COMPASS_REPORT_BYTES]);
+    /* Per-connection send. conn 0 is lookup; conn 1 + kind is that sensor. Null falls back to send. */
+    int (*send_conn)(void *context, unsigned conn, const uint8_t *data, uint32_t length);
 } NuwaSnsOps;
+
+typedef struct {
+    uint16_t next_txn;
+    uint16_t pending_txn;
+    int pending;
+    uint32_t pending_msg;
+    uint32_t pending_arg;
+    uint64_t sent_ms;
+} NuwaSnsConn;
 
 typedef struct {
     uint32_t mode;                        /* lowest two bits, with 0 coerced to 1 (NSC_MODE_SERVICES) */
@@ -100,10 +112,7 @@ typedef struct {
     uint32_t node, port, instance, generation;
     uint64_t wait_since;
     uint32_t sent, refused, responses, reports, malformed, unexpected, failures, timeouts, stale;
-    uint16_t next_txn, pending_txn;
-    int pending;
-    uint32_t pending_msg, pending_arg;
-    uint64_t sent_ms;
+    NuwaSnsConn conn[NSC_CONNS];
     uint32_t lookup_sent;                 /* bit per kind: SUID request accepted; bit NSK_COUNT: every-type list */
     unsigned lookup_tries[NSK_COUNT + 1]; /* per-kind failed SUID lookups (NSK_COUNT: every-type list) */
     uint64_t lookup_retry_at;
@@ -128,7 +137,9 @@ const char *nuwa_sns_kind_name(unsigned kind);
 void nuwa_sns_core_init(NuwaSnsCore *c, const NuwaSnsOps *ops, const NuwaSnsConfig *cfg);
 /* Service state from the router (service 0x190 up/down, its address and port generation). */
 void nuwa_sns_core_server(NuwaSnsCore *c, int up, uint32_t node, uint32_t port, uint32_t instance, uint32_t generation);
-/* One QMI message that arrived from node:port. */
+/* One QMI message that arrived from node:port. conn selects the local client (NSC_CONN_LOOKUP or 1 + kind). */
+void nuwa_sns_core_receive_conn(NuwaSnsCore *c, unsigned conn, const uint8_t *data, uint32_t length);
+/* nuwa_sns_core_receive_conn, matching a response to the connection whose pending transaction it is. */
 void nuwa_sns_core_receive(NuwaSnsCore *c, const uint8_t *data, uint32_t length);
 void nuwa_sns_core_tick(NuwaSnsCore *c);
 /* How long the owner thread may sleep before the next tick is due (1..60000 ms). */

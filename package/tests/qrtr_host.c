@@ -116,6 +116,18 @@ static void router(void)
     CHECK(qcom_qrtr_receive(&q, p, n) == 0 && q.remote_count == 0 && !q.hello_received);
 }
 
+static void local_capacity(void)
+{
+    QcomQrtr q;
+    qcom_qrtr_init(&q, 1, 0, 0);
+    CHECK(QCOM_QRTR_MAX_LOCAL >= 16);
+    CHECK(qcom_qrtr_add_service(&q, 1, 1, 1, on_data, 0) == 0);
+    for (uint32_t i = 0; i < QCOM_QRTR_MAX_LOCAL - 1; ++i)
+        CHECK(qcom_qrtr_add_client(&q, 10 + i, on_data, 0) == 0);
+    CHECK(q.local_count == QCOM_QRTR_MAX_LOCAL);
+    CHECK(qcom_qrtr_add_client(&q, 10 + QCOM_QRTR_MAX_LOCAL, on_data, 0) == -1);
+}
+
 static const char *const audio[] = {"avs/audio", NULL};
 static const QcomPdDomain table[] = {
     {"msm/adsp/audio_pd", 74, audio}, {"msm/adsp/root_pd", 74, NULL}, {"msm/adsp/charger_pd", 74, NULL},
@@ -182,6 +194,7 @@ static void locator(void)
 int main(void)
 {
     router();
+    local_capacity();
     locator();
     printf("PASS qrtr and service locator: %u checks\n", checks);
     return 0;

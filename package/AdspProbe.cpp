@@ -58,7 +58,7 @@ constexpr uint32_t kItemGlinkDesc = 478, kItemGlinkTx = 479, kItemGlinkRx = 480,
 constexpr uint32_t kSpiIpcc = 229, kSpiRsc = 5;
 constexpr uint32_t kFatal = 1u << 0, kReady = 1u << 1, kHandover = 1u << 2;
 constexpr uint32_t kEvSmp2p = 1, kEvGlink = 2, kEvAop = 4, kEvRsc = 8, kEvSend = 16;
-constexpr unsigned kClients = 4, kQueue = 8;
+constexpr unsigned kClients = 8, kQueue = 32;
 
 struct Window {IOMemoryMap *map; volatile uint8_t *va;};
 bool mapWindow(Window &w, uint64_t base, uint64_t size, IOOptionBits cache = kIOMapInhibitCache) {
@@ -404,8 +404,11 @@ void serviceGlink() {
         uint32_t size = 0;
         if (volatile uint8_t *rx = item(kItemGlinkRx, &size)) qcom_glink_set_rx(&gGlink, rx, size);
     }
-    qcom_glink_poll(&gGlink);
-    pumpSends();
+    for (unsigned pass = 0; pass < 256; ++pass) {
+        const int n = qcom_glink_poll_limit(&gGlink, 8);
+        pumpSends();
+        if (n <= 0) break;
+    }
     uint32_t up = 0;
     for (unsigned i = 0; i < gClientCount; ++i) if (gClients[i].glink && gClients[i].glink->up) up |= 1u << i;
     native_adsp_stats[9] = (int32_t)gGlink.rx_messages;

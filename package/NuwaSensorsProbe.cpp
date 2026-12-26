@@ -30,7 +30,9 @@ extern volatile int32_t native_qrtr_stats[16];
 
 namespace {
 
-Nsring gRing;
+static_assert(SHENG_QRTR_SENSOR_CONNS == NSC_CONNS, "sensor QRTR ports");
+
+Nsring *gRing;
 IOSimpleLock *gRingLock;
 volatile uint32_t gWakePending;
 volatile int gCallbacksOff;
@@ -94,13 +96,13 @@ void traceLine(const char *line)
  * truncated) and counted as ring drops; stats[2] counts only packets accepted into the ring. The active counter lets
  * failure cleanup wait out an in-flight callback before freeing gRingLock; callbacks arriving after gCallbacksOff are
  * set return without touching the lock. */
-void sensorReceive(void *, const uint8_t *data, uint32_t length)
+void sensorReceiveConn(void *, unsigned conn, const uint8_t *data, uint32_t length)
 {
     __atomic_fetch_add(&gCallbacksActive, 1u, __ATOMIC_ACQ_REL);
-    if (!__atomic_load_n(&gCallbacksOff, __ATOMIC_ACQUIRE) && gRingLock && data && length) {
+    if (!__atomic_load_n(&gCallbacksOff, __ATOMIC_ACQUIRE) && gRingLock && gRing && data && length) {
         int pushed = 0;
         IOSimpleLockLock(gRingLock);
-        const int rc = nsring_push(&gRing, data, length);
+        const int rc = nsring_push_conn(gRing, conn, data, length);
         if (rc == NSRING_OK) {
             native_sensors_stats[2] = native_sensors_stats[2] + 1;
             pushed = 1;
@@ -114,6 +116,11 @@ void sensorReceive(void *, const uint8_t *data, uint32_t length)
         }
     }
     __atomic_fetch_sub(&gCallbacksActive, 1u, __ATOMIC_ACQ_REL);
+}
+
+void sensorReceive(void *context, const uint8_t *data, uint32_t length)
+{
+    sensorReceiveConn(context, 0, data, length);
 }
 
 /* One atomic snapshot of the service transition: the owner thread never reads generation/up/node/port/instance from
@@ -158,6 +165,10 @@ uint32_t waitEvents(uint32_t ms)
 
 uint64_t opsNow(void *) {return nowMs();}
 int opsSend(void *, const uint8_t *data, uint32_t length) {return sheng_qrtr_sensor_send(data, length) ? -1 : 0;}
+int opsSendConn(void *, unsigned conn, const uint8_t *data, uint32_t length)
+{
+    return sheng_qrtr_sensor_send_conn(conn, data, length) ? -1 : 0;
+}
 void opsTrace(void *, const char *line) {traceLine(line);}
 void opsFound(void *, unsigned) {}
 
@@ -200,7 +211,7 @@ void opsCompass(void *, const uint8_t report[NSC_COMPASS_REPORT_BYTES])
     nuwa_sensor_hid_send_compass(report);
 }
 
-const NuwaSnsOps kOps = {nullptr, opsNow, opsSend, opsTrace, opsSample, opsFound, opsOrientation, opsCompass};
+const NuwaSnsOps kOps = {nullptr, opsNow, opsSend, opsTrace, opsSample, opsFound, opsOrientation, opsCompass, opsSendConn};
 
 void copyArg(const char *name, char *out, uint32_t capacity, const char *fallback)
 {
@@ -251,12 +262,13 @@ void sensorThread(void *, wait_result_t)
         for (;;) {
             uint8_t packet[NSRING_PACKET];
             uint32_t length = 0;
+            uint32_t conn = 0;
             IOSimpleLockLock(gRingLock);
-            if (nsring_pop(&gRing, packet, sizeof packet, &length) != NSRING_OK) length = 0;
+            if (!gRing || nsring_pop_conn(gRing, packet, sizeof packet, &length, &conn) != NSRING_OK) length = 0;
             IOSimpleLockUnlock(gRingLock);
             if (!length) break;
             native_sensors_stats[3] = native_sensors_stats[3] + 1;
-            nuwa_sns_core_receive(&gCore, packet, length);
+            nuwa_sns_core_receive_conn(&gCore, conn, packet, length);
         }
         nuwa_sns_core_tick(&gCore);
         nuwa_sensor_hid_poll();
@@ -299,7 +311,10 @@ void cleanupFailedStart(void)
     gSeenGeneration = 0;
     gSeenUp = 0;
     __atomic_store_n(&gWakePending, 0u, __ATOMIC_RELEASE);
-    memset(&gRing, 0, sizeof gRing);
+    if (gRing) {
+        IOFreeData(gRing, sizeof(Nsring));
+        gRing = nullptr;
+    }
     native_sensors_stats[5] = 0;
     gStarted = 0;
     __atomic_store_n(&gCallbacksOff, 0, __ATOMIC_RELEASE);
@@ -386,6 +401,13 @@ extern "C" void nuwa_sensors_probe_start(void *resource, unsigned mode)
         cleanupFailedStart();
         return;
     }
+    gRing = static_cast<Nsring *>(IOMallocData(sizeof(Nsring)));
+    if (!gRing) {
+        native_sensors_stats[0] = -2;
+        cleanupFailedStart();
+        return;
+    }
+    memset(gRing, 0, sizeof(Nsring));
     gRingLock = IOSimpleLockAlloc();
     if (!gRingLock) {
         native_sensors_stats[0] = -2;
@@ -393,7 +415,7 @@ extern "C" void nuwa_sensors_probe_start(void *resource, unsigned mode)
         return;
     }
     native_sensors_stats[0] = 1;
-    static const ShengQrtrSensor sensor = {sensorService, sensorReceive, nullptr};
+    static const ShengQrtrSensor sensor = {sensorService, nullptr, nullptr, sensorReceiveConn};
     sheng_qrtr_sensor_bind(&sensor);
     thread_t thread = nullptr;
     if (kernel_thread_start(sensorThread, nullptr, &thread) != KERN_SUCCESS || !thread) {

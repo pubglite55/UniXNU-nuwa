@@ -277,6 +277,46 @@ static void test_glink(void)
     settle(&a, &b);
     CHECK(a.version_agreed && b.version_agreed && a.features == 1);
     CHECK(ca->up && cb->up && sa.ups == 1 && sb.ups == 1 && ca->rcid == cb->lcid && cb->rcid == ca->lcid);
+    /* RX_DONE that does not fit is remembered and flushed once the TX FIFO has room. Reuse keeps the intent advertised. */
+    {
+        const uint32_t saved0 = desc[0], saved1 = desc[1];
+        const uint32_t rx_data = a.rx_data;
+        const unsigned msgs = sa.messages;
+        CHECK(qcom_glink_rx_avail(&a.rx) == 0);
+        desc[0] = (desc[1] + 8u) % FIFO;
+        CHECK(qcom_glink_tx_avail(&a.tx) == 0);
+        uint8_t m[24];
+        memset(m, 0, sizeof m);
+        m[0] = QCOM_GLINK_TX_DATA;
+        m[2] = (uint8_t)ca->rcid;
+        m[3] = (uint8_t)(ca->rcid >> 8);
+        m[4] = 1;
+        m[8] = 4;
+        m[16] = 0x11; m[17] = 0x22; m[18] = 0x33; m[19] = 0x44;
+        uint32_t head = desc[3];
+        for (unsigned i = 0; i < sizeof m; ++i) {fifo_b[head] = m[i]; head = (head + 1) % FIFO;}
+        desc[3] = head;
+        CHECK(qcom_glink_poll_limit(&a, 1) == 1);
+        CHECK(ca->local[0].rx_done_pending == 1);
+        CHECK(ca->local[0].advertised == 1);
+        desc[0] = saved0;
+        desc[1] = saved1;
+        CHECK(qcom_glink_poll_limit(&a, 1) == 0);
+        CHECK(ca->local[0].rx_done_pending == 0);
+        CHECK(ca->local[0].advertised == 1);
+        sa.messages = msgs;
+        a.rx_data = rx_data;
+        uint8_t sig[8] = {QCOM_GLINK_SIGNALS, 0, 0, 0, 0, 0, 0, 0};
+        head = desc[3];
+        for (int nmsg = 0; nmsg < 2; ++nmsg)
+            for (unsigned i = 0; i < 8; ++i) {fifo_b[head] = sig[i]; head = (head + 1) % FIFO;}
+        desc[3] = head;
+        CHECK(qcom_glink_poll_limit(&a, 1) == 1);
+        CHECK(qcom_glink_rx_avail(&a.rx) == 8);
+        CHECK(qcom_glink_poll_limit(&a, 1) == 1);
+        CHECK(qcom_glink_rx_avail(&a.rx) == 0);
+        CHECK(qcom_glink_poll(0) == QcomGlinkArgument);
+    }
     /* Requests and answers, many times over so both FIFOs wrap. */
     for (unsigned i = 0; i < 200; ++i) {
         uint8_t m[40];

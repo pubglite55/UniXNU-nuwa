@@ -266,6 +266,7 @@ typedef struct {
     uint8_t tx[16][256];
     uint32_t tx_length[16];
     int tx_count;
+    unsigned tx_conn[16];
     NuwaSnsSample samples[32];
     int sample_count;
     int orientations[8];
@@ -286,6 +287,14 @@ static int hub_send(void *ctx, const uint8_t *data, uint32_t length)
         h->tx_count++;
     }
     return 0;
+}
+static int hub_send_conn(void *ctx, unsigned conn, const uint8_t *data, uint32_t length)
+{
+    Hub *h = (Hub *)ctx;
+    const int before = h->tx_count;
+    const int rc = hub_send(ctx, data, length);
+    if (!rc && h->tx_count == before + 1) h->tx_conn[h->tx_count - 1] = conn;
+    return rc;
 }
 static void hub_trace(void *ctx, const char *line)
 {
@@ -818,18 +827,39 @@ static void test_hid(void)
     CHECK_EQ(glen, 38); CHECK_EQ(gd[3], 0x7a); CHECK_EQ(gd[7], 0x06);
     CHECK_EQ(olen, 56); CHECK_EQ(od[3], 0x8a); CHECK_EQ(od[7], 0x05);
     CHECK_EQ(od[olen - 1], 0xc0);
-    int saw_ts_page = 0;
-    for (uint32_t i = 0; i + 3 < olen; ++i) if (od[i] == 0x06 && od[i + 1] == 0x15 && od[i + 2] == 0xff && od[i + 3] == 0x09) saw_ts_page = 1;
+    int saw_ts_page = 0, saw_orient_8x8 = 0, saw_orient_size64 = 0;
+    for (uint32_t i = 0; i + 3 < olen; ++i) {
+        if (od[i] == 0x06 && od[i + 1] == 0x15 && od[i + 2] == 0xff && od[i + 3] == 0x09) saw_ts_page = 1;
+        if (i + 3 < olen && od[i] == 0x95 && od[i + 1] == 0x08 && od[i + 2] == 0x75 && od[i + 3] == 0x08) saw_orient_8x8 = 1;
+        if (od[i] == 0x75 && od[i + 1] == 0x40) saw_orient_size64 = 1;
+    }
     CHECK(saw_ts_page);
+    CHECK(saw_orient_8x8);
+    CHECK(!saw_orient_size64);
+    uint8_t clear[10];
+    CHECK_EQ(nsh_orient_clear_report(0x0102030405060708ull, clear), 10);
+    CHECK_EQ(clear[0], NSH_ORIENT_REPORT);
+    CHECK_EQ(clear[1], 0);
+    CHECK_EQ(get64t(clear + 2), 0x0102030405060708ull);
+    CHECK_EQ(nsh_orient_clear_report(1, 0), 0);
     CHECK_EQ(llen, 33); CHECK_EQ(ld[4], 0x04);
     CHECK_EQ(plen, 33); CHECK_EQ(pd[4], 0x08);
     CHECK_EQ(mlen, 35); CHECK_EQ(md[2], 0xff); CHECK_EQ(md[4], 0x0a);
     CHECK_EQ(md[8], NSH_MAG_REPORT); CHECK_EQ(md[34], 0xc0);
-    CHECK_EQ(dmlen, 51);
+    CHECK_EQ(dmlen, 59);
     CHECK_EQ(dmd[0], 0x06); CHECK_EQ(dmd[1], 0x0c); CHECK_EQ(dmd[2], 0xff);
     CHECK_EQ(dmd[3], 0x09); CHECK_EQ(dmd[4], 0x08);
     CHECK_EQ(dmd[7], 0x85); CHECK_EQ(dmd[8], NSH_DEVMOTION_REPORT);
     CHECK_EQ(dmd[dmlen - 1], 0xc0);
+    int saw_vendor_phys = 0, saw_motion_88 = 0;
+    for (uint32_t i = 0; i + 6 < dmlen; ++i) {
+        if (dmd[i] == 0x06 && dmd[i + 1] == 0x00 && dmd[i + 2] == 0xff && dmd[i + 3] == 0x09 &&
+            dmd[i + 4] == 0x23 && dmd[i + 5] == 0xa1 && dmd[i + 6] == 0x00) saw_vendor_phys = 1;
+        if (i + 3 < dmlen && dmd[i] == 0x75 && dmd[i + 1] == 0x08 && dmd[i + 2] == 0x95 && dmd[i + 3] == 0x58)
+            saw_motion_88 = 1;
+    }
+    CHECK(saw_vendor_phys);
+    CHECK(saw_motion_88);
     uint32_t bad_len = 123;
     CHECK(nsh_kind_descriptor(NSH_KIND_COUNT, &bad_len) == 0);
     CHECK_EQ(bad_len, 0);
@@ -1039,6 +1069,8 @@ static void test_hid(void)
     char one[2048];
     const size_t one_len = nsh_personalities_plist(NSH_BIT(NSH_KIND_DEVMOTION), one, sizeof one);
     CHECK(one_len > 0 && strstr(one, "Nuwa Device Motion") != 0 && strstr(one, "Nuwa Accelerometer") == 0);
+    CHECK(strstr(one, "<key>PrimaryVendorEvents</key>") != 0);
+    CHECK(strstr(one, "<integer>4278976520</integer>") != 0);
     /* Accel/gyro personalities match the descriptor interface (0x20/0x73, 0x20/0x7a), not the stamped 0xff00 identity. */
     char accel_xml[2048], gyro_xml[2048], light_xml[2048];
     CHECK(nsh_personalities_plist(NSH_BIT(NSH_KIND_ACCEL), accel_xml, sizeof accel_xml) > 0);
@@ -1048,6 +1080,7 @@ static void test_hid(void)
     CHECK(strstr(accel_xml, "<key>DeviceUsage</key><integer>3</integer>") != 0);
     CHECK(strstr(accel_xml, "<key>DeviceUsagePage</key><integer>32</integer>") != 0);
     CHECK(strstr(accel_xml, "<key>DeviceUsage</key><integer>115</integer>") != 0);
+    CHECK(strstr(accel_xml, "PrimaryVendorEvents") == 0);
     CHECK(nsh_personalities_plist(NSH_BIT(NSH_KIND_GYRO), gyro_xml, sizeof gyro_xml) > 0);
     CHECK(strstr(gyro_xml, "<key>PrimaryUsagePage</key><integer>32</integer>") != 0);
     CHECK(strstr(gyro_xml, "<key>PrimaryUsage</key><integer>122</integer>") != 0);
@@ -2077,6 +2110,17 @@ static void test_receive(void *context, const uint8_t *data, uint32_t length)
     for (uint32_t i = 0; i < gRxLength; ++i) gRxData[i] = data[i];
 }
 
+static unsigned gRxConn;
+static int gRxConnCalls;
+static void test_receive_conn(void *context, unsigned conn, const uint8_t *data, uint32_t length)
+{
+    (void)context;
+    gRxConnCalls++;
+    gRxConn = conn;
+    gRxLength = length < sizeof gRxData ? length : (uint32_t)sizeof gRxData;
+    for (uint32_t i = 0; i < gRxLength; ++i) gRxData[i] = data[i];
+}
+
 static void feed_qrtr(const uint8_t *packet, uint32_t length)
 {
     CHECK(gFakeClientSet);
@@ -2146,7 +2190,7 @@ static void test_qrtr_sensor(void)
     CHECK_EQ(get32t(announce + 44), 1);
     CHECK_EQ(get32t(announce + 48), 1);
 
-    static const ShengQrtrSensor ops = {test_service, test_receive, 0};
+    static const ShengQrtrSensor ops = {test_service, test_receive, 0, 0};
     sheng_qrtr_sensor_bind(&ops);
     CHECK_EQ(gSvcCalls, 0);
     CHECK_EQ(sheng_qrtr_sensor_send((const uint8_t *)"abc", 3), -1);
@@ -2193,7 +2237,7 @@ static void test_qrtr_sensor(void)
     CHECK_EQ(gRxCalls, rx_before);
 
     /* binding while up reports the current service state at once */
-    static const ShengQrtrSensor ops2 = {test_service, test_receive, 0};
+    static const ShengQrtrSensor ops2 = {test_service, test_receive, 0, 0};
     sheng_qrtr_sensor_bind(&ops2);
     CHECK_EQ(gSvcCalls, 2);
     CHECK_EQ(gSvcUp, 1);
@@ -2240,6 +2284,22 @@ static void test_qrtr_sensor(void)
     CHECK_EQ(gSvcPort, 0x3333);
     CHECK_EQ(gSvcInstance, 0x4b);
     CHECK_EQ(sheng_qrtr_sensor_send(request, sizeof request), 0);
+
+    /* Per-sensor local ports: conn 1 and conn 8 send, conn 9 is out of range. */
+    CHECK_EQ(sheng_qrtr_sensor_send_conn(1, request, sizeof request), 0);
+    CHECK_EQ(get32t(gFakeTx[gFakeTxCount - 1] + 12), SHENG_QRTR_SENSOR_PORT + 1);
+    CHECK_EQ(sheng_qrtr_sensor_send_conn(8, request, sizeof request), 0);
+    CHECK_EQ(get32t(gFakeTx[gFakeTxCount - 1] + 12), SHENG_QRTR_SENSOR_PORT + 8);
+    CHECK(sheng_qrtr_sensor_send_conn(9, request, sizeof request) != 0);
+    static const ShengQrtrSensor ops_conn = {test_service, test_receive, 0, test_receive_conn};
+    const int rx_plain = gRxCalls;
+    sheng_qrtr_sensor_bind(&ops_conn);
+    length = qrtr_data(pkt, 9, 0x3333, 1, SHENG_QRTR_SENSOR_PORT + 3, answer, sizeof answer);
+    feed_qrtr(pkt, length);
+    CHECK_EQ(gRxConnCalls, 1);
+    CHECK_EQ(gRxConn, 3u);
+    CHECK_EQ(gRxCalls, rx_plain);
+    CHECK(memcmp(gRxData, answer, sizeof answer) == 0);
 }
 
 static void test_ring(void)
@@ -2250,8 +2310,10 @@ static void test_ring(void)
     uint32_t len = 0;
     static uint8_t big[NSRING_PACKET + 1];
     for (uint32_t i = 0; i < sizeof big; ++i) big[i] = (uint8_t)(i * 7u + 3u);
+    CHECK_EQ(NSRING_SLOTS, 64);
+    CHECK_EQ(NSRING_PACKET, 2048);
 
-    /* exact packet-size boundary: 1056 accepted, 1057 rejected without truncation */
+    /* exact packet-size boundary: 2048 accepted, 2049 rejected without truncation */
     CHECK_EQ(nsring_push(&r, big, NSRING_PACKET), NSRING_OK);
     CHECK_EQ(r.count, 1);
     CHECK_EQ(nsring_push(&r, big, NSRING_PACKET + 1), NSRING_OVERSIZED);
@@ -2300,6 +2362,23 @@ static void test_ring(void)
     CHECK_EQ(nsring_pop(&r, out, sizeof out, &len), NSRING_OK);
     CHECK_EQ(len, 8);
     CHECK(memcmp(out, big, 8) == 0);
+
+    /* conn travels with the packet; the wrapper stores conn 0 */
+    const uint8_t ca[4] = {1, 2, 3, 4};
+    const uint8_t cb[4] = {5, 6, 7, 8};
+    uint32_t conn = 99;
+    CHECK_EQ(nsring_push_conn(&r, 3, ca, sizeof ca), NSRING_OK);
+    CHECK_EQ(nsring_push_conn(&r, 7, cb, sizeof cb), NSRING_OK);
+    CHECK_EQ(nsring_pop_conn(&r, out, sizeof out, &len, &conn), NSRING_OK);
+    CHECK_EQ(len, 4);
+    CHECK_EQ(conn, 3u);
+    CHECK(memcmp(out, ca, 4) == 0);
+    CHECK_EQ(nsring_pop_conn(&r, out, sizeof out, &len, &conn), NSRING_OK);
+    CHECK_EQ(conn, 7u);
+    CHECK_EQ(nsring_push(&r, ca, sizeof ca), NSRING_OK);
+    conn = 99;
+    CHECK_EQ(nsring_pop_conn(&r, out, sizeof out, &len, &conn), NSRING_OK);
+    CHECK_EQ(conn, 0u);
 }
 
 #ifdef NUWA_SENSORS_KIT_INTEROP
@@ -3326,6 +3405,94 @@ static void qsh_test_rpc(void)
 }
 #endif
 
+static void test_core_rate_and_conn(void)
+{
+    NuwaSnsConfig cfg;
+    DecodedRequest r;
+    uint16_t txn = 0;
+    const NspSuid sa = {0x11, 0x22};
+    const uint32_t wide[] = {fb(10.0f), fb(200.0f)};
+
+    /* Two published rates are a continuous range: 25 Hz stays 25 Hz instead of jumping to 200. */
+    accel_only(&cfg);
+    cfg.motion_hz = 0;
+    Hub h;
+    hub_init(&h, &cfg);
+    nuwa_sns_core_server(&h.core, 1, 3, 0x100, 1, 1);
+    complete_lookup(&h, "accel", &sa);
+    txn = expect_request(&h, &sa, NSP_MSG_ATTR_REQ);
+    send_attrs(&h, &sa, txn, "accel", 1, NSP_STREAM_STREAMING, wide, 2);
+    nuwa_sns_core_demand(&h.core, NSK_ACCEL, 40000);
+    txn = expect_request(&h, &sa, NSP_MSG_SENSOR_CONFIG);
+    CHECK_EQ(hub_sent(&h, &txn, &r), 0);
+    CHECK_EQ(r.payload_length, 5);
+    CHECK_EQ(r.payload[0], 0x0d);
+    CHECK_EQ(get32t(r.payload + 1), fb(25.0f));
+    CHECK(get32t(r.payload + 1) != fb(200.0f));
+
+    /* Compass rotv is capped at 50 Hz inside a [1, 400] range, and a menu entirely above 50 Hz falls back to its low rate. */
+    nuwa_sns_config_defaults(&cfg);
+    cfg.mode = NSC_MODE_STREAM;
+    cfg.motion_hz = 0;
+    cfg.log = 0;
+    cfg.compass = 1;
+    cfg.hid_mask = 0;
+    cfg.type[NSK_ACCEL][0] = 0;
+    cfg.type[NSK_GYRO][0] = 0;
+    cfg.type[NSK_LIGHT][0] = 0;
+    cfg.type[NSK_PROX][0] = 0;
+    cfg.type[NSK_MAGCAL][0] = 0;
+    const NspSuid sr = {0x33, 0x44};
+    const uint32_t rotv_range[] = {fb(1.0f), fb(400.0f)};
+    hub_init(&h, &cfg);
+    nuwa_sns_core_server(&h.core, 1, 3, 0x100, 1, 1);
+    complete_lookup(&h, "rotv", &sr);
+    txn = expect_request(&h, &sr, NSP_MSG_ATTR_REQ);
+    send_attrs(&h, &sr, txn, "rotv", 1, NSP_STREAM_STREAMING, rotv_range, 2);
+    txn = expect_request(&h, &sr, NSP_MSG_SENSOR_CONFIG);
+    CHECK_EQ(hub_sent(&h, &txn, &r), 0);
+    CHECK_EQ(get32t(r.payload + 1), fb(50.0f));
+
+    const uint32_t rotv_high[] = {fb(100.0f), fb(200.0f), fb(400.0f)};
+    hub_init(&h, &cfg);
+    nuwa_sns_core_server(&h.core, 1, 3, 0x100, 1, 1);
+    complete_lookup(&h, "rotv", &sr);
+    txn = expect_request(&h, &sr, NSP_MSG_ATTR_REQ);
+    send_attrs(&h, &sr, txn, "rotv", 1, NSP_STREAM_STREAMING, rotv_high, 3);
+    txn = expect_request(&h, &sr, NSP_MSG_SENSOR_CONFIG);
+    CHECK_EQ(hub_sent(&h, &txn, &r), 0);
+    CHECK_EQ(get32t(r.payload + 1), fb(100.0f));
+
+    /* With send_conn, lookup stays on conn 0 and two sensor ATTR requests can be in flight together. */
+    nuwa_sns_config_defaults(&cfg);
+    cfg.mode = NSC_MODE_STREAM;
+    cfg.motion_hz = 25;
+    cfg.log = 0;
+    cfg.hid_mask = NSH_BIT_ACCEL | NSH_BIT_GYRO;
+    cfg.type[NSK_LIGHT][0] = 0;
+    cfg.type[NSK_PROX][0] = 0;
+    hub_init(&h, &cfg);
+    h.ops.send_conn = hub_send_conn;
+    nuwa_sns_core_server(&h.core, 1, 4, 0x100, 1, 1);
+    CHECK_EQ(h.tx_conn[0], 0u);
+    reply_lookup(&h, "accel");
+    CHECK_EQ(h.tx_conn[h.tx_count - 1], 0u);
+    reply_lookup(&h, "gyro");
+    const NspSuid sg = {0x55, 0x66};
+    hub_suid_event(&h, "accel", &sa);
+    CHECK_EQ(h.tx_conn[h.tx_count - 1], 1u + NSK_ACCEL);
+    txn = expect_request(&h, &sa, NSP_MSG_ATTR_REQ);
+    hub_suid_event(&h, "gyro", &sg);
+    CHECK_EQ(h.tx_conn[h.tx_count - 1], 1u + NSK_GYRO);
+    CHECK(h.core.conn[1u + NSK_ACCEL].pending);
+    CHECK(h.core.conn[1u + NSK_GYRO].pending);
+    uint8_t buf[32];
+    const uint32_t n = build_response_qmi(buf, sizeof buf, txn, 0, 0, 0);
+    nuwa_sns_core_receive_conn(&h.core, 1u + NSK_ACCEL, buf, n);
+    CHECK(!h.core.conn[1u + NSK_ACCEL].pending);
+    CHECK(h.core.conn[1u + NSK_GYRO].pending);
+}
+
 int main(int argc, char **argv)
 {
     const char *pack = 0;
@@ -3352,6 +3519,7 @@ int main(int argc, char **argv)
     test_core_magnetometer();
     test_core_modes_and_demands();
     test_core_errors();
+    test_core_rate_and_conn();
     test_report_without_suid();
     test_lookup_per_kind();
     test_qrtr_client_ports();

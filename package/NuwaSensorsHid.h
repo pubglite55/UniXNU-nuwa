@@ -57,8 +57,10 @@ int nsh_pack_motion_report(unsigned kind, int32_t x, int32_t y, int32_t z, uint8
 int16_t nsh_fixed16_milli(int32_t fixed16);
 /* 16.16 uT to int16 mG (1 mG = 0.1 uT), rounded, clamped. */
 int16_t nsh_fixed16_ut_milligauss(int32_t fixed16_ut);
-/* Orientation report: id, one bit per state (0x64 + state), 8-byte LE mach timestamp. Returns 10 or 0 for a bad state. */
+/* Orientation report: id, one bit per state (0x64 + state), 8-byte LE timestamp in microseconds. Returns 10 or 0. */
 int nsh_orient_report(int state, uint64_t timestamp, uint8_t out[10]);
+/* Same report with every orientation bit clear, so the next set of the same bit is an edge. Returns 10 or 0. */
+int nsh_orient_clear_report(uint64_t timestamp, uint8_t out[10]);
 /* Environment values as the iOS event arguments expect them. */
 uint32_t nsh_light_lux(int32_t fixed_lux);
 uint16_t nsh_prox_mask(int near);

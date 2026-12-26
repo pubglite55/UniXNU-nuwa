@@ -57,7 +57,7 @@ struct QcomGlinkChannel {
     /* Our receive intents: count buffers of size bytes in storage (count * size). */
     uint8_t *storage;
     uint32_t intent_size, intent_count;
-    struct {uint32_t fill; uint8_t advertised, busy;} local[QCOM_GLINK_MAX_LOCAL_INTENTS];
+    struct {uint32_t fill; uint8_t advertised, busy, rx_done_pending;} local[QCOM_GLINK_MAX_LOCAL_INTENTS];
     /* The remote's intents we may send into. */
     struct {uint32_t id, size; uint8_t valid, busy;} remote[QCOM_GLINK_MAX_REMOTE_INTENTS];
 };
@@ -84,8 +84,10 @@ void qcom_glink_set_rx(QcomGlink *g, volatile uint8_t *data, uint32_t length);
  * otherwise we answer when the remote opens it. */
 QcomGlinkChannel *qcom_glink_channel(QcomGlink *g, const char *name, uint32_t intent_size, uint32_t intent_count, uint8_t *storage,
                                      const QcomGlinkClient *client, void *context, int open_now);
-/* Sends VERSION (once) and any channel OPEN that is due, then handles every complete message in the receive FIFO. Returns the number of
- * messages handled or QcomGlinkCorrupt. Rings the remote when anything was written. */
+/* Sends VERSION (once) and any channel OPEN that is due, then handles up to max_messages complete messages in the receive FIFO.
+ * Returns the number of messages handled or QcomGlinkCorrupt. Rings the remote when anything was written. */
+int qcom_glink_poll_limit(QcomGlink *g, uint32_t max_messages);
+/* qcom_glink_poll_limit(g, rx.length / 8 + 1): one FIFO of minimal messages. */
 int qcom_glink_poll(QcomGlink *g);
 /* Queues one message on an open channel (single chunk, up to the remote intent size). */
 int qcom_glink_send(QcomGlink *g, QcomGlinkChannel *channel, const void *data, uint32_t length);
