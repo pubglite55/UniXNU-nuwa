@@ -601,6 +601,19 @@ def check_host_tests():
     print(f'  {backport}')
     devvp_put = run_cmd([sys.executable, str(DEVICE / 'scripts/check-offline-owner-devvp-put.py')]).strip().splitlines()[-1]
     print(f'  {devvp_put}')
+    no_san = (os.name == 'nt' or cc_name != 'clang')
+    wd_cmd = [sys.executable, str(DEVICE / 'scripts/check-boot-watchdog-policy.py'), '--cc', cc]
+    if no_san:
+        wd_cmd.append('--no-sanitize')
+    print(f'  {run_cmd(wd_cmd).strip().splitlines()[-1]}')
+    hakios_perf_cmd = [sys.executable, str(DEVICE / 'scripts/check-nuwa-hakios-perf-host.py'), '--cc', cc]
+    if no_san:
+        hakios_perf_cmd.append('--no-sanitize')
+    print(f'  {run_cmd(hakios_perf_cmd).strip().splitlines()[-1]}')
+    bb_cmd = [sys.executable, str(DEVICE / 'scripts/check-nuwa-baseband-host.py'), '--cc', cc]
+    if cxx:
+        bb_cmd += ['--cxx', cxx]
+    print(f'  {run_cmd(bb_cmd).strip().splitlines()[-1]}')
 
 
 def check_symbol_hygiene():

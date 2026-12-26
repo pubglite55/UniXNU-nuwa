@@ -38,6 +38,8 @@ void sheng_fw_close(void *handle);
 }
 
 extern "C" int armcpu_spi_attach(uint32_t, bool, void (*)(void *), void *, uint32_t *, uint64_t *) __attribute__((weak_import));
+extern "C" void nuwa_modem_ipcc_irq(uint32_t id) __attribute__((weak_import));
+extern "C" volatile int nuwa_baseband_ipcc_armed __attribute__((weak_import));
 // [0] stage (see Stage; negative: the step that failed), [1] last error, [2] IPCC interrupts, [3] the DSP's slave-kernel bits (-1 no
 // item), [4] items (bit 0 SMP2P in 443, 1 out 429, 2 GLINK 478, 3 479, 4 480, 8 our partition, 9 global partition), [5] QMP state | AOSS
 // link bits << 8, [6] RSC DRV id, [7] adsp.mbn KiB, [8] ms from the start call to "ready", [9] GLINK messages in, [10] out, [11] channels
@@ -124,7 +126,10 @@ void ipccIrq(void *) {
         const uint32_t id = rd(gIpcc, QCOM_IPCC_RECV_ID);
         if (id == QCOM_IPCC_NONE) break;
         wr(gIpcc, QCOM_IPCC_RECV_CLEAR, id);
-        if (id == qcom_ipcc_id(QCOM_IPCC_CLIENT_LPASS, QCOM_IPCC_SIGNAL_SMP2P)) bits |= kEvSmp2p;
+        if ((id >> 16) == QCOM_IPCC_CLIENT_MPSS) {
+            if (&nuwa_baseband_ipcc_armed && nuwa_baseband_ipcc_armed && &nuwa_modem_ipcc_irq)
+                nuwa_modem_ipcc_irq(id);
+        } else if (id == qcom_ipcc_id(QCOM_IPCC_CLIENT_LPASS, QCOM_IPCC_SIGNAL_SMP2P)) bits |= kEvSmp2p;
         else if (id == qcom_ipcc_id(QCOM_IPCC_CLIENT_LPASS, QCOM_IPCC_SIGNAL_GLINK_QMP)) bits |= kEvGlink;
         else if (id == qcom_ipcc_id(QCOM_IPCC_CLIENT_AOP, QCOM_IPCC_SIGNAL_GLINK_QMP)) bits |= kEvAop;
     }

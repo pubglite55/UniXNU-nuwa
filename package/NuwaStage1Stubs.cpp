@@ -68,6 +68,10 @@ void sheng_software_aes_probe(void) {}
 #ifndef NUWA_VIDEO
 void sheng_video_probe(void) {}
 #endif
+#ifndef NUWA_BASEBAND
+volatile int nuwa_baseband_ipcc_armed = 0;
+void nuwa_modem_ipcc_irq(uint32_t) {}
+#endif
 
 // Strong overrides for BootLog.c weak rings. VideoProbe.cpp / VtHost.cpp own the
 // real arrays when NUWA_VIDEO=1; 24A446 keeps the C7 dimensions so the BootLog

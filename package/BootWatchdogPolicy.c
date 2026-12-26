@@ -8,6 +8,7 @@
 #include <sys/fcntl.h>
 #include <sys/stat.h>
 #include <pexpert/pexpert.h>
+#include "NuwaBasebandGate.h"
 
 extern void boot_log_startup_result(const char *, int) __attribute__((weak_import));
 static int policy_step(const char *stage, int result) {
@@ -125,6 +126,8 @@ int sheng_boot_watchdog_policy(void *process, uint64_t scratch) {
  if(!PE_parse_boot_argn("enable-jobs",enable_jobs,sizeof(enable_jobs)))enable_jobs[0]=0;
  enable_jobs[sizeof(enable_jobs)-1]=0;
  int lite=0;PE_parse_boot_argn("lite",&lite,sizeof(lite));if(lite!=1 && lite!=2)lite=0;
+ int baseband=0;int baseband_present=PE_parse_boot_argn("baseband",&baseband,sizeof(baseband));
+ int baseband_on=nuwa_baseband_enabled_value(baseband_present,baseband);
  if(enabled!=1)enabled=0;
  for(const char *c=enable_jobs;*c;++c)if(!((*c>='a'&&*c<='z')||(*c>='A'&&*c<='Z')||(*c>='0'&&*c<='9')||*c=='.'||*c=='-'||*c==','))return EINVAL;
  for(const char *c=jobs;*c;++c)if(!((*c>='a'&&*c<='z')||(*c>='A'&&*c<='Z')||(*c>='0'&&*c<='9')||*c=='.'||*c=='-'||*c==','))return EINVAL;
@@ -148,7 +151,11 @@ int sheng_boot_watchdog_policy(void *process, uint64_t scratch) {
    const char *label=lite_ids_job;
    if((error=append_job(&label)))return error;
   }
-  for(const char *c=lite_jobs;*c;) {if((error=append_job(&c)))return error;}
+  for(const char *c=lite_jobs;*c;) {
+   const char *e=c;while(*e && *e!=',')++e;
+   if(!nuwa_lite_job_disabled(c,(unsigned)(e-c),baseband_on)){c=*e?e+1:e;continue;}
+   if((error=append_job(&c)))return error;
+  }
  }
  if(lite==2) {
   const char *icon_agent="com.apple.iconservices.iconservicesagent";

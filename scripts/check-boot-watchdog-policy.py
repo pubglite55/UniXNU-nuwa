@@ -26,6 +26,7 @@ prefix=r'''
 #include <string.h>
 #include <sys/stat.h>
 #include <errno.h>
+#include "NuwaBasebandGate.h"
 #undef strlcat
 #define strlcat k_strlcat
 static size_t k_strlcat(char *d,const char *s,size_t n){size_t dl=strnlen(d,n),sl=strlen(s);if(dl==n)return n+sl;size_t c=sl<n-dl-1?sl:n-dl-1;memcpy(d+dl,s,c);d[dl+c]=0;return dl+sl;}
@@ -59,8 +60,8 @@ struct fchown_args {int fd,uid,gid;};struct fchmod_args {int fd,mode;};
 struct unlink_args {user_addr_t path;};struct fsync_args {int fd;};struct fstat64_args {int fd;user_addr_t ub;};struct close_args {int fd;};
 static char disable_arg[200];static int enabled,calls,opens,closes,md_error,open_error,short_write,chown_error,bad_owner,close_error,marker_exists;
 static unsigned char written_data[3072];static size_t written_size;
-static int setup_arg,reset_arg,lite_arg,ids_present,ids_arg,unlink_error,unlinks;static char unlinked[2][128];static char enable_arg[200];
-static int PE_parse_boot_argn(const char *key,void *out,int n){if(!strcmp(key,"nuwa-ids")){assert(n==4);if(ids_present){memcpy(out,&ids_arg,4);return 1;}return 0;}if(!strcmp(key,"lite")){assert(n==4);memcpy(out,&lite_arg,4);return lite_arg!=0;}if(!strcmp(key,"setup")){assert(n==4);memcpy(out,&setup_arg,4);return setup_arg!=0;}if(!strcmp(key,"data-reset")){assert(n==4);memcpy(out,&reset_arg,4);return reset_arg!=0;}if(!strcmp(key,"disable-jobs")){assert(n==200);memcpy(out,disable_arg,200);return disable_arg[0]!=0;}if(!strcmp(key,"enable-jobs")){assert(n==200);memcpy(out,enable_arg,200);return enable_arg[0]!=0;}assert(!strcmp(key,"disable-watchdogd")&&n==4);memcpy(out,&enabled,4);return enabled!=0;}
+static int setup_arg,reset_arg,lite_arg,ids_present,ids_arg,baseband_present,baseband_arg,unlink_error,unlinks;static char unlinked[2][128];static char enable_arg[200];
+static int PE_parse_boot_argn(const char *key,void *out,int n){if(!strcmp(key,"nuwa-ids")){assert(n==4);if(ids_present){memcpy(out,&ids_arg,4);return 1;}return 0;}if(!strcmp(key,"baseband")){assert(n==4);if(baseband_present){memcpy(out,&baseband_arg,4);return 1;}return 0;}if(!strcmp(key,"lite")){assert(n==4);memcpy(out,&lite_arg,4);return lite_arg!=0;}if(!strcmp(key,"setup")){assert(n==4);memcpy(out,&setup_arg,4);return setup_arg!=0;}if(!strcmp(key,"data-reset")){assert(n==4);memcpy(out,&reset_arg,4);return reset_arg!=0;}if(!strcmp(key,"disable-jobs")){assert(n==200);memcpy(out,disable_arg,200);return disable_arg[0]!=0;}if(!strcmp(key,"enable-jobs")){assert(n==200);memcpy(out,enable_arg,200);return enable_arg[0]!=0;}assert(!strcmp(key,"disable-watchdogd")&&n==4);memcpy(out,&enabled,4);return enabled!=0;}
 static int copyout(const void *s,uintptr_t d,size_t n){++calls;memcpy((void *)d,s,n);return 0;}
 static int copyin(uintptr_t s,void *d,size_t n){++calls;memcpy(d,(void *)s,n);return 0;}
 static int k_unlink(proc_t p,struct unlink_args *a,int32_t *r){(void)p;(void)r;++calls;assert(unlinks<2);strcpy(unlinked[unlinks++],(char*)a->path);return unlink_error;}
@@ -75,7 +76,7 @@ static int sys_close(proc_t p,struct close_args *a,int32_t *r){(void)p;(void)r;+
 '''
 main=r'''
 static unsigned char scratch[4096];
-static void reset(void){enabled=1;memset(disable_arg,0,sizeof(disable_arg));calls=opens=closes=md_error=open_error=short_write=chown_error=bad_owner=close_error=marker_exists=0;written_size=0;setup_arg=reset_arg=lite_arg=ids_present=ids_arg=unlink_error=unlinks=0;enable_arg[0]=0;}
+static void reset(void){enabled=1;memset(disable_arg,0,sizeof(disable_arg));calls=opens=closes=md_error=open_error=short_write=chown_error=bad_owner=close_error=marker_exists=0;written_size=0;setup_arg=reset_arg=lite_arg=ids_present=ids_arg=baseband_present=baseband_arg=unlink_error=unlinks=0;enable_arg[0]=0;}
 static int run(void){return sheng_boot_watchdog_policy(NULL,(uintptr_t)scratch);}
 int main(void){
  assert(strstr(PE_builtin_boot_args,"log-video=1")&&strstr(PE_builtin_boot_args,"log-display=1"));
@@ -127,12 +128,15 @@ int main(void){
  reset();enabled=0;strcpy(enable_arg,"com.openssh.sshd");assert(!run()&&strstr((char*)written_data,"<key>com.openssh.sshd</key><false/>")&&!strstr((char*)written_data,"<true/>"));
  reset();enabled=0;strcpy(disable_arg,"com.apple.cameracaptured");strcpy(enable_arg,"com.openssh.sshd,com.example.two");assert(!run()&&strstr((char*)written_data,"<key>com.apple.cameracaptured</key><true/>")&&strstr((char*)written_data,"<key>com.openssh.sshd</key><false/><key>com.example.two</key><false/>"));
  reset();enabled=0;strcpy(enable_arg,"bad<label");assert(run()==EINVAL&&!opens);
+ /* baseband=1 skips disabling com.apple.CommCenter under lite=1; baseband absent or 0 keeps it disabled. */
+ reset();enabled=0;lite_arg=1;baseband_present=1;baseband_arg=0;assert(!run()&&strstr((char*)written_data,"<key>com.apple.CommCenter</key><true/>"));
+ reset();enabled=0;lite_arg=1;baseband_present=1;baseband_arg=1;assert(!run()&&!strstr((char*)written_data,"com.apple.CommCenter")&&strstr((char*)written_data,"<key>com.apple.photoanalysisd</key><true/>"));
  return 0;
 }
 '''
 (out/'test.c').write_text(prefix+body+main)
 san=[] if args.no_sanitize else ['-fsanitize=address,undefined']
-subprocess.run([args.cc,'-std=c11','-Wall','-Wextra','-Werror','-O1','-g',*san,str(out/'test.c'),'-o',str(out/'test')],check=True,timeout=45)
+subprocess.run([args.cc,'-std=c11','-Wall','-Wextra','-Werror','-O1','-g',*san,'-I',str(root/'package'),str(out/'test.c'),'-o',str(out/'test')],check=True,timeout=45)
 subprocess.run([str(out/'test')],check=True,timeout=10)
 (out/'report.json').write_text(json.dumps(dict(passed=True,sanitizers=bool(san),source_body_sha256=hashlib.sha256(body.encode()).hexdigest(),syscalls_substituted=True,hardware_policy_accepted=False),indent=2)+'\n')
 print('PASS: production policy initializer; IDS-only opt-in and restore, exact content, ownership/mode checks, partial-write/close failures, marker and cleanup')

@@ -173,6 +173,8 @@ jobs:
           python3 scripts/check-nuwa-sensors-host.py --cc clang
           python3 scripts/check-nuwa-nfc-host.py --cc clang
           python3 scripts/check-qcomcamera.py --cc clang --cxx clang++ --no-sanitize
+          python3 scripts/check-nuwa-hakios-perf-host.py --cc clang
+          python3 scripts/check-nuwa-baseband-host.py --cc clang --cxx clang++
       - name: test device cust and root image tooling
         working-directory: device
         run: |

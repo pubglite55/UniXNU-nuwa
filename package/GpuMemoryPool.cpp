@@ -8,6 +8,7 @@
 #include <IOKit/IODeviceTreeSupport.h>
 #include <libkern/c++/OSData.h>
 #include <string.h>
+#include "NuwaModemReserved.h"
 
 extern "C" IOReturn native_adreno_pool_add(uint64_t physical, uint64_t bytes) __attribute__((weak));   // Adreno740 NativeAdrenoPool.cpp
 // For the boot log: [0] runs in the table, [1] runs the driver took, [2] KiB the driver took, [3] the last refusal.
@@ -19,13 +20,7 @@ extern "C" {volatile uint32_t native_gpu_pool_board[4];}
 // (run73: 0xe6720000). A CPU store into such memory is a synchronous external abort (the pool's zero fill panicked with "Unhandled
 // implementation specific error"), so these parts of the runs never reach the driver.
 static const struct {uint64_t base, end;} kStockReserved[] = {
-    {0x8a800000ull, 0x9b000000ull},   // mpss
-    {0xd4d00000ull, 0xd8000000ull},   // mpss_dsm
-    {0xd8000000ull, 0xe3940000ull},   // tz reserved, xbl_sc, cpucp, qtee, ta, tz tags
-    {0xe6720000ull, 0xf3800000ull},   // after the hardware fence buffer: run73 faulted on its first page (0xe6720000) in the pool's fill
-    {0xf3800000ull, 0xfc800000ull},   // trust_ui_vm (dump, qrtr, vblk rings, swiotlb), oem_vm rings, swiotlb and region
-    {0xfc800000ull, 0xff800000ull},   // up to llcc_lpi: the rest of the same firmware-held run (run73), never shown accessible
-    {0xff800000ull, 0xffe00000ull},   // llcc_lpi
+    NUWA_GPU_POOL_RESERVED_INIT
 };
 // KiB of the runs left out as stock reserved memory, for the boot log.
 extern "C" {volatile uint32_t native_gpu_pool_reserved_kib;}

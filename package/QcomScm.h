@@ -36,6 +36,7 @@ static inline uint32_t qcom_scm_args(unsigned count, unsigned t0, unsigned t1, u
 #define QCOM_IPCC_RECV_CLEAR 0x1cu
 #define QCOM_IPCC_NONE 0xffffffffu
 #define QCOM_IPCC_CLIENT_AOP 0u
+#define QCOM_IPCC_CLIENT_MPSS 2u
 #define QCOM_IPCC_CLIENT_LPASS 3u
 #define QCOM_IPCC_SIGNAL_GLINK_QMP 0u
 #define QCOM_IPCC_SIGNAL_SMP2P 2u
