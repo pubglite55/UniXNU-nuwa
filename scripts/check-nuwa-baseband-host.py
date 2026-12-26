@@ -163,6 +163,11 @@ def main():
     sahara = (DRV / "commcenter" / "coachz_bb_sahara.h").read_text(encoding="utf-8")
     if "extern \"C\"" not in sahara:
         raise SystemExit("coachz_bb_sahara.h must wrap nuwa_baseband_active_chip_id in extern \"C\"")
+    wds_h = (DRV / "ims" / "QcomModemWdsSession.h").read_text(encoding="utf-8")
+    if "#ifdef KERNEL" not in wds_h or "<sys/errno.h>" not in wds_h:
+        raise SystemExit("QcomModemWdsSession.h must guard <sys/errno.h> under #ifdef KERNEL for XNU kernel builds")
+    if "volatile int32_t native_nuwa_baseband_stats[8] = {" not in probe:
+        raise SystemExit("NuwaBasebandProbe.cpp must define (not just extern-declare) native_nuwa_baseband_stats[8]")
     print("PASS Stage 1B wiring (dedup + NuwaBasebandProbe + NUWA_BASEBAND=1)")
 
     print("PASS duplicate-symbol and strong-stub check (Sm8550Gcc.c sole lock owner)")

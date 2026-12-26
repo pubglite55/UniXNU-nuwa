@@ -36,7 +36,7 @@ int native_ufs_part_read(uint32_t lun, uint64_t lba, uint32_t blocks, void *dst)
 // [0] stage (0 idle, 1 thread started, 2 start called, 3 started; negative: failure step),
 // [1] qcom_sdx70_start rc, [2] RMTFS EFS partitions loaded (0..4), [3] TFTP stat hits,
 // [4] TFTP overlay writes, [5] TFTP stat misses, [6] FAT volume mounted (0/1), [7] SMMU lock present (0/1).
-extern "C" volatile int32_t native_nuwa_baseband_stats[8];
+extern "C" volatile int32_t native_nuwa_baseband_stats[8] = {};
 
 namespace {
 

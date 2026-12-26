@@ -5,7 +5,11 @@
 #pragma once
 #include <stdint.h>
 #include <stddef.h>
+#ifdef KERNEL
+#include <sys/errno.h>
+#else
 #include <errno.h>
+#endif
 #include "../commcenter/QcomModem.h"
 #include "../commcenter/MarbleDataPort.h"
 
