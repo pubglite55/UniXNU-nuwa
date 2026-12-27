@@ -34,8 +34,8 @@ static size_t k_strlcat(char *d,const char *s,size_t n){size_t dl=strnlen(d,n),s
 // Keep syscall stand-ins independent of host SDK typedefs.
 #define user_addr_t uintptr_t
 #define user_ssize_t intptr_t
-#if defined(_WIN32) && !defined(O_NOFOLLOW)
-#define O_NOFOLLOW 0x100000
+#ifndef O_NOFOLLOW
+#define O_NOFOLLOW 0x80000
 #endif
 #define open k_open
 #define write k_write
