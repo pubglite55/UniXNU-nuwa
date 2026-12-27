@@ -25,6 +25,18 @@ def require(cond, msg):
         raise SystemExit(f'check-nativemetal-migration: FAILED: {msg}')
 
 
+def check_poster_sources(root):
+    objc = Path(root) / 'objc/NativeAdrenoMetalV2'
+    compat = (objc / 'NuwaIos18Compat.mm').read_text(encoding='utf-8')
+    device = (objc / 'NativeAdrenoMetalV2.mm').read_text(encoding='utf-8')
+    require(compat.rstrip().endswith('\n#endif'), 'NuwaIos18Compat.mm truncated before final #endif')
+    require(compat.count('nuwaInstallIos18PixelFormatCompat();') == 1,
+            'poster layer fallback must have exactly one installation site')
+    require('original(object, selector, nuwaIos18PosterFormat(format));' in compat and
+            'physical = nuwaIos18PosterFormat(physical);' in device,
+            'poster layer and pipeline must both use the same fallback')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--nativemetal', type=Path, default=None,
@@ -75,6 +87,12 @@ def main():
         require(needle in t1, f'0001 missing expected token: {needle}')
 
     t2 = patch_texts[EXPECTED_PATCHES[1]]
+    # git apply can silently accept a short new-file hunk and drop the tail.
+    first = t2.split('\ndiff --git ', 1)[0].splitlines()
+    hunk = next(i for i, line in enumerate(first) if line.startswith('@@ '))
+    body = first[hunk + 1:]
+    require(first[hunk] == f'@@ -0,0 +1,{len(body)} @@' and body[-1] == '+#endif',
+            '0002 NuwaIos18Compat.mm hunk length or trailing #endif mismatch')
     added_lines = [ln[1:] for ln in t2.splitlines() if ln.startswith('+') and not ln.startswith('+++')]
     added_code = '\n'.join(added_lines)
     added_no_comments = '\n'.join(ln for ln in added_lines if not ln.lstrip().startswith('//'))
@@ -82,6 +100,16 @@ def main():
         require(forbidden not in added_no_comments, f'0002 NuwaIos18Compat.mm must not contain {forbidden} (release audit)')
     for needle in (
         '0xe6, 0x2e, 0x07, 0x9c',
+        'strcmp(name, "AegirPoster") == 0',
+        'operatingSystemVersion.majorVersion == 18',
+        'nuwaInstallIos18PixelFormatCompat();',
+        'case MTLPixelFormatBGRA10_XR:',
+        'case MTLPixelFormatBGRA10_XR_sRGB:',
+        'case MTLPixelFormatBGR10_XR:',
+        'case MTLPixelFormatBGR10_XR_sRGB:',
+        'nuwaIsIos18AegirPoster() ? MTLPixelFormatBGRA8Unorm : format;',
+        'nuwaIsIos18AegirPoster() ? MTLPixelFormatBGRA8Unorm_sRGB : format;',
+        'physical = nuwaIos18PosterFormat(physical);',
         '0x18476ea7c',
         '0x37000848',
         'CA_DISABLE_FRAMEBUFFER_COMPRESSION',
@@ -234,6 +262,7 @@ def main():
                     'NuwaIos18Compat.mm missing in applied NativeMetal checkout')
             require((nm_src / 'objc/NativeAdrenoMetalV2/nmv2_ios18_sdk_compat.h').is_file(),
                     'nmv2_ios18_sdk_compat.h missing in applied NativeMetal checkout')
+            check_poster_sources(nm_src)
             mm_src = (nm_src / 'objc/NativeAdrenoMetalV2/NuwaIos18Compat.mm').read_text(encoding='utf-8')
             mm_no_comments = '\n'.join(ln for ln in mm_src.splitlines() if not ln.lstrip().startswith('//'))
             for forbidden in ('@synchronized', '@try', '@catch', '@throw'):
@@ -262,6 +291,7 @@ def main():
                                          text=True, capture_output=True)
                     require(res.returncode == 0,
                             f'{name} failed sequential git apply:\n{res.stdout}{res.stderr}')
+                check_poster_sources(tmp)
 
     print(f'PASS: NativeMetal iOS 18 migration checks ({len(EXPECTED_PATCHES)} patches, 0014, board.toml, package.yml, zero @synchronized/@try)')
 

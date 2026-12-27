@@ -1,9 +1,9 @@
 diff --git a/objc/NativeAdrenoMetalV2/NuwaIos18Compat.mm b/objc/NativeAdrenoMetalV2/NuwaIos18Compat.mm
 new file mode 100644
-index 0000000..cb6a32a
+index 0000000..62c8bf7
 --- /dev/null
 +++ b/objc/NativeAdrenoMetalV2/NuwaIos18Compat.mm
-@@ -0,0 +1,1186 @@
+@@ -0,0 +1,1235 @@
 +// SPDX-License-Identifier: BSD-2-Clause-Patent
 +// Xiaomi 13 Pro (nuwa, SM8550) iOS 18.6.2 (22G100) / iOS 27 (24A446) backboardd
 +// display compatibility: QuartzCore BGRA/EDR/compression suppression (fb-bgra=1)
@@ -61,6 +61,54 @@ index 0000000..cb6a32a
 +    const char *at = nuwaBootArgToken(args, key);
 +    const size_t length = strlen(key);
 +    return at && (at[length] == 0 || at[length] == ' ');
++}
++
++// ClockKitUI on 22G100 can select XR10 even when the device does not
++// advertise it. Keep this fallback local to the astronomy wallpaper.
++static bool nuwaIsIos18AegirPoster(void) {
++    static const bool enabled = [] {
++        const char *name = getprogname();
++        return name && strcmp(name, "AegirPoster") == 0 &&
++               [NSProcessInfo processInfo].operatingSystemVersion.majorVersion == 18;
++    }();
++    return enabled;
++}
++
++// Use the same physical format for the layer and the render pipeline.
++// Do not reinterpret XR10 texture storage or change the shared format table.
++MTLPixelFormat nuwaIos18PosterFormat(MTLPixelFormat format) {
++    switch (static_cast<uint64_t>(format)) {
++        case 550u: // RGB10A8_2P_XR10
++        case MTLPixelFormatBGRA10_XR:
++        case MTLPixelFormatBGR10_XR:
++            return nuwaIsIos18AegirPoster() ? MTLPixelFormatBGRA8Unorm : format;
++        case 551u: // RGB10A8_2P_XR10_sRGB
++        case MTLPixelFormatBGRA10_XR_sRGB:
++        case MTLPixelFormatBGR10_XR_sRGB:
++            return nuwaIsIos18AegirPoster() ? MTLPixelFormatBGRA8Unorm_sRGB : format;
++        default:
++            return format;
++    }
++}
++
++static void nuwaInstallIos18PixelFormatCompat(void) {
++    if (!nuwaIsIos18AegirPoster()) return;
++    // Look up the class before consuming the once token: QuartzCore can load late.
++    Class layer = objc_lookUpClass("CAMetalLayer");
++    if (!layer) return;
++    SEL selector = @selector(setPixelFormat:);
++    Method method = class_getInstanceMethod(layer, selector);
++    if (!method) return;
++    static dispatch_once_t once;
++    dispatch_once(&once, ^{
++        using Setter = void (*)(id, SEL, MTLPixelFormat);
++        auto original = reinterpret_cast<Setter>(method_getImplementation(method));
++        if (!original) return;
++        IMP replacement = imp_implementationWithBlock(^(id object, MTLPixelFormat format) {
++            original(object, selector, nuwaIos18PosterFormat(format));
++        });
++        if (replacement) method_setImplementation(method, replacement);
++    });
 +}
 +
 +#if defined(__arm64e__)
@@ -129,6 +177,7 @@ index 0000000..cb6a32a
 +    const char *prog = getprogname();
 +    const bool isBackboardd = (prog && strcmp(prog, "backboardd") == 0);
 +    static dispatch_once_t sOnce;
++    nuwaInstallIos18PixelFormatCompat();
 +    dispatch_once(&sOnce, ^{
 +        // Applied after QuartzCore init_debug (never in launchd env) so 22G100 does not pick
 +        // compressed/deep b3a8/RGhA swap surfaces that NativeLegacyDisplay::validateSwap rejects.
@@ -1462,3 +1511,20 @@ index 0000000..8de4c84
 +!30 = !{ptr @scanout_opaque_scale, !10, !31}
 +!31 = !{!12, !13, !25, !32, !16}
 +!32 = !{i32 3, !"air.buffer", !"air.buffer_size", i32 16, !"air.location_index", i32 4, i32 1, !"air.read", !"air.address_space", i32 2, !"air.arg_type_size", i32 16, !"air.arg_type_align_size", i32 16, !"air.arg_type_name", !"uint4", !"air.arg_name", !"q"}
+diff --git a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+--- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
++++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+@@ -46343,8 +46343,12 @@
+         if (!ca || ca.pixelFormat == MTLPixelFormatInvalid) continue;
+         // Match the storage used for both compositor scratch targets and
+         // approved display surfaces when configuring GMEM and blending.
+-        const MTLPixelFormat physical = nm_v2_xr10::usesFP16(ca.pixelFormat)
++        MTLPixelFormat physical = nm_v2_xr10::usesFP16(ca.pixelFormat)
+             ? MTLPixelFormatRGBA16Float : ca.pixelFormat;
++#if !TARGET_OS_OSX && !defined(NM_V2_HOST_TEST)
++        extern MTLPixelFormat nuwaIos18PosterFormat(MTLPixelFormat);
++        physical = nuwaIos18PosterFormat(physical);
++#endif
+         const uint16_t mapped = nm_v2_map_mtl_pixel_format((uint64_t)physical);
+         if (mapped == NM_FMT_NONE) {
+             nm_v2_oslog_err("newRenderPSO -> nil (unsupported color[%lu] mtlFmt=%lu vs=%s fs=%s)",
