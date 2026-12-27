@@ -1,0 +1,78 @@
+diff --git a/bsd/vfs/vfs_lookup.c b/bsd/vfs/vfs_lookup.c
+--- a/bsd/vfs/vfs_lookup.c
++++ b/bsd/vfs/vfs_lookup.c
+@@ -84,6 +84,8 @@
+ #include <kern/kalloc.h>
+ #include <sys/filedesc.h>
+ #include <sys/proc_internal.h>
++
++extern bool nuwa_minimac_should_hide_component(proc_t, vnode_t, struct componentname *);
+ #include <sys/kdebug.h>
+ #include <sys/unistd.h>         /* For _PC_NAME_MAX */
+ #include <sys/uio_internal.h>
+@@ -217,6 +219,9 @@
+ 	struct componentname *cnp = &ndp->ni_cnd;
+ 	vfs_context_t ctx = cnp->cn_context;
+ 	proc_t p = vfs_context_proc(ctx);
++	if (nuwa_minimac_should_hide_component(p, ndp->ni_dvp, cnp)) {
++		return ENOENT;
++	}
+ #if CONFIG_AUDIT
+ /* XXX ut should be from context */
+ 	uthread_t ut = current_uthread();
+diff --git a/bsd/vfs/vfs_syscalls.c b/bsd/vfs/vfs_syscalls.c
+--- a/bsd/vfs/vfs_syscalls.c
++++ b/bsd/vfs/vfs_syscalls.c
+@@ -82,6 +82,8 @@
+ #include <sys/vnode_internal.h>
+ #include <sys/mount_internal.h>
+ #include <sys/proc_internal.h>
++
++extern bool nuwa_minimac_should_hide_mount(proc_t, const char *, const char *, const char *);
+ #include <sys/kauth.h>
+ #include <sys/uio_internal.h>
+ #include <kern/kalloc.h>
+@@ -3865,6 +3867,7 @@
+ 	int             maxcount;
+ 	int             flags;
+ 	int             error;
++	proc_t          proc;
+ };
+
+
+@@ -3890,6 +3893,9 @@
+ 		}
+ #endif
+ 		sp = &mp->mnt_vfsstat;
++		if (nuwa_minimac_should_hide_mount(fstp->proc, sp->f_mntonname, sp->f_mntfromname, sp->f_fstypename)) {
++			return VFS_RETURNED;
++		}
+ 		/*
+ 		 * If MNT_NOWAIT is specified, do not refresh the
+ 		 * fsstat cache. MNT_WAIT/MNT_DWAIT overrides MNT_NOWAIT.
+@@ -4031,6 +4037,7 @@
+
+ 	fst.sfsp = sfsp;
+ 	fst.mp = mp;
++	fst.proc = p;
+ 	fst.flags = uap->flags;
+ 	fst.count = 0;
+ 	fst.error = 0;
+@@ -4095,6 +4102,9 @@
+ 		}
+
+ 		vfs_get_statfs64(mp, &sfs);
++		if (nuwa_minimac_should_hide_mount(fstp->proc, sfs.f_mntonname, sfs.f_mntfromname, sfs.f_fstypename)) {
++			return VFS_RETURNED;
++		}
+ 		error = copyout(&sfs, fstp->sfsp, sizeof(sfs));
+ 		if (error) {
+ 			fstp->error = error;
+@@ -4122,6 +4132,7 @@
+ 	count = 0;
+
+ 	fst.sfsp = sfsp;
++	fst.proc = p;
+ 	fst.flags = uap->flags;
+ 	fst.count = 0;
+ 	fst.error = 0;

@@ -1,0 +1,748 @@
+diff --git a/bsd/kern/MiniSandboxPolicyCore.h b/bsd/kern/MiniSandboxPolicyCore.h
+new file mode 100644
+index 0000000..0000000
+--- /dev/null
++++ b/bsd/kern/MiniSandboxPolicyCore.h
+@@ -0,0 +418,418 @@
++/*
++ * MiniSandboxPolicyCore.h
++ * 22G100 / XNU 11417.140.69 additive policy decision helpers.
++ * SPDX-License-Identifier: APSL-2.0
++ */
++#ifndef _BSD_KERN_MINISANDBOXPOLICYCORE_H_
++#define _BSD_KERN_MINISANDBOXPOLICYCORE_H_
++
++#include <stdbool.h>
++#include <stddef.h>
++#include <stdint.h>
++#include <string.h>
++
++#define NM_VALCAT_PLATFORM       1u
++#define NM_VALCAT_APP_STORE      4u
++#define NM_CS_PLATFORM_BINARY   0x04000000u
++#define NM_CS_ADHOC             0x00000002u
++#define NM_OSRELEASE            "24.6.0"
++#define NM_VERSION              "Darwin Kernel Version 24.6.0: Tue Jul 15 21:54:59 PDT 2025; root:xnu-11417.140.69~16/RELEASE_ARM64_T8110"
++#define NM_OSBUILDCONFIG        "release"
++#define NM_CPUFAMILY            0xda33d83du
++#define NM_CPU_BRAND            "Apple processor"
++
++static inline bool
++nm_path_eq_or_under(const char *path, const char *prefix)
++{
++	size_t n;
++	if (path == NULL || prefix == NULL) {
++		return false;
++	}
++	n = strlen(prefix);
++	return strncmp(path, prefix, n) == 0 && (path[n] == '\0' || path[n] == '/');
++}
++
++static inline bool
++nm_prefix(const char *path, const char *prefix)
++{
++	return path != NULL && prefix != NULL && strncmp(path, prefix, strlen(prefix)) == 0;
++}
++
++static inline bool
++nm_is_app_bundle_path(const char *path)
++{
++	static const char priv[] = "/private/var/containers/Bundle/Application/";
++	static const char plain[] = "/var/containers/Bundle/Application/";
++	return (path != NULL &&
++	    ((strncmp(path, priv, sizeof(priv) - 1u) == 0 && path[sizeof(priv) - 1u] != '\0' && path[sizeof(priv) - 1u] != '/') ||
++	     (strncmp(path, plain, sizeof(plain) - 1u) == 0 && path[sizeof(plain) - 1u] != '\0' && path[sizeof(plain) - 1u] != '/')));
++}
++
++static inline uint32_t
++nm_adjust_app_csflags(uint32_t flags, const char *path, bool enabled, bool app_no_platform)
++{
++	if (enabled && app_no_platform && nm_is_app_bundle_path(path)) {
++		flags &= ~NM_CS_PLATFORM_BINARY;
++	}
++	return flags;
++}
++
++static inline uint32_t
++nm_choose_validation_category(uint32_t csflags, const char *path)
++{
++	if ((csflags & NM_CS_PLATFORM_BINARY) != 0u) {
++		return NM_VALCAT_PLATFORM;
++	}
++	return nm_is_app_bundle_path(path) ? NM_VALCAT_APP_STORE : 0u;
++}
++
++static inline const char *
++nm_skip_extra_slashes(const char *path)
++{
++	while (path[0] == '/' && path[1] == '/') {
++		path++;
++	}
++	return path;
++}
++
++static inline bool
++nm_path_is_direct_child(const char *path, const char *dir)
++{
++	size_t dlen = strlen(dir);
++	const char *rest;
++	const char *slash;
++	if (strncmp(path, dir, dlen) != 0 || path[dlen] != '/') {
++		return false;
++	}
++	rest = path + dlen + 1u;
++	while (*rest == '/') {
++		rest++;
++	}
++	if (*rest == '\0' || strcmp(rest, ".") == 0 || strcmp(rest, "..") == 0) {
++		return false;
++	}
++	slash = strchr(rest, '/');
++	if (slash == NULL) {
++		return true;
++	}
++	while (*slash == '/') {
++		slash++;
++	}
++	return *slash == '\0';
++}
++
++static inline bool
++nm_is_hidden_path(const char *path)
++{
++	static const char *const exact_or_tree[] = {
++	    "/private/var/jb", "/private/var/ngpu", "/etc/inject.conf",
++	    "/private/etc/inject.conf", "/private/var/root", "/var/root", "/private/var/tmp",
++	    "/Library/LaunchDaemons", "/Applications/Sileo.app",
++	    "/Applications/Cydia.app", "/Applications/Zebra.app", "/Applications/Filza.app",
++	    "/Applications/NewTerm.app", "/bin/bash", "/bin/sh", "/usr/bin/ssh",
++	    "/usr/sbin/sshd", "/private/var/mobile/Library/Preferences/com.saurik.Cydia.plist",
++	    "/private/var/hakios", "/private/var/hakios_sapd", "/private/var/hakios_clash",
++	    "/private/var/hakios-fonts", "/private/var/unixnu"
++	};
++	size_t i;
++	if (path == NULL || path[0] != '/') {
++		return false;
++	}
++	for (i = 0u; i < sizeof(exact_or_tree) / sizeof(exact_or_tree[0]); i++) {
++		if (nm_path_eq_or_under(path, exact_or_tree[i])) {
++			return true;
++		}
++	}
++	return nm_path_eq_or_under(path, "/var/jb") ||
++	    nm_path_eq_or_under(path, "/private/var/jb") ||
++	    nm_path_eq_or_under(path, "/var/ngpu") ||
++	    nm_path_eq_or_under(path, "/private/var/ngpu") ||
++	    nm_path_eq_or_under(path, "/private/var/tmp") ||
++	    nm_path_eq_or_under(path, "/private/var/hakios") ||
++	    nm_path_eq_or_under(path, "/private/var/hakios_sapd") ||
++	    nm_path_eq_or_under(path, "/private/var/hakios_clash") ||
++	    nm_path_eq_or_under(path, "/private/var/hakios-fonts") ||
++	    nm_path_eq_or_under(path, "/brpc") ||
++	    nm_path_eq_or_under(path, "/Applications/Sileo.app") ||
++	    nm_path_eq_or_under(path, "/Applications/Cydia.app") ||
++	    nm_path_eq_or_under(path, "/Applications/Zebra.app") ||
++	    nm_path_eq_or_under(path, "/Applications/Filza.app") ||
++	    nm_path_eq_or_under(path, "/Applications/NewTerm.app") ||
++	    nm_path_eq_or_under(path, "/bin/bash") ||
++	    nm_path_eq_or_under(path, "/bin/sh") ||
++	    nm_path_eq_or_under(path, "/usr/bin/ssh") ||
++	    nm_path_eq_or_under(path, "/usr/sbin/sshd") ||
++	    nm_prefix(path, "/usr/libexec/fuxi-") ||
++	    nm_prefix(path, "/usr/libexec/unixnu-");
++}
++
++static inline bool
++nm_should_hide_path(uint32_t category, bool enabled, const char *path)
++{
++	return enabled && category == NM_VALCAT_APP_STORE && nm_is_hidden_path(path);
++}
++
++static inline bool
++nm_should_hide_mount(uint32_t category, bool enabled, const char *mnton,
++    const char *mntfrom, const char *fstype)
++{
++	if (!enabled || category != NM_VALCAT_APP_STORE) {
++		return false;
++	}
++	return nm_is_hidden_path(mnton) || nm_is_hidden_path(mntfrom) ||
++	    (nm_prefix(mnton, "/var/jb") && fstype != NULL &&
++	    (strcmp(fstype, "fusefs") == 0 || strcmp(fstype, "unionfs") == 0));
++}
++
++static inline bool
++nm_is_app_write_denied_dir(const char *path)
++{
++	static const char *const exact[] = {
++	    "/", "/private", "/private/var", "/var", "/Applications",
++	    "/private/etc", "/etc", "/Library", "/System", "/usr", "/bin", "/sbin",
++	    "/private/var/tmp", "/var/tmp", "/tmp", "/private/var/mobile",
++	    "/var/mobile", "/private/var/mobile/Library", "/var/mobile/Library"
++	};
++	size_t i;
++	if (path == NULL || path[0] != '/') {
++		return false;
++	}
++	for (i = 0u; i < sizeof(exact) / sizeof(exact[0]); i++) {
++		if (strcmp(path, exact[i]) == 0) {
++			return true;
++		}
++	}
++	return nm_is_hidden_path(path) ||
++	    nm_path_eq_or_under(path, "/System") ||
++	    nm_path_eq_or_under(path, "/usr") ||
++	    nm_path_eq_or_under(path, "/bin") ||
++	    nm_path_eq_or_under(path, "/sbin") ||
++	    nm_path_eq_or_under(path, "/Applications") ||
++	    nm_path_eq_or_under(path, "/private/etc") ||
++	    nm_path_eq_or_under(path, "/etc") ||
++	    nm_path_eq_or_under(path, "/private/var/tmp") ||
++	    nm_path_eq_or_under(path, "/var/tmp") ||
++	    nm_path_eq_or_under(path, "/tmp") ||
++	    nm_path_eq_or_under(path, "/var/jb") ||
++	    nm_path_eq_or_under(path, "/private/var/jb") ||
++	    nm_path_eq_or_under(path, "/private/var/ngpu") ||
++	    nm_path_eq_or_under(path, "/var/ngpu") ||
++	    nm_path_eq_or_under(path, "/private/var/hakios") ||
++	    nm_path_eq_or_under(path, "/private/var/hakios_sapd") ||
++	    nm_path_eq_or_under(path, "/private/var/hakios_clash");
++}
++
++static inline bool
++nm_is_app_write_denied_path(const char *path)
++{
++	static const char *const container_roots[] = {
++	    "/private/var/tmp", "/var/tmp", "/tmp", "/var/jb", "/private/var/jb",
++	    "/private/var/ngpu", "/var/ngpu", "/private/var/hakios",
++	    "/private/var/hakios_sapd", "/private/var/hakios_clash"
++	};
++	size_t i;
++	if (path == NULL || path[0] != '/') {
++		return false;
++	}
++	path = nm_skip_extra_slashes(path);
++	for (i = 0u; i < sizeof(container_roots) / sizeof(container_roots[0]); i++) {
++		if (nm_path_eq_or_under(path, container_roots[i])) {
++			return true;
++		}
++	}
++	return nm_is_app_write_denied_dir(path) ||
++	    nm_path_is_direct_child(path, "/private") ||
++	    nm_path_is_direct_child(path, "/private/var") ||
++	    nm_path_is_direct_child(path, "/var") ||
++	    nm_path_is_direct_child(path, "/private/var/mobile") ||
++	    nm_path_is_direct_child(path, "/var/mobile") ||
++	    nm_path_is_direct_child(path, "/private/var/mobile/Library") ||
++	    nm_path_is_direct_child(path, "/var/mobile/Library") ||
++	    nm_path_eq_or_under(path, "/private/etc") ||
++	    nm_path_eq_or_under(path, "/Applications") ||
++	    nm_path_eq_or_under(path, "/System") ||
++	    nm_path_eq_or_under(path, "/usr") ||
++	    nm_path_eq_or_under(path, "/bin") ||
++	    nm_path_eq_or_under(path, "/sbin");
++}
++
++static inline bool
++nm_is_app_readdir_denied_dir(const char *path)
++{
++	static const char *const exact[] = {
++	    "/", "/private/var/tmp", "/var/tmp",
++	    "/private/var/mobile/Library/HTTPStorages", "/var/mobile/Library/HTTPStorages",
++	    "/private/var/mobile/Library/Saved Application State",
++	    "/var/mobile/Library/Saved Application State",
++	    "/private/var/mobile/Library/SplashBoard", "/var/mobile/Library/SplashBoard",
++	    "/private/var/hakios", "/private/var/hakios_sapd", "/private/var/hakios_clash"
++	};
++	size_t i;
++	if (path == NULL || path[0] != '/') {
++		return false;
++	}
++	path = nm_skip_extra_slashes(path);
++	for (i = 0u; i < sizeof(exact) / sizeof(exact[0]); i++) {
++		if (strcmp(path, exact[i]) == 0) {
++			return true;
++		}
++	}
++	return nm_is_hidden_path(path) ||
++	    nm_path_eq_or_under(path, "/var/jb") ||
++	    nm_path_eq_or_under(path, "/private/var/jb") ||
++	    nm_path_eq_or_under(path, "/private/var/ngpu");
++}
++
++static inline bool
++nm_is_hidden_iokit_prop(const char *name)
++{
++	if (name == NULL || name[0] == '\0') {
++		return false;
++	}
++	return strcmp(name, "debug-enabled") == 0 ||
++	    strcmp(name, "boot-manifest-hash") == 0 ||
++	    strcmp(name, "IOKitBuildVersion") == 0 ||
++	    strcmp(name, "IOKitDiagnostics") == 0 ||
++	    strncmp(name, "hakios,", 7u) == 0 ||
++	    strncmp(name, "nuwa,", 5u) == 0;
++}
++
++static inline bool
++nm_is_hidden_iokit_class(const char *class_name)
++{
++	if (class_name == NULL || class_name[0] == '\0') {
++		return false;
++	}
++	return strcmp(class_name, "FuxiDebugUserClient") == 0 ||
++	    strcmp(class_name, "UnixNUDebugUserClient") == 0 ||
++	    strcmp(class_name, "debug-enabled") == 0 ||
++	    strcmp(class_name, "boot-manifest-hash") == 0 ||
++	    strcmp(class_name, "IOKitBuildVersion") == 0 ||
++	    strcmp(class_name, "IOKitDiagnostics") == 0 ||
++	    nm_prefix(class_name, "hakios,") || nm_prefix(class_name, "nuwa,");
++}
++
++static inline bool
++nm_should_deny_write(uint32_t category, bool enabled, const char *path, bool is_parent)
++{
++	if (!enabled || category != NM_VALCAT_APP_STORE) {
++		return false;
++	}
++	if (is_parent) {
++		return nm_is_app_write_denied_dir(path);
++	}
++	return nm_is_app_write_denied_path(path);
++}
++
++static inline bool
++nm_should_deny_fork(uint32_t category, bool enabled)
++{
++	return enabled && category == NM_VALCAT_APP_STORE;
++}
++
++static inline bool
++nm_should_deny_readdir(uint32_t category, bool enabled, const char *path)
++{
++	return enabled && category == NM_VALCAT_APP_STORE && nm_is_app_readdir_denied_dir(path);
++}
++
++static inline bool
++nm_should_deny_sysctl(uint32_t category, bool enabled, const char *name)
++{
++	if (!enabled || category != NM_VALCAT_APP_STORE || name == NULL) {
++		return false;
++	}
++	return strcmp(name, "kern.bootargs") == 0 ||
++	    strcmp(name, "kern.exec_inject") == 0 ||
++	    strncmp(name, "kern.proc.all", 13u) == 0 ||
++	    strncmp(name, "kern.proc.pgrp", 14u) == 0 ||
++	    strncmp(name, "kern.proc.tty", 13u) == 0 ||
++	    strncmp(name, "kern.proc.uid", 13u) == 0 ||
++	    strncmp(name, "kern.proc.ruid", 14u) == 0;
++}
++
++static inline bool
++nm_should_deny_iokit(uint32_t category, bool enabled, const char *class_name)
++{
++	return enabled && category == NM_VALCAT_APP_STORE && nm_is_hidden_iokit_class(class_name);
++}
++
++static inline bool
++nm_sandbox_check_denied(uint32_t category, bool enabled, const char *operation,
++    const char *resource)
++{
++	if (!enabled || category != NM_VALCAT_APP_STORE) {
++		return false;
++	}
++	if (operation == NULL || operation[0] == '\0') {
++		return false;
++	}
++	if (strcmp(operation, "process-fork") == 0 ||
++	    strncmp(operation, "process-exec", 12u) == 0 ||
++	    strcmp(operation, "mach-task-name") == 0) {
++		return true;
++	}
++	if (strcmp(operation, "iokit-open") == 0) {
++		return nm_should_deny_iokit(category, enabled, resource);
++	}
++	if (strcmp(operation, "file-read*") == 0 || strcmp(operation, "file-read-data") == 0) {
++		return nm_should_hide_path(category, enabled, resource);
++	}
++	if (strcmp(operation, "file-write*") == 0 || strcmp(operation, "file-write-data") == 0) {
++		return nm_is_app_write_denied_path(resource);
++	}
++	return false;
++}
++
++static inline bool
++nm_teamid_valid(const char *value, size_t length)
++{
++	size_t i;
++	if (value == NULL || length == 0u || length >= 64u) {
++		return false;
++	}
++	for (i = 0u; i < length; i++) {
++		unsigned char c = (unsigned char)value[i];
++		if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
++		    (c >= '0' && c <= '9'))) {
++			return false;
++		}
++	}
++	return true;
++}
++
++static inline bool
++nm_extract_teamid(const char *teamid, const char *appid, char *out, size_t out_size)
++{
++	size_t length;
++	const char *dot;
++	if (out == NULL || out_size < 2u) {
++		return false;
++	}
++	out[0] = '\0';
++	if (teamid != NULL) {
++		length = strlen(teamid);
++		if (length < out_size && nm_teamid_valid(teamid, length)) {
++			memcpy(out, teamid, length + 1u);
++			return true;
++		}
++	}
++	if (appid == NULL) {
++		return false;
++	}
++	dot = strchr(appid, '.');
++	if (dot == NULL || (size_t)(dot - appid) != 10u || dot[1] == '\0' || out_size < 11u) {
++		return false;
++	}
++	for (length = 0u; length < 10u; length++) {
++		unsigned char c = (unsigned char)appid[length];
++		if (!((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'))) {
++			return false;
++		}
++	}
++	memcpy(out, appid, 10u);
++	out[10] = '\0';
++	return true;
++}
++
++#endif /* _BSD_KERN_MINISANDBOXPOLICYCORE_H_ */
+diff --git a/bsd/kern/kern_minimac.c b/bsd/kern/kern_minimac.c
+new file mode 100644
+index 0000000..0000000
+--- /dev/null
++++ b/bsd/kern/kern_minimac.c
+@@ -0,0 +1,295 @@
++/*
++ * Additive nuwa MiniMAC policy for iOS 18.6.2 / 22G100.
++ * SPDX-License-Identifier: APSL-2.0
++ */
++#include <sys/param.h>
++#include <sys/errno.h>
++#include <sys/fcntl.h>
++#include <sys/kernel.h>
++#include <sys/proc_internal.h>
++#include <sys/sysctl.h>
++#include <sys/vnode_internal.h>
++#include <sys/namei.h>
++#include <sys/codesign.h>
++#include <sys/vnode.h>
++#include <security/mac_framework.h>
++#include <security/mac_policy.h>
++#include <pexpert/pexpert.h>
++#include <kern/cs_blobs.h>
++
++#include "MiniSandboxPolicyCore.h"
++
++static uint32_t nuwa_minimac_enabled = 1u;
++static uint32_t nuwa_hide_jb_apps = 1u;
++static uint32_t nuwa_app_no_platform = 1u;
++static uint32_t nuwa_minimac_path_denied;
++static uint32_t nuwa_minimac_fork_denied;
++static uint32_t nuwa_minimac_write_denied;
++static uint32_t nuwa_minimac_readdir_denied;
++static uint32_t nuwa_minimac_sysctl_denied;
++static uint32_t nuwa_minimac_iokit_denied;
++static char nuwa_jb_diag_comm[32];
++static mac_policy_handle_t nuwa_minimac_handle;
++
++extern int csproc_get_validation_category(struct proc *, unsigned int *);
++
++bool
++nuwa_minimac_proc_is_app_store(proc_t p)
++{
++	unsigned int category = 0u;
++	return nuwa_minimac_enabled != 0u && p != PROC_NULL &&
++	    csproc_get_validation_category(p, &category) == 0 &&
++	    category == NM_VALCAT_APP_STORE;
++}
++
++static bool
++nuwa_minimac_category_is_app_store(proc_t p)
++{
++	return nuwa_hide_jb_apps != 0u && nuwa_minimac_proc_is_app_store(p);
++}
++
++static bool
++nuwa_minimac_vnode_path(vnode_t vp, char path[MAXPATHLEN])
++{
++	int length = MAXPATHLEN;
++	if (vp == NULLVP || vn_getpath(vp, path, &length) != 0) {
++		return false;
++	}
++	path[MAXPATHLEN - 1] = '\0';
++	return true;
++}
++
++static bool
++nuwa_minimac_component_path(vnode_t dvp, struct componentname *cnp,
++    char path[MAXPATHLEN])
++{
++	int length = MAXPATHLEN;
++	size_t base_length;
++	size_t name_length;
++	if (dvp == NULLVP || cnp == NULL || cnp->cn_nameptr == NULL ||
++	    vn_getpath(dvp, path, &length) != 0) {
++		return false;
++	}
++	path[MAXPATHLEN - 1] = '\0';
++	base_length = strlen(path);
++	name_length = (size_t)cnp->cn_namelen;
++	if (name_length == 0u || base_length + name_length + 2u > MAXPATHLEN) {
++		return false;
++	}
++	if (base_length == 0u || path[base_length - 1u] != '/') {
++		path[base_length++] = '/';
++	}
++	memcpy(path + base_length, cnp->cn_nameptr, name_length);
++	path[base_length + name_length] = '\0';
++	return true;
++}
++
++bool
++nuwa_minimac_should_strip_platform(const char *path)
++{
++	return nuwa_minimac_enabled != 0u && nuwa_app_no_platform != 0u &&
++	    nm_is_app_bundle_path(path);
++}
++
++unsigned int
++nuwa_minimac_category_for_csflags(unsigned int csflags, const char *path)
++{
++	if (nuwa_minimac_enabled == 0u) {
++		return 0u;
++	}
++	return nm_choose_validation_category((uint32_t)csflags, path);
++}
++
++uint32_t
++nuwa_minimac_csops_status(proc_t queried, uint32_t flags)
++{
++	if (queried != current_proc() || !nuwa_minimac_proc_is_app_store(queried)) {
++		return flags;
++	}
++	flags |= CS_HARD | CS_KILL | CS_RESTRICT | CS_ENFORCEMENT |
++	    CS_REQUIRE_LV | CS_ENTITLEMENTS_VALIDATED;
++	if (nuwa_app_no_platform != 0u) {
++		flags &= ~(CS_PLATFORM_BINARY | CS_PLATFORM_PATH);
++	}
++	return flags;
++}
++
++bool
++nuwa_minimac_should_hide_mount(proc_t p, const char *mnton, const char *mntfrom,
++    const char *fstype)
++{
++	return nuwa_minimac_category_is_app_store(p) &&
++	    nm_should_hide_mount(NM_VALCAT_APP_STORE, true, mnton, mntfrom, fstype);
++}
++
++bool
++nuwa_minimac_should_hide_component(proc_t p, vnode_t dvp, struct componentname *cnp)
++{
++	char path[MAXPATHLEN];
++	if (!nuwa_minimac_category_is_app_store(p) ||
++	    !nuwa_minimac_component_path(dvp, cnp, path)) {
++		return false;
++	}
++	return nm_should_hide_path(NM_VALCAT_APP_STORE, true, path);
++}
++
++static int
++nuwa_minimac_vnode_check_lookup_preflight(kauth_cred_t cred, struct vnode *dvp,
++    struct label *dlabel, const char *path, size_t pathlen)
++{
++	#pragma unused(cred, dvp, dlabel, pathlen)
++	if (!nuwa_minimac_category_is_app_store(current_proc()) || path == NULL ||
++	    !nm_should_hide_path(NM_VALCAT_APP_STORE, true, path)) {
++		return 0;
++	}
++	(void)__atomic_add_fetch(&nuwa_minimac_path_denied, 1u, __ATOMIC_RELAXED);
++	return ENOENT;
++}
++
++static int
++nuwa_minimac_vnode_check_open(kauth_cred_t cred, struct vnode *vp,
++    struct label *label, int acc_mode)
++{
++	char path[MAXPATHLEN];
++	#pragma unused(cred, label)
++	if ((acc_mode & FWRITE) == 0 || !nuwa_minimac_category_is_app_store(current_proc()) ||
++	    !nuwa_minimac_vnode_path(vp, path) ||
++	    !nm_should_deny_write(NM_VALCAT_APP_STORE, true, path, false)) {
++		return 0;
++	}
++	(void)__atomic_add_fetch(&nuwa_minimac_write_denied, 1u, __ATOMIC_RELAXED);
++	return EPERM;
++}
++
++static int
++nuwa_minimac_vnode_check_access(kauth_cred_t cred, struct vnode *vp,
++    struct label *label, int acc_mode)
++{
++	char path[MAXPATHLEN];
++	#pragma unused(cred, label)
++	if ((acc_mode & VWRITE) == 0 || !nuwa_minimac_category_is_app_store(current_proc()) ||
++	    !nuwa_minimac_vnode_path(vp, path) ||
++	    !nm_should_deny_write(NM_VALCAT_APP_STORE, true, path, false)) {
++		return 0;
++	}
++	(void)__atomic_add_fetch(&nuwa_minimac_write_denied, 1u, __ATOMIC_RELAXED);
++	return EPERM;
++}
++
++static int
++nuwa_minimac_vnode_check_write(kauth_cred_t active_cred, kauth_cred_t file_cred,
++    struct vnode *vp, struct label *label)
++{
++	char path[MAXPATHLEN];
++	#pragma unused(active_cred, file_cred, label)
++	if (!nuwa_minimac_category_is_app_store(current_proc()) ||
++	    !nuwa_minimac_vnode_path(vp, path) ||
++	    !nm_should_deny_write(NM_VALCAT_APP_STORE, true, path, false)) {
++		return 0;
++	}
++	(void)__atomic_add_fetch(&nuwa_minimac_write_denied, 1u, __ATOMIC_RELAXED);
++	return EPERM;
++}
++
++static int
++nuwa_minimac_vnode_check_readdir(kauth_cred_t cred, struct vnode *dvp,
++    struct label *dlabel)
++{
++	char path[MAXPATHLEN];
++	#pragma unused(cred, dlabel)
++	if (!nuwa_minimac_category_is_app_store(current_proc()) ||
++	    !nuwa_minimac_vnode_path(dvp, path) ||
++	    !nm_should_deny_readdir(NM_VALCAT_APP_STORE, true, path)) {
++		return 0;
++	}
++	(void)__atomic_add_fetch(&nuwa_minimac_readdir_denied, 1u, __ATOMIC_RELAXED);
++	return EPERM;
++}
++
++static int
++nuwa_minimac_proc_check_fork(kauth_cred_t cred, struct proc *p)
++{
++	#pragma unused(cred)
++	if (!nuwa_minimac_category_is_app_store(p) ||
++	    !nm_should_deny_fork(NM_VALCAT_APP_STORE, true)) {
++		return 0;
++	}
++	(void)__atomic_add_fetch(&nuwa_minimac_fork_denied, 1u, __ATOMIC_RELAXED);
++	return EPERM;
++}
++
++static int
++nuwa_minimac_system_check_sysctlbyname(kauth_cred_t cred, const char *namestring,
++    int *name, size_t namelen, user_addr_t old, size_t oldlen,
++    user_addr_t newvalue, size_t newlen)
++{
++	#pragma unused(cred, name, namelen, old, oldlen)
++	if (newvalue != USER_ADDR_NULL || newlen != 0u ||
++	    !nuwa_minimac_category_is_app_store(current_proc()) ||
++	    !nm_should_deny_sysctl(NM_VALCAT_APP_STORE, true, namestring)) {
++		return 0;
++	}
++	(void)__atomic_add_fetch(&nuwa_minimac_sysctl_denied, 1u, __ATOMIC_RELAXED);
++	return EPERM;
++}
++
++static int
++nuwa_minimac_iokit_check_get_property(kauth_cred_t cred, io_object_t entry,
++    const char *name)
++{
++	#pragma unused(cred, entry)
++	if (!nuwa_minimac_category_is_app_store(current_proc()) ||
++	    !nm_should_deny_iokit(NM_VALCAT_APP_STORE, true, name)) {
++		return 0;
++	}
++	(void)__atomic_add_fetch(&nuwa_minimac_iokit_denied, 1u, __ATOMIC_RELAXED);
++	return EPERM;
++}
++
++static struct mac_policy_ops nuwa_minimac_ops = {
++	.mpo_proc_check_fork = nuwa_minimac_proc_check_fork,
++	.mpo_system_check_sysctlbyname = nuwa_minimac_system_check_sysctlbyname,
++	.mpo_iokit_check_get_property = nuwa_minimac_iokit_check_get_property,
++	.mpo_vnode_check_lookup_preflight = nuwa_minimac_vnode_check_lookup_preflight,
++	.mpo_vnode_check_open = nuwa_minimac_vnode_check_open,
++	.mpo_vnode_check_access = nuwa_minimac_vnode_check_access,
++	.mpo_vnode_check_readdir = nuwa_minimac_vnode_check_readdir,
++	.mpo_vnode_check_write = nuwa_minimac_vnode_check_write
++};
++
++static struct mac_policy_conf nuwa_minimac_conf = {
++	.mpc_name = "nuwa_minimac",
++	.mpc_fullname = "Nuwa additive stock-parity policy",
++	.mpc_field_off = NULL,
++	.mpc_labelnames = NULL,
++	.mpc_labelname_count = 0,
++	.mpc_ops = &nuwa_minimac_ops,
++	.mpc_loadtime_flags = 0,
++	.mpc_runtime_flags = 0
++};
++
++void
++nuwa_minimac_init(void)
++{
++	PE_parse_boot_argn("nuwa_minimac", &nuwa_minimac_enabled, sizeof(nuwa_minimac_enabled));
++	PE_parse_boot_argn("nuwa_hide_jb_apps", &nuwa_hide_jb_apps, sizeof(nuwa_hide_jb_apps));
++	PE_parse_boot_argn("nuwa_app_no_platform", &nuwa_app_no_platform, sizeof(nuwa_app_no_platform));
++	if (nuwa_minimac_enabled != 0u) {
++		(void)mac_policy_register(&nuwa_minimac_conf, &nuwa_minimac_handle, NULL);
++	}
++}
++
++SYSCTL_UINT(_hw, OID_AUTO, nuwa_minimac_stats, CTLFLAG_RD | CTLFLAG_LOCKED,
++    &nuwa_minimac_path_denied, 0, "APP_STORE path-hide decisions");
++SYSCTL_UINT(_hw, OID_AUTO, nuwa_minimac_fork_denied, CTLFLAG_RD | CTLFLAG_LOCKED,
++    &nuwa_minimac_fork_denied, 0, "APP_STORE fork denials");
++SYSCTL_UINT(_hw, OID_AUTO, nuwa_minimac_write_denied, CTLFLAG_RD | CTLFLAG_LOCKED,
++    &nuwa_minimac_write_denied, 0, "APP_STORE write denials");
++SYSCTL_UINT(_hw, OID_AUTO, nuwa_minimac_readdir_denied, CTLFLAG_RD | CTLFLAG_LOCKED,
++    &nuwa_minimac_readdir_denied, 0, "APP_STORE readdir denials");
++SYSCTL_UINT(_hw, OID_AUTO, nuwa_minimac_sysctl_denied, CTLFLAG_RD | CTLFLAG_LOCKED,
++    &nuwa_minimac_sysctl_denied, 0, "APP_STORE sysctl denials");
++SYSCTL_UINT(_hw, OID_AUTO, nuwa_minimac_iokit_denied, CTLFLAG_RD | CTLFLAG_LOCKED,
++    &nuwa_minimac_iokit_denied, 0, "APP_STORE IOKit property denials");
++SYSCTL_STRING(_hw, OID_AUTO, nuwa_jb_diag_comm, CTLFLAG_RW | CTLFLAG_LOCKED,
++    nuwa_jb_diag_comm, sizeof(nuwa_jb_diag_comm), "process name selected for MiniMAC diagnostics");
+diff --git a/bsd/conf/files b/bsd/conf/files
+--- a/bsd/conf/files
++++ b/bsd/conf/files
+@@ -109,6 +109,7 @@
+ bsd/dev/munge.c 			optional config_requires_u32_munging
+ bsd/dev/unix_startup.c			standard
+ bsd/dev/hakios_fairplay.c			standard
++bsd/kern/kern_minimac.c		standard
+
+ bsd/dev/monotonic.c         optional config_cpu_counters
+
+diff --git a/bsd/kern/bsd_init.c b/bsd/kern/bsd_init.c
+--- a/bsd/kern/bsd_init.c
++++ b/bsd/kern/bsd_init.c
+@@ -1241,6 +1241,8 @@
+
+ 	/* Initialize signal state for process 0. */
+ 	bsd_init_kprintf("calling siginit\n");
++	extern void nuwa_minimac_init(void);
++	nuwa_minimac_init();
+ 	siginit(kernproc);
+
+ 	bsd_init_kprintf("calling bsd_utaskbootstrap\n");

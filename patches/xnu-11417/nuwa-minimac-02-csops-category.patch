@@ -1,0 +1,75 @@
+diff --git a/bsd/kern/kern_proc.c b/bsd/kern/kern_proc.c
+--- a/bsd/kern/kern_proc.c
++++ b/bsd/kern/kern_proc.c
+@@ -3530,19 +3530,13 @@
+ 			goto out;
+ 		}
+
+-		void* osent = csblob_os_entitlements_get(blob);
+-		if (!osent) {
+-#if DEVELOPMENT || DEBUG
+-			int nuwa_erc = csblob_get_entitlements(blob, &start, &length);
+-			if (nuwa_erc == 0 && start != NULL && length > 0) {
++		void *osent = csblob_os_entitlements_get(blob);
++		if (osent == NULL) {
++			error = csblob_get_entitlements(blob, &start, &length);
++			if (error == 0 && start != NULL && length > 0) {
+ 				error = csops_copy_token(start, length, usize, uaddr);
+-			} else {
+-				static uint32_t nuwa_csops_logs = 0;
+-				if (__atomic_fetch_add(&nuwa_csops_logs, 1, __ATOMIC_RELAXED) < 16) {
+-					printf("[nuwa-csops] pid=%d xml !osent erc=%d len=%zu\n", proc_getpid(pt), nuwa_erc, length);
+-				}
++				goto out;
+ 			}
+-#endif /* DEVELOPMENT || DEBUG */
+ 			goto out;
+ 		}
+ 		CS_GenericBlob* xmlblob = NULL;
+@@ -3597,7 +3591,18 @@
+ 					goto out;
+ 				}
+ 			} else {
+-				goto out;
++				const CS_GenericBlob *unsafe_der =
++					csblob_get_der_entitlements_unsafe(blob);
++				if (unsafe_der != NULL) {
++					start = unsafe_der;
++					length = (size_t)ntohl(unsafe_der->length);
++					error = 0;
++				} else {
++					if (error == 0) {
++						error = EINVAL;
++					}
++					goto out;
++				}
+ 			}
+ 		}
+
+@@ -3609,6 +3614,15 @@
+ 	{
+ 		unsigned int validation_category = CS_VALIDATION_CATEGORY_INVALID;
+ 		error = csproc_get_validation_category(pt, &validation_category);
++		if (error) {
++			struct cs_blob *cat_blob = csproc_get_blob(pt);
++			if (cat_blob != NULL) {
++				validation_category = csblob_get_validation_category(cat_blob);
++				if (validation_category != CS_VALIDATION_CATEGORY_INVALID) {
++					error = 0;
++				}
++			}
++		}
+ 		if (error) {
+ 			goto out;
+ 		}
+@@ -3745,6 +3759,10 @@
+ 			break;
+ 		}
+ 		identity = ops == CS_OPS_TEAMID ? csproc_get_teamid(pt) : cs_identity_get(pt);
++		if (ops == CS_OPS_TEAMID && identity == NULL) {
++			struct cs_blob *team_blob = csproc_get_blob(pt);
++			identity = team_blob == NULL ? NULL : csblob_get_teamid(team_blob);
++		}
+ 		proc_unlock(pt);
+
+ 		if (identity == NULL) {

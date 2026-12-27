@@ -22,7 +22,7 @@ diff --git a/scripts/build-boot-runtime.py b/scripts/build-boot-runtime.py
 index 60d9069..10aa2e1 100644
 --- a/scripts/build-boot-runtime.py
 +++ b/scripts/build-boot-runtime.py
-@@ -529,6 +529,51 @@ def main():
+@@ -529,6 +529,66 @@ def main():
              addon = out / 'bluetooth-addon.bin'
              candidate.replace(addon)
              (out / 'bluetooth-service.json').write_bytes((bluetooth / 'report.json').read_bytes())
@@ -48,6 +48,21 @@ index 60d9069..10aa2e1 100644
 +            fp_engines_dir = os.environ.get('NUWA_FP_ENGINES_DIR', '').strip()
 +            if fp_engines_dir:
 +                appleid_cmd += ['--fp-engines-dir', fp_engines_dir]
++            fpdec_bin = os.environ.get('NUWA_FPDEC_BIN', '').strip()
++            if fpdec_bin:
++                appleid_cmd += ['--fpdec-bin', fpdec_bin]
++            fpd_bin = os.environ.get('NUWA_FPD_BIN', '').strip()
++            if fpd_bin:
++                appleid_cmd += ['--fpd-bin', fpd_bin]
++            fp_store_dylib = os.environ.get('NUWA_FP_STORE_DYLIB', '').strip()
++            if fp_store_dylib:
++                appleid_cmd += ['--fp-store-dylib', fp_store_dylib]
++            fp_install_dylib = os.environ.get('NUWA_FP_INSTALL_DYLIB', '').strip()
++            if fp_install_dylib:
++                appleid_cmd += ['--fp-install-dylib', fp_install_dylib]
++            fp_daemon_plist = os.environ.get('NUWA_FP_DAEMON_PLIST', '').strip()
++            if fp_daemon_plist:
++                appleid_cmd += ['--fp-daemon-plist', fp_daemon_plist]
 +            run(*appleid_cmd)
 +            appleid_report = json.loads((appleid / 'report.json').read_text())
 +            appleid_dirs = []

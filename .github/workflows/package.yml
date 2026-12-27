@@ -587,9 +587,9 @@ jobs:
         working-directory: device
         env:
           FP_ENGINES_URL: ${{ inputs.fp_engines_url || secrets.FUXI_FP_ENGINES_URL }}
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.FUXI_FP_ENGINES_TOKEN || github.token }}
         run: |
-          command -v cmake >/dev/null || brew install cmake
+          command -v cmake >/dev/null || { echo "cmake missing; do not brew-install on macos-15-intel" >&2; exit 1; }
           archive="$RUNNER_TEMP/fp-engines-archive"
           if [[ "$FP_ENGINES_URL" == https://api.github.com/* ]]; then
             curl -fsSL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/octet-stream" "$FP_ENGINES_URL" -o "$archive"
@@ -618,6 +618,14 @@ jobs:
             --iosstore-dir .cache/iosstore \
             --output "$RUNNER_TEMP/redwood_nacd" \
             --report "$RUNNER_TEMP/redwood_nacd.report.json"
+      - name: build redwood-fp (FairPlay daemon, decryptor, and install hooks)
+        if: steps.vars.outputs.os_profile == 'ios-18.6.2-22G100'
+        working-directory: device
+        run: |
+          python3 scripts/build-redwood-fp.py \
+            --cache-dir .cache/mbedtls-ios \
+            --output-dir "$RUNNER_TEMP/redwood-fp" \
+            --report "$RUNNER_TEMP/redwood-fp.report.json"
       - name: enable usb debug serial mode
         if: ${{ inputs.usb_debug }}
         working-directory: device
@@ -691,6 +699,11 @@ jobs:
           NUWA_SAPD_BIN: ${{ steps.fp-engines-check.outputs.enabled == 'true' && format('{0}/fuxi-sapd', runner.temp) || '' }}
           NUWA_NACD_BIN: ${{ steps.vars.outputs.os_profile == 'ios-18.6.2-22G100' && inputs.redwood_nacd == true && format('{0}/redwood_nacd', runner.temp) || '' }}
           NUWA_FP_ENGINES_DIR: ${{ steps.fp-engines-check.outputs.enabled == 'true' && format('{0}/fp-engines', runner.temp) || '' }}
+          NUWA_FPDEC_BIN: ${{ steps.vars.outputs.os_profile == 'ios-18.6.2-22G100' && format('{0}/redwood-fp/bin/redwood_fpdec', runner.temp) || '' }}
+          NUWA_FPD_BIN: ${{ steps.vars.outputs.os_profile == 'ios-18.6.2-22G100' && format('{0}/redwood-fp/bin/redwood_fpd', runner.temp) || '' }}
+          NUWA_FP_STORE_DYLIB: ${{ steps.vars.outputs.os_profile == 'ios-18.6.2-22G100' && format('{0}/redwood-fp/lib/libNuwaFairPlayStore.dylib', runner.temp) || '' }}
+          NUWA_FP_INSTALL_DYLIB: ${{ steps.vars.outputs.os_profile == 'ios-18.6.2-22G100' && format('{0}/redwood-fp/lib/libNuwaFairPlayInstall.dylib', runner.temp) || '' }}
+          NUWA_FP_DAEMON_PLIST: ${{ steps.vars.outputs.os_profile == 'ios-18.6.2-22G100' && format('{0}/redwood-fp/daemons/com.nuwa.redwood-fpd.plist', runner.temp) || '' }}
         run: |
           args=(--os "$OS_PROFILE" --uefi ../uefi-nuwa)
           seed="../UniXNU/out/nuwa/${OS_PROFILE}/${DEFCONFIG_STEM}/runtime/data.dbr"

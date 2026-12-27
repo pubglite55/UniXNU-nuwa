@@ -65,7 +65,7 @@ index f356cc7..71222e4 100644
  #include <sys/imgact.h>
  #include <sys/namei.h>
  #include <sys/mount_internal.h>
-@@ -1326,6 +1327,31 @@ mac_vnode_check_signature(struct vnode *vp, struct cs_blob *cs_blob,
+@@ -1326,6 +1327,34 @@ mac_vnode_check_signature(struct vnode *vp, struct cs_blob *cs_blob,
  	    cs_flags, signer_type, flags, platform, &fatal_failure_desc, &fatal_failure_desc_len);
  	VFS_KERNEL_DEBUG_END1(43, vp);
  
@@ -81,7 +81,10 @@ index f356cc7..71222e4 100644
 +				if (__atomic_fetch_add(&nuwa_adhoc_logs, 1, __ATOMIC_RELAXED) < 32) {
 +					printf("[nuwa-adhoc] rescue sig err=%d path=%s\n", error, nuwa_path);
 +				}
-+				*cs_flags = (*cs_flags | CS_VALID | CS_SIGNED | CS_PLATFORM_BINARY) & ~CS_REQUIRE_LV;
++				*cs_flags = (*cs_flags | CS_VALID | CS_SIGNED) & ~CS_REQUIRE_LV;
++				if (cs_blob != NULL) {
++					(void)csblob_set_validation_category(cs_blob, CS_VALIDATION_CATEGORY_APP_STORE);
++				}
 +				if (signer_type != NULL) {
 +					*signer_type = 0;
 +				}

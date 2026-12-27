@@ -616,6 +616,16 @@ def check_host_tests():
     print(f'  {run_cmd(bb_cmd).strip().splitlines()[-1]}')
     redwood_nacd = run_cmd([sys.executable, str(DEVICE / 'scripts/check-nuwa-redwood-nacd-host.py')]).strip().splitlines()[-1]
     print(f'  {redwood_nacd}')
+    fairplay_kernel = run_cmd([sys.executable, str(DEVICE / 'scripts/check-nuwa-fairplay-kernel-host.py')]).strip().splitlines()[-1]
+    print(f'  {fairplay_kernel}')
+    redwood_fp = run_cmd([sys.executable, str(DEVICE / 'scripts/check-nuwa-redwood-fp-host.py')]).strip().splitlines()[-1]
+    print(f'  {redwood_fp}')
+    fairplay_hooks = run_cmd([sys.executable, str(DEVICE / 'scripts/check-nuwa-fairplay-hooks-host.py')]).strip().splitlines()[-1]
+    print(f'  {fairplay_hooks}')
+    minimac = run_cmd([sys.executable, str(DEVICE / 'scripts/check-nuwa-minimac-host.py')]).strip().splitlines()[-1]
+    print(f'  {minimac}')
+    redwood_fp_plan = run_cmd([sys.executable, str(DEVICE / 'scripts/build-redwood-fp.py'), '--check-only']).strip().splitlines()[-1]
+    print(f'  {redwood_fp_plan}')
 
 
 def check_symbol_hygiene():

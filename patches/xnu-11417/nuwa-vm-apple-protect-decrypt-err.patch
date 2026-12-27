@@ -1,0 +1,17 @@
+diff --git a/osfmk/vm/vm_apple_protect.c b/osfmk/vm/vm_apple_protect.c
+index 7bc1e8b..ce03186 100644
+--- a/osfmk/vm/vm_apple_protect.c
++++ b/osfmk/vm/vm_apple_protect.c
+@@ -632,9 +632,10 @@ retry_src_fault:
+ 		}
+ 		if (ret) {
+ 			/*
+-			 * Decryption failed.  Abort the fault.
++			 * Decryption failed.  Preserve retry semantics for transient
++			 * failures, but make KERN_MEMORY_ERROR a fatal SIGBUS.
+ 			 */
+-			retval = KERN_ABORTED;
++			retval = (ret == KERN_MEMORY_ERROR) ? KERN_MEMORY_ERROR : KERN_ABORTED;
+ 		}
+ 
+ 		assert(VM_PAGE_OBJECT(src_page) == src_page_object);

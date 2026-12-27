@@ -35,6 +35,24 @@ def cdhash_of(binary: Path) -> str:
     return match.group(1)
 
 
+def stage_signed_binary(source: Path, destination: Path, identifier: str, entitlements: Path | None = None) -> str:
+    source = source.expanduser().resolve()
+    if not source.is_file():
+        raise SystemExit(f'Missing FairPlay runtime binary: {source}')
+    shutil.copy2(source, destination)
+    destination.chmod(0o755)
+    command = [
+        'codesign', '--force', '--sign', '-', '--pagesize', '4096',
+        '--identifier', identifier,
+    ]
+    if entitlements is not None:
+        command += ['--entitlements', str(entitlements)]
+    command.append(str(destination))
+    subprocess.run(command, check=True)
+    subprocess.run(['codesign', '--verify', '--strict', str(destination)], check=True)
+    return cdhash_of(destination)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('output', type=Path)
@@ -51,6 +69,16 @@ def main():
                         help='Optional prebuilt arm64 redwood_nacd executable (loopback Redwood NAC/APNS daemon)')
     parser.add_argument('--fp-engines-dir', type=Path, default=None,
                         help='Optional directory containing libCoreFP.so / libstoreapi.so for fuxi-sapd')
+    parser.add_argument('--fpdec-bin', type=Path, default=None,
+                        help='Optional prebuilt redwood_fpdec arm64 executable')
+    parser.add_argument('--fpd-bin', type=Path, default=None,
+                        help='Optional prebuilt redwood_fpd arm64 executable')
+    parser.add_argument('--fp-store-dylib', type=Path, default=None,
+                        help='Optional prebuilt libNuwaFairPlayStore.dylib arm64e dylib')
+    parser.add_argument('--fp-install-dylib', type=Path, default=None,
+                        help='Optional prebuilt libNuwaFairPlayInstall.dylib arm64e dylib')
+    parser.add_argument('--fp-daemon-plist', type=Path, default=None,
+                        help='Optional com.nuwa.redwood-fpd.plist launchd job')
     args = parser.parse_args()
 
     out = args.output.resolve()
@@ -342,6 +370,40 @@ def main():
         directories['fp-engines'] = 'fp-engines'
         for p in sorted(x for x in eng_dst.rglob('*') if x.is_file()):
             files[f'fp-engines/{p.relative_to(eng_dst).as_posix()}'] = hashlib.sha256(p.read_bytes()).hexdigest()
+
+    fp_ent = out / 'redwood-fp-entitlements.plist'
+    if any(path is not None for path in (args.fpdec_bin, args.fpd_bin)):
+        fp_ent.write_bytes(plistlib.dumps({'com.apple.private.security.no-container': True}))
+    if args.fpdec_bin is not None:
+        fpdec_dst = bin_dir / 'redwood_fpdec'
+        cdhashes['redwood_fpdec'] = stage_signed_binary(args.fpdec_bin, fpdec_dst, 'org.unixnu.redwood.fpdec', fp_ent)
+        directories['wifi-bin'] = 'bin'
+        files['bin/redwood_fpdec'] = hashlib.sha256(fpdec_dst.read_bytes()).hexdigest()
+    if args.fpd_bin is not None:
+        fpd_dst = bin_dir / 'redwood_fpd'
+        cdhashes['redwood_fpd'] = stage_signed_binary(args.fpd_bin, fpd_dst, 'org.unixnu.redwood.fpd', fp_ent)
+        directories['wifi-bin'] = 'bin'
+        files['bin/redwood_fpd'] = hashlib.sha256(fpd_dst.read_bytes()).hexdigest()
+    if args.fp_store_dylib is not None:
+        store_dst = lib_dir / 'libNuwaFairPlayStore.dylib'
+        cdhashes['libNuwaFairPlayStore.dylib'] = stage_signed_binary(
+            args.fp_store_dylib, store_dst, 'org.unixnu.fairplay.store')
+        directories['bluetooth-lib'] = 'lib'
+        files['lib/libNuwaFairPlayStore.dylib'] = hashlib.sha256(store_dst.read_bytes()).hexdigest()
+    if args.fp_install_dylib is not None:
+        install_dst = lib_dir / 'libNuwaFairPlayInstall.dylib'
+        cdhashes['libNuwaFairPlayInstall.dylib'] = stage_signed_binary(
+            args.fp_install_dylib, install_dst, 'org.unixnu.fairplay.install')
+        directories['bluetooth-lib'] = 'lib'
+        files['lib/libNuwaFairPlayInstall.dylib'] = hashlib.sha256(install_dst.read_bytes()).hexdigest()
+    if args.fp_daemon_plist is not None:
+        fp_plist_src = args.fp_daemon_plist.expanduser().resolve()
+        if not fp_plist_src.is_file():
+            raise SystemExit(f'Missing FairPlay launchd plist: {fp_plist_src}')
+        fp_plist_dst = daemons_dir / 'com.nuwa.redwood-fpd.plist'
+        shutil.copy2(fp_plist_src, fp_plist_dst)
+        directories['daemons'] = 'daemons'
+        files['daemons/com.nuwa.redwood-fpd.plist'] = hashlib.sha256(fp_plist_dst.read_bytes()).hexdigest()
 
     report = {
         'built': True,

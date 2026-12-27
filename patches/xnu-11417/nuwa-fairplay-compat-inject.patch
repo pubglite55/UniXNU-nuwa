@@ -1,0 +1,102 @@
+Inject FairPlay app-store/install dylibs at exec without widening FUXI AMFI
+compatibility to installer daemons.
+All additions are DEVELOPMENT/DEBUG-only, preserving 22G100 release parity.
+
+diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -1344,13 +1344,51 @@
+ 			off = (PE_parse_boot_argn("fuxi-no-appleid-fix", &v, sizeof(v)) && v != 0) ? 1 : 0;
+ 			__atomic_store_n(&fuxi_appleid_off, off, __ATOMIC_RELAXED);
+ 		}
++		static int nuwa_fairplay_off = -1;
++		int fp_off = __atomic_load_n(&nuwa_fairplay_off, __ATOMIC_RELAXED);
++		if (fp_off < 0) {
++			uint32_t fp_v = 0;
++			fp_off = (PE_parse_boot_argn("nuwa-no-fairplay-inject", &fp_v, sizeof(fp_v)) && fp_v != 0) ? 1 : 0;
++			__atomic_store_n(&nuwa_fairplay_off, fp_off, __ATOMIC_RELAXED);
++		}
+ 		imgp->ip_fuxi_compat = NULL;
+-		if (!off && imgp->ip_vp != NULL &&
++		imgp->ip_nuwa_fairplay = NULL;
++		if (imgp->ip_vp != NULL &&
+ 		    !((imgp->ip_vattr->va_mode | imgp->ip_origvattr->va_mode) & (VSUID | VSGID))) {
+ 			char *fpath = zalloc(ZV_NAMEI);
+ 			int flen = MAXPATHLEN;
+ 			if (fpath != NULL) {
+ 				if (vn_getpath(imgp->ip_vp, fpath, &flen) == 0) {
++					static const char *const nuwa_fp_store_targets[] = {
++						"/System/Library/PrivateFrameworks/AppStoreDaemon.framework/Support/appstored",
++						"/Applications/AppStore.app/AppStore",
++					};
++					static const char *const nuwa_fp_install_targets[] = {
++						"/usr/libexec/installd",
++						"/System/Library/PrivateFrameworks/MobileInstallation.framework/"
++						"XPCServices/com.apple.MobileInstallationHelperService.xpc/"
++						"com.apple.MobileInstallationHelperService",
++					};
++					int fp_store_target = 0;
++					for (size_t i = 0; i < sizeof(nuwa_fp_store_targets) / sizeof(nuwa_fp_store_targets[0]); ++i) {
++						if (strcmp(fpath, nuwa_fp_store_targets[i]) == 0) {
++							fp_store_target = 1;
++						break;
++						}
++					}
++					if (fp_store_target && !fp_off) {
++						imgp->ip_nuwa_fairplay = off ?
++						    "/usr/lib/libNuwaFairPlayStore.dylib" :
++						    "/usr/lib/libFuxiAppleID.dylib:/usr/lib/libNuwaFairPlayStore.dylib";
++					} else if (!fp_off) {
++						for (size_t i = 0; i < sizeof(nuwa_fp_install_targets) / sizeof(nuwa_fp_install_targets[0]); ++i) {
++							if (strcmp(fpath, nuwa_fp_install_targets[i]) == 0) {
++								imgp->ip_nuwa_fairplay = "/usr/lib/libNuwaFairPlayInstall.dylib";
++								break;
++							}
++						}
++					}
++					if (!off) {
+ 					static const char *const fuxi_appleid_targets[] = {
+ 						"/usr/libexec/mobileactivationd",
+ 						"/System/Library/PrivateFrameworks/AuthKit.framework/akd",
+@@ -6200,8 +6238,9 @@
+ 	}
+ 
+ #if DEVELOPMENT || DEBUG
+-	if (imgp->ip_fuxi_compat != NULL) {
+-		const char *library = imgp->ip_fuxi_compat;
++	if (imgp->ip_fuxi_compat != NULL || imgp->ip_nuwa_fairplay != NULL) {
++		const char *library = imgp->ip_nuwa_fairplay != NULL ?
++		    imgp->ip_nuwa_fairplay : imgp->ip_fuxi_compat;
+ 		static const char prefix[] = "DYLD_INSERT_LIBRARIES=";
+ 		const size_t capacity = (size_t)(imgp->ip_strendp - imgp->ip_endargv) + sizeof(prefix) + strlen(library) + 2;
+ 		char *value = kalloc_data(capacity, Z_WAITOK);
+@@ -9712,7 +9751,7 @@
+ 
+ #if DEVELOPMENT || DEBUG
+ 	if (0 == error) {
+-		const bool fuxi_compat = (imgp->ip_fuxi_compat != NULL && csproc_get_platform_binary(p));
++		const bool fuxi_compat = ((imgp->ip_fuxi_compat != NULL || imgp->ip_nuwa_fairplay != NULL) && csproc_get_platform_binary(p));
+ 		proc_lock(p);
+ 		if (fuxi_compat) {
+ 			p->p_lflag |= FUXI_P_LCOMPAT;
+@@ -9721,7 +9760,8 @@
+ 		}
+ 		proc_unlock(p);
+ 		if (fuxi_compat) {
+-			printf("[fuxi-appleid-inject] pid=%d %s -> %s\n", p->p_pid, p->p_name, imgp->ip_fuxi_compat);
++			printf("[fuxi-appleid-inject] pid=%d %s -> %s\n", p->p_pid, p->p_name,
++			    imgp->ip_nuwa_fairplay != NULL ? imgp->ip_nuwa_fairplay : imgp->ip_fuxi_compat);
+ 		}
+ 	}
+ #endif /* DEVELOPMENT || DEBUG */
+diff --git a/bsd/sys/imgact.h b/bsd/sys/imgact.h
+--- a/bsd/sys/imgact.h
++++ b/bsd/sys/imgact.h
+@@ -135,6 +135,7 @@
+ 	unsigned int    ip_simulator_binary;    /* simulator binary flags */
+ #if DEVELOPMENT || DEBUG
+ 	const char      *ip_fuxi_compat;        /* fuxi compat DYLD_INSERT_LIBRARIES target */
++	const char      *ip_nuwa_fairplay;      /* FairPlay target-specific DYLD library list */
+ #endif
+ };
+ 

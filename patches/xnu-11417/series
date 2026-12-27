@@ -127,3 +127,10 @@ nuwa-shared-region-slide-clamp.patch
 nuwa-dataprotect-create.patch
 nuwa-bindfs-volattr-uuid.patch
 nuwa-msgbuf-16m.patch
+nuwa-vm-apple-protect-decrypt-err.patch
+nuwa-hakios-fairplay-pager.patch
+nuwa-fairplay-compat-inject.patch
+nuwa-minimac-01-policy-core.patch
+nuwa-minimac-02-csops-category.patch
+nuwa-minimac-03-vfs-hide.patch
+nuwa-minimac-04-stock-parity.patch

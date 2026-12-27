@@ -1,0 +1,192 @@
+diff --git a/bsd/vm/vm_unix.c b/bsd/vm/vm_unix.c
+--- a/bsd/vm/vm_unix.c
++++ b/bsd/vm/vm_unix.c
+@@ -910,7 +910,19 @@
+ static int kern_secure_kernel = 0;
+ #endif
+
+-SYSCTL_INT(_kern, OID_AUTO, secure_kernel, CTLFLAG_RD | CTLFLAG_LOCKED, &kern_secure_kernel, 0, "");
++static int
++nuwa_sysctl_secure_kernel SYSCTL_HANDLER_ARGS
++{
++	extern bool nuwa_minimac_proc_is_app_store(proc_t p);
++	int val = kern_secure_kernel;
++	if (nuwa_minimac_proc_is_app_store(req->p)) {
++		val = 1;
++	}
++	return sysctl_handle_int(oidp, &val, 0, req);
++}
++SYSCTL_PROC(_kern, OID_AUTO, secure_kernel,
++    CTLTYPE_INT | CTLFLAG_RD | CTLFLAG_LOCKED,
++    NULL, 0, nuwa_sysctl_secure_kernel, "I", "");
+ SYSCTL_INT(_vm, OID_AUTO, shared_region_trace_level, CTLFLAG_RW | CTLFLAG_LOCKED,
+     &shared_region_trace_level, 0, "");
+ SYSCTL_INT(_vm, OID_AUTO, shared_region_version, CTLFLAG_RD | CTLFLAG_LOCKED,
+diff --git a/bsd/kern/kern_sysctl.c b/bsd/kern/kern_sysctl.c
+--- a/bsd/kern/kern_sysctl.c
++++ b/bsd/kern/kern_sysctl.c
+@@ -1852,22 +1852,48 @@
+ SYSCTL_STRING(_kern, KERN_OSTYPE, ostype,
+     CTLFLAG_RD | CTLFLAG_KERN | CTLFLAG_LOCKED,
+     ostype, 0, "");
+-SYSCTL_STRING(_kern, KERN_OSRELEASE, osrelease,
+-    CTLFLAG_RD | CTLFLAG_KERN | CTLFLAG_LOCKED,
+-    osrelease, 0, "");
++static int
++nuwa_sysctl_osrelease SYSCTL_HANDLER_ARGS
++{
++	extern bool nuwa_minimac_proc_is_app_store(proc_t p);
++	static char stock_osrelease[] = "24.6.0";
++	char *value = nuwa_minimac_proc_is_app_store(req->p) ? stock_osrelease : osrelease;
++	return sysctl_handle_string(oidp, value, 0, req);
++}
++SYSCTL_PROC(_kern, KERN_OSRELEASE, osrelease,
++    CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_KERN | CTLFLAG_LOCKED,
++    NULL, 0, nuwa_sysctl_osrelease, "A", "");
+ SYSCTL_INT(_kern, KERN_OSREV, osrevision,
+     CTLFLAG_RD | CTLFLAG_KERN | CTLFLAG_LOCKED,
+     (int *)NULL, BSD, "");
+-SYSCTL_STRING(_kern, KERN_VERSION, version,
+-    CTLFLAG_RD | CTLFLAG_KERN | CTLFLAG_LOCKED,
+-    version, 0, "");
++static int
++nuwa_sysctl_version SYSCTL_HANDLER_ARGS
++{
++	extern bool nuwa_minimac_proc_is_app_store(proc_t p);
++	static char stock_version[] =
++		"Darwin Kernel Version 24.6.0: Tue Jul 15 21:54:59 PDT 2025; root:xnu-11417.140.69~16/RELEASE_ARM64_T8110";
++	char *value = nuwa_minimac_proc_is_app_store(req->p) ? stock_version : version;
++	return sysctl_handle_string(oidp, value, 0, req);
++}
++SYSCTL_PROC(_kern, KERN_VERSION, version,
++    CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_KERN | CTLFLAG_LOCKED,
++    NULL, 0, nuwa_sysctl_version, "A", "");
+ SYSCTL_STRING(_kern, OID_AUTO, uuid,
+     CTLFLAG_RD | CTLFLAG_KERN | CTLFLAG_LOCKED,
+     &kernel_uuid_string[0], 0, "");
+
+-SYSCTL_STRING(_kern, OID_AUTO, osbuildconfig,
+-    CTLFLAG_RD | CTLFLAG_KERN | CTLFLAG_LOCKED | CTLFLAG_MASKED,
+-    &osbuild_config[0], 0, "");
++static int
++nuwa_sysctl_osbuildconfig SYSCTL_HANDLER_ARGS
++{
++	extern bool nuwa_minimac_proc_is_app_store(proc_t p);
++	static char stock_osbuildconfig[] = "release";
++	char *value = nuwa_minimac_proc_is_app_store(req->p) ?
++		stock_osbuildconfig : osbuild_config;
++	return sysctl_handle_string(oidp, value, 0, req);
++}
++SYSCTL_PROC(_kern, OID_AUTO, osbuildconfig,
++    CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_KERN | CTLFLAG_LOCKED | CTLFLAG_MASKED,
++    NULL, 0, nuwa_sysctl_osbuildconfig, "A", "");
+
+ #if DEBUG
+ #ifndef DKPR
+@@ -2119,6 +2145,13 @@
+ STATIC int
+ sysctl_osvariant_status(__unused struct sysctl_oid *oidp, void *arg1, int arg2, struct sysctl_req *req)
+ {
++	extern bool nuwa_minimac_proc_is_app_store(proc_t p);
++	if (req->newptr == 0 && nuwa_minimac_proc_is_app_store(req->p)) {
++		/* Four OS_VARIANT_S_NO fields: customer low byte 0xaa. */
++		uint64_t val = *(uint64_t *)arg1;
++		val = (val & ~0xffULL) | 0xaaULL;
++		return sysctl_handle_quad(oidp, &val, 0, req);
++	}
+ 	if (req->newptr != 0) {
+ 		/*
+ 		 * Can only ever be set by launchd, and only once.
+diff --git a/bsd/kern/kern_proc.c b/bsd/kern/kern_proc.c
+--- a/bsd/kern/kern_proc.c
++++ b/bsd/kern/kern_proc.c
+@@ -3408,6 +3408,11 @@
+ 		}
+ 		proc_unlock(pt);
+
++		{
++			extern uint32_t nuwa_minimac_csops_status(proc_t p, uint32_t flags);
++			retflags = nuwa_minimac_csops_status(pt, retflags);
++		}
++
+ 		if (uaddr != USER_ADDR_NULL) {
+ 			error = copyout(&retflags, uaddr, sizeof(uint32_t));
+ 		}
+diff --git a/bsd/vfs/vfs_syscalls.c b/bsd/vfs/vfs_syscalls.c
+--- a/bsd/vfs/vfs_syscalls.c
++++ b/bsd/vfs/vfs_syscalls.c
+@@ -3740,6 +3740,19 @@
+ 	vfs_getfstypename(mp, sfs->f_fstypename, MFSTYPENAMELEN);
+ 	strlcpy(&sfs->f_mntonname[0], &vsfs->f_mntonname[0], MAXPATHLEN);
+ 	strlcpy(&sfs->f_mntfromname[0], &vsfs->f_mntfromname[0], MAXPATHLEN);
++	{
++		extern bool nuwa_minimac_proc_is_app_store(proc_t p);
++		if (nuwa_minimac_proc_is_app_store(current_proc())) {
++			if (strcmp(sfs->f_mntonname, "/") == 0) {
++				strlcpy(sfs->f_fstypename, "apfs", MFSTYPENAMELEN);
++				strlcpy(sfs->f_mntfromname, "/dev/disk1s1s1", MAXPATHLEN);
++			} else if (strcmp(sfs->f_mntonname, "/private/var") == 0) {
++				strlcpy(sfs->f_fstypename, "apfs", MFSTYPENAMELEN);
++				strlcpy(sfs->f_mntfromname, "/dev/disk1s2", MAXPATHLEN);
++				sfs->f_flags |= (MNT_NOSUID | MNT_NODEV);
++			}
++		}
++	}
+ }
+
+ /*
+diff --git a/bsd/kern/kern_mib.c b/bsd/kern/kern_mib.c
+--- a/bsd/kern/kern_mib.c
++++ b/bsd/kern/kern_mib.c
+@@ -443,6 +443,12 @@
+ #elif defined(__arm64__)
+ 		{
+ 			cpufamily = cpuid_get_cpufamily();
++			{
++				extern bool nuwa_minimac_proc_is_app_store(proc_t p);
++				if (nuwa_minimac_proc_is_app_store(req->p)) {
++					cpufamily = (int)0xda33d83d;
++				}
++			}
+ 		}
+ #else
+ #error unknown architecture
+@@ -981,6 +987,20 @@
+ SYSCTL_NODE(_hw, OID_AUTO, optional, CTLFLAG_RW | CTLFLAG_LOCKED, NULL, "optional features");
+ SYSCTL_NODE(_hw_optional, OID_AUTO, arm, CTLFLAG_RW | CTLFLAG_LOCKED, NULL, "optional features for ARM processors");
+
++static int
++nuwa_sysctl_optional_arm_cpufamily SYSCTL_HANDLER_ARGS
++{
++	extern bool nuwa_minimac_proc_is_app_store(proc_t p);
++	int family = cpuid_get_cpufamily();
++	if (nuwa_minimac_proc_is_app_store(req->p)) {
++		family = (int)0xda33d83d;
++	}
++	return sysctl_handle_int(oidp, &family, 0, req);
++}
++SYSCTL_PROC(_hw_optional_arm, OID_AUTO, cpufamily,
++    CTLTYPE_INT | CTLFLAG_RD | CTLFLAG_KERN | CTLFLAG_LOCKED,
++    NULL, 0, nuwa_sysctl_optional_arm_cpufamily, "I", "");
++
+ SYSCTL_INT(_hw_optional, OID_AUTO, floatingpoint, CTLFLAG_RD | CTLFLAG_KERN | CTLFLAG_LOCKED, (int *)NULL, 1, "");      /* always set */
+
+ /*
+diff --git a/bsd/dev/arm64/sysctl.c b/bsd/dev/arm64/sysctl.c
+--- a/bsd/dev/arm64/sysctl.c
++++ b/bsd/dev/arm64/sysctl.c
+@@ -267,6 +267,14 @@
+ 	__unused struct sysctl_oid *unused_oidp = oidp;
+ 	__unused void *unused_arg1 = arg1;
+ 	__unused int unused_arg2 = arg2;
++
++	{
++		extern bool nuwa_minimac_proc_is_app_store(proc_t p);
++		if (nuwa_minimac_proc_is_app_store(req->p)) {
++			static char nuwa_stock_brand[] = "Apple processor";
++			return SYSCTL_OUT(req, nuwa_stock_brand, sizeof(nuwa_stock_brand));
++		}
++	}
+
+ 	if (brand_string != NULL) {
+ 		return SYSCTL_OUT(req, brand_string, brand_string_len);
