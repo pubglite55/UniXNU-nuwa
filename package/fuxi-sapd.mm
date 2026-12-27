@@ -125,9 +125,11 @@ static constexpr uint64_t kStackSize   = 0x00200000ULL; // 2 MiB
 static constexpr uint64_t kTlsBase     = 0x42000000ULL;
 static constexpr uint64_t kTlsSize     = 0x00010000ULL;
 static constexpr uint64_t kErrnoAddr   = 0x42001000ULL;
-static constexpr uint64_t kStubBase    = 0x50000000ULL;
-static constexpr uint64_t kStubSize    = 0x00020000ULL;
-static constexpr uint64_t kRetSentinel = 0x5001FFF0ULL;
+static constexpr uint64_t kStubBase         = 0x50000000ULL;
+static constexpr uint64_t kStubSize         = 0x00020000ULL;
+static constexpr uint64_t kPthreadOnceTramp = 0x5001F000ULL;
+static constexpr uint64_t kPthreadOnceSize  = 36ULL;
+static constexpr uint64_t kRetSentinel      = 0x5001FFF0ULL;
 
 struct HeapBlock {
     uint64_t addr;
@@ -279,6 +281,7 @@ struct GuestEngine {
     }
 
     uint64_t get_or_create_stub(const std::string &name) {
+        if (name == "pthread_once") return kPthreadOnceTramp;
         auto it = stub_addrs.find(name);
         if (it != stub_addrs.end()) return it->second;
         uint64_t idx = stub_names.size();
@@ -496,6 +499,9 @@ static void stub_dispatcher(uc_engine *uc, uint64_t address, uint32_t /*size*/, 
     auto *eng = (GuestEngine *)user_data;
     if (address == kRetSentinel) {
         uc_emu_stop(uc);
+        return;
+    }
+    if (address >= kPthreadOnceTramp && address < kPthreadOnceTramp + kPthreadOnceSize) {
         return;
     }
     uint64_t idx = (address - kStubBase) / 4;
@@ -727,16 +733,6 @@ static void stub_dispatcher(uc_engine *uc, uint64_t address, uint32_t /*size*/, 
     } else if (sym == "pthread_setspecific") {
         eng->tls_keys[(uint32_t)x[0]] = x[1];
         ret = 0;
-    } else if (sym == "pthread_once") {
-        uint32_t ctrl = 0;
-        uc_mem_read(uc, x[0], &ctrl, 4);
-        if (ctrl == 0) {
-            ctrl = 1;
-            uc_mem_write(uc, x[0], &ctrl, 4);
-            uc_reg_write(uc, UC_ARM64_REG_PC, &x[1]);
-            return;
-        }
-        ret = 0;
     } else if (sym.rfind("pthread_", 0) == 0 || sym == "__cxa_atexit" || sym == "__cxa_finalize" ||
                sym == "__register_atfork" || sym == "flock" || sym == "openlog" || sym == "closelog" ||
                sym == "__android_log_vprint") {
@@ -777,7 +773,7 @@ static constexpr int64_t kSapSessionTtlMs = 40LL * 60LL * 1000LL; // 40 min
 static NSString *const kSapCertURL   = @"https://s.mzstatic.com/sap/setupCert.plist";
 static NSString *const kSapSetupURL1 = @"https://fpinit.itunes.apple.com/v1/signSapSetup/legacy";
 static NSString *const kSapSetupURL2 = @"https://fpinit.itunes.apple.com/v1/signSapSetup";
-static NSString *const kSapUserAgent = @"AppStore/3.0 iOS/27.0.1 model/iPhone18,3 hwp/t8150 build/24A446 (6; dt:370) AMS/1";
+static NSString *const kSapUserAgent = @"AppStore/3.0 iOS/18.6.2 model/iPhone14,3 hwp/t8110 build/22G100 (6; dt:256) AMS/1";
 
 struct SapService {
     pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
@@ -786,10 +782,12 @@ struct SapService {
     bool engine_ready = false;
 
     uint64_t fn_load = 0;
+    uint64_t fn_set_android_id = 0;
     uint64_t fn_init = 0;
     uint64_t fn_exch = 0;
     uint64_t fn_sign = 0;
     uint64_t fn_tear = 0;
+    uint64_t fn_dispose = 0;
 
     uint64_t hw_g = 0;
     uint64_t sap_ctx = 0;
@@ -828,14 +826,65 @@ struct SapService {
         }
     }
 
+    void load_or_create_android_id(char out[17]) {
+        std::string path = state_dir + "/sap_android_id.txt";
+        FILE *f = fopen(path.c_str(), "rb");
+        if (f) {
+            char buf[16];
+            if (fread(buf, 1, 16, f) == 16) {
+                bool valid = true;
+                for (int i = 0; i < 16; ++i) {
+                    char c = buf[i];
+                    if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))) {
+                        valid = false;
+                        break;
+                    }
+                }
+                if (valid) {
+                    memcpy(out, buf, 16);
+                    out[16] = '\0';
+                    fclose(f);
+                    return;
+                }
+            }
+            fclose(f);
+        }
+        uint8_t raw[8];
+        arc4random_buf(raw, sizeof(raw));
+        static const char kHex[] = "0123456789abcdef";
+        for (int i = 0; i < 8; ++i) {
+            out[i * 2]     = kHex[(raw[i] >> 4) & 0x0f];
+            out[i * 2 + 1] = kHex[raw[i] & 0x0f];
+        }
+        out[16] = '\0';
+        (void)mkdir(state_dir.c_str(), 0755);
+        FILE *wf = fopen(path.c_str(), "wb");
+        if (wf) {
+            (void)fwrite(out, 1, 16, wf);
+            fclose(wf);
+            (void)chmod(path.c_str(), 0600);
+        }
+    }
+
+    void dispose_guest_buf(uint64_t ptr) {
+        if (!ptr) return;
+        if (fn_dispose && engine_ready) {
+            (void)eng.call(fn_dispose, ptr);
+        } else {
+            eng.gfree(ptr);
+        }
+    }
+
     void reset_engine_locked() {
         eng.reset();
         engine_ready = false;
         fn_load = 0;
+        fn_set_android_id = 0;
         fn_init = 0;
         fn_exch = 0;
         fn_sign = 0;
         fn_tear = 0;
+        fn_dispose = 0;
         hw_g = 0;
         sap_ctx = 0;
         sap_established_ms = 0;
@@ -864,6 +913,20 @@ struct SapService {
         uc_reg_write(eng.uc, UC_ARM64_REG_TPIDR_EL0, &tpidr);
         uint32_t ret_insn = 0xd65f03c0U;
         uc_mem_write(eng.uc, kRetSentinel, &ret_insn, 4);
+        /* Pure-ARM64 pthread_once(x0=ctrl, x1=init_fn) trampoline: avoids UC_HOOK_CODE PC
+         * rewrite hazards, preserves LR across init_fn, and guarantees X0=0 on return. */
+        const uint32_t po_tramp[9] = {
+            0xb9400009U, /* ldr  w9, [x0]            */
+            0x350000c9U, /* cbnz w9, +24 (done)      */
+            0x52800029U, /* mov  w9, #1              */
+            0xb9000009U, /* str  w9, [x0]            */
+            0xa9bf7bfdU, /* stp  x29, x30, [sp, #-16]! */
+            0xd63f0020U, /* blr  x1                  */
+            0xa8c17bfdU, /* ldp  x29, x30, [sp], #16 */
+            0xd2800000U, /* mov  x0, #0              */
+            0xd65f03c0U, /* ret                      */
+        };
+        uc_mem_write(eng.uc, kPthreadOnceTramp, po_tramp, sizeof(po_tramp));
         if (uc_hook_add(eng.uc, &eng.stub_hook, UC_HOOK_CODE, (void *)stub_dispatcher, &eng, kStubBase, kStubBase + kStubSize - 1) != UC_ERR_OK ||
             uc_hook_add(eng.uc, &eng.unmapped_hook, UC_HOOK_MEM_UNMAPPED, (void *)unmapped_mem_hook, &eng, 1, 0) != UC_ERR_OK) {
             os_log_error(g_log, "fuxi-sapd: uc_hook_add failed");
@@ -881,11 +944,13 @@ struct SapService {
         for (uint64_t fn : corefp->init_funcs) eng.call(fn);
         for (uint64_t fn : storeapi->init_funcs) eng.call(fn);
 
-        fn_load = storeapi->exports["N8jdR29h"];
-        fn_init = storeapi->exports["cp2g1b9ro"];
-        fn_exch = storeapi->exports["Mib5yocT"];
-        fn_sign = storeapi->exports["Fc3vhtJDvr"];
-        fn_tear = storeapi->exports["IPaI1oem5iL"];
+        fn_load           = storeapi->exports["N8jdR29h"];
+        fn_set_android_id = storeapi->exports["bsawCXd"];
+        fn_init           = storeapi->exports["cp2g1b9ro"];
+        fn_exch           = storeapi->exports["Mib5yocT"];
+        fn_sign           = storeapi->exports["Fc3vhtJDvr"];
+        fn_tear           = storeapi->exports["IPaI1oem5iL"];
+        fn_dispose        = storeapi->exports["jEHf8Xzsv8K"];
         if (!fn_load || !fn_init || !fn_exch || !fn_sign) {
             os_log_error(g_log, "fuxi-sapd: missing libstoreapi.so SAP exports");
             reset_engine_locked();
@@ -906,6 +971,19 @@ struct SapService {
             return false;
         }
 
+        char aid[17];
+        load_or_create_android_id(aid);
+        if (fn_set_android_id) {
+            uint64_t aid_g = eng.alloc_cstr(aid);
+            if (!aid_g) {
+                os_log_error(g_log, "fuxi-sapd: SAP guest alloc failed (android_id)");
+                reset_engine_locked();
+                return false;
+            }
+            (void)eng.call(fn_set_android_id, aid_g, 16ULL);
+            eng.gfree(aid_g);
+        }
+
         FairPlayHWInfo hw;
         load_or_create_hwid(hw);
         hw_g = eng.gmalloc(sizeof(hw));
@@ -917,8 +995,8 @@ struct SapService {
         uc_mem_write(eng.uc, hw_g, &hw, sizeof(hw));
 
         engine_ready = true;
-        os_log_error(g_log, "fuxi-sapd: Unicorn ARM64 SAP engine ready (hwid=%02x%02x%02x%02x%02x%02x)",
-                     hw.id[0], hw.id[1], hw.id[2], hw.id[3], hw.id[4], hw.id[5]);
+        os_log_error(g_log, "fuxi-sapd: Unicorn ARM64 SAP engine ready (hwid=%02x%02x%02x%02x%02x%02x aid=%{public}.4s...)",
+                     hw.id[0], hw.id[1], hw.id[2], hw.id[3], hw.id[4], hw.id[5], aid);
         return true;
     }
 
@@ -1041,6 +1119,7 @@ struct SapService {
 
         if (rc != 0 || !out1_p || out1_len == 0) {
             os_log_error(g_log, "fuxi-sapd: FairPlaySAPExchange step1 failed rc=%d len=%u rv=%d", rc, out1_len, rv1);
+            if (out1_p) dispose_guest_buf(out1_p);
             eng.gfree(out_ptr_g);
             eng.gfree(out_len_g);
             eng.gfree(ret_val_g);
@@ -1049,7 +1128,7 @@ struct SapService {
         }
         std::vector<uint8_t> req1(out1_len);
         uc_mem_read(eng.uc, out1_p, req1.data(), out1_len);
-        eng.gfree(out1_p);
+        dispose_guest_buf(out1_p);
 
         NSData *reqPlist = [NSPropertyListSerialization dataWithPropertyList:@{
             @"sign-sap-setup-buffer": [NSData dataWithBytes:req1.data() length:req1.size()]
@@ -1095,7 +1174,7 @@ struct SapService {
         uc_mem_read(eng.uc, out_ptr_g, &out2_p, 8);
         uc_mem_read(eng.uc, ret_val_g, &rv2, 4);
         eng.gfree(serv_g);
-        if (out2_p) eng.gfree(out2_p);
+        if (out2_p) dispose_guest_buf(out2_p);
         eng.gfree(out_ptr_g);
         eng.gfree(out_len_g);
         eng.gfree(ret_val_g);
@@ -1158,7 +1237,7 @@ struct SapService {
             if (rc == 0 && sig_p && sig_len > 0) {
                 sig_out.resize(sig_len);
                 uc_mem_read(eng.uc, sig_p, sig_out.data(), sig_len);
-                eng.gfree(sig_p);
+                dispose_guest_buf(sig_p);
                 signed_count++;
                 if (signed_count <= 10 || (signed_count % 25) == 0) {
                     os_log_error(g_log, "fuxi-sapd: signed #%llu (%zu B -> %u B)",
@@ -1166,7 +1245,7 @@ struct SapService {
                 }
                 ok = true;
             } else {
-                if (sig_p) eng.gfree(sig_p);
+                if (sig_p) dispose_guest_buf(sig_p);
                 os_log_error(g_log, "fuxi-sapd: FairPlaySAPSign attempt=%d failed rc=%d len=%u; resetting session",
                              attempt, rc, sig_len);
                 teardown_sap_locked();
