@@ -587,16 +587,31 @@ jobs:
         working-directory: device
         env:
           FP_ENGINES_URL: ${{ inputs.fp_engines_url || secrets.FUXI_FP_ENGINES_URL }}
+          FP_ENGINES_KEY: ${{ secrets.FUXI_FP_ENGINES_KEY }}
           GH_TOKEN: ${{ secrets.FUXI_FP_ENGINES_TOKEN || github.token }}
         run: |
           command -v cmake >/dev/null || { echo "cmake missing; do not brew-install on macos-15-intel" >&2; exit 1; }
           archive="$RUNNER_TEMP/fp-engines-archive"
-          if [[ "$FP_ENGINES_URL" == https://api.github.com/* ]]; then
-            curl -fsSL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/octet-stream" "$FP_ENGINES_URL" -o "$archive"
+          if [[ "$FP_ENGINES_URL" == https://github.com/pubglite55/UniXNU-nuwa/releases/download/* ]]; then
+            curl -fsSL "$FP_ENGINES_URL" -o "$archive"
+          elif [[ "$FP_ENGINES_URL" == https://api.github.com/* ]]; then
+            hdr="$RUNNER_TEMP/fp-engines.hdr"
+            code=$(curl -sS -D "$hdr" -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/octet-stream" "$FP_ENGINES_URL")
+            loc=$(awk 'tolower($1)=="location:"{sub(/\r$/,"",$2); print $2; exit}' "$hdr")
+            rm -f "$hdr"
+            if [ "$code" != "302" ] || [ -z "$loc" ]; then
+              echo "GitHub asset redirect failed: HTTP $code" >&2
+              exit 1
+            fi
+            curl -fsSL "$loc" -o "$archive"
           elif [[ "$FP_ENGINES_URL" == https://github.com/* ]]; then
             curl -fsSL -H "Authorization: Bearer $GH_TOKEN" "$FP_ENGINES_URL" -o "$archive"
           else
             curl -fsSL "$FP_ENGINES_URL" -o "$archive"
+          fi
+          if python3 -c 'import sys; sys.exit(0 if open(sys.argv[1],"rb").read(8)==b"NUWAENC1" else 1)' "$archive"; then
+            python3 scripts/nuwa-asset-crypt.py decrypt --input "$archive" --output "$archive.dec" --key-env FP_ENGINES_KEY
+            mv "$archive.dec" "$archive"
           fi
           python3 scripts/extract-fp-engines.py "$archive" "$RUNNER_TEMP/fp-engines"
           rm -f "$archive"
