@@ -1,0 +1,82 @@
+name: Host gates
+
+on:
+  push:
+    branches: [a-track-ios18, main]
+    paths:
+      - ".github/workflows/host-gates.yml"
+      - ".github/dependabot.yml"
+      - "board.toml"
+      - "feeds.toml"
+      - "configs/**"
+      - "dts/**"
+      - "patches/**"
+      - "unixnu-patches/**"
+      - "package/**"
+      - "drivers/**"
+      - "scripts/**"
+      - "porting.toml"
+  pull_request:
+    paths:
+      - ".github/**"
+      - "board.toml"
+      - "feeds.toml"
+      - "configs/**"
+      - "dts/**"
+      - "patches/**"
+      - "unixnu-patches/**"
+      - "package/**"
+      - "drivers/**"
+      - "scripts/**"
+      - "porting.toml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: host-gates-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  host-gates:
+    name: Host checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out device repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install optional host tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes device-tree-compiler
+
+      - name: Run pre-push host gates
+        shell: bash
+        run: |
+          set -o pipefail
+          python3 scripts/pre-push-check.py --skip-porting-record 2>&1 | tee host-gates.log
+          {
+            echo "## Host gates"
+            echo
+            echo '```text'
+            tail -n 40 host-gates.log
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload host-gate log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: host-gates-${{ github.sha }}
+          path: host-gates.log
+          if-no-files-found: ignore
+          retention-days: 14

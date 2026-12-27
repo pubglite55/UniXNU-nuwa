@@ -1,0 +1,11 @@
+# Default review owner for the single-maintainer device port.
+* @pubglite55
+
+# Changes here affect CI trust, device identity, or patch ordering.
+.github/ @pubglite55
+board.toml @pubglite55
+feeds.toml @pubglite55
+porting.toml @pubglite55
+patches/ @pubglite55
+unixnu-patches/ @pubglite55
+scripts/ @pubglite55

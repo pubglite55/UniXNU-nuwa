@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Private vulnerability report
+    url: https://github.com/pubglite55/UniXNU-nuwa/security/advisories/new
+    about: Report security vulnerabilities privately instead of opening a public issue.
+  - name: Project Wiki
+    url: https://github.com/pubglite55/UniXNU-nuwa/wiki
+    about: Read the project setup, profile, CI, and bring-up documentation.

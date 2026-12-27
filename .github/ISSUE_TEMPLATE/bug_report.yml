@@ -1,0 +1,61 @@
+name: Bug report
+description: Report a reproducible issue in a specific nuwa profile or build.
+title: "[bug] "
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Include only non-sensitive logs. Never paste tokens, private keys, installation seeds, or personal device identifiers.
+  - type: dropdown
+    id: profile
+    attributes:
+      label: OS profile
+      options:
+        - iOS 18.6.2 / 22G100 / a-track-ios18
+        - iOS 27.0.1 / 24A446
+        - Shared tooling or documentation
+    validations:
+      required: true
+  - type: input
+    id: revision
+    attributes:
+      label: Source revision
+      description: Full commit SHA or tag.
+    validations:
+      required: true
+  - type: input
+    id: ci-run
+    attributes:
+      label: GitHub Actions run
+      description: URL or run ID, if a build was involved.
+  - type: textarea
+    id: observed
+    attributes:
+      label: Observed behavior
+      description: What happened, including the exact command or UI path.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Reproduction and evidence
+      description: Add sanitized logs, artifact hashes, and whether the result is host-, CI-, boot-, or device-verified.
+    validations:
+      required: true
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Submission checks
+      options:
+        - label: I removed tokens, private keys, seeds, credentials, and personal identifiers.
+          required: true
+        - label: I stated the exact profile and source revision.
+          required: true

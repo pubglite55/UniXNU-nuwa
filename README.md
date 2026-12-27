@@ -1,5 +1,10 @@
 # UniXNU nuwa
 
+[![Host gates](https://github.com/pubglite55/UniXNU-nuwa/actions/workflows/host-gates.yml/badge.svg?branch=a-track-ios18)](https://github.com/pubglite55/UniXNU-nuwa/actions/workflows/host-gates.yml)
+[![Porting record](https://github.com/pubglite55/UniXNU-nuwa/actions/workflows/porting-record.yml/badge.svg?branch=a-track-ios18)](https://github.com/pubglite55/UniXNU-nuwa/actions/workflows/porting-record.yml)
+[![Package](https://github.com/pubglite55/UniXNU-nuwa/actions/workflows/package.yml/badge.svg?branch=a-track-ios18)](https://github.com/pubglite55/UniXNU-nuwa/actions/workflows/package.yml)
+[![Wiki](https://img.shields.io/badge/docs-Wiki-2ea44f)](https://github.com/pubglite55/UniXNU-nuwa/wiki)
+
 Board support for Xiaomi 13 Pro (`nuwa`, Qualcomm SM8550). This repository owns board configuration, peripherals, firmware selection, partition layout, and image packaging. Shared SM8550 support belongs to [UniXNU-sm8550-common](https://github.com/UniXNU/UniXNU-sm8550-common); generic tools and OS profiles belong to [UniXNU](https://github.com/UniXNU/UniXNU).
 
 ## Project history and current target
