@@ -487,7 +487,7 @@ workflows:
 
                 pairs = {
                     "NUWA_FILESET_CACHE_KEY": f"fileset-ref-v1-{os_prof}-macos-{arch}-{xcode_key}-{unixnu_sha}-{fs_hash}",
-                    "NUWA_RUNTIME_CACHE_KEY": f"runtime-v1-{os_prof}-macos-{arch}-{xcode_key}-{unixnu_sha}-{nm_sha}-{rt_hash}",
+                    "NUWA_RUNTIME_CACHE_KEY": f"runtime-v2-{os_prof}-macos-{arch}-{xcode_key}-{unixnu_sha}-{nm_sha}-{rt_hash}",
                     "NUWA_UEFI_CACHE_KEY": f"uefi-v1-macos-{arch}-{xcode_key}-{uefi_sha}-{uefi_hash}",
                 }
                 for k, v in pairs.items():
@@ -803,6 +803,11 @@ workflows:
                 if [ "${NUWA_INIT_DATA:-false}" = "true" ] && [ ! -f "$seed" ]; then
                   args+=(--init-data)
                 fi
+                tree_dir="../UniXNU/out/nuwa/${OS_PROFILE}/${DEFCONFIG_STEM}/tree"
+                if [ -d "$tree_dir/build/mesa-tu-${RUNTIME_TARGET}" ] && [ ! -f "$tree_dir/build/mesa-tu-${RUNTIME_TARGET}.cross" ]; then
+                  echo "Removing cached mesa-tu-${RUNTIME_TARGET} missing .cross file"
+                  rm -rf "$tree_dir/build/mesa-tu-${RUNTIME_TARGET}"
+                fi
 
                 echo "== package.sh start $(date -u +%Y-%m-%dT%H:%M:%SZ) =="
                 scripts/package.sh "${args[@]}"
@@ -884,6 +889,7 @@ workflows:
                   "$TREE/.cache/mesa-work" \
                   "$TREE/.cache/mesa-venv" \
                   "$TREE/build/mesa-tu-${RUNTIME_TARGET}" \
+                  "$TREE/build/mesa-tu-${RUNTIME_TARGET}.cross" \
                   "$TREE/build/mesa-compiler-host" \
                   "$TREE/build/native-metal-plugin-${RUNTIME_TARGET}/cargo-target" \
                   "$TREE/build/native-metal-plugin-${RUNTIME_TARGET}/rust-source-stamp.json" \
@@ -1027,6 +1033,7 @@ workflows:
                 $BITRISE_SOURCE_DIR/UniXNU/out/nuwa/$OS_PROFILE/$DEFCONFIG_STEM/tree/.cache/mesa-work
                 $BITRISE_SOURCE_DIR/UniXNU/out/nuwa/$OS_PROFILE/$DEFCONFIG_STEM/tree/.cache/mesa-venv
                 $BITRISE_SOURCE_DIR/UniXNU/out/nuwa/$OS_PROFILE/$DEFCONFIG_STEM/tree/build/mesa-tu-$RUNTIME_TARGET
+                $BITRISE_SOURCE_DIR/UniXNU/out/nuwa/$OS_PROFILE/$DEFCONFIG_STEM/tree/build/mesa-tu-$RUNTIME_TARGET.cross
                 $BITRISE_SOURCE_DIR/UniXNU/out/nuwa/$OS_PROFILE/$DEFCONFIG_STEM/tree/build/mesa-compiler-host
                 $BITRISE_SOURCE_DIR/UniXNU/out/nuwa/$OS_PROFILE/$DEFCONFIG_STEM/tree/build/native-metal-plugin-$RUNTIME_TARGET/cargo-target
                 $BITRISE_SOURCE_DIR/UniXNU/out/nuwa/$OS_PROFILE/$DEFCONFIG_STEM/tree/build/native-metal-plugin-$RUNTIME_TARGET/rust-source-stamp.json

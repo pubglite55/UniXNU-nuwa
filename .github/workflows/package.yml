@@ -549,11 +549,12 @@ jobs:
             UniXNU/out/nuwa/${{ steps.vars.outputs.os_profile }}/${{ steps.vars.outputs.defconfig }}/tree/.cache/mesa-work
             UniXNU/out/nuwa/${{ steps.vars.outputs.os_profile }}/${{ steps.vars.outputs.defconfig }}/tree/.cache/mesa-venv
             UniXNU/out/nuwa/${{ steps.vars.outputs.os_profile }}/${{ steps.vars.outputs.defconfig }}/tree/build/mesa-tu-${{ steps.vars.outputs.runtime_target }}
+            UniXNU/out/nuwa/${{ steps.vars.outputs.os_profile }}/${{ steps.vars.outputs.defconfig }}/tree/build/mesa-tu-${{ steps.vars.outputs.runtime_target }}.cross
             UniXNU/out/nuwa/${{ steps.vars.outputs.os_profile }}/${{ steps.vars.outputs.defconfig }}/tree/build/mesa-compiler-host
             UniXNU/out/nuwa/${{ steps.vars.outputs.os_profile }}/${{ steps.vars.outputs.defconfig }}/tree/build/native-metal-plugin-${{ steps.vars.outputs.runtime_target }}/cargo-target
             UniXNU/out/nuwa/${{ steps.vars.outputs.os_profile }}/${{ steps.vars.outputs.defconfig }}/tree/build/native-metal-plugin-${{ steps.vars.outputs.runtime_target }}/rust-source-stamp.json
             ~/.cargo/registry/cache
-          key: runtime-v1-${{ steps.vars.outputs.os_profile }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode.outputs.id }}-${{ steps.pins.outputs.unixnu_sha }}-${{ steps.pins.outputs.nativemetal_sha }}-${{ hashFiles('device/board.toml', 'device/patches/nativemetal/**', 'device/unixnu-patches/0003-*.patch', 'device/unixnu-patches/0014-*.patch', 'UniXNU/scripts/build-native-metal-plugin.py', 'UniXNU/scripts/build-turnip-darwin.py', 'UniXNU/scripts/data/adreno-compiler-inputs.json') }}
+          key: runtime-v2-${{ steps.vars.outputs.os_profile }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode.outputs.id }}-${{ steps.pins.outputs.unixnu_sha }}-${{ steps.pins.outputs.nativemetal_sha }}-${{ hashFiles('device/board.toml', 'device/patches/nativemetal/**', 'device/unixnu-patches/0003-*.patch', 'device/unixnu-patches/0014-*.patch', 'UniXNU/scripts/build-native-metal-plugin.py', 'UniXNU/scripts/build-turnip-darwin.py', 'UniXNU/scripts/data/adreno-compiler-inputs.json') }}
       - name: restore uefi build cache
         id: uefi-cache
         uses: actions/cache/restore@v4
@@ -815,7 +816,7 @@ jobs:
         run: |
           tree="UniXNU/out/nuwa/${{ steps.vars.outputs.os_profile }}/${{ steps.vars.outputs.defconfig }}/tree"
           rt="${{ steps.vars.outputs.runtime_target }}"
-          kb=$(du -sk "$tree/.cache/mesa-work" "$tree/.cache/mesa-venv" "$tree/build/mesa-tu-$rt" "$tree/build/mesa-compiler-host" "$tree/build/native-metal-plugin-$rt/cargo-target" "$tree/build/native-metal-plugin-$rt/rust-source-stamp.json" "$HOME/.cargo/registry/cache" 2>/dev/null | awk '{s+=$1} END {print s+0}')
+          kb=$(du -sk "$tree/.cache/mesa-work" "$tree/.cache/mesa-venv" "$tree/build/mesa-tu-$rt" "$tree/build/mesa-tu-$rt.cross" "$tree/build/mesa-compiler-host" "$tree/build/native-metal-plugin-$rt/cargo-target" "$tree/build/native-metal-plugin-$rt/rust-source-stamp.json" "$HOME/.cargo/registry/cache" 2>/dev/null | awk '{s+=$1} END {print s+0}')
           echo "runtime-cache-kib=$kb (cap=1572864 KiB / 1536 MiB)"
           if [ "$kb" -gt 0 ] && [ "$kb" -le 1572864 ]; then
             echo "save=yes" >> "$GITHUB_OUTPUT"
@@ -830,6 +831,7 @@ jobs:
             UniXNU/out/nuwa/${{ steps.vars.outputs.os_profile }}/${{ steps.vars.outputs.defconfig }}/tree/.cache/mesa-work
             UniXNU/out/nuwa/${{ steps.vars.outputs.os_profile }}/${{ steps.vars.outputs.defconfig }}/tree/.cache/mesa-venv
             UniXNU/out/nuwa/${{ steps.vars.outputs.os_profile }}/${{ steps.vars.outputs.defconfig }}/tree/build/mesa-tu-${{ steps.vars.outputs.runtime_target }}
+            UniXNU/out/nuwa/${{ steps.vars.outputs.os_profile }}/${{ steps.vars.outputs.defconfig }}/tree/build/mesa-tu-${{ steps.vars.outputs.runtime_target }}.cross
             UniXNU/out/nuwa/${{ steps.vars.outputs.os_profile }}/${{ steps.vars.outputs.defconfig }}/tree/build/mesa-compiler-host
             UniXNU/out/nuwa/${{ steps.vars.outputs.os_profile }}/${{ steps.vars.outputs.defconfig }}/tree/build/native-metal-plugin-${{ steps.vars.outputs.runtime_target }}/cargo-target
             UniXNU/out/nuwa/${{ steps.vars.outputs.os_profile }}/${{ steps.vars.outputs.defconfig }}/tree/build/native-metal-plugin-${{ steps.vars.outputs.runtime_target }}/rust-source-stamp.json
