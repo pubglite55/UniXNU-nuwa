@@ -610,20 +610,24 @@ workflows:
                 import hashlib, os, pathlib, urllib.request
                 runtime = pathlib.Path(os.environ['OS_PROFILE']) / os.environ['DEFCONFIG_STEM'] / 'runtime'
                 path = pathlib.Path('UniXNU/out/nuwa') / runtime / 'data.dbr'
-                url = (os.environ.get('DATA_SEED_URL') or '').strip()
+                url = (os.environ.get('DATA_SEED_URL') or os.environ.get('BITRISEIO_DATA_DBR_URL') or '').strip()
                 digest = (os.environ.get('DATA_SEED_SHA256') or '').strip().lower()
                 if url:
-                    if not url.startswith('https://') or len(digest) != 64 or any(c not in '0123456789abcdef' for c in digest):
-                        raise SystemExit('DATA_SEED_URL requires HTTPS and 64-hex DATA_SEED_SHA256')
+                    if not url.startswith('https://'):
+                        raise SystemExit('DATA_SEED_URL / BITRISEIO_DATA_DBR_URL requires HTTPS')
+                    if digest and (len(digest) != 64 or any(c not in '0123456789abcdef' for c in digest)):
+                        raise SystemExit('DATA_SEED_SHA256 must be 64 hex chars')
+                    if not digest and os.environ.get('DATA_SEED_URL'):
+                        raise SystemExit('DATA_SEED_URL requires 64-hex DATA_SEED_SHA256')
                     with urllib.request.urlopen(url, timeout=120) as source:
                         data = source.read(64 * 1024 * 1024 + 1)
-                    if len(data) > 64 * 1024 * 1024 or hashlib.sha256(data).hexdigest() != digest:
+                    if len(data) > 64 * 1024 * 1024 or (digest and hashlib.sha256(data).hexdigest() != digest):
                         raise SystemExit('Seed size or SHA-256 mismatch')
                     if path.exists() and path.read_bytes() != data:
                         raise SystemExit('Saved seed differs; preserve and inspect it instead of replacing this installation')
                     path.parent.mkdir(parents=True, exist_ok=True)
                     path.write_bytes(data)
-                    print(f'Loaded Data seed from DATA_SEED_URL ({len(data)} bytes)')
+                    print(f'Loaded Data seed ({len(data)} bytes, sha256={hashlib.sha256(data).hexdigest()})')
                 elif path.is_file():
                     print(f'Using restored Data seed from cache: {path} ({path.stat().st_size} bytes)')
                 if not path.is_file() and os.environ.get('NUWA_INIT_DATA') != 'true':
