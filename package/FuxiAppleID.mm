@@ -431,23 +431,104 @@ static BOOL fuxi_load_absinthe_relay(char *hostOut, size_t hostCap, uint16_t *po
     return NO;
 }
 
+static BOOL fuxi_host_equals_localhost(const char *host) {
+    static const char kName[] = "localhost";
+    if (!host) return NO;
+    for (size_t i = 0; i < sizeof(kName); ++i) {
+        unsigned char c = (unsigned char)host[i];
+        if (c >= 'A' && c <= 'Z') c = (unsigned char)(c - 'A' + 'a');
+        if (c != (unsigned char)kName[i]) return NO;
+    }
+    return YES;
+}
+
+static BOOL fuxi_is_loopback_host(const char *host) {
+    if (!host || !host[0]) return NO;
+    if (fuxi_host_equals_localhost(host)) return YES;
+    struct in_addr v4 = {0};
+    if (inet_pton(AF_INET, host, &v4) == 1) {
+        return (ntohl(v4.s_addr) >> 24) == 127u;
+    }
+    struct in6_addr v6 = {0};
+    return inet_pton(AF_INET6, host, &v6) == 1 && IN6_IS_ADDR_LOOPBACK(&v6);
+}
+
 static int fuxi_connect_timeout(const char *host, uint16_t port, int timeout_ms, int *errOut) {
     if (errOut) *errOut = 0;
-    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (!host || !host[0]) {
+        if (errOut) *errOut = EINVAL;
+        return -1;
+    }
+    const BOOL loopback = fuxi_is_loopback_host(host);
+    int family = AF_INET;
+    struct sockaddr_storage storage = {0};
+    socklen_t addrlen = 0;
+    if (loopback) {
+        if (fuxi_host_equals_localhost(host)) {
+            struct sockaddr_in *a4 = (struct sockaddr_in *)&storage;
+            a4->sin_len = sizeof(*a4);
+            a4->sin_family = AF_INET;
+            a4->sin_port = htons(port);
+            a4->sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            addrlen = sizeof(*a4);
+        } else {
+            struct in6_addr v6 = {0};
+            if (inet_pton(AF_INET6, host, &v6) == 1) {
+                struct sockaddr_in6 *a6 = (struct sockaddr_in6 *)&storage;
+                a6->sin6_len = sizeof(*a6);
+                a6->sin6_family = AF_INET6;
+                a6->sin6_port = htons(port);
+                a6->sin6_addr = v6;
+                family = AF_INET6;
+                addrlen = sizeof(*a6);
+            } else {
+                struct sockaddr_in *a4 = (struct sockaddr_in *)&storage;
+                a4->sin_len = sizeof(*a4);
+                a4->sin_family = AF_INET;
+                a4->sin_port = htons(port);
+                if (inet_pton(AF_INET, host, &a4->sin_addr) != 1) {
+                    if (errOut) *errOut = EINVAL;
+                    return -1;
+                }
+                addrlen = sizeof(*a4);
+            }
+        }
+    } else {
+        struct sockaddr_in *a4 = (struct sockaddr_in *)&storage;
+        a4->sin_len = sizeof(*a4);
+        a4->sin_family = AF_INET;
+        a4->sin_port = htons(port);
+        if (inet_pton(AF_INET, host, &a4->sin_addr) != 1) {
+            if (errOut) *errOut = EINVAL;
+            return -1;
+        }
+        addrlen = sizeof(*a4);
+    }
+    int fd = socket(family, SOCK_STREAM, 0);
     if (fd < 0) {
         if (errOut) *errOut = errno;
         return -1;
     }
     int one = 1;
     setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
-    struct sockaddr_in addr = {};
-    addr.sin_len = sizeof(addr);
-    addr.sin_family = AF_INET;
-    addr.sin_port = htons(port);
-    if (inet_pton(AF_INET, host, &addr.sin_addr) != 1) {
-        if (errOut) *errOut = EINVAL;
-        close(fd);
-        return -1;
+    if (loopback) {
+        /* Sandboxed daemons such as accountsd deny the poll syscall (xnu syscall 230),
+         * while blocking loopback connect is allowed and returns immediately. */
+        if (timeout_ms <= 0) timeout_ms = 1;
+        struct timeval tv = {timeout_ms / 1000, (timeout_ms % 1000) * 1000};
+        if (tv.tv_sec == 0 && tv.tv_usec == 0) tv.tv_usec = 1000;
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+        int rc;
+        do {
+            rc = connect(fd, (struct sockaddr *)&storage, addrlen);
+        } while (rc != 0 && errno == EINTR);
+        if (rc != 0) {
+            if (errOut) *errOut = errno;
+            close(fd);
+            return -1;
+        }
+        return fd;
     }
     int flags = fcntl(fd, F_GETFL, 0);
     if (flags < 0 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) != 0) {
@@ -455,7 +536,7 @@ static int fuxi_connect_timeout(const char *host, uint16_t port, int timeout_ms,
         close(fd);
         return -1;
     }
-    int rc = connect(fd, (struct sockaddr *)&addr, sizeof(addr));
+    int rc = connect(fd, (struct sockaddr *)&storage, addrlen);
     if (rc != 0) {
         if (errno != EINPROGRESS) {
             if (errOut) *errOut = errno;
@@ -1868,11 +1949,11 @@ static NSData *fuxi_sapd_sign(NSData *payload) {
             }
             return sig;
         }
-        __atomic_store_n(&gSapdDeadUntilMs, nowMs + 5000LL, __ATOMIC_RELAXED);
+        __atomic_store_n(&gSapdDeadUntilMs, fuxi_monotonic_ms() + 5000LL, __ATOMIC_RELAXED);
     }
 
     /* 2. Forward via unsandboxed on-device fuxi-anisetted (127.0.0.1:6969/mescal-sign -> sapd/relay). */
-    if (nowMs < __atomic_load_n(&gMescalRelayDeadUntilMs, __ATOMIC_RELAXED)) {
+    if (fuxi_monotonic_ms() < __atomic_load_n(&gMescalRelayDeadUntilMs, __ATOMIC_RELAXED)) {
         return nil;
     }
     NSData *sig = fuxi_http_request_raw("127.0.0.1", 6969, "POST", "/mescal-sign", payload, 2000, 25, &st2, &err2);
@@ -1899,7 +1980,7 @@ static NSData *fuxi_sapd_sign(NSData *payload) {
             }
         }
     }
-    __atomic_store_n(&gMescalRelayDeadUntilMs, nowMs + 5000LL, __ATOMIC_RELAXED);
+    __atomic_store_n(&gMescalRelayDeadUntilMs, fuxi_monotonic_ms() + 5000LL, __ATOMIC_RELAXED);
     if (__atomic_fetch_add(&gMescalLogCnt, 1u, __ATOMIC_RELAXED) < 20u) {
         os_log_error(gLog, "FuxiMescal[%s]: sign failed (%lu B, sapd=%d/%d ani=%d/%d relay=%d/%d)",
                      getprogname() ?: "?", (unsigned long)payload.length,

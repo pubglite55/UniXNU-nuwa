@@ -1,8 +1,8 @@
 diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
-index 407f2f6..dafbf04 100644
+index f8b8c03..551c83d 100644
 --- a/bsd/kern/kern_exec.c
 +++ b/bsd/kern/kern_exec.c
-@@ -7941,6 +7941,152 @@ done:
+@@ -7946,6 +7946,269 @@ done:
  		kfree_data(path, 256);
  	}
  }
@@ -17,8 +17,14 @@ index 407f2f6..dafbf04 100644
 + * MobileAsset bootstrap whose catalog URL is refused (HTTP 403) and SpringBoard shows Waiting or Unable to Install.
 + * Once, the 38 containers are moved to Application.placeholders.bak (keeping any other container), with a marker under
 + * /private/var/db; every boot, the empty /private/var/ngpu/empty directory is bound read-only over
-+ * /System/Library/AppPlaceholders. Neither failures nor a missing source panic: status (bit 0 containers quarantined,
-+ * bit 1 AppPlaceholders hidden) and the first error go to the boot log. The UUIDs are the 22G100 seed's placeholders. */
++ * /System/Library/AppPlaceholders. The same 22G100 first boot also left a persistent appstored install queue for those
++ * placeholder system apps in the system data container's Documents/Persistence/storeSystem.db (29 SYS rows with
++ * bootstrapped=1, phase=10); the container quarantine does not touch it, and every boot appstored retries the refused
++ * MobileAsset catalog (MAAssetQuery failed with error 2) and logs the waiting installations every 35 ms. Once, the three
++ * storeSystem.db files under /private/var/containers/Data/System/<uuid>/Documents/Persistence are moved aside with their
++ * own marker; appstored then starts with an empty queue. Neither failures nor a missing source panic: status (bit 0
++ * containers quarantined, bit 1 AppPlaceholders hidden, bit 2 appstored queue quarantined) and the first error go to
++ * the boot log. The UUIDs are the 22G100 seed's placeholders. */
 +volatile int native_staged_placeholder_status = -1;
 +volatile int native_staged_placeholder_moved = 0;
 +volatile int native_staged_placeholder_error = 0;
@@ -30,6 +36,99 @@ index 407f2f6..dafbf04 100644
 +	int error = copyout(path, request.path, strlen(path) + 1);
 +	if (!error) {
 +		error = mkdir(p, &request, &result);
++	}
++	return error;
++}
++/* appstored keeps its install queue in Documents/Persistence/storeSystem.db of its system data container (under
++ * /private/var/containers/Data/System; the container name is a UUID made with the Data store, so it is searched for, not
++ * named). The SYS rows queued for the 22G100 placeholders survive the bundle container quarantine and keep
++ * SystemAppBootstrapTask retrying com.apple.MobileAsset.SystemApp (HTTP 403) while the scheduler reports the waiting
++ * installations every 35 ms. Once, the database and its -wal/-shm sidecars are renamed to *.placeholder-q; appstored
++ * rebuilds an empty database and no installed app or user data is touched. ENOENT and ENOTDIR (a file where a directory
++ * is expected) are ignored; any other error is returned so the caller can leave its marker unset and the next boot
++ * retries. Reaching either of the two filename bounds is ENOSPC, never a silent truncation. */
++static int
++native_staged_placeholder_appstored(proc_t p, user_addr_t scratch)
++{
++	static const char containers_dir[] = "/private/var/containers/Data/System";
++	static const char persistence[] = "/Documents/Persistence";
++	static const char renamed[] = ".placeholder-q";
++	static const char *const names[] = {"storeSystem.db", "storeSystem.db-wal", "storeSystem.db-shm"};
++	char (*containers)[64] = kalloc_data(512 * 64, Z_WAITOK);
++	char (*files)[64] = kalloc_data(16 * 64, Z_WAITOK);
++	char *from = kalloc_data(256, Z_WAITOK);
++	char *to = kalloc_data(256, Z_WAITOK);
++	unsigned count = 0;
++	int error = 0;
++	if (!containers || !files || !from || !to) {
++		error = ENOMEM;
++		goto done;
++	}
++	error = native_ls_store_names(containers_dir, "", containers, 512, &count);
++	if (error == ENOENT || error == ENOTDIR) {
++		error = 0;
++	}
++	if (error) {
++		goto done;
++	}
++	if (count == 512) {
++		error = ENOSPC;
++		goto done;
++	}
++	for (unsigned i = 0; i < count; ++i) {
++		unsigned n = 0;
++		int list_error;
++		snprintf(from, 256, "%s/%s%s", containers_dir, containers[i], persistence);
++		list_error = native_ls_store_names(from, "storeSystem.db", files, 16, &n);
++		if (list_error) {
++			/* Only a missing path or a non-directory entry is ordinary; keep any real error (EACCES, EIO, ...) and leave
++			 * the first one so no marker is written and the next boot retries. */
++			if (list_error != ENOENT && list_error != ENOTDIR && !error) {
++				error = list_error;
++			}
++			continue;
++		}
++		if (n == 16) {
++			if (!error) {
++				error = ENOSPC;
++			}
++			continue;
++		}
++		for (unsigned j = 0; j < n; ++j) {
++			struct rename_args request;
++			int32_t result = 0;
++			int rename_error;
++			if (strcmp(files[j], names[0]) && strcmp(files[j], names[1]) && strcmp(files[j], names[2])) {
++				continue;
++			}
++			snprintf(from, 256, "%s/%s%s/%s", containers_dir, containers[i], persistence, files[j]);
++			snprintf(to, 256, "%s/%s%s/%s%s", containers_dir, containers[i], persistence, files[j], renamed);
++			rename_error = copyout(from, scratch + 0xc00, strlen(from) + 1);
++			if (!rename_error) {
++				rename_error = copyout(to, scratch + 0xd00, strlen(to) + 1);
++			}
++			if (!rename_error) {
++				request.from = scratch + 0xc00;
++				request.to = scratch + 0xd00;
++				rename_error = rename(p, &request, &result);
++			}
++			if (rename_error && rename_error != ENOENT && !error) {
++				error = rename_error;
++			}
++		}
++	}
++done:
++	if (containers) {
++		kfree_data(containers, 512 * 64);
++	}
++	if (files) {
++		kfree_data(files, 16 * 64);
++	}
++	if (from) {
++		kfree_data(from, 256);
++	}
++	if (to) {
++		kfree_data(to, 256);
 +	}
 +	return error;
 +}
@@ -81,6 +180,7 @@ index 407f2f6..dafbf04 100644
 +	static const char backup[] = "/private/var/containers/Bundle/Application.placeholders.bak";
 +	static const char empty[] = "/private/var/ngpu/empty";
 +	static const char placeholders[] = "/System/Library/AppPlaceholders";
++	static const char appstored_marker[] = "/private/var/db/.unixnu-appstored-bootstrap-quarantine";
 +	uint32_t enabled = 0;
 +	int status = 0, first_error = 0, error = 0;
 +	vfs_context_t ctx;
@@ -133,6 +233,23 @@ index 407f2f6..dafbf04 100644
 +			first_error = error;
 +		}
 +	}
++	/* Quarantine the install queue appstored kept from the placeholders (see native_staged_placeholder_appstored). */
++	if (!vnode_lookup(appstored_marker, 0, &vp, ctx)) {
++		vnode_put(vp);
++		status |= 4;
++	} else {
++		error = native_staged_placeholder_appstored(p, scratch);
++		if (!error) {
++			error = native_gpu_addon_write(appstored_marker, (const uint8_t *)"1\n", 2, 0644, ctx);
++			if (error <= 0) {
++				error = 0;
++				status |= 4;
++			}
++		}
++		if (error && !first_error) {
++			first_error = error;
++		}
++	}
 +	/* Hide the OS placeholder directory from lsd on every boot, like the cryptex and addon bind mounts. */
 +	error = native_gpu_addon_parents(p, scratch, empty);
 +	if (!error) {
@@ -155,7 +272,7 @@ index 407f2f6..dafbf04 100644
  static void
  native_gpu_addon_prepare(proc_t p, user_addr_t scratch)
  {
-@@ -8529,6 +8675,7 @@ native_owner_data_prepare(proc_t p, user_addr_t scratch)
+@@ -8535,6 +8798,7 @@ native_owner_data_prepare(proc_t p, user_addr_t scratch)
  	    strcmp(vfs_statfs(data_mount)->f_fstypename, "apfs")) error = EINVAL;
  	if (!error) native_owner_data_stage = 4;
  	if (!error) native_gpu_addon_prepare(p, scratch);

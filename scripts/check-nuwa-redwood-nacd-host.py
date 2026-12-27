@@ -195,6 +195,31 @@ def check_fuxi_appleid():
         'gRoles = kRolePush;' in lines[i]
         for i in range(apsd_index, min(apsd_index + 3, len(lines)))),
          'FuxiAppleID.mm getprogname apsd branch must set gRoles = kRolePush')
+    need('fuxi_host_equals_localhost' in text and 'fuxi_is_loopback_host' in text and
+         'IN6_IS_ADDR_LOOPBACK' in text and 'inet_pton(AF_INET6' in text,
+         'FuxiAppleID.mm missing loopback host detection for 127.0.0.1 / ::1 / localhost')
+    fn_start = text.find('static int fuxi_connect_timeout(')
+    need(fn_start >= 0, 'FuxiAppleID.mm missing fuxi_connect_timeout')
+    fn_end = text.find('\n}\n', fn_start)
+    need(fn_end > fn_start, 'FuxiAppleID.mm fuxi_connect_timeout function end not found')
+    fn_body = text[fn_start:fn_end]
+    need('fuxi_is_loopback_host(host)' in fn_body,
+         'FuxiAppleID.mm fuxi_connect_timeout must classify loopback hosts')
+    loop_at = fn_body.find('if (loopback) {', fn_body.find('SO_NOSIGPIPE'))
+    need(loop_at >= 0, 'FuxiAppleID.mm fuxi_connect_timeout missing loopback connect branch')
+    loop_ret = fn_body.find('return fd;', loop_at)
+    need(loop_ret > loop_at, 'FuxiAppleID.mm loopback connect branch must return fd before poll')
+    loop_block = fn_body[loop_at:loop_ret + len('return fd;')]
+    need('connect(' in loop_block and 'SO_RCVTIMEO' in loop_block and 'SO_SNDTIMEO' in loop_block,
+         'FuxiAppleID.mm loopback connect must use blocking connect with SO_RCVTIMEO/SO_SNDTIMEO')
+    need('poll(' not in loop_block and 'O_NONBLOCK' not in loop_block and 'fcntl(' not in loop_block,
+         'FuxiAppleID.mm loopback connect must not use O_NONBLOCK, fcntl or poll')
+    need('errno == EINTR' in loop_block,
+         'FuxiAppleID.mm loopback connect must retry on EINTR')
+    need('poll(&pfd' in fn_body[loop_ret:],
+         'FuxiAppleID.mm non-loopback connect must retain the poll timeout path')
+    need('st2 == 0 || st2 == 404' in text and 'st2 == 0 || st2 == 404 || st2 == 503' not in text,
+         'FuxiAppleID.mm sapd signing fallback must keep the configured relay path for errors/404 only')
 
 
 def check_xnu_patch():
