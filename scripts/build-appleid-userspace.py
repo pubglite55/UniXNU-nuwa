@@ -78,7 +78,7 @@ def main():
     parser.add_argument('--fp-install-dylib', type=Path, default=None,
                         help='Optional prebuilt libNuwaFairPlayInstall.dylib arm64e dylib')
     parser.add_argument('--fp-daemon-plist', type=Path, default=None,
-                        help='Optional com.nuwa.redwood-fpd.plist launchd job')
+                        help='Optional org.unixnu.redwood.fpd.plist launchd job')
     parser.add_argument('--cellular-agent-bin', type=Path, default=None,
                         help='Optional prebuilt signed qcom-cellular daemon for pdp_ip0 configd publication')
     args = parser.parse_args()
@@ -402,10 +402,10 @@ def main():
         fp_plist_src = args.fp_daemon_plist.expanduser().resolve()
         if not fp_plist_src.is_file():
             raise SystemExit(f'Missing FairPlay launchd plist: {fp_plist_src}')
-        fp_plist_dst = daemons_dir / 'com.nuwa.redwood-fpd.plist'
+        fp_plist_dst = daemons_dir / 'org.unixnu.redwood.fpd.plist'
         shutil.copy2(fp_plist_src, fp_plist_dst)
         directories['daemons'] = 'daemons'
-        files['daemons/com.nuwa.redwood-fpd.plist'] = hashlib.sha256(fp_plist_dst.read_bytes()).hexdigest()
+        files['daemons/org.unixnu.redwood.fpd.plist'] = hashlib.sha256(fp_plist_dst.read_bytes()).hexdigest()
 
     if args.cellular_agent_bin is not None:
         cellular_ent = out / 'cellular-agent-entitlements.plist'

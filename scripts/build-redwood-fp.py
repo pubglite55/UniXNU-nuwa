@@ -23,7 +23,7 @@ C_TARGET = 'arm64-apple-ios18.0'
 DYLIB_TARGET = 'arm64e-apple-ios18.0'
 STORE_INSTALL_NAME = '/usr/lib/libNuwaFairPlayStore.dylib'
 INSTALL_INSTALL_NAME = '/usr/lib/libNuwaFairPlayInstall.dylib'
-LAUNCHD_LABEL = 'com.nuwa.redwood-fpd'
+LAUNCHD_LABEL = 'org.unixnu.redwood.fpd'
 DAEMON_PATH = '/usr/libexec/redwood_fpd'
 STATE_DIR = '/private/var/db/fuxi-redwood-adi/fairplay'
 
@@ -135,6 +135,8 @@ def validate_plan() -> None:
         raise SystemExit('Unexpected FairPlay Store install name')
     if INSTALL_INSTALL_NAME != '/usr/lib/libNuwaFairPlayInstall.dylib':
         raise SystemExit('Unexpected FairPlay Install install name')
+    if not LAUNCHD_LABEL.startswith('org.unixnu.'):
+        raise SystemExit('Redwood fpd launchd label must start with org.unixnu.')
     if LAUNCHD_JOB.get('Label') != LAUNCHD_LABEL or LAUNCHD_JOB.get('ProgramArguments') != [DAEMON_PATH]:
         raise SystemExit('Invalid Redwood fpd launchd job')
     if (LAUNCHD_JOB.get('UserName') != 'root' or LAUNCHD_JOB.get('RunAtLoad') is not True or
@@ -386,7 +388,7 @@ def main() -> None:
         store.name: verify_install_name(store, STORE_INSTALL_NAME),
         install.name: verify_install_name(install, INSTALL_INSTALL_NAME),
     }
-    job_path = daemons_dir / 'com.nuwa.redwood-fpd.plist'
+    job_path = daemons_dir / f'{LAUNCHD_LABEL}.plist'
     job_path.write_bytes(plistlib.dumps(LAUNCHD_JOB, sort_keys=True))
 
     artifacts = {}

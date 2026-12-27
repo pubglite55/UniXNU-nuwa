@@ -725,7 +725,7 @@ jobs:
           NUWA_FPD_BIN: ${{ steps.vars.outputs.os_profile == 'ios-18.6.2-22G100' && format('{0}/redwood-fp/bin/redwood_fpd', runner.temp) || '' }}
           NUWA_FP_STORE_DYLIB: ${{ steps.vars.outputs.os_profile == 'ios-18.6.2-22G100' && format('{0}/redwood-fp/lib/libNuwaFairPlayStore.dylib', runner.temp) || '' }}
           NUWA_FP_INSTALL_DYLIB: ${{ steps.vars.outputs.os_profile == 'ios-18.6.2-22G100' && format('{0}/redwood-fp/lib/libNuwaFairPlayInstall.dylib', runner.temp) || '' }}
-          NUWA_FP_DAEMON_PLIST: ${{ steps.vars.outputs.os_profile == 'ios-18.6.2-22G100' && format('{0}/redwood-fp/daemons/com.nuwa.redwood-fpd.plist', runner.temp) || '' }}
+          NUWA_FP_DAEMON_PLIST: ${{ steps.vars.outputs.os_profile == 'ios-18.6.2-22G100' && format('{0}/redwood-fp/daemons/org.unixnu.redwood.fpd.plist', runner.temp) || '' }}
           NUWA_CELLULAR_AGENT_BIN: ${{ steps.vars.outputs.os_profile == 'ios-18.6.2-22G100' && inputs.baseband == true && format('{0}/nuwa-cellular/qcom-cellular', runner.temp) || '' }}
         run: |
           args=(--os "$OS_PROFILE" --uefi ../uefi-nuwa)
