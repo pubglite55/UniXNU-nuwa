@@ -467,7 +467,7 @@ index 0000000..0000000
 +nuwa_minimac_proc_is_app_store(proc_t p)
 +{
 +	unsigned int category = 0u;
-+	return nuwa_minimac_enabled != 0u && p != PROC_NULL &&
++	return nuwa_minimac_enabled != 0u && p != PROC_NULL && p != kernproc &&
 +	    csproc_get_validation_category(p, &category) == 0 &&
 +	    category == NM_VALCAT_APP_STORE;
 +}
@@ -734,15 +734,25 @@ diff --git a/bsd/conf/files b/bsd/conf/files
 
  bsd/dev/monotonic.c         optional config_cpu_counters
 
-diff --git a/bsd/kern/bsd_init.c b/bsd/kern/bsd_init.c
---- a/bsd/kern/bsd_init.c
-+++ b/bsd/kern/bsd_init.c
-@@ -1241,6 +1241,8 @@
-
- 	/* Initialize signal state for process 0. */
- 	bsd_init_kprintf("calling siginit\n");
-+	extern void nuwa_minimac_init(void);
+diff --git a/osfmk/kern/startup.c b/osfmk/kern/startup.c
+--- a/osfmk/kern/startup.c
++++ b/osfmk/kern/startup.c
+@@ -160,6 +160,7 @@
+ #if CONFIG_MACF
+ #include <security/mac_mach_internal.h>
+ #if CONFIG_VNGUARD
+ extern void vnguard_policy_init(void);
+ #endif
++extern void nuwa_minimac_init(void);
+ #endif
+@@ -800,8 +801,10 @@
+ #if CONFIG_MACF
+ 	kernel_bootstrap_log("mac_policy_initmach");
+ 	mac_policy_initmach();
+ #if CONFIG_VNGUARD
+ 	kernel_bootstrap_log("vnguard_policy_init");
+ 	vnguard_policy_init();
+ #endif
++	kernel_bootstrap_log("nuwa_minimac_init");
 +	nuwa_minimac_init();
- 	siginit(kernproc);
-
- 	bsd_init_kprintf("calling bsd_utaskbootstrap\n");
+ #endif

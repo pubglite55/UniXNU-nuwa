@@ -1,0 +1,42 @@
+diff --git a/osfmk/arm64/arm_vm_init.c b/osfmk/arm64/arm_vm_init.c
+--- a/osfmk/arm64/arm_vm_init.c
++++ b/osfmk/arm64/arm_vm_init.c
+@@ -249,6 +249,8 @@
+ 
+ SECURITY_READ_ONLY_LATE(static vm_offset_t)   segDATAB;
+ SECURITY_READ_ONLY_LATE(static unsigned long) segSizeDATA;
++SECURITY_READ_ONLY_LATE(static vm_offset_t)   segNATIVERODATAB;
++SECURITY_READ_ONLY_LATE(static unsigned long) segSizeNATIVERODATA;
+ 
+ #if XNU_MONITOR
+ SECURITY_READ_ONLY_LATE(vm_offset_t)          segPPLDATAB;
+@@ -1461,6 +1463,10 @@
+ 
+ 	/* DATA segment will remain RWNX */
+ 	arm_vm_page_granular_RWNX(segDATAB, segSizeDATA, ARM64_GRANULE_ALLOW_BLOCK | ARM64_GRANULE_ALLOW_HINT);
++	if (segNATIVERODATAB && segSizeNATIVERODATA) {
++		/* Split native __TEXT read-only sections emitted by XnuPrelink (__NATIVE_RODATA). */
++		arm_vm_page_granular_RNX(segNATIVERODATAB, segSizeNATIVERODATA, ARM64_GRANULE_ALLOW_BLOCK | ARM64_GRANULE_ALLOW_HINT);
++	}
+ #if XNU_MONITOR
+ 	arm_vm_page_granular_RWNX(segPPLDATAB, segSizePPLDATA, ARM64_GRANULE_ALLOW_BLOCK | ARM64_GRANULE_ALLOW_HINT);
+ #endif
+@@ -2049,6 +2055,7 @@
+ 	segPPLDATACONSTB = (vm_offset_t) getsegdatafromheader(&_mh_execute_header, "__PPLDATA_CONST", &segSizePPLDATACONST);
+ #endif
+ 	segDATAB         = (vm_offset_t) getsegdatafromheader(&_mh_execute_header, "__DATA", &segSizeDATA);
++	segNATIVERODATAB = (vm_offset_t) getsegdatafromheader(&_mh_execute_header, "__NATIVE_RODATA", &segSizeNATIVERODATA);
+ #if XNU_MONITOR
+ 	segPPLDATAB      = (vm_offset_t) getsegdatafromheader(&_mh_execute_header, "__PPLDATA", &segSizePPLDATA);
+ #endif
+@@ -2454,6 +2461,10 @@
+ 	if (segTEXTB <= addr && addr < (segTEXTB + segSizeTEXT)) {
+ 		return true;
+ 	}
++	if (segNATIVERODATAB && segSizeNATIVERODATA &&
++	    segNATIVERODATAB <= addr && addr < (segNATIVERODATAB + segSizeNATIVERODATA)) {
++		return true;
++	}
+ 	if (segTEXTEXECB <= addr && addr < (segTEXTEXECB + segSizeTEXTEXEC)) {
+ 		return true;
+ 	}
