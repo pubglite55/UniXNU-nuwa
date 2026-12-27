@@ -150,6 +150,42 @@ def main():
             raise SystemExit(f"NuwaBasebandProbe.cpp missing {needle}")
     if 'PE_parse_boot_argn("baseband"' not in probe:
         raise SystemExit("NuwaBasebandProbe.cpp does not gate on the baseband= boot argument")
+    for needle in ('baseband-data', 'baseband-ims', 'baseband-ims-sim2',
+                   'nuwa_baseband_stage_enabled', 'cfg.enable_wan = nuwa_baseband_stage_enabled',
+                   'cfg.enable_ims = nuwa_baseband_stage_enabled'):
+        if needle not in probe:
+            raise SystemExit(f"NuwaBasebandProbe.cpp missing explicit Stage 3/4 gate: {needle}")
+    if 'gCfg.enable_ims && sdx70BoolFlag("sdx70-dcm", true)' not in mpss:
+        raise SystemExit("QcomSdx70Mpss.cpp must keep IMS DCM behind the board's explicit enable_ims gate")
+    if 'smmuUnlockBridge, nullptr, 0u, 1' not in mpss:
+        raise SystemExit("QcomSdx70Mpss.cpp must require SMMU lock before IPA context-bank selection")
+
+    cellular_build = (ROOT / "scripts" / "build-nuwa-cellular-userspace.py").read_text(encoding="utf-8")
+    cellular_source = (DRV / "userspace" / "QcomCellularAgent.mm").read_text(encoding="utf-8")
+    appleid_build = (ROOT / "scripts" / "build-appleid-userspace.py").read_text(encoding="utf-8")
+    runtime_patch = (ROOT / "unixnu-patches" / "0007-nuwa-ios18-appsync-appleid-runtime.patch").read_text(encoding="utf-8")
+    workflow = (ROOT / ".github" / "workflows" / "package.yml").read_text(encoding="utf-8")
+    for needle in ("arm64e-apple-ios18.0", "CoreTelephony", "SystemConfiguration", "-lz",
+                   "org.unixnu.qcom.cellular", "/usr/libexec/qcom-cellular", "--check-only"):
+        if needle not in cellular_build:
+            raise SystemExit(f"cellular userland builder missing {needle}")
+    cellular_service = (DRV / "commcenter" / "MarbleCellularService.h").read_text(encoding="utf-8")
+    for needle in ("pdp_ip0", "SCDynamicStoreSetMultiple", "qcom_bbfw_stage_preboot_ex", "MARBLE_NET_REPORT"):
+        if needle not in cellular_source:
+            raise SystemExit(f"QcomCellularAgent.mm missing network/configd integration {needle}")
+    if '"kern.marble_cellular"' not in cellular_service:
+        raise SystemExit("MarbleCellularService.h missing kern.marble_cellular config handoff")
+    for needle in ("--cellular-agent-bin", "bin/qcom-cellular", "daemons/org.unixnu.qcom.cellular.plist",
+                   "'cellular_agent': args.cellular_agent_bin is not None"):
+        if needle not in appleid_build:
+            raise SystemExit(f"build-appleid-userspace.py missing cellular staging {needle}")
+    for needle in ("NUWA_CELLULAR_AGENT_BIN", "--cellular-agent-bin"):
+        if needle not in runtime_patch:
+            raise SystemExit(f"runtime patch missing cellular handoff {needle}")
+    for needle in ("build nuwa cellular configd agent", "build-nuwa-cellular-userspace.py",
+                   "NUWA_CELLULAR_AGENT_BIN:", "inputs.baseband == true"):
+        if needle not in workflow:
+            raise SystemExit(f"package.yml missing cellular CI integration or Stage 1B gate {needle}")
     legacy = (PKG / "LegacyDisplayProbe.cpp").read_text(encoding="utf-8")
     if "nuwa_baseband_probe" not in legacy or "if (nuwa_baseband_probe) nuwa_baseband_probe();" not in legacy:
         raise SystemExit("LegacyDisplayProbe.cpp does not call the weak nuwa_baseband_probe hook")
@@ -172,7 +208,13 @@ def main():
         raise SystemExit("QcomSdx70Mpss.cpp calls sheng_scm_yielding without defining it or including ShengScm.h")
     print("PASS Stage 1B wiring (dedup + NuwaBasebandProbe + NUWA_BASEBAND=1)")
 
+    cellular_plan = subprocess.run(
+        [sys.executable, str(ROOT / "scripts" / "build-nuwa-cellular-userspace.py"), "--check-only"],
+        check=True, capture_output=True, text=True)
+    print(cellular_plan.stdout.strip())
+    print("PASS cellular userspace build/addon/launchd wiring (target binary awaits macOS CI)")
     print("PASS duplicate-symbol and strong-stub check (Sm8550Gcc.c sole lock owner)")
+
     print("PASS nuwa baseband host")
 
 

@@ -83,6 +83,11 @@ static void test_gate(void)
     CHECK(nuwa_baseband_start_decision(1, 1, 0, 1) == -22);
     CHECK(nuwa_baseband_start_decision(1, 1, 1, 0) == -16);
     CHECK(nuwa_baseband_start_decision(1, 1, 1, 1) == 1);
+    CHECK(nuwa_baseband_stage_enabled(0, 1, 1, 1) == 0);
+    CHECK(nuwa_baseband_stage_enabled(1, 0, 1, 1) == 0);
+    CHECK(nuwa_baseband_stage_enabled(1, 1, 0, 1) == 0);
+    CHECK(nuwa_baseband_stage_enabled(1, 1, 1, 0) == 0);
+    CHECK(nuwa_baseband_stage_enabled(1, 1, 1, 1) == 1);
     CHECK(nuwa_lite_job_disabled("com.apple.CommCenter", 20, 0) == 1);
     CHECK(nuwa_lite_job_disabled("com.apple.CommCenter", 20, 1) == 0);
     CHECK(nuwa_lite_job_disabled("com.apple.photoanalysisd", 24, 1) == 1);

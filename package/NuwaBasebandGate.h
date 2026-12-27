@@ -16,6 +16,14 @@ static inline int nuwa_baseband_enabled_value(int present, int value)
     return present && value != 0;
 }
 
+/* Deeper radio stages require both the baseband master gate and their own explicit opt-in. */
+static inline int nuwa_baseband_stage_enabled(int baseband_present, int baseband_value,
+                                               int stage_present, int stage_value)
+{
+    return nuwa_baseband_enabled_value(baseband_present, baseband_value) &&
+           nuwa_baseband_enabled_value(stage_present, stage_value);
+}
+
 /* 0 = do nothing (no MMIO, no SMMU, no SCM, no thread). -22 = missing cfg.
  * -16 = missing real sm8550_apps_smmu_lock callback. 1 = proceed. */
 static inline int nuwa_baseband_start_decision(int present, int value, int has_cfg, int has_lock)

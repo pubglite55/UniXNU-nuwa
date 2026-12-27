@@ -113,6 +113,7 @@ struct qcom_sdx70_config {
     struct qcom_sdx70_gnss_callbacks gnss;
     uint32_t smmu_output_bits;         /* 0 = auto from SMMU_IDR2 (36 or 40 on SM8550) */
     uint32_t cbs_chip_id;              /* 0 = QCOM_SDX70_DEFAULT_CHIP_ID (0x001FE0E1u) */
+    bool enable_ims;                   /* true = enable IMS DCM and SIM 1 IMS control */
     bool enable_ims_sim2;              /* true = enable DSDS IMS DCM on mux 6 (SIM 2) */
     bool enable_wan;                   /* true = bring up IPA v5.5 WAN QMAPv5 rings */
 };

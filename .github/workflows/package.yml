@@ -641,6 +641,13 @@ jobs:
             --cache-dir .cache/mbedtls-ios \
             --output-dir "$RUNNER_TEMP/redwood-fp" \
             --report "$RUNNER_TEMP/redwood-fp.report.json"
+      - name: build nuwa cellular configd agent
+        if: steps.vars.outputs.os_profile == 'ios-18.6.2-22G100' && inputs.baseband == true
+        working-directory: device
+        run: |
+          python3 scripts/build-nuwa-cellular-userspace.py \
+            --output-dir "$RUNNER_TEMP/nuwa-cellular" \
+            --report "$RUNNER_TEMP/nuwa-cellular.report.json"
       - name: enable usb debug serial mode
         if: ${{ inputs.usb_debug }}
         working-directory: device
@@ -719,6 +726,7 @@ jobs:
           NUWA_FP_STORE_DYLIB: ${{ steps.vars.outputs.os_profile == 'ios-18.6.2-22G100' && format('{0}/redwood-fp/lib/libNuwaFairPlayStore.dylib', runner.temp) || '' }}
           NUWA_FP_INSTALL_DYLIB: ${{ steps.vars.outputs.os_profile == 'ios-18.6.2-22G100' && format('{0}/redwood-fp/lib/libNuwaFairPlayInstall.dylib', runner.temp) || '' }}
           NUWA_FP_DAEMON_PLIST: ${{ steps.vars.outputs.os_profile == 'ios-18.6.2-22G100' && format('{0}/redwood-fp/daemons/com.nuwa.redwood-fpd.plist', runner.temp) || '' }}
+          NUWA_CELLULAR_AGENT_BIN: ${{ steps.vars.outputs.os_profile == 'ios-18.6.2-22G100' && inputs.baseband == true && format('{0}/nuwa-cellular/qcom-cellular', runner.temp) || '' }}
         run: |
           args=(--os "$OS_PROFILE" --uefi ../uefi-nuwa)
           seed="../UniXNU/out/nuwa/${OS_PROFILE}/${DEFCONFIG_STEM}/runtime/data.dbr"

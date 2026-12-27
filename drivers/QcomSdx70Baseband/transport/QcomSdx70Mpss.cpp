@@ -1064,7 +1064,7 @@ static int ipaActivateSmmuV55(uint32_t smem_item_off, uint32_t smem_item_size)
         return -ENOMEM;
     }
     const qcom_apps_smmu_io io = { nullptr, smmuReadBridge, smmuWriteBridge,
-                                   smmuLockBridge, smmuUnlockBridge };
+                                   smmuLockBridge, smmuUnlockBridge, nullptr, 0u, 1 };
     const uint16_t sid = QCOM_IPA_V55_SID_AP;
     int rc = qcom_apps_smmu_pick(&io, &sid, nullptr, 1u, &ipaSmmuDom);
     dv[1] = rc;
@@ -2538,7 +2538,7 @@ static void initRuntimeFlags()
     native_xigua_voice2[37] = -1;
     for (unsigned i = 7u; i < 28u; ++i) native_xigua_voice2[i] = -1;
 
-    native_xigua_dcm[0]  = sdx70BoolFlag("sdx70-dcm", true) ? 1 : 0;
+    native_xigua_dcm[0]  = (gCfg.enable_ims && sdx70BoolFlag("sdx70-dcm", true)) ? 1 : 0;
     native_xigua_ims[0]  = (native_xigua_dcm[0] && sdx70BoolFlag("sdx70-ims", true)) ? 1 : 0;
     native_xigua_ims2[0] = (gCfg.enable_ims_sim2 && native_xigua_ims[0] && sdx70BoolFlag("sdx70-ims2", true)) ? 1 : 0;
 

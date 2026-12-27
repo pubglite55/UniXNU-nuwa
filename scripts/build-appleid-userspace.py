@@ -79,6 +79,8 @@ def main():
                         help='Optional prebuilt libNuwaFairPlayInstall.dylib arm64e dylib')
     parser.add_argument('--fp-daemon-plist', type=Path, default=None,
                         help='Optional com.nuwa.redwood-fpd.plist launchd job')
+    parser.add_argument('--cellular-agent-bin', type=Path, default=None,
+                        help='Optional prebuilt signed qcom-cellular daemon for pdp_ip0 configd publication')
     args = parser.parse_args()
 
     out = args.output.resolve()
@@ -405,6 +407,29 @@ def main():
         directories['daemons'] = 'daemons'
         files['daemons/com.nuwa.redwood-fpd.plist'] = hashlib.sha256(fp_plist_dst.read_bytes()).hexdigest()
 
+    if args.cellular_agent_bin is not None:
+        cellular_ent = out / 'cellular-agent-entitlements.plist'
+        cellular_ent.write_bytes(plistlib.dumps({'com.apple.private.security.no-container': True}))
+        cellular_dst = bin_dir / 'qcom-cellular'
+        cdhashes['qcom-cellular'] = stage_signed_binary(
+            args.cellular_agent_bin, cellular_dst, 'org.unixnu.qcom.cellular', cellular_ent)
+        directories['wifi-bin'] = 'bin'
+        files['bin/qcom-cellular'] = hashlib.sha256(cellular_dst.read_bytes()).hexdigest()
+        cellular_job = {
+            'Label': 'org.unixnu.qcom.cellular',
+            'ProgramArguments': ['/usr/libexec/qcom-cellular'],
+            'RunAtLoad': True,
+            'KeepAlive': True,
+            'EnablePressuredExit': False,
+            'ProcessType': 'Adaptive',
+            'ThrottleInterval': 3,
+            'UserName': 'root',
+        }
+        cellular_job_path = daemons_dir / 'org.unixnu.qcom.cellular.plist'
+        cellular_job_path.write_bytes(plistlib.dumps(cellular_job, sort_keys=True))
+        directories['daemons'] = 'daemons'
+        files['daemons/org.unixnu.qcom.cellular.plist'] = hashlib.sha256(cellular_job_path.read_bytes()).hexdigest()
+
     report = {
         'built': True,
         'target': args.target,
@@ -417,6 +442,7 @@ def main():
         'sapd': args.sapd_bin is not None,
         'nacd': args.nacd_bin is not None,
         'fp_engines': args.fp_engines_dir is not None,
+        'cellular_agent': args.cellular_agent_bin is not None,
     }
     (out / 'report.json').write_text(json.dumps(report, indent=2) + '\n')
     print(f'Staged Apple ID compatibility runtime ({clang_target}): {out}; '

@@ -518,11 +518,19 @@ void modemThread(void *, wait_result_t) {
     cfg.smmu.unlock = smmuUnlockCb;
     native_nuwa_baseband_stats[7] = (sm8550_apps_smmu_lock && sm8550_apps_smmu_unlock) ? 1 : 0;
 
-    // Stage 1B is MPSS PIL + QMI/SIM only: leave IPA WAN rules (Stage 3) and SIM2 IMS DCM (Stage 4) off.
+    int baseband = 0, data = 0, ims = 0, ims2 = 0;
+    const int baseband_present = PE_parse_boot_argn("baseband", &baseband, sizeof(baseband));
+    const int data_present = PE_parse_boot_argn("baseband-data", &data, sizeof(data));
+    const int ims_present = PE_parse_boot_argn("baseband-ims", &ims, sizeof(ims));
+    const int ims2_present = PE_parse_boot_argn("baseband-ims-sim2", &ims2, sizeof(ims2));
+
+    // Stage 1B remains the default. Data and IMS require separate explicit boot arguments.
     cfg.smmu_output_bits = 0; // auto from SMMU_IDR2
     cfg.cbs_chip_id = 0;      // baseband-chip-id= boot arg, else QCOM_SDX70_DEFAULT_CHIP_ID
-    cfg.enable_ims_sim2 = false;
-    cfg.enable_wan = false;
+    cfg.enable_ims = nuwa_baseband_stage_enabled(baseband_present, baseband, ims_present, ims);
+    cfg.enable_ims_sim2 = cfg.enable_ims &&
+        nuwa_baseband_stage_enabled(baseband_present, baseband, ims2_present, ims2);
+    cfg.enable_wan = nuwa_baseband_stage_enabled(baseband_present, baseband, data_present, data);
 
     native_nuwa_baseband_stats[0] = 2;
     const int rc = qcom_sdx70_start(&cfg);
