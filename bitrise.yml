@@ -19,10 +19,6 @@ app:
     - NUWA_BUILD_JOBS: "auto"
     - NUWA_IPSW_JOBS: "auto"
     - NUWA_CARGO_JOBS: "auto"
-    - NUWA_ABSINTHE_RELAY: ""
-    - DATA_SEED_URL: ""
-    - DATA_SEED_SHA256: ""
-    - FP_ENGINES_URL_OVERRIDE: ""
 
 workflows:
   extract_ios_sdk:
@@ -211,8 +207,10 @@ workflows:
                 FP_URL="${FP_ENGINES_URL_OVERRIDE:-${FUXI_FP_ENGINES_URL:-}}"
                 if [ "$OS_PROFILE" = "ios-18.6.2-22G100" ] && [ -n "$FP_URL" ]; then
                   envman add --key NUWA_FP_ENGINES_ENABLED --value "true"
+                  echo "secrets presence: fp_engines=yes data_seed_url=$([ -n "${DATA_SEED_URL:-}" ] && echo yes || echo no) data_seed_sha256=$([ -n "${DATA_SEED_SHA256:-}" ] && echo yes || echo no) github_token=$([ -n "${GITHUB_TOKEN:-}" ] && echo yes || echo no)"
                 else
                   envman add --key NUWA_FP_ENGINES_ENABLED --value "false"
+                  echo "secrets presence: fp_engines=no data_seed_url=$([ -n "${DATA_SEED_URL:-}" ] && echo yes || echo no) data_seed_sha256=$([ -n "${DATA_SEED_SHA256:-}" ] && echo yes || echo no) github_token=$([ -n "${GITHUB_TOKEN:-}" ] && echo yes || echo no)"
                 fi
 
                 envman add --key NUWA_RUSTUP_CACHE_KEY --value "rustup-1.98.0-v1-macos-${ARCH_TAG}"
@@ -882,14 +880,14 @@ workflows:
                 BUILT="$BITRISE_SOURCE_DIR/UniXNU/out/nuwa/${OS_PROFILE}/${DEFCONFIG_STEM}"
                 TREE="$BUILT/tree"
 
-                rt_kb="$(du -sk \
+                rt_kb="$( (du -sk \
                   "$TREE/.cache/mesa-work" \
                   "$TREE/.cache/mesa-venv" \
                   "$TREE/build/mesa-tu-${RUNTIME_TARGET}" \
                   "$TREE/build/mesa-compiler-host" \
                   "$TREE/build/native-metal-plugin-${RUNTIME_TARGET}/cargo-target" \
                   "$TREE/build/native-metal-plugin-${RUNTIME_TARGET}/rust-source-stamp.json" \
-                  "$HOME/.cargo/registry/cache" 2>/dev/null | awk '{s+=$1} END {print s+0}')"
+                  "$HOME/.cargo/registry/cache" 2>/dev/null || true) | awk '{s+=$1} END {print s+0}' )"
                 echo "runtime-cache-kib=${rt_kb} (cap=1572864 KiB / 1536 MiB)"
                 if [ "$rt_kb" -gt 0 ] && [ "$rt_kb" -le 1572864 ]; then
                   envman add --key NUWA_SAVE_RUNTIME_CACHE --value "yes"
@@ -909,7 +907,7 @@ workflows:
                   envman add --key NUWA_SAVE_FILESET_CACHE --value "no"
                 fi
 
-                uefi_kb="$(du -sk "$BITRISE_SOURCE_DIR/uefi-nuwa/Build" 2>/dev/null | awk '{s+=$1} END {print s+0}')"
+                uefi_kb="$( (du -sk "$BITRISE_SOURCE_DIR/uefi-nuwa/Build" 2>/dev/null || true) | awk '{s+=$1} END {print s+0}' )"
                 echo "uefi-cache-kib=${uefi_kb} (cap=1572864 KiB / 1536 MiB)"
                 if [ "$uefi_kb" -gt 0 ] && [ "$uefi_kb" -le 1572864 ]; then
                   envman add --key NUWA_SAVE_UEFI_CACHE --value "yes"
