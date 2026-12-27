@@ -6,7 +6,6 @@ project_type: other
 meta:
   bitrise.io:
     stack: osx-xcode-16.4.x
-    machine_type_id: g2.mac.medium
 
 app:
   envs:
@@ -607,7 +606,7 @@ workflows:
                 cd "$BITRISE_SOURCE_DIR"
 
                 python3 - <<'PY'
-                import hashlib, os, pathlib, urllib.request
+                import hashlib, os, pathlib, subprocess, tempfile, urllib.request
                 runtime = pathlib.Path(os.environ['OS_PROFILE']) / os.environ['DEFCONFIG_STEM'] / 'runtime'
                 path = pathlib.Path('UniXNU/out/nuwa') / runtime / 'data.dbr'
                 url = (os.environ.get('DATA_SEED_URL') or os.environ.get('BITRISEIO_DATA_DBR_URL') or '').strip()
@@ -621,6 +620,19 @@ workflows:
                         raise SystemExit('DATA_SEED_URL requires 64-hex DATA_SEED_SHA256')
                     with urllib.request.urlopen(url, timeout=120) as source:
                         data = source.read(64 * 1024 * 1024 + 1)
+                    if len(data) > 64 * 1024 * 1024:
+                        raise SystemExit('Seed size exceeds 64 MiB')
+                    if data[:8] == b'NUWAENC1':
+                        with tempfile.TemporaryDirectory() as td:
+                            enc_p = pathlib.Path(td) / 'seed.enc'
+                            dec_p = pathlib.Path(td) / 'seed.dbr'
+                            enc_p.write_bytes(data)
+                            dec_env = dict(os.environ, FP_ENGINES_KEY=os.environ.get('FUXI_FP_ENGINES_KEY', ''))
+                            subprocess.run([
+                                'python3', 'device/scripts/nuwa-asset-crypt.py', 'decrypt',
+                                '--input', str(enc_p), '--output', str(dec_p), '--key-env', 'FP_ENGINES_KEY',
+                            ], env=dec_env, check=True)
+                            data = dec_p.read_bytes()
                     if len(data) > 64 * 1024 * 1024 or (digest and hashlib.sha256(data).hexdigest() != digest):
                         raise SystemExit('Seed size or SHA-256 mismatch')
                     if path.exists() and path.read_bytes() != data:
