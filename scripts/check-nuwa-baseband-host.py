@@ -6,12 +6,15 @@ the imported fuxi protocol suite in a temporary directory. Does not flash,
 commit, or enable baseband.
 """
 import argparse
+import importlib.util
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 DRV = ROOT / "drivers" / "QcomSdx70Baseband"
@@ -212,6 +215,23 @@ def main():
         [sys.executable, str(ROOT / "scripts" / "build-nuwa-cellular-userspace.py"), "--check-only"],
         check=True, capture_output=True, text=True)
     print(cellular_plan.stdout.strip())
+    builder_path = ROOT / "scripts" / "build-nuwa-cellular-userspace.py"
+    builder_spec = importlib.util.spec_from_file_location("nuwa_cellular_builder_host_test", builder_path)
+    if builder_spec is None or builder_spec.loader is None:
+        raise SystemExit("could not load cellular userspace builder for CDHash regression test")
+    builder = importlib.util.module_from_spec(builder_spec)
+    builder_spec.loader.exec_module(builder)
+    expected_cdhash = "a" * 40
+    fake_codesign = SimpleNamespace(
+        returncode=0,
+        stdout="",
+        stderr=("Executable=qcom-cellular\n" f"CDHash={expected_cdhash}\n"),
+    )
+    with patch.object(builder.subprocess, "run", return_value=fake_codesign):
+        observed_cdhash = builder.cdhash_of(Path("qcom-cellular"))
+    if observed_cdhash != expected_cdhash:
+        raise SystemExit("cellular CDHash parser did not read codesign stderr")
+    print("PASS cellular CDHash parser reads codesign stderr")
     print("PASS cellular userspace build/addon/launchd wiring (target binary awaits macOS CI)")
     print("PASS duplicate-symbol and strong-stub check (Sm8550Gcc.c sole lock owner)")
 

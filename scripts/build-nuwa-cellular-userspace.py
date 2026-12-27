@@ -36,7 +36,13 @@ def validate_plan() -> None:
 
 
 def cdhash_of(binary: Path) -> str:
-    detail = run(["codesign", "--display", "--verbose=4", str(binary)], "codesign CDHash")
+    result = subprocess.run(
+        ["codesign", "--display", "--verbose=4", str(binary)],
+        capture_output=True, text=True)
+    if result.returncode:
+        detail = (result.stderr or result.stdout).strip()
+        raise SystemExit(f"codesign CDHash failed for {binary}:\n{detail}")
+    detail = result.stderr + "\n" + result.stdout
     match = re.search(r"^CDHash=([0-9a-f]{40})$", detail, re.M)
     if not match:
         raise SystemExit(f"Signed cellular agent has no CDHash: {binary}")
