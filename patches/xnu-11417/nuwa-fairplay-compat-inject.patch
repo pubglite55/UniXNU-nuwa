@@ -58,7 +58,15 @@ diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
  					static const char *const fuxi_appleid_targets[] = {
  						"/usr/libexec/mobileactivationd",
  						"/System/Library/PrivateFrameworks/AuthKit.framework/akd",
-@@ -6200,8 +6238,9 @@
+@@ -1393,6 +1431,7 @@
+ 							}
+ 						}
+ 					}
++					}
+ 				}
+ 				zfree(ZV_NAMEI, fpath);
+ 			}
+@@ -6200,8 +6239,9 @@
  	}
  
  #if DEVELOPMENT || DEBUG
@@ -70,7 +78,7 @@ diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
  		static const char prefix[] = "DYLD_INSERT_LIBRARIES=";
  		const size_t capacity = (size_t)(imgp->ip_strendp - imgp->ip_endargv) + sizeof(prefix) + strlen(library) + 2;
  		char *value = kalloc_data(capacity, Z_WAITOK);
-@@ -9712,7 +9751,7 @@
+@@ -9712,7 +9752,7 @@
  
  #if DEVELOPMENT || DEBUG
  	if (0 == error) {
@@ -79,7 +87,7 @@ diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
  		proc_lock(p);
  		if (fuxi_compat) {
  			p->p_lflag |= FUXI_P_LCOMPAT;
-@@ -9721,7 +9760,8 @@
+@@ -9721,7 +9761,8 @@
  		}
  		proc_unlock(p);
  		if (fuxi_compat) {
