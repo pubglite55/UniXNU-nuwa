@@ -134,7 +134,7 @@ def compile_iosstore_objects(cpp: Path, inc_dir: Path, sdk: str, obj_dir: Path) 
             raise RuntimeError(f'Failed to compile iOSStore source {rel}:\n{res.stderr.strip()}')
         return obj
 
-    workers = max(1, min(len(IOSSTORE_SRCS), os.cpu_count() or 4))
+    workers = max(1, min(len(IOSSTORE_SRCS), int(os.environ.get('NUWA_BUILD_JOBS', '2'))))
     with ThreadPoolExecutor(max_workers=workers) as pool:
         futures = [pool.submit(compile_one, rel) for rel in IOSSTORE_SRCS]
         objs = []

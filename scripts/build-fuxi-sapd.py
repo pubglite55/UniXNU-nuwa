@@ -184,8 +184,8 @@ def ensure_unicorn_archive(cache_dir: Path, sdk: str) -> tuple[Path, Path]:
         if 'HOST_AARCH64' not in cfg_text:
             cfg_h.write_text(cfg_text + '\n#define HOST_AARCH64 1\n', encoding='utf-8')
 
-        jobs = str(os.cpu_count() or 4)
-        subprocess.run(['cmake', '--build', str(build_dir), '--parallel', jobs], env=env, check=True)
+        jobs = max(1, int(os.environ.get('NUWA_BUILD_JOBS', '2')))
+        subprocess.run(['cmake', '--build', str(build_dir), '--parallel', str(jobs)], env=env, check=True)
 
         archives = [
             build_dir / 'libunicorn-static.a',

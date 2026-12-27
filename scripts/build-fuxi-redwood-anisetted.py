@@ -113,8 +113,8 @@ def build_mbedcrypto(work: Path, sdk: str, clang_target: str, out_lib: Path, out
         '-DUSE_STATIC_MBEDTLS_LIBRARY=ON',
     ], env=env, check=True)
 
-    jobs = str(os.cpu_count() or 4)
-    subprocess.run(['cmake', '--build', str(build_dir), '--target', 'mbedcrypto', '--parallel', jobs], env=env, check=True)
+    jobs = max(1, int(os.environ.get('NUWA_BUILD_JOBS', '2')))
+    subprocess.run(['cmake', '--build', str(build_dir), '--target', 'mbedcrypto', '--parallel', str(jobs)], env=env, check=True)
 
     built_lib = build_dir / 'library/libmbedcrypto.a'
     if not built_lib.is_file():
@@ -168,7 +168,7 @@ def build_apple_auth(work: Path, sdk: str, clang_target: str, mbed_inc: Path, pa
         ], check=True)
         return obj
 
-    workers = min(len(APPLE_AUTH_CORE_SOURCES), os.cpu_count() or 4)
+    workers = max(1, min(len(APPLE_AUTH_CORE_SOURCES), int(os.environ.get('NUWA_BUILD_JOBS', '2'))))
     with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as ex:
         objs = list(ex.map(compile_one, APPLE_AUTH_CORE_SOURCES))
 

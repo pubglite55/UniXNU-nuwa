@@ -1,0 +1,1061 @@
+format_version: "13"
+default_step_lib_source: https://github.com/bitrise-io/bitrise-steplib.git
+
+project_type: other
+
+meta:
+  bitrise.io:
+    stack: osx-xcode-16.4.x
+    machine_type_id: g2.mac.medium
+
+app:
+  envs:
+    - OS_PROFILE: "ios-18.6.2-22G100"
+    - NUWA_BASEBAND: "true"
+    - NUWA_REDWOOD_NACD: "true"
+    - NUWA_USB_DEBUG: "false"
+    - NUWA_INIT_DATA: "false"
+    - NUWA_BUILD_USERDATA_ROOT: "false"
+    - NUWA_RUN_HOST_TESTS: "false"
+    - NUWA_BUILD_JOBS: "auto"
+    - NUWA_IPSW_JOBS: "auto"
+    - NUWA_CARGO_JOBS: "auto"
+    - NUWA_ABSINTHE_RELAY: ""
+    - DATA_SEED_URL: ""
+    - DATA_SEED_SHA256: ""
+    - FP_ENGINES_URL_OVERRIDE: ""
+
+workflows:
+  extract_ios_sdk:
+    summary: Extract real Xcode iPhoneOS.sdk to private Bitrise artifact only (never committed to repo)
+    steps:
+      - script@1:
+          title: Package iPhoneOS.sdk as private tar.xz + SHA-256
+          inputs:
+            - content: |-
+                #!/usr/bin/env bash
+                set -euo pipefail
+
+                ls -d /Applications/Xcode*.app || true
+                SEL="$(python3 -c 'import glob,re; xs=glob.glob("/Applications/Xcode_16*.app"); print(max(xs, key=lambda p:[int(x) for x in re.findall(r"\d+", p)]) if xs else "")')"
+                if [ -n "$SEL" ]; then
+                  echo "Selecting $SEL"
+                  sudo xcode-select -s "$SEL/Contents/Developer"
+                fi
+
+                xcodebuild -version
+                xcrun clang --version
+
+                SDK_LINK="$(xcrun --sdk iphoneos --show-sdk-path)"
+                SDK_REAL="$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$SDK_LINK")"
+                if [ ! -d "$SDK_REAL" ]; then
+                  echo "Resolved iPhoneOS.sdk directory not found: $SDK_REAL" >&2
+                  exit 1
+                fi
+
+                MEM_BYTES="$(sysctl -n hw.memsize)"
+                MEM_GIB="$((MEM_BYTES / 1073741824))"
+                NCPU="$(sysctl -n hw.ncpu)"
+                if [ "$MEM_GIB" -le 8 ]; then
+                  XZ_THREADS=1
+                else
+                  XZ_THREADS=2
+                fi
+                echo "Host hw: ncpu=${NCPU} mem=${MEM_GIB}GiB xz_threads=${XZ_THREADS}"
+                echo "SDK link: $SDK_LINK"
+                echo "SDK real: $SDK_REAL"
+
+                mkdir -p "$BITRISE_DEPLOY_DIR"
+                OUT_TAR="$BITRISE_DEPLOY_DIR/iPhoneOS.sdk.tar.xz"
+                OUT_SHA="$BITRISE_DEPLOY_DIR/iPhoneOS.sdk.tar.xz.sha256"
+                OUT_INFO="$BITRISE_DEPLOY_DIR/iPhoneOS.sdk.info.txt"
+
+                SDK_PARENT="$(dirname "$SDK_REAL")"
+                SDK_BASE="$(basename "$SDK_REAL")"
+                COPYFILE_DISABLE=1 XZ_OPT="-T${XZ_THREADS} -6" \
+                  tar -C "$SDK_PARENT" -cJf "$OUT_TAR" "$SDK_BASE"
+
+                (cd "$BITRISE_DEPLOY_DIR" && shasum -a 256 "iPhoneOS.sdk.tar.xz" > "$OUT_SHA")
+                cat "$OUT_SHA"
+
+                {
+                  echo "timestamp_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+                  echo "sdk_link=$SDK_LINK"
+                  echo "sdk_real=$SDK_REAL"
+                  echo "sdk_base=$SDK_BASE"
+                  echo "sdk_version=$(xcrun --sdk iphoneos --show-sdk-version)"
+                  echo "sdk_build=$(xcrun --sdk iphoneos --show-sdk-build-version)"
+                  echo "archive_bytes=$(stat -f%z "$OUT_TAR")"
+                  echo "archive_sha256=$(awk '{print $1}' "$OUT_SHA")"
+                  echo "--- xcodebuild -version ---"
+                  xcodebuild -version
+                  echo "--- clang --version ---"
+                  xcrun clang --version
+                } > "$OUT_INFO"
+                cat "$OUT_INFO"
+
+      - deploy-to-bitrise-io@2:
+          title: Deploy iPhoneOS.sdk to private Bitrise Artifacts
+          inputs:
+            - deploy_path: "$BITRISE_DEPLOY_DIR"
+            - is_enable_public_page: "false"
+
+  build_nuwa:
+    summary: Full macOS build for Xiaomi 13 Pro (nuwa) iOS 18.6.2 (22G100) with 6 GB RAM concurrency throttling
+    steps:
+      - activate-ssh-key@4:
+          run_if: '{{getenv "SSH_RSA_PRIVATE_KEY" | ne ""}}'
+
+      - git-clone@8:
+          title: Clone UniXNU-nuwa into device/ with submodules
+          inputs:
+            - clone_into_dir: "$BITRISE_SOURCE_DIR/device"
+            - update_submodules: "yes"
+
+      - script@1:
+          title: Configure target profile, paths, and memory-aware concurrency
+          inputs:
+            - content: |-
+                #!/usr/bin/env bash
+                set -euo pipefail
+
+                git -C "$BITRISE_SOURCE_DIR/device" submodule update --init --recursive
+
+                OS_PROFILE="${OS_PROFILE:-ios-18.6.2-22G100}"
+                if [ "$OS_PROFILE" = "ios-27.0.1-24A446" ]; then
+                  DEFCONFIG_STEM="nuwa_ios27"
+                  SEED_PREFIX="nuwa-ios27-data-seed-v2"
+                  RUNTIME_TARGET="ios27"
+                else
+                  DEFCONFIG_STEM="nuwa_ios18"
+                  SEED_PREFIX="nuwa-ios18-data-seed-v2"
+                  RUNTIME_TARGET="ios18"
+                fi
+
+                if [ "${NUWA_BUILD_USERDATA_ROOT:-false}" = "true" ] || [ "${NUWA_INIT_DATA:-false}" = "true" ]; then
+                  BUILD_USERDATA="true"
+                else
+                  BUILD_USERDATA="false"
+                fi
+
+                MEM_BYTES="$(sysctl -n hw.memsize)"
+                MEM_GIB="$((MEM_BYTES / 1073741824))"
+                NCPU="$(sysctl -n hw.ncpu)"
+                PCPU="$(sysctl -n hw.physicalcpu)"
+
+                if [ "${NUWA_BUILD_JOBS:-auto}" = "auto" ]; then
+                  if [ "$MEM_GIB" -le 8 ]; then
+                    EFF_JOBS=2
+                    EFF_LTO_JOBS=2
+                  elif [ "$MEM_GIB" -le 16 ]; then
+                    EFF_JOBS=4
+                    EFF_LTO_JOBS=4
+                  else
+                    EFF_JOBS="$(( NCPU > 6 ? 6 : NCPU ))"
+                    EFF_LTO_JOBS="$(( NCPU > 8 ? 8 : NCPU ))"
+                  fi
+                else
+                  EFF_JOBS="${NUWA_BUILD_JOBS}"
+                  EFF_LTO_JOBS="${NUWA_BUILD_JOBS}"
+                fi
+
+                if [ "${NUWA_IPSW_JOBS:-auto}" = "auto" ]; then
+                  if [ "$MEM_GIB" -le 8 ]; then
+                    EFF_IPSW_JOBS=4
+                  elif [ "$MEM_GIB" -le 16 ]; then
+                    EFF_IPSW_JOBS=8
+                  else
+                    EFF_IPSW_JOBS=16
+                  fi
+                else
+                  EFF_IPSW_JOBS="${NUWA_IPSW_JOBS}"
+                fi
+
+                if [ "${NUWA_CARGO_JOBS:-auto}" = "auto" ]; then
+                  EFF_CARGO_JOBS="$EFF_JOBS"
+                else
+                  EFF_CARGO_JOBS="${NUWA_CARGO_JOBS}"
+                fi
+
+                NUWA_TEMP="$(mktemp -d "${TMPDIR:-/tmp}/nuwa-build.XXXXXX")"
+                ARCH_TAG="$(uname -m)"
+
+                echo "runner hw: ncpu=${NCPU} physicalcpu=${PCPU} memsize=${MEM_BYTES} (${MEM_GIB} GiB) arch=${ARCH_TAG}"
+                echo "effective concurrency: JOBS=${EFF_JOBS} LTO_JOBS=${EFF_LTO_JOBS} CARGO_BUILD_JOBS=${EFF_CARGO_JOBS} UNIXNU_IPSW_JOBS=${EFF_IPSW_JOBS}"
+                echo "profile: OS_PROFILE=${OS_PROFILE} DEFCONFIG_STEM=${DEFCONFIG_STEM} RUNTIME_TARGET=${RUNTIME_TARGET} BUILD_USERDATA=${BUILD_USERDATA}"
+                echo "flags: NUWA_BASEBAND=${NUWA_BASEBAND:-true} NUWA_REDWOOD_NACD=${NUWA_REDWOOD_NACD:-true} NUWA_USB_DEBUG=${NUWA_USB_DEBUG:-false} NUWA_RUN_HOST_TESTS=${NUWA_RUN_HOST_TESTS:-false}"
+
+                envman add --key OS_PROFILE --value "$OS_PROFILE"
+                envman add --key DEFCONFIG_STEM --value "$DEFCONFIG_STEM"
+                envman add --key SEED_PREFIX --value "$SEED_PREFIX"
+                envman add --key RUNTIME_TARGET --value "$RUNTIME_TARGET"
+                envman add --key BUILD_USERDATA --value "$BUILD_USERDATA"
+                envman add --key NUWA_TEMP --value "$NUWA_TEMP"
+                envman add --key ARCH_TAG --value "$ARCH_TAG"
+                envman add --key JOBS --value "$EFF_JOBS"
+                envman add --key NUWA_BUILD_JOBS --value "$EFF_JOBS"
+                envman add --key NUWA_LTO_MAKEJOBS --value "$EFF_LTO_JOBS"
+                envman add --key CMAKE_BUILD_PARALLEL_LEVEL --value "$EFF_JOBS"
+                envman add --key CARGO_BUILD_JOBS --value "$EFF_CARGO_JOBS"
+                envman add --key UNIXNU_IPSW_JOBS --value "$EFF_IPSW_JOBS"
+                envman add --key LLVM_PARALLEL_LINK_JOBS --value "1"
+
+                if ! [[ "${UNIXNU_UNIQUE_CHIP_ID:-}" =~ ^[0-9a-fA-F]{8}$ ]]; then
+                  echo "Set Bitrise Secret UNIXNU_UNIQUE_CHIP_ID: the platform seed of the device, 8 hex digits." >&2
+                  exit 1
+                fi
+
+                SEED_HASH="$(python3 -c 'import hashlib,os; print(hashlib.sha256(os.environ["UNIXNU_UNIQUE_CHIP_ID"].encode()).hexdigest()[:16])')"
+                DATA_CACHE_KEY="${SEED_PREFIX}-${SEED_HASH}-${OS_PROFILE}"
+                envman add --key NUWA_DATA_CACHE_KEY --value "$DATA_CACHE_KEY"
+
+                FP_URL="${FP_ENGINES_URL_OVERRIDE:-${FUXI_FP_ENGINES_URL:-}}"
+                if [ "$OS_PROFILE" = "ios-18.6.2-22G100" ] && [ -n "$FP_URL" ]; then
+                  envman add --key NUWA_FP_ENGINES_ENABLED --value "true"
+                else
+                  envman add --key NUWA_FP_ENGINES_ENABLED --value "false"
+                fi
+
+                envman add --key NUWA_RUSTUP_CACHE_KEY --value "rustup-1.98.0-v1-macos-${ARCH_TAG}"
+                UNICORN_HASH="$(shasum -a 256 "$BITRISE_SOURCE_DIR/device/scripts/build-fuxi-sapd.py" | awk '{print substr($1,1,16)}')"
+                IOSSTORE_HASH="$(shasum -a 256 "$BITRISE_SOURCE_DIR/device/scripts/build-redwood-nacd.py" | awk '{print substr($1,1,16)}')"
+                MBEDTLS_HASH="$(shasum -a 256 "$BITRISE_SOURCE_DIR/device/scripts/build-redwood-fp.py" | awk '{print substr($1,1,16)}')"
+                envman add --key NUWA_UNICORN_CACHE_KEY --value "nuwa-unicorn-ios-arm64-v1-${UNICORN_HASH}"
+                envman add --key NUWA_IOSSTORE_CACHE_KEY --value "nuwa-iosstore-nac-v1-9883225c-${IOSSTORE_HASH}"
+                envman add --key NUWA_MBEDTLS_CACHE_KEY --value "nuwa-mbedtls-ios-arm64-v1-${MBEDTLS_HASH}"
+
+      - script@1:
+          title: Apply device driver patches and optional host tests
+          inputs:
+            - content: |-
+                #!/usr/bin/env bash
+                set -euo pipefail
+
+                cd "$BITRISE_SOURCE_DIR/device/drivers/ShengUfs"
+                for p in ../../patches/shengufs/*.patch; do
+                  [ -e "$p" ] || continue
+                  echo "apply $p"
+                  git apply "$p"
+                done
+
+                cd "$BITRISE_SOURCE_DIR/device/drivers/QcomDwc3"
+                for p in ../../patches/qcomdwc3/*.patch; do
+                  [ -e "$p" ] || continue
+                  echo "apply $p"
+                  git apply "$p"
+                done
+
+                cd "$BITRISE_SOURCE_DIR/device/drivers/Ath12kWifi"
+                for p in ../../patches/ath12kwifi/*.patch; do
+                  [ -e "$p" ] || continue
+                  echo "apply $p"
+                  git apply "$p"
+                done
+                python3 tests/source_fetch_test.py -v
+
+                if [ "${NUWA_RUN_HOST_TESTS:-false}" = "true" ]; then
+                  cd "$BITRISE_SOURCE_DIR/device/drivers/QcomDwc3"
+                  for test in smmu_host ucsi_host pm_host; do
+                    xcrun clang++ -std=c++17 -Wall -Wextra -Werror -I. "tests/$test.cpp" -o "$NUWA_TEMP/$test"
+                    "$NUWA_TEMP/$test"
+                  done
+
+                  cd "$BITRISE_SOURCE_DIR/device/package"
+                  xcrun clang -std=c11 -Wall -Wextra -Werror -I. TouchBoardTests.c -o "$NUWA_TEMP/touch_board_tests"
+                  "$NUWA_TEMP/touch_board_tests"
+                  python3 ../scripts/check-geni-i2c-host.py
+                  python3 ../scripts/check-geni-spi-host.py
+                  python3 ../scripts/check-nuwa-ir-host.py
+                  python3 ../scripts/check-nuwa-audio-gaps-host.py --cc clang --cxx clang++
+                  python3 ../scripts/check-nuwa-audio-clock.py --work-dir "$NUWA_TEMP/nuwa-audio-clock" --cc clang --cxx clang++
+                  python3 ../scripts/check-nuwa-audio-pd.py --work-dir "$NUWA_TEMP/nuwa-audio-pd" --cc clang --cxx clang++
+                  python3 ../scripts/check-audio-init-flow.py --work-dir "$NUWA_TEMP/nuwa-audio-init" --cxx clang++
+                  python3 ../scripts/check-audio-mix.py --work-dir "$NUWA_TEMP/nuwa-audio-mix" --cc clang
+                  xcrun clang -std=c11 -Wall -Wextra -Werror -I. AudioI2cDiagTests.c GeniI2c.c -o "$NUWA_TEMP/audio_i2c_tests"
+                  "$NUWA_TEMP/audio_i2c_tests"
+                  python3 ../scripts/check-usb-audio-0004.py --qcom ../drivers/QcomDwc3 --work-dir "$NUWA_TEMP/usb-audio-0004" --cc clang --cxx clang++
+                  python3 ../scripts/check-country-locale.py --cxx clang++
+
+                  cd "$BITRISE_SOURCE_DIR/device"
+                  for src in thermal_policy_host thermallevel_host thermal_host nuwa_haptics_host nuwa_flash_host nuwa_rtc_offset_host sheng_sleep_host boot_power_host; do
+                    xcrun clang -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Ipackage "package/tests/${src}.c" -o "$NUWA_TEMP/${src}"
+                    "$NUWA_TEMP/${src}"
+                  done
+                  xcrun clang -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Ipackage package/tests/qrtr_host.c package/QcomQrtr.c -o "$NUWA_TEMP/qrtr_host"
+                  "$NUWA_TEMP/qrtr_host"
+                  xcrun clang -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Ipackage package/tests/qcom_adsp_host.c package/QcomMdt.c package/QcomSmem.c package/QcomSmp2p.c package/QcomGlink.c package/QcomQmp.c package/QcomRpmh.c -o "$NUWA_TEMP/qcom_adsp_host"
+                  "$NUWA_TEMP/qcom_adsp_host"
+                  python3 scripts/check-battery-host.py --cc clang
+                  python3 scripts/check-usb-hotplug-host.py --cc clang
+
+                  if [ "$OS_PROFILE" = "ios-18.6.2-22G100" ]; then
+                    python3 scripts/check-boot-watchdog-policy.py --work-dir "$NUWA_TEMP/nuwa-ids"
+                    python3 scripts/sanitize-camera-d64.py --self-test
+                    for csrc in nuwa_camera_fill_host nuwa_camera_dict_merge_host nuwa_camera_formats_host nuwa_camera_pattern_host; do
+                      xcrun clang -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -I camera "package/tests/${csrc}.c" -o "$NUWA_TEMP/${csrc}"
+                      "$NUWA_TEMP/${csrc}"
+                    done
+                    for psrc in nuwa_vcp_cfg_host anisetted_http_host nuwa_root_shell_host nuwa_appsync_host nuwa_ftm5_host; do
+                      xcrun clang -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Ipackage "package/tests/${psrc}.c" -o "$NUWA_TEMP/${psrc}"
+                      "$NUWA_TEMP/${psrc}"
+                    done
+                    python3 scripts/test-native-ios18-bt.py --cc clang
+                    python3 scripts/check-appsync-host.py
+                    python3 scripts/check-union-root-checkdirs-host.py
+                    python3 scripts/check-nativemetal-migration.py
+                    python3 scripts/check-nuwa-sensors-host.py --cc clang
+                    python3 scripts/check-nuwa-nfc-host.py --cc clang
+                    python3 scripts/check-qcomcamera.py --cc clang --cxx clang++ --no-sanitize
+                    python3 scripts/check-nuwa-hakios-perf-host.py --cc clang
+                    python3 scripts/check-nuwa-baseband-host.py --cc clang --cxx clang++
+                    python3 scripts/check-nuwa-redwood-nacd-host.py
+                  fi
+
+                  python3 scripts/build-cust-image.py --self-test
+                  python3 scripts/build-unixnu-root-image.py --self-test
+                  for standard in c++17 gnu++2b; do
+                    python3 scripts/check-wifi-association.py --work-dir "$NUWA_TEMP/wifi-association-$standard" --cxx clang++ --standard "$standard"
+                    python3 scripts/check-wifi-request-dispatch.py --work-dir "$NUWA_TEMP/wifi-dispatch-$standard" --cxx clang++ --standard "$standard"
+                  done
+                  xcrun clang -std=c11 -Wall -Wextra -Werror -Ipackage package/tests/wifi_scan_host.c -o "$NUWA_TEMP/wifi_scan_host"
+                  "$NUWA_TEMP/wifi_scan_host"
+                  python3 scripts/check-ath12k-reg-5ghz.py --work-dir "$NUWA_TEMP/ath12k-reg-5ghz" --cc clang
+                  xcrun clang++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -Ipackage package/tests/nuwa_panel_vblank_host.cpp -o "$NUWA_TEMP/nuwa_panel_vblank_host"
+                  "$NUWA_TEMP/nuwa_panel_vblank_host"
+                  CXX=clang++ python3 scripts/check-nuwa-dpu9-host.py
+                fi
+
+      - script@1:
+          title: Checkout pinned UniXNU, NativeMetal, and uefi-nuwa and apply patches
+          inputs:
+            - content: |-
+                #!/usr/bin/env bash
+                set -euo pipefail
+
+                cd "$BITRISE_SOURCE_DIR"
+
+                UNIXNU_REV="6a8a3639b16b2bae452034e3701b03d8d9a4b111"
+                NATIVEMETAL_REV="7b8620cbd28a257d87d67d1ce3298dd4ad7f8911"
+                AKS_FALLBACK_REV="f08daaacce161c5eb462c5fc29fc3aded248e1a9"
+
+                rm -rf UniXNU uefi-nuwa
+                git init UniXNU
+                git -C UniXNU remote add origin https://github.com/UniXNU/UniXNU.git
+                git -C UniXNU fetch --depth 1 origin "$UNIXNU_REV"
+                git -C UniXNU checkout --detach FETCH_HEAD
+
+                cd "$BITRISE_SOURCE_DIR/UniXNU"
+                for p in $(git config -f .gitmodules --get-regexp '^submodule\..*\.path$' | awk '{print $2}'); do
+                  [ "$p" = drivers/AppleKeyStoreState ] && continue
+                  git submodule update --init --recursive -- "$p"
+                done
+                if ! git submodule update --init --recursive -- drivers/AppleKeyStoreState; then
+                  git -C drivers/AppleKeyStoreState fetch -q origin "$AKS_FALLBACK_REV"
+                  git -C drivers/AppleKeyStoreState checkout -q --detach "$AKS_FALLBACK_REV"
+                  git update-index --cacheinfo "160000,${AKS_FALLBACK_REV},drivers/AppleKeyStoreState"
+                  echo "WARNING: AppleKeyStoreState pinned at ${AKS_FALLBACK_REV}"
+                fi
+
+                rm -rf drivers/NativeMetal
+                git init drivers/NativeMetal
+                git -C drivers/NativeMetal remote add origin https://github.com/UniXNU/NativeMetal.git
+                git -C drivers/NativeMetal fetch --depth 1 origin "$NATIVEMETAL_REV"
+                git -C drivers/NativeMetal checkout --detach FETCH_HEAD
+
+                for p in ../device/unixnu-patches/*.patch; do
+                  [ -e "$p" ] || continue
+                  echo "apply $p"
+                  git apply "$p"
+                done
+
+                # Throttle hardcoded MAKEJOBS=-j8 in build-fileset-release-reference.py for 6 GB RAM compatibility.
+                python3 - "$NUWA_LTO_MAKEJOBS" <<'PY'
+                import pathlib, sys
+                jobs = max(1, int(sys.argv[1]))
+                p = pathlib.Path("scripts/build-fileset-release-reference.py")
+                text = p.read_text(encoding="utf-8")
+                old = "'MAKEJOBS=-j8'"
+                new = f"'MAKEJOBS=-j{jobs}'"
+                if old in text:
+                    p.write_text(text.replace(old, new, 1), encoding="utf-8")
+                    print(f"Patched {p}: {old} -> {new}")
+                else:
+                    print(f"Note: {old} not found in {p}, leaving untouched")
+                PY
+
+                python3 scripts/test-rust-pac-rewrite.py
+                cp ../device/scripts/fileset-24A446-d94ap-symbols.json kits/XnuPrelink/fixtures/
+                cp ../device/scripts/fileset-22G100-d64ap-symbols.json kits/XnuPrelink/fixtures/
+                for p in ../device/patches/xnuprelink/*.patch; do
+                  [ -e "$p" ] || continue
+                  echo "apply XnuPrelink $p"
+                  git -C kits/XnuPrelink apply "$PWD/$p"
+                done
+                cp ../device/scripts/data/ioaccelerator-base-abi-22G100.json scripts/data/
+                for p in ../device/patches/nativemetal/*.patch; do
+                  [ -e "$p" ] || continue
+                  echo "apply NativeMetal $p"
+                  git -C drivers/NativeMetal apply "$PWD/$p"
+                done
+                python3 ../device/scripts/check-nativemetal-migration.py --nativemetal drivers/NativeMetal --applied
+                for p in ../device/patches/adrenometal/*.patch; do
+                  [ -e "$p" ] || continue
+                  echo "apply AdrenoMetal $p"
+                  git -C drivers/AdrenoMetal apply "$PWD/$p"
+                done
+                for p in ../device/patches/gopframebuffer/*.patch; do
+                  [ -e "$p" ] || continue
+                  echo "apply GopFramebuffer $p"
+                  git -C drivers/GopFramebuffer apply "$PWD/$p"
+                done
+                for p in ../device/patches/adreno740/*.patch; do
+                  [ -e "$p" ] || continue
+                  echo "apply Adreno740 $p"
+                  git -C drivers/Adreno740 apply "$PWD/$p"
+                done
+                for p in ../device/patches/ramblock/*.patch; do
+                  [ -e "$p" ] || continue
+                  echo "apply RamBlock $p"
+                  git -C drivers/RamBlock apply "$PWD/$p"
+                done
+                for p in ../device/patches/armcpu/*.patch; do
+                  [ -e "$p" ] || continue
+                  echo "apply ArmCpu $p"
+                  git -C drivers/ArmCpu apply "$PWD/$p"
+                done
+
+                cd "$BITRISE_SOURCE_DIR"
+                git clone --depth 1 https://github.com/pubglite55/uefi-nuwa.git uefi-nuwa
+                git -C uefi-nuwa submodule update --init Binaries
+
+                UNIXNU_SHA="$(git -C UniXNU rev-parse --short=12 HEAD)"
+                NATIVEMETAL_SHA="$(git -C UniXNU/drivers/NativeMetal rev-parse --short=12 HEAD)"
+                UEFI_SHA="$(git -C uefi-nuwa rev-parse --short=12 HEAD)"
+                echo "pins: unixnu=${UNIXNU_SHA} nativemetal=${NATIVEMETAL_SHA} uefi=${UEFI_SHA}"
+
+                ls -d /Applications/Xcode*.app || true
+                if [ "$OS_PROFILE" = "ios-27.0.1-24A446" ]; then
+                  SEL="$(python3 -c 'import glob,re; xs=glob.glob("/Applications/Xcode_26*.app"); print(max(xs, key=lambda p:[int(x) for x in re.findall(r"\d+", p)]) if xs else "")')"
+                else
+                  SEL="$(python3 -c 'import glob,re; xs=glob.glob("/Applications/Xcode_16*.app"); print(max(xs, key=lambda p:[int(x) for x in re.findall(r"\d+", p)]) if xs else "")')"
+                fi
+                if [ -n "$SEL" ]; then
+                  echo "Selecting $SEL"
+                  sudo xcode-select -s "$SEL/Contents/Developer"
+                fi
+                xcodebuild -version
+                xcrun --sdk iphoneos --show-sdk-path
+                XCODE_ID="$(xcodebuild -version | tr '\n' '-' | tr -cs 'A-Za-z0-9._-' '-')"
+                CLANG_HASH="$(xcrun clang --version | shasum -a 256 | awk '{print substr($1,1,12)}')"
+                XCODE_KEY="${XCODE_ID}${CLANG_HASH}"
+
+                python3 - "$XCODE_KEY" "$UNIXNU_SHA" "$NATIVEMETAL_SHA" "$UEFI_SHA" <<'PY'
+                import glob, hashlib, os, pathlib, subprocess, sys
+                xcode_key, unixnu_sha, nm_sha, uefi_sha = sys.argv[1:5]
+                os_prof = os.environ["OS_PROFILE"]
+                arch = os.environ["ARCH_TAG"]
+                root = pathlib.Path(os.environ["BITRISE_SOURCE_DIR"])
+
+                def hash_globs(patterns):
+                    h = hashlib.sha256()
+                    files = set()
+                    for pat in patterns:
+                        for p in glob.glob(str(root / pat), recursive=True):
+                            fp = pathlib.Path(p)
+                            if fp.is_file():
+                                files.add(fp)
+                    for fp in sorted(files):
+                        h.update(str(fp.relative_to(root)).encode())
+                        h.update(b"\0")
+                        h.update(fp.read_bytes())
+                        h.update(b"\0")
+                    return h.hexdigest()[:16]
+
+                fs_hash = hash_globs([
+                    "device/patches/xnu-11417/**",
+                    "device/unixnu-patches/**",
+                    "device/configs/*_defconfig",
+                    "device/feeds.toml",
+                ])
+                rt_hash = hash_globs([
+                    "device/board.toml",
+                    "device/patches/nativemetal/**",
+                    "device/unixnu-patches/0003-*.patch",
+                    "device/unixnu-patches/0014-*.patch",
+                    "UniXNU/scripts/build-native-metal-plugin.py",
+                    "UniXNU/scripts/build-turnip-darwin.py",
+                    "UniXNU/scripts/data/adreno-compiler-inputs.json",
+                ])
+                uefi_hash = hash_globs(["device/board.toml"])
+
+                pairs = {
+                    "NUWA_FILESET_CACHE_KEY": f"fileset-ref-v1-{os_prof}-macos-{arch}-{xcode_key}-{unixnu_sha}-{fs_hash}",
+                    "NUWA_RUNTIME_CACHE_KEY": f"runtime-v1-{os_prof}-macos-{arch}-{xcode_key}-{unixnu_sha}-{nm_sha}-{rt_hash}",
+                    "NUWA_UEFI_CACHE_KEY": f"uefi-v1-macos-{arch}-{xcode_key}-{uefi_sha}-{uefi_hash}",
+                }
+                for k, v in pairs.items():
+                    subprocess.run(["envman", "add", "--key", k, "--value", v], check=True)
+                    print(f"{k}={v}")
+                PY
+
+      - restore-cache@2:
+          title: Restore rustup 1.98.0 cache
+          is_skippable: true
+          inputs:
+            - key: "$NUWA_RUSTUP_CACHE_KEY"
+
+      - restore-cache@2:
+          title: Restore Data seed cache
+          is_skippable: true
+          inputs:
+            - key: "$NUWA_DATA_CACHE_KEY"
+
+      - restore-cache@2:
+          title: Restore fileset-reference cache
+          is_skippable: true
+          inputs:
+            - key: "$NUWA_FILESET_CACHE_KEY"
+
+      - restore-cache@2:
+          title: Restore runtime compiler cache
+          is_skippable: true
+          inputs:
+            - key: "$NUWA_RUNTIME_CACHE_KEY"
+
+      - restore-cache@2:
+          title: Restore uefi build cache
+          is_skippable: true
+          inputs:
+            - key: "$NUWA_UEFI_CACHE_KEY"
+
+      - restore-cache@2:
+          title: Restore unicorn-ios cache
+          is_skippable: true
+          run_if: '{{eq (getenv "OS_PROFILE") "ios-18.6.2-22G100"}}'
+          inputs:
+            - key: "$NUWA_UNICORN_CACHE_KEY"
+
+      - restore-cache@2:
+          title: Restore WindySha/iOSStore cache
+          is_skippable: true
+          run_if: '{{and (eq (getenv "OS_PROFILE") "ios-18.6.2-22G100") (eq (getenv "NUWA_REDWOOD_NACD") "true")}}'
+          inputs:
+            - key: "$NUWA_IOSSTORE_CACHE_KEY"
+
+      - restore-cache@2:
+          title: Restore mbedtls-ios cache
+          is_skippable: true
+          run_if: '{{eq (getenv "OS_PROFILE") "ios-18.6.2-22G100"}}'
+          inputs:
+            - key: "$NUWA_MBEDTLS_CACHE_KEY"
+
+      - script@1:
+          title: Install Apple Silicon build tools and Rust 1.98.0
+          inputs:
+            - content: |-
+                #!/usr/bin/env bash
+                set -euo pipefail
+
+                export HOMEBREW_NO_AUTO_UPDATE=1
+                export HOMEBREW_NO_INSTALL_UPGRADE=1
+                export HOMEBREW_NO_INSTALL_CLEANUP=1
+                export HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1
+
+                BREW_PREFIX="$(brew --prefix)"
+                brew tap blacktop/tap
+                brew trust blacktop/tap || true
+                brew install --formula dtc llvm lld cmake mtools ninja glslang shaderc spirv-tools bison pkgconf blacktop/tap/ipsw
+
+                NEW_PATH="$HOME/.cargo/bin:$BREW_PREFIX/opt/llvm/bin:$BREW_PREFIX/opt/lld/bin:$BREW_PREFIX/opt/bison/bin:$PATH"
+                envman add --key PATH --value "$NEW_PATH"
+                export PATH="$NEW_PATH"
+
+                if ! command -v rustup >/dev/null 2>&1; then
+                  curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --no-modify-path --default-toolchain none
+                fi
+                if ! rustup run 1.98.0 cargo --version >/dev/null 2>&1 || \
+                   [ ! -d "$(rustup run 1.98.0 rustc --print sysroot 2>/dev/null)/lib/rustlib/src/rust/library" ]; then
+                  rustup toolchain install 1.98.0 --profile minimal --component rust-src
+                fi
+
+                ok=1
+                for t in clang xcodebuild make git ninja cmake dtc fdtget fdtput aea compression_tool \
+                         mformat mcopy glslangValidator glslc spirv-val llvm-as cargo rustup bison ipsw; do
+                  command -v "$t" >/dev/null || { echo "missing tool: $t"; ok=0; }
+                done
+                dtc --version >/dev/null || { echo "dtc failed to run"; ok=0; }
+                fdtget --version >/dev/null || { echo "fdtget failed to run"; ok=0; }
+                fdtput --version >/dev/null || { echo "fdtput failed to run"; ok=0; }
+                bison --version | grep -q ' 3\.' || { echo "bison is not GNU Bison 3.x"; ok=0; }
+                glslc --version >/dev/null || { echo "glslc failed to run"; ok=0; }
+                spirv-val --version >/dev/null || { echo "spirv-val failed to run"; ok=0; }
+                [ -x "$(brew --prefix llvm)/bin/llvm-objcopy" ] || { echo "brew --prefix llvm missing llvm-objcopy"; ok=0; }
+                printf 'define void @f(ptr captures(none) %s) { ret void }\n' '%p' | llvm-as -o /dev/null || { echo "llvm-as lacks LLVM 21 captures(none)"; ok=0; }
+                rustup run 1.98.0 cargo --version >/dev/null || { echo "missing rust 1.98.0 cargo"; ok=0; }
+                for t in lld-link llvm-lib llvm-rc llvm-nm llvm-objcopy; do
+                  [ -e "$BREW_PREFIX/opt/llvm/bin/$t" ] || [ -e "$BREW_PREFIX/opt/lld/bin/$t" ] || { echo "missing tool: $t"; ok=0; }
+                done
+                [ "$ok" = 1 ]
+
+      - script@1:
+          title: Prepare Data seed, firmware, FairPlay/NAC/Redwood/Cellular userspace
+          inputs:
+            - content: |-
+                #!/usr/bin/env bash
+                set -euo pipefail
+
+                cd "$BITRISE_SOURCE_DIR"
+
+                python3 - <<'PY'
+                import hashlib, os, pathlib, urllib.request
+                runtime = pathlib.Path(os.environ['OS_PROFILE']) / os.environ['DEFCONFIG_STEM'] / 'runtime'
+                path = pathlib.Path('UniXNU/out/nuwa') / runtime / 'data.dbr'
+                url = (os.environ.get('DATA_SEED_URL') or '').strip()
+                digest = (os.environ.get('DATA_SEED_SHA256') or '').strip().lower()
+                if url:
+                    if not url.startswith('https://') or len(digest) != 64 or any(c not in '0123456789abcdef' for c in digest):
+                        raise SystemExit('DATA_SEED_URL requires HTTPS and 64-hex DATA_SEED_SHA256')
+                    with urllib.request.urlopen(url, timeout=120) as source:
+                        data = source.read(64 * 1024 * 1024 + 1)
+                    if len(data) > 64 * 1024 * 1024 or hashlib.sha256(data).hexdigest() != digest:
+                        raise SystemExit('Seed size or SHA-256 mismatch')
+                    if path.exists() and path.read_bytes() != data:
+                        raise SystemExit('Saved seed differs; preserve and inspect it instead of replacing this installation')
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(data)
+                    print(f'Loaded Data seed from DATA_SEED_URL ({len(data)} bytes)')
+                elif path.is_file():
+                    print(f'Using restored Data seed from cache: {path} ({path.stat().st_size} bytes)')
+                if not path.is_file() and os.environ.get('NUWA_INIT_DATA') != 'true':
+                    raise SystemExit('No saved 100 GiB Data seed in cache. Set NUWA_INIT_DATA=true for a new installation seed, or supply DATA_SEED_URL + DATA_SEED_SHA256 for existing device Data volume UUID.')
+                PY
+
+                cd "$BITRISE_SOURCE_DIR/device"
+                if [ "$OS_PROFILE" = "ios-18.6.2-22G100" ]; then
+                  python3 scripts/stage-bluetooth-firmware.py "$NUWA_TEMP/nuwa-qca" --fetch
+                  python3 scripts/extract-files.py --section Video
+                fi
+
+                if [ "$OS_PROFILE" = "ios-18.6.2-22G100" ] && [ "${NUWA_FP_ENGINES_ENABLED:-false}" = "true" ]; then
+                  FP_URL="${FP_ENGINES_URL_OVERRIDE:-${FUXI_FP_ENGINES_URL:-}}"
+                  GH_TOKEN="${FUXI_FP_ENGINES_TOKEN:-${GITHUB_TOKEN:-}}"
+                  archive="$NUWA_TEMP/fp-engines-archive"
+                  if [[ "$FP_URL" == https://github.com/pubglite55/UniXNU-nuwa/releases/download/* ]]; then
+                    curl -fsSL "$FP_URL" -o "$archive"
+                  elif [[ "$FP_URL" == https://api.github.com/* ]]; then
+                    hdr="$NUWA_TEMP/fp-engines.hdr"
+                    code=$(curl -sS -D "$hdr" -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/octet-stream" "$FP_URL")
+                    loc=$(awk 'tolower($1)=="location:"{sub(/\r$/,"",$2); print $2; exit}' "$hdr")
+                    rm -f "$hdr"
+                    if [ "$code" != "302" ] || [ -z "$loc" ]; then
+                      echo "GitHub asset redirect failed: HTTP $code" >&2
+                      exit 1
+                    fi
+                    curl -fsSL "$loc" -o "$archive"
+                  elif [[ "$FP_URL" == https://github.com/* ]] && [ -n "$GH_TOKEN" ]; then
+                    curl -fsSL -H "Authorization: Bearer $GH_TOKEN" "$FP_URL" -o "$archive"
+                  else
+                    curl -fsSL "$FP_URL" -o "$archive"
+                  fi
+                  if python3 -c 'import sys; sys.exit(0 if open(sys.argv[1],"rb").read(8)==b"NUWAENC1" else 1)' "$archive"; then
+                    FP_ENGINES_KEY="${FUXI_FP_ENGINES_KEY:-}" python3 scripts/nuwa-asset-crypt.py decrypt --input "$archive" --output "$archive.dec" --key-env FP_ENGINES_KEY
+                    mv "$archive.dec" "$archive"
+                  fi
+                  python3 scripts/extract-fp-engines.py "$archive" "$NUWA_TEMP/fp-engines"
+                  rm -f "$archive"
+                  python3 scripts/build-fuxi-sapd.py \
+                    --cache-dir .cache/unicorn-ios \
+                    --output "$NUWA_TEMP/fuxi-sapd"
+                fi
+
+                if [ "$OS_PROFILE" = "ios-18.6.2-22G100" ] && [ "${NUWA_REDWOOD_NACD:-true}" = "true" ]; then
+                  python3 scripts/build-redwood-nacd.py \
+                    --cache-dir .cache/unicorn-ios \
+                    --iosstore-dir .cache/iosstore \
+                    --output "$NUWA_TEMP/redwood_nacd" \
+                    --report "$NUWA_TEMP/redwood_nacd.report.json"
+                fi
+
+                if [ "$OS_PROFILE" = "ios-18.6.2-22G100" ]; then
+                  python3 scripts/build-redwood-fp.py \
+                    --cache-dir .cache/mbedtls-ios \
+                    --output-dir "$NUWA_TEMP/redwood-fp" \
+                    --report "$NUWA_TEMP/redwood-fp.report.json"
+                fi
+
+                if [ "$OS_PROFILE" = "ios-18.6.2-22G100" ] && [ "${NUWA_BASEBAND:-true}" = "true" ]; then
+                  python3 scripts/build-nuwa-cellular-userspace.py \
+                    --output-dir "$NUWA_TEMP/nuwa-cellular" \
+                    --report "$NUWA_TEMP/nuwa-cellular.report.json"
+                fi
+
+                if [ "${NUWA_USB_DEBUG:-false}" = "true" ]; then
+                  python3 - <<'PY'
+                import pathlib, tomllib
+                p = pathlib.Path('board.toml')
+                text = p.read_text()
+                old = '  "usb=2",\n'
+                new = '  "qcom-usb-debug=1",\n  "qcom-usb-ctl=1",\n'
+                if text.count(old) != 1:
+                    raise SystemExit(f'Expected exactly one "usb=2" kernel_args entry, found {text.count(old)}')
+                updated = text.replace(old, new, 1)
+                board = tomllib.loads(updated)
+                args = board['payload']['kernel_args']
+                if args.count('usb=2') or 'qcom-usb-debug=1' not in args or 'qcom-usb-ctl=1' not in args:
+                    raise SystemExit(f'usb_debug rewrite missed the default kernel_args: {args}')
+                for name, override in board.get('os_overrides', {}).items():
+                    override_args = override.get('payload', {}).get('kernel_args', [])
+                    if 'qcom-usb-debug=1' in override_args or 'qcom-usb-ctl=1' in override_args:
+                        raise SystemExit(f'usb_debug rewrite leaked into os override {name}')
+                p.write_text(updated)
+                cmdline = ' '.join(args)
+                print(f'usb_debug enabled: kernel_args={len(cmdline)}/1000 B')
+                if len(cmdline) >= 1000:
+                    raise SystemExit(f'kernel_args too long with usb_debug: {len(cmdline)} >= 1000')
+                PY
+                fi
+
+                if [ "${NUWA_BASEBAND:-true}" = "true" ]; then
+                  python3 - <<'PY'
+                import pathlib, tomllib
+                p = pathlib.Path('board.toml')
+                text = p.read_text()
+                anchor = '  "sensors=1011",\n'
+                if text.count(anchor) != 1:
+                    raise SystemExit(f'Expected exactly one sensors=1011 kernel_args entry, found {text.count(anchor)}')
+                if '  "baseband=1",\n' in text:
+                    raise SystemExit('baseband=1 already present in board.toml')
+                updated = text.replace(anchor, anchor + '  "baseband=1",\n', 1)
+                board = tomllib.loads(updated)
+                args = board['payload']['kernel_args']
+                if args.count('baseband=1') != 1 or args.count('sensors=1011') != 1:
+                    raise SystemExit(f'baseband rewrite missed the default kernel_args: {args}')
+                for name, override in board.get('os_overrides', {}).items():
+                    override_args = override.get('payload', {}).get('kernel_args', [])
+                    if 'baseband=1' in override_args:
+                        raise SystemExit(f'baseband rewrite leaked into os override {name}')
+                p.write_text(updated)
+                cmdline = ' '.join(args)
+                print(f'baseband enabled: kernel_args={len(cmdline)}/1000 B')
+                if len(cmdline) >= 1000:
+                    raise SystemExit(f'kernel_args too long with baseband: {len(cmdline)} >= 1000')
+                PY
+                fi
+
+      - script@1:
+          title: Run scripts/package.sh, build cust.img, and verify 22G100 bundle
+          inputs:
+            - content: |-
+                #!/usr/bin/env bash
+                set -euo pipefail
+
+                cd "$BITRISE_SOURCE_DIR/device"
+
+                export UNIXNU_SEED_FIRST_BOOT_MIGRATION="1"
+                export NUWA_ABSINTHE_RELAY="${NUWA_ABSINTHE_RELAY:-}"
+                if [ "${NUWA_FP_ENGINES_ENABLED:-false}" = "true" ]; then
+                  export NUWA_SAPD_BIN="$NUWA_TEMP/fuxi-sapd"
+                  export NUWA_FP_ENGINES_DIR="$NUWA_TEMP/fp-engines"
+                else
+                  export NUWA_SAPD_BIN=""
+                  export NUWA_FP_ENGINES_DIR=""
+                fi
+                if [ "$OS_PROFILE" = "ios-18.6.2-22G100" ] && [ "${NUWA_REDWOOD_NACD:-true}" = "true" ]; then
+                  export NUWA_NACD_BIN="$NUWA_TEMP/redwood_nacd"
+                else
+                  export NUWA_NACD_BIN=""
+                fi
+                if [ "$OS_PROFILE" = "ios-18.6.2-22G100" ]; then
+                  export NUWA_FPDEC_BIN="$NUWA_TEMP/redwood-fp/bin/redwood_fpdec"
+                  export NUWA_FPD_BIN="$NUWA_TEMP/redwood-fp/bin/redwood_fpd"
+                  export NUWA_FP_STORE_DYLIB="$NUWA_TEMP/redwood-fp/lib/libNuwaFairPlayStore.dylib"
+                  export NUWA_FP_INSTALL_DYLIB="$NUWA_TEMP/redwood-fp/lib/libNuwaFairPlayInstall.dylib"
+                  export NUWA_FP_DAEMON_PLIST="$NUWA_TEMP/redwood-fp/daemons/com.nuwa.redwood-fpd.plist"
+                else
+                  export NUWA_FPDEC_BIN=""
+                  export NUWA_FPD_BIN=""
+                  export NUWA_FP_STORE_DYLIB=""
+                  export NUWA_FP_INSTALL_DYLIB=""
+                  export NUWA_FP_DAEMON_PLIST=""
+                fi
+                if [ "$OS_PROFILE" = "ios-18.6.2-22G100" ] && [ "${NUWA_BASEBAND:-true}" = "true" ]; then
+                  export NUWA_CELLULAR_AGENT_BIN="$NUWA_TEMP/nuwa-cellular/qcom-cellular"
+                else
+                  export NUWA_CELLULAR_AGENT_BIN=""
+                fi
+
+                args=(--os "$OS_PROFILE" --uefi ../uefi-nuwa)
+                seed="../UniXNU/out/nuwa/${OS_PROFILE}/${DEFCONFIG_STEM}/runtime/data.dbr"
+                if [ "${NUWA_INIT_DATA:-false}" = "true" ] && [ ! -f "$seed" ]; then
+                  args+=(--init-data)
+                fi
+
+                echo "== package.sh start $(date -u +%Y-%m-%dT%H:%M:%SZ) =="
+                scripts/package.sh "${args[@]}"
+                echo "== package.sh done  $(date -u +%Y-%m-%dT%H:%M:%SZ) =="
+
+                built="../UniXNU/out/nuwa/${OS_PROFILE}/${DEFCONFIG_STEM}"
+                if [ "${BUILD_USERDATA:-false}" = "true" ]; then
+                  echo "== userdata start $(date -u +%Y-%m-%dT%H:%M:%SZ) =="
+                  python3 ../UniXNU/unixnu build userdata --os "$OS_PROFILE" -D "$PWD"
+                  rm -rf ../UniXNU/out/ipsw
+                  python3 scripts/build-cust-image.py --payload "$built/payload/payload.img" --output "$built/payload/cust.img"
+                  python3 scripts/build-unixnu-root-image.py \
+                    --image "$built/userdata/userdata-root.img" \
+                    --policies "scripts/policies/${OS_PROFILE}" \
+                    --board board.toml \
+                    --sparse-dir "$built/userdata/sparse" \
+                    --sparse-pieces 32 \
+                    --expect-image-bytes 12471762944 \
+                    --expect-manifest-sha256 6c4769d2b1180f380965658ef0db417dce133fa415e3bdd16dde5a28af4411f7 \
+                    --expect-image-sha256 54afec58feeee6ce7d2e14b6b2412e551c24791b385a9f150512a452be0c9dcf
+                  rm -f "$built/userdata/userdata-root.img"
+                  python3 - "$built/userdata" <<'PY'
+                import json, pathlib, shutil, sys
+                base = pathlib.Path(sys.argv[1])
+                sparse = base / 'sparse'
+                entries = json.loads((sparse / 'pieces.json').read_text(encoding='utf-8'))['pieces']
+                if len(entries) != 32:
+                    raise SystemExit(f'expected 32 sparse root pieces, got {len(entries)}')
+                for name in ('sparse-a', 'sparse-b'):
+                    (base / name).mkdir()
+                shutil.move(str(sparse / 'pieces.json'), str(base / 'sparse-a' / 'pieces.json'))
+                for index, entry in enumerate(entries, 1):
+                    bucket = 'sparse-a' if index <= 16 else 'sparse-b'
+                    shutil.move(str(sparse / entry['file']), str(base / bucket / entry['file']))
+                sparse.rmdir()
+                PY
+                  echo "== userdata done  $(date -u +%Y-%m-%dT%H:%M:%SZ) =="
+                else
+                  rm -rf ../UniXNU/out/ipsw
+                  python3 scripts/build-cust-image.py --payload "$built/payload/payload.img" --output "$built/payload/cust.img"
+                  echo "== skipped userdata/sparse pieces (NUWA_BUILD_USERDATA_ROOT=false) =="
+                fi
+
+                if [ "$OS_PROFILE" = "ios-18.6.2-22G100" ]; then
+                  python3 scripts/check-nuwa-bluetooth.py --work-dir "$NUWA_TEMP/nuwa-bt" \
+                    --unixnu "$built/tree" --runtime "$built/runtime"
+                  python3 "$built/tree/drivers/QcaBluetooth/tools/test-geni.py"
+                  python3 "$built/tree/drivers/QcaBluetooth/tools/test-runtime.py"
+                  python3 scripts/check-video-platform.py --tree "$built/tree"
+                  python3 - "$built/tree/build/native-metal-plugin-ios18/NativeAdrenoMetal.bundle/gpu-build.json" <<'PY'
+                import json, pathlib, sys
+                p = pathlib.Path(sys.argv[1])
+                if not p.is_file():
+                    raise SystemExit(f'missing NativeMetal gpu-build.json: {p}')
+                doc = json.loads(p.read_text(encoding='utf-8'))
+                assert doc.get('backend') == 'native_adreno740', doc
+                assert doc.get('driver') == 'NativeAdrenoMetalV2', doc
+                assert doc.get('m2v_runtime') is False, doc
+                assert doc.get('turnip_runtime') is False, doc
+                assert doc.get('objc_sync_imports') == 0, doc
+                assert doc.get('objc_msgsend_stubs') == 0, doc
+                assert doc.get('cxx_objc_personality_imports') == 0, doc
+                print('PASS: NativeMetal iOS 18 bundle gpu-build.json verified:', doc.get('driver_rev'), doc.get('target'))
+                PY
+                fi
+
+      - script@1:
+          title: Check cache size caps and stage artifacts into BITRISE_DEPLOY_DIR
+          is_always_run: true
+          inputs:
+            - content: |-
+                #!/usr/bin/env bash
+                set -euo pipefail
+
+                BUILT="$BITRISE_SOURCE_DIR/UniXNU/out/nuwa/${OS_PROFILE}/${DEFCONFIG_STEM}"
+                TREE="$BUILT/tree"
+
+                rt_kb="$(du -sk \
+                  "$TREE/.cache/mesa-work" \
+                  "$TREE/.cache/mesa-venv" \
+                  "$TREE/build/mesa-tu-${RUNTIME_TARGET}" \
+                  "$TREE/build/mesa-compiler-host" \
+                  "$TREE/build/native-metal-plugin-${RUNTIME_TARGET}/cargo-target" \
+                  "$TREE/build/native-metal-plugin-${RUNTIME_TARGET}/rust-source-stamp.json" \
+                  "$HOME/.cargo/registry/cache" 2>/dev/null | awk '{s+=$1} END {print s+0}')"
+                echo "runtime-cache-kib=${rt_kb} (cap=1572864 KiB / 1536 MiB)"
+                if [ "$rt_kb" -gt 0 ] && [ "$rt_kb" -le 1572864 ]; then
+                  envman add --key NUWA_SAVE_RUNTIME_CACHE --value "yes"
+                else
+                  envman add --key NUWA_SAVE_RUNTIME_CACHE --value "no"
+                fi
+
+                if [ -f "$BUILT/runtime/data.dbr" ]; then
+                  envman add --key NUWA_SAVE_DATA_CACHE --value "yes"
+                else
+                  envman add --key NUWA_SAVE_DATA_CACHE --value "no"
+                fi
+
+                if [ -f "$TREE/build/xnu/fileset-reference/mach.release.bcm2837.unstripped.noctf" ]; then
+                  envman add --key NUWA_SAVE_FILESET_CACHE --value "yes"
+                else
+                  envman add --key NUWA_SAVE_FILESET_CACHE --value "no"
+                fi
+
+                uefi_kb="$(du -sk "$BITRISE_SOURCE_DIR/uefi-nuwa/Build" 2>/dev/null | awk '{s+=$1} END {print s+0}')"
+                echo "uefi-cache-kib=${uefi_kb} (cap=1572864 KiB / 1536 MiB)"
+                if [ "$uefi_kb" -gt 0 ] && [ "$uefi_kb" -le 1572864 ]; then
+                  envman add --key NUWA_SAVE_UEFI_CACHE --value "yes"
+                else
+                  envman add --key NUWA_SAVE_UEFI_CACHE --value "no"
+                fi
+
+                mkdir -p "$BITRISE_DEPLOY_DIR"
+
+                copy_if_exists() {
+                  local src="$1"
+                  local dst="$2"
+                  if [ -f "$src" ]; then
+                    cp "$src" "$dst"
+                    echo "staged: $dst ($(stat -f%z "$dst") bytes)"
+                  fi
+                }
+
+                copy_if_exists "$BUILT/boot/boot.img" "$BITRISE_DEPLOY_DIR/boot.img"
+                copy_if_exists "$BUILT/payload/cust.img" "$BITRISE_DEPLOY_DIR/cust.img"
+                copy_if_exists "$BUILT/payload/cust.json" "$BITRISE_DEPLOY_DIR/cust.json"
+                copy_if_exists "$BUILT/kernel/kernel.macho" "$BITRISE_DEPLOY_DIR/kernel.macho"
+                copy_if_exists "$BUILT/package.manifest.json" "$BITRISE_DEPLOY_DIR/package.manifest.json"
+                copy_if_exists "$BUILT/userdata/userdata-root.json" "$BITRISE_DEPLOY_DIR/userdata-root.json"
+                copy_if_exists "$BUILT/userdata/unixnu-root-v2.json" "$BITRISE_DEPLOY_DIR/unixnu-root-v2.json"
+                copy_if_exists "$BUILT/runtime/data.dbr" "$BITRISE_DEPLOY_DIR/data.dbr"
+                copy_if_exists "$BUILT/runtime/inputs.json" "$BITRISE_DEPLOY_DIR/data-seed-inputs.json"
+
+                if [ -n "${NUWA_TEMP:-}" ]; then
+                  copy_if_exists "$NUWA_TEMP/redwood_nacd.report.json" "$BITRISE_DEPLOY_DIR/redwood_nacd.report.json"
+                  copy_if_exists "$NUWA_TEMP/redwood-fp.report.json" "$BITRISE_DEPLOY_DIR/redwood-fp.report.json"
+                  copy_if_exists "$NUWA_TEMP/nuwa-cellular.report.json" "$BITRISE_DEPLOY_DIR/nuwa-cellular.report.json"
+                fi
+
+                if [ -d "$BUILT/logs" ]; then
+                  tar -C "$BUILT" -czf "$BITRISE_DEPLOY_DIR/logs-${OS_PROFILE}.tar.gz" logs
+                  echo "staged: $BITRISE_DEPLOY_DIR/logs-${OS_PROFILE}.tar.gz"
+                fi
+
+                if [ "${BUILD_USERDATA:-false}" = "true" ]; then
+                  if [ -d "$BUILT/userdata/sparse-a" ]; then
+                    tar -C "$BUILT/userdata" -cf "$BITRISE_DEPLOY_DIR/unixnu-pieces-a-${OS_PROFILE}.tar" sparse-a
+                  fi
+                  if [ -d "$BUILT/userdata/sparse-b" ]; then
+                    tar -C "$BUILT/userdata" -cf "$BITRISE_DEPLOY_DIR/unixnu-pieces-b-${OS_PROFILE}.tar" sparse-b
+                  fi
+                fi
+
+                if [ "${BITRISE_BUILD_STATUS:-0}" != "0" ]; then
+                  PRELINK_STAGE="$NUWA_TEMP/prelink-inputs"
+                  mkdir -p "$PRELINK_STAGE"
+                  for f in \
+                    "$TREE/build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/mach.development.bcm2837.unstripped.noctf" \
+                    "$TREE/build/xnu/fileset-reference/mach.release.bcm2837.unstripped.noctf"; do
+                    [ -f "$f" ] && cp "$f" "$PRELINK_STAGE/"
+                  done
+                  find "$BUILT/kernel" -maxdepth 2 -name '*.json' -exec cp {} "$PRELINK_STAGE/" \; 2>/dev/null || true
+                  if [ -n "$(ls -A "$PRELINK_STAGE" 2>/dev/null)" ]; then
+                    tar -C "$PRELINK_STAGE" -czf "$BITRISE_DEPLOY_DIR/prelink-inputs-${OS_PROFILE}.tar.gz" .
+                    echo "staged failure prelink inputs: prelink-inputs-${OS_PROFILE}.tar.gz"
+                  fi
+                fi
+
+                (
+                  cd "$BITRISE_DEPLOY_DIR"
+                  rm -f SHA256SUMS.txt
+                  shopt -s nullglob
+                  files=(*)
+                  if [ "${#files[@]}" -gt 0 ]; then
+                    shasum -a 256 "${files[@]}" > SHA256SUMS.txt
+                    cat SHA256SUMS.txt
+                  fi
+                )
+
+      - save-cache@1:
+          title: Save rustup 1.98.0 cache
+          is_skippable: true
+          inputs:
+            - key: "$NUWA_RUSTUP_CACHE_KEY"
+            - paths: |-
+                ~/.rustup/toolchains/1.98.0-*
+                ~/.rustup/settings.toml
+                ~/.rustup/update-hashes
+
+      - save-cache@1:
+          title: Save Data seed cache
+          is_always_run: true
+          is_skippable: true
+          run_if: '{{eq (getenv "NUWA_SAVE_DATA_CACHE") "yes"}}'
+          inputs:
+            - key: "$NUWA_DATA_CACHE_KEY"
+            - paths: |-
+                $BITRISE_SOURCE_DIR/UniXNU/out/nuwa/$OS_PROFILE/$DEFCONFIG_STEM/runtime/data.dbr
+                $BITRISE_SOURCE_DIR/UniXNU/out/nuwa/$OS_PROFILE/$DEFCONFIG_STEM/runtime/inputs.json
+
+      - save-cache@1:
+          title: Save fileset-reference cache
+          is_always_run: true
+          is_skippable: true
+          run_if: '{{eq (getenv "NUWA_SAVE_FILESET_CACHE") "yes"}}'
+          inputs:
+            - key: "$NUWA_FILESET_CACHE_KEY"
+            - paths: |-
+                $BITRISE_SOURCE_DIR/UniXNU/out/nuwa/$OS_PROFILE/$DEFCONFIG_STEM/tree/build/xnu/fileset-reference/mach.release.bcm2837.unstripped.noctf
+                $BITRISE_SOURCE_DIR/UniXNU/out/nuwa/$OS_PROFILE/$DEFCONFIG_STEM/tree/build/xnu/fileset-reference/mach.release.bcm2837.unstripped.json
+                $BITRISE_SOURCE_DIR/UniXNU/out/nuwa/$OS_PROFILE/$DEFCONFIG_STEM/tree/build/xnu/fileset-reference/source-sha256.json
+                $BITRISE_SOURCE_DIR/UniXNU/out/nuwa/$OS_PROFILE/$DEFCONFIG_STEM/tree/build/xnu/fileset-reference/*/source-sha256.json
+
+      - save-cache@1:
+          title: Save runtime compiler cache
+          is_skippable: true
+          run_if: '{{eq (getenv "NUWA_SAVE_RUNTIME_CACHE") "yes"}}'
+          inputs:
+            - key: "$NUWA_RUNTIME_CACHE_KEY"
+            - paths: |-
+                $BITRISE_SOURCE_DIR/UniXNU/out/nuwa/$OS_PROFILE/$DEFCONFIG_STEM/tree/.cache/mesa-work
+                $BITRISE_SOURCE_DIR/UniXNU/out/nuwa/$OS_PROFILE/$DEFCONFIG_STEM/tree/.cache/mesa-venv
+                $BITRISE_SOURCE_DIR/UniXNU/out/nuwa/$OS_PROFILE/$DEFCONFIG_STEM/tree/build/mesa-tu-$RUNTIME_TARGET
+                $BITRISE_SOURCE_DIR/UniXNU/out/nuwa/$OS_PROFILE/$DEFCONFIG_STEM/tree/build/mesa-compiler-host
+                $BITRISE_SOURCE_DIR/UniXNU/out/nuwa/$OS_PROFILE/$DEFCONFIG_STEM/tree/build/native-metal-plugin-$RUNTIME_TARGET/cargo-target
+                $BITRISE_SOURCE_DIR/UniXNU/out/nuwa/$OS_PROFILE/$DEFCONFIG_STEM/tree/build/native-metal-plugin-$RUNTIME_TARGET/rust-source-stamp.json
+                ~/.cargo/registry/cache
+
+      - save-cache@1:
+          title: Save uefi build cache
+          is_skippable: true
+          run_if: '{{eq (getenv "NUWA_SAVE_UEFI_CACHE") "yes"}}'
+          inputs:
+            - key: "$NUWA_UEFI_CACHE_KEY"
+            - paths: |-
+                $BITRISE_SOURCE_DIR/uefi-nuwa/Build
+
+      - save-cache@1:
+          title: Save unicorn-ios cache
+          is_skippable: true
+          run_if: '{{eq (getenv "OS_PROFILE") "ios-18.6.2-22G100"}}'
+          inputs:
+            - key: "$NUWA_UNICORN_CACHE_KEY"
+            - paths: |-
+                $BITRISE_SOURCE_DIR/device/.cache/unicorn-ios
+
+      - save-cache@1:
+          title: Save WindySha/iOSStore cache
+          is_skippable: true
+          run_if: '{{and (eq (getenv "OS_PROFILE") "ios-18.6.2-22G100") (eq (getenv "NUWA_REDWOOD_NACD") "true")}}'
+          inputs:
+            - key: "$NUWA_IOSSTORE_CACHE_KEY"
+            - paths: |-
+                $BITRISE_SOURCE_DIR/device/.cache/iosstore
+
+      - save-cache@1:
+          title: Save mbedtls-ios cache
+          is_skippable: true
+          run_if: '{{eq (getenv "OS_PROFILE") "ios-18.6.2-22G100"}}'
+          inputs:
+            - key: "$NUWA_MBEDTLS_CACHE_KEY"
+            - paths: |-
+                $BITRISE_SOURCE_DIR/device/.cache/mbedtls-ios
+
+      - deploy-to-bitrise-io@2:
+          title: Deploy images, seed backup, and logs to private Bitrise Artifacts
+          is_always_run: true
+          inputs:
+            - deploy_path: "$BITRISE_DEPLOY_DIR"
+            - is_enable_public_page: "false"

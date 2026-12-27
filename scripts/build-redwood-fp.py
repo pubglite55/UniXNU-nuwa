@@ -215,9 +215,10 @@ def build_mbedcrypto(work: Path, sdk: str, out_library: Path, out_include: Path)
         '-DUSE_SHARED_MBEDTLS_LIBRARY=OFF',
         '-DUSE_STATIC_MBEDTLS_LIBRARY=ON',
     ], env=env, check=True)
+    jobs = max(1, int(os.environ.get('NUWA_BUILD_JOBS', '2')))
     subprocess.run([
         'cmake', '--build', str(build_dir), '--target', 'mbedcrypto',
-        '--parallel', str(os.cpu_count() or 4),
+        '--parallel', str(jobs),
     ], env=env, check=True)
 
     built = build_dir / 'library' / 'libmbedcrypto.a'

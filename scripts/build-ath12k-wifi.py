@@ -84,7 +84,7 @@ def build(job):
         'dependencies': {str(Path(path).absolute()): hashlib.sha256(Path(path).read_bytes()).hexdigest() for path in header_paths}}, sort_keys=True) + '\n')
     return raw_obj
 
-with ThreadPoolExecutor(8) as pool:
+with ThreadPoolExecutor(max(1, int(os.environ.get('NUWA_BUILD_JOBS', '2')))) as pool:
     raw_objects = list(pool.map(build, jobs))
 
 # The module's global names (sock_release, kernel_sendmsg, ...) are common in a kernel: give every one the prefix nwk_ except the entry points the board uses.
