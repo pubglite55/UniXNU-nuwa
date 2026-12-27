@@ -104,6 +104,39 @@ static void test_gate(void)
     if (!failures) printf("PASS gate, CommCenter lite skip, chip-id override\n");
 }
 
+static void test_board_gates(void)
+{
+    enum { MASTER = 1, DATA = 2, IMS = 4, SIM2 = 8, ALL = MASTER | DATA | IMS | SIM2 };
+    /* Vary presence and value independently, including absent args with stale nonzero values. */
+    for (unsigned present = 0; present <= ALL; ++present) {
+        for (unsigned values = 0; values <= ALL; ++values) {
+            const int baseband_present = !!(present & MASTER), baseband = !!(values & MASTER);
+            const int data_present = !!(present & DATA), data = !!(values & DATA);
+            const int ims_present = !!(present & IMS), ims = !!(values & IMS);
+            const int ims2_present = !!(present & SIM2), ims2 = !!(values & SIM2);
+
+            /* Mirror NuwaBasebandProbe.cpp's baseband-data, baseband-ims and baseband-ims-sim2 wiring. */
+            struct { bool enable_wan, enable_ims, enable_ims_sim2; } cfg;
+            cfg.enable_ims = nuwa_baseband_stage_enabled(baseband_present, baseband, ims_present, ims);
+            cfg.enable_ims_sim2 = cfg.enable_ims &&
+                nuwa_baseband_stage_enabled(baseband_present, baseband, ims2_present, ims2);
+            cfg.enable_wan = nuwa_baseband_stage_enabled(baseband_present, baseband, data_present, data);
+
+            const unsigned active = present & values;
+            const bool want_wan = (active & (MASTER | DATA)) == (MASTER | DATA);
+            const bool want_ims = (active & (MASTER | IMS)) == (MASTER | IMS);
+            const bool want_sim2 = (active & (MASTER | IMS | SIM2)) == (MASTER | IMS | SIM2);
+            if (cfg.enable_wan != want_wan || cfg.enable_ims != want_ims || cfg.enable_ims_sim2 != want_sim2) {
+                fprintf(stderr, "FAIL board gates present=%#x values=%#x WAN/IMS/SIM2=%d/%d/%d expected %d/%d/%d\n",
+                        present, values, cfg.enable_wan, cfg.enable_ims, cfg.enable_ims_sim2,
+                        want_wan, want_ims, want_sim2);
+                failures++;
+            }
+        }
+    }
+    if (!failures) printf("PASS board WAN/IMS/SIM2 defaults and opt-ins (256 combinations)\n");
+}
+
 static void test_smmu(void)
 {
     struct FakeSmmu *fs = calloc(1, sizeof *fs);
@@ -209,6 +242,7 @@ static void test_uim(void)
 int main(void)
 {
     test_gate();
+    test_board_gates();
     test_smmu();
     test_tables();
     test_pool();
@@ -217,6 +251,6 @@ int main(void)
         fprintf(stderr, "%d failure(s)\n", failures);
         return 1;
     }
-    printf("PASS nuwa baseband stage1 (%d checks recorded as groups)\n", 5);
+    printf("PASS nuwa baseband stage1 (%d checks recorded as groups)\n", 6);
     return 0;
 }

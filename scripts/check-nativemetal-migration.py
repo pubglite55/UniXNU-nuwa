@@ -3,6 +3,7 @@
 import argparse
 import io
 from pathlib import Path
+import re
 import subprocess
 import tarfile
 import tempfile
@@ -25,16 +26,147 @@ def require(cond, msg):
         raise SystemExit(f'check-nativemetal-migration: FAILED: {msg}')
 
 
+def parse_unified_hunks(patch_text, patch_name):
+    lines = patch_text.splitlines()
+    path = None
+    hunks = []
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        if line.startswith('diff --git '):
+            match = re.match(r'^diff --git a/(.+) b/(.+)$', line)
+            require(match is not None, f'{patch_name} has malformed diff header: {line}')
+            path = match.group(2)
+            i += 1
+            continue
+        if not line.startswith('@@ '):
+            i += 1
+            continue
+        match = re.match(r'^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(?: .*)?$', line)
+        require(match is not None, f'{patch_name} has malformed hunk header: {line}')
+        old_expected = int(match.group(2) or '1')
+        new_expected = int(match.group(4) or '1')
+        body = []
+        old_seen = 0
+        new_seen = 0
+        i += 1
+        while i < len(lines) and not lines[i].startswith('@@ ') and not lines[i].startswith('diff --git '):
+            body_line = lines[i]
+            if body_line.startswith('\\ No newline at end of file'):
+                body.append(body_line)
+            elif body_line.startswith(' '):
+                old_seen += 1
+                new_seen += 1
+                body.append(body_line)
+            elif body_line.startswith('-'):
+                old_seen += 1
+                body.append(body_line)
+            elif body_line.startswith('+'):
+                new_seen += 1
+                body.append(body_line)
+            else:
+                require(False, f'{patch_name} has malformed hunk body line: {body_line!r}')
+            i += 1
+        require(old_seen == old_expected and new_seen == new_expected,
+                f'{patch_name} hunk for {path} declares -{old_expected}/+{new_expected} '
+                f'but contains -{old_seen}/+{new_seen} lines')
+        hunks.append({'path': path, 'header': line, 'body': body})
+    require(hunks, f'{patch_name} contains no unified hunks')
+    return hunks
+
+
+def materialize_hunk(hunk):
+    return '\n'.join(line[1:] for line in hunk['body'] if line.startswith((' ', '+')))
+
+
+def check_poster_mapping(compat, device, label):
+    install_count = compat.count('nuwaInstallIos18PixelFormatCompat();')
+    require(install_count == 1,
+            f'{label} poster layer fallback must have exactly one installation site (got {install_count})')
+
+    guard_start = compat.find('static bool nuwaIsIos18AegirPoster(void)')
+    format_start = compat.find('MTLPixelFormat nuwaIos18PosterFormat(MTLPixelFormat format)')
+    install_start = compat.find('static void nuwaInstallIos18PixelFormatCompat(void)')
+    require(min(guard_start, format_start, install_start) >= 0 and guard_start < format_start < install_start,
+            f'{label} poster guard/format/setter functions are missing or out of order')
+    guard = compat[guard_start:format_start]
+    format_fn = compat[format_start:install_start]
+    install_fn = compat[install_start:]
+    require(re.search(
+        r'return\s+name\s*&&\s*strcmp\(name,\s*"AegirPoster"\)\s*==\s*0\s*&&\s*'
+        r'\[NSProcessInfo processInfo\]\.operatingSystemVersion\.majorVersion\s*==\s*18\s*;',
+        guard, re.S) is not None,
+        f'{label} fallback guard must require process AegirPoster and iOS major version 18')
+
+    cases = re.findall(r'^\s*case\s+([^:]+):', format_fn, re.M)
+    expected_cases = [
+        '550u', 'MTLPixelFormatBGRA10_XR', 'MTLPixelFormatBGR10_XR',
+        '551u', 'MTLPixelFormatBGRA10_XR_sRGB', 'MTLPixelFormatBGR10_XR_sRGB',
+    ]
+    require(cases == expected_cases,
+            f'{label} poster mapper case set/order mismatch: {cases!r}')
+    returns = re.findall(
+        r'return\s+nuwaIsIos18AegirPoster\(\)\s*\?\s*(MTLPixelFormat\w+)\s*:\s*format\s*;',
+        format_fn)
+    require(returns == ['MTLPixelFormatBGRA8Unorm', 'MTLPixelFormatBGRA8Unorm_sRGB'],
+            f'{label} poster mapper must preserve inputs unless eligible and map XR10 to BGRA8')
+    require(re.search(r'default\s*:\s*return\s+format\s*;', format_fn) is not None,
+            f'{label} poster mapper must preserve every ordinary/unrecognized format')
+    require(re.search(r'if\s*\(!nuwaIsIos18AegirPoster\(\)\)\s*return\s*;', install_fn) is not None and
+            'original(object, selector, nuwaIos18PosterFormat(format));' in install_fn,
+            f'{label} CAMetalLayer setter must be gated and call the shared poster mapper')
+
+    require(re.search(
+        r'MTLPixelFormat physical\s*=\s*nm_v2_xr10::usesFP16\(ca\.pixelFormat\)\s*'
+        r'\?\s*MTLPixelFormatRGBA16Float\s*:\s*ca\.pixelFormat\s*;\s*'
+        r'#if\s+!TARGET_OS_OSX\s*&&\s*!defined\(NM_V2_HOST_TEST\)\s*'
+        r'extern\s+MTLPixelFormat\s+nuwaIos18PosterFormat\(MTLPixelFormat\)\s*;\s*'
+        r'physical\s*=\s*nuwaIos18PosterFormat\(physical\)\s*;\s*#endif\s*'
+        r'const\s+uint16_t\s+mapped\s*=\s*nm_v2_map_mtl_pixel_format\(\(uint64_t\)physical\)\s*;',
+        device, re.S) is not None,
+        f'{label} PSO physical format must use the same mapper before NativeMetal mapping')
+
+    # Exercise the exact guard/mapping contract without claiming an ObjC build.
+    format_map = {
+        550: 'MTLPixelFormatBGRA8Unorm',
+        'MTLPixelFormatBGRA10_XR': 'MTLPixelFormatBGRA8Unorm',
+        'MTLPixelFormatBGR10_XR': 'MTLPixelFormatBGRA8Unorm',
+        551: 'MTLPixelFormatBGRA8Unorm_sRGB',
+        'MTLPixelFormatBGRA10_XR_sRGB': 'MTLPixelFormatBGRA8Unorm_sRGB',
+        'MTLPixelFormatBGR10_XR_sRGB': 'MTLPixelFormatBGRA8Unorm_sRGB',
+    }
+
+    def simulate(process_name, os_major, pixel_format):
+        if process_name != 'AegirPoster' or os_major != 18:
+            return pixel_format
+        return format_map.get(pixel_format, pixel_format)
+
+    simulations = (
+        ('AegirPoster', 18, 550, 'MTLPixelFormatBGRA8Unorm'),
+        ('AegirPoster', 18, 'MTLPixelFormatBGRA10_XR', 'MTLPixelFormatBGRA8Unorm'),
+        ('AegirPoster', 18, 'MTLPixelFormatBGR10_XR', 'MTLPixelFormatBGRA8Unorm'),
+        ('AegirPoster', 18, 551, 'MTLPixelFormatBGRA8Unorm_sRGB'),
+        ('AegirPoster', 18, 'MTLPixelFormatBGRA10_XR_sRGB', 'MTLPixelFormatBGRA8Unorm_sRGB'),
+        ('AegirPoster', 18, 'MTLPixelFormatBGR10_XR_sRGB', 'MTLPixelFormatBGRA8Unorm_sRGB'),
+        ('AegirPoster', 17, 550, 550),
+        ('AegirPoster', 19, 551, 551),
+        ('SpringBoard', 18, 550, 550),
+        ('backboardd', 18, 'MTLPixelFormatBGRA10_XR', 'MTLPixelFormatBGRA10_XR'),
+        ('AegirPoster', 18, 'MTLPixelFormatRGBA8Unorm', 'MTLPixelFormatRGBA8Unorm'),
+    )
+    for process_name, os_major, pixel_format, expected in simulations:
+        got = simulate(process_name, os_major, pixel_format)
+        require(got == expected,
+                f'{label} poster simulation mismatch for {process_name}/iOS {os_major}/'
+                f'{pixel_format}: {got!r} != {expected!r}')
+
+
 def check_poster_sources(root):
     objc = Path(root) / 'objc/NativeAdrenoMetalV2'
     compat = (objc / 'NuwaIos18Compat.mm').read_text(encoding='utf-8')
     device = (objc / 'NativeAdrenoMetalV2.mm').read_text(encoding='utf-8')
     require(compat.rstrip().endswith('\n#endif'), 'NuwaIos18Compat.mm truncated before final #endif')
-    require(compat.count('nuwaInstallIos18PixelFormatCompat();') == 1,
-            'poster layer fallback must have exactly one installation site')
-    require('original(object, selector, nuwaIos18PosterFormat(format));' in compat and
-            'physical = nuwaIos18PosterFormat(physical);' in device,
-            'poster layer and pipeline must both use the same fallback')
+    check_poster_mapping(compat, device, 'applied NativeMetal')
 
 
 def main():
@@ -87,12 +219,28 @@ def main():
         require(needle in t1, f'0001 missing expected token: {needle}')
 
     t2 = patch_texts[EXPECTED_PATCHES[1]]
-    # git apply can silently accept a short new-file hunk and drop the tail.
-    first = t2.split('\ndiff --git ', 1)[0].splitlines()
-    hunk = next(i for i, line in enumerate(first) if line.startswith('@@ '))
-    body = first[hunk + 1:]
-    require(first[hunk] == f'@@ -0,0 +1,{len(body)} @@' and body[-1] == '+#endif',
+    # Verify every 0002 hunk count and each file-tail sentinel; apply --stat alone
+    # does not prove that all declared hunk lines are present in the patch text.
+    require(t2.endswith('\n'), '0002 patch is missing its final newline (possible truncation)')
+    t2_hunks = parse_unified_hunks(t2, EXPECTED_PATCHES[1])
+    expected_hunk_paths = [
+        'objc/NativeAdrenoMetalV2/NuwaIos18Compat.mm',
+        'objc/NativeAdrenoMetalV2/shaders/scanout_convert.ll',
+        'objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm',
+    ]
+    require([h['path'] for h in t2_hunks] == expected_hunk_paths,
+            f'0002 hunk/file sequence mismatch: {[h["path"] for h in t2_hunks]!r}')
+    require(t2_hunks[0]['header'] == f'@@ -0,0 +1,{sum(line.startswith("+") for line in t2_hunks[0]["body"])} @@' and
+            t2_hunks[0]['body'][-1] == '+#endif',
             '0002 NuwaIos18Compat.mm hunk length or trailing #endif mismatch')
+    require(t2_hunks[1]['header'] == f'@@ -0,0 +1,{sum(line.startswith("+") for line in t2_hunks[1]["body"])} @@' and
+            t2_hunks[1]['body'][-1].startswith('+!32 = !{i32 3'),
+            '0002 scanout_convert.ll hunk length or trailing metadata mismatch')
+    require(t2_hunks[2]['body'][-1].strip().startswith('nm_v2_oslog_err("newRenderPSO -> nil (unsupported color[%lu]'),
+            '0002 NativeAdrenoMetalV2.mm final context line missing or truncated')
+    compat_from_patch = '\n'.join(line[1:] for line in t2_hunks[0]['body'] if line.startswith('+'))
+    device_from_patch = materialize_hunk(t2_hunks[2])
+    check_poster_mapping(compat_from_patch, device_from_patch, '0002 patch')
     added_lines = [ln[1:] for ln in t2.splitlines() if ln.startswith('+') and not ln.startswith('+++')]
     added_code = '\n'.join(added_lines)
     added_no_comments = '\n'.join(ln for ln in added_lines if not ln.lstrip().startswith('//'))

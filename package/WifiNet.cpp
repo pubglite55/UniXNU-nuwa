@@ -214,7 +214,6 @@ int32_t gLastRssiDbm = -95;
 uint32_t gConnectedApPhyCaps = WIFI_PHY_NONE;
 nw_bss_info gConnectedBss;
 bool gConnectedBssValid;
-char gLastCountry[3];
 bool gAwdlEnabled;  // BSS zero: AWDL stays off unless publish_awdl0 runs (boot-arg awdl=1 only)
 uint64_t continuous_ms() { uint64_t ns = 0; absolutetime_to_nanoseconds(mach_continuous_time(), &ns); return ns / 1000000; }
 bool gUserJoin;  // the wireless daemon joined, left or switched the radio itself: the unattended test join steps aside
@@ -772,47 +771,121 @@ int copy_association(const apple80211req &rq, assoc_parameters &out, uint32_t &a
   return error;
 }
 unsigned gResultsShown;
-// The regulatory country as the access points announce it (802.11d: the Country element, id 7, of the strongest network that has one),
-// falling back to a country persisted via kCountryCode SET, else "XX".
+// The regulatory country as published with the wiphy channels, never a SET hint or a nearby AP's IE.
 static uint8_t gExtPowerState;
-static const uint16_t kKnownChannelFreqs[] = {
-  2412, 2417, 2422, 2427, 2432, 2437, 2442, 2447, 2452, 2457, 2462, 2467, 2472,
-  5180, 5200, 5220, 5240, 5260, 5280, 5300, 5320, 5745, 5765, 5785, 5805, 5825
+struct reg_snapshot {
+  char cc[3];
+  bool stale;
+  unsigned count;
+  struct { uint16_t mhz, flags; } rows[NW_WIFI_CHANNELS_MAX];
 };
-static void fill_channels_info_native(channels_info_native &info, const char cc[3]) {
+static_assert(NW_WIFI_CHANNELS_MAX <= 400, "both Apple80211 channel reply capacities");
+static reg_snapshot gLastReg;
+static uint64_t gLastRegMs;
+
+static bool filter_regulatory(reg_snapshot &reg, const nw_wifi_channel *raw, int n) {
+  if (n <= 0 || n > NW_WIFI_CHANNELS_MAX || reg.cc[2]) return false;
+  // Before the first 11d scan the driver can publish a world table. Keep its restrictions,
+  // report no specific country and require at least one usable row. No table is not world.
+  const bool world = reg.cc[0] == '0' && reg.cc[1] == '0';
+  if (world) memcpy(reg.cc, "XX", 3);
+  else if (reg.cc[0] < 'A' || reg.cc[0] > 'Z' || reg.cc[1] < 'A' || reg.cc[1] > 'Z' ||
+           (reg.cc[0] == 'X' && reg.cc[1] == 'X')) return false;
+  reg.count = 0;
+  for (int i = 0; i < n; ++i) {
+    const auto &c = raw[i];
+    const uint32_t f = c.freq_mhz;
+    // Only represent exact 20 MHz primaries on the two bands supported by WifiScan.h.
+    if (c.band == NW_BAND_2GHZ) {
+      if (f != 2484 && !(f >= 2412 && f <= 2472 && (f - 2412) % 5 == 0)) continue;
+    } else if (c.band == NW_BAND_5GHZ) {
+      if (!((f >= 5180 && f <= 5320 && (f - 5180) % 20 == 0) ||
+            (f >= 5500 && f <= 5720 && (f - 5500) % 20 == 0) ||
+            (f >= 5745 && f <= 5825 && (f - 5745) % 20 == 0))) continue;
+    } else continue;
+    // Merge duplicates before filtering: even a later disabled record must veto an earlier one.
+    unsigned j = 0;
+    while (j < reg.count && reg.rows[j].mhz != f) ++j;
+    if (j == reg.count) reg.rows[reg.count++] = {static_cast<uint16_t>(f), 0};
+    const uint32_t flags = c.flags | c.orig_flags;
+    constexpr uint32_t restrictions = NW_CHAN_NO_HT40P | NW_CHAN_NO_HT40M | NW_CHAN_NO_80MHZ |
+                                      NW_CHAN_NO_160MHZ | NW_CHAN_INDOOR | NW_CHAN_NO_HE;
+    // Treat unknown bits as a veto too, rather than silently granting a new capability.
+    constexpr uint32_t blocked = NW_CHAN_DISABLED | NW_CHAN_NO_20MHZ | NW_CHAN_NO_IR | NW_CHAN_RADAR;
+    if (c.reserved || (flags & blocked) || (flags & ~(blocked | restrictions))) reg.rows[j].flags |= NW_CHAN_DISABLED;
+    else reg.rows[j].flags |= static_cast<uint16_t>(flags);
+  }
+  unsigned kept = 0;
+  for (unsigned i = 0; i < reg.count; ++i) {
+    if (reg.rows[i].flags & NW_CHAN_DISABLED) continue;
+    if (world && (reg.rows[i].flags & NW_CHAN_INDOOR)) continue;
+    reg.rows[kept++] = reg.rows[i];
+  }
+  reg.count = kept;
+  return !world || kept != 0;  // a known country's fully restricted snapshot supersedes the old list too
+}
+
+// The driver refreshes its own snapshot on ready, scan completion and ~2 s worker ticks. Copy both
+// fields once per GET. Serialize publication, not allocation or copyout. Old data is diagnostic only:
+// neither Apple80211 layout has a verified stale bit, so never serialize the last good list on error.
+static bool read_regulatory(reg_snapshot &reg, nw_wifi_channel *raw, bool powered) {
+  memset(&reg, 0, sizeof reg);
+  if (!gLock) return false;
+  lck_mtx_lock(gLock);
+  const int n = powered ? nw_wifi_channels_get(raw, NW_WIFI_CHANNELS_MAX, reg.cc) : 0;
+  const uint64_t now = continuous_ms();
+  const bool fresh = filter_regulatory(reg, raw, n);
+  const bool report = !fresh && !gLastReg.stale;
+  if (fresh) {
+    gLastReg = reg;
+    gLastRegMs = now;
+  } else {
+    // Expire on access after two driver refresh periods, on clock rollback or power-off.
+    if (!powered || now < gLastRegMs || now - gLastRegMs >= 4000) memset(&gLastReg, 0, sizeof gLastReg);
+    gLastReg.stale = true;
+    reg = gLastReg;
+  }
+  lck_mtx_unlock(gLock);
+  if (report) log(4, "wifi-net: regulatory stale n=%d last=%.2s/%u", n, reg.cc, reg.count);
+  return fresh;
+}
+
+static void fill_channels_info_native(channels_info_native &info, const reg_snapshot &reg) {
   memset(&info, 0, sizeof info);
-  info.country[0] = static_cast<uint8_t>(cc[0]);
-  info.country[1] = static_cast<uint8_t>(cc[1]);
-  uint16_t n = 0;
-  for (uint16_t f : kKnownChannelFreqs) {
-    if (n >= 400) break;
+  memcpy(info.country, reg.cc, 3);
+  // A wider channel needs every constituent 20 MHz primary, with matching indoor restrictions.
+  auto flags_at = [&](unsigned f, unsigned indoor) -> unsigned {
+    for (unsigned i = 0; i < reg.count; ++i)
+      if (reg.rows[i].mhz == f && (reg.rows[i].flags & NW_CHAN_INDOOR) == indoor) return reg.rows[i].flags;
+    return ~0u;
+  };
+  for (unsigned n = 0; n < reg.count; ++n) {
+    const unsigned f = reg.rows[n].mhz, flags = reg.rows[n].flags, indoor = flags & NW_CHAN_INDOOR;
     const bool five = f >= 5000;
-    const uint32_t ch = five ? (f - 5000u) / 5u : (f == 2484u ? 14u : (f - 2407u) / 5u);
-    const bool dfs = five && ch >= 52u && ch <= 144u;
+    const unsigned ch = five ? (f - 5000u) / 5u : (f == 2484u ? 14u : (f - 2407u) / 5u);
+    const unsigned base = f >= 5745 ? 5745u : 5180u;  // 5 GHz 40/80 MHz block alignment
+    const bool lower = !five || ((f - base) % 40 == 0);
+    const bool upper = !five || !lower;
+    const bool ht40 = (lower && !(flags & NW_CHAN_NO_HT40P) && !(flags_at(f + 20, indoor) & NW_CHAN_NO_HT40M)) ||
+                      (upper && !(flags & NW_CHAN_NO_HT40M) && !(flags_at(f - 20, indoor) & NW_CHAN_NO_HT40P));
+    bool vht80 = five && ht40;
+    if (vht80) {
+      const unsigned first = f - (f - base) % 80;
+      for (unsigned offset = 0; offset < 80; offset += 20) {
+        const unsigned direction = offset % 40 ? NW_CHAN_NO_HT40M : NW_CHAN_NO_HT40P;
+        if (flags_at(first + offset, indoor) & (NW_CHAN_NO_80MHZ | direction)) vht80 = false;
+      }
+    }
     const uint16_t spec = static_cast<uint16_t>(ch | (five ? 0xd000u : 0x1000u));
     info.channelSpec[n] = spec;
     info.firmwareChannelSpec[n] = spec;
     info.channel[n] = static_cast<uint8_t>(ch);
-    info.dfs[n] = dfs ? 1u : 0u;
-    info.passive[n] = dfs ? 1u : 0u;
-    info.supports40MHz[n] = 1u;
-    info.supports80MHz[n] = five ? 1u : 0u;
-    info.channelBitmap[n] = 3u | (five ? 4u : 0u) | (dfs ? (8u | 32u) : 0u);
-    n++;
+    info.indoor[n] = indoor != 0;
+    info.supports40MHz[n] = ht40;
+    info.supports80MHz[n] = vht80;
+    info.channelBitmap[n] = 1u | (ht40 ? 2u : 0u) | (vht80 ? 4u : 0u);
   }
-  info.count = n;
-}
-void country(char cc[3], nw_bss_info &b) {
-  cc[0] = gLastCountry[0] ? gLastCountry[0] : 'X';
-  cc[1] = gLastCountry[0] ? gLastCountry[1] : 'X';
-  cc[2] = 0;
-  int best = -200;
-  for (int i = 0, n = nw_wifi_bss_count(); i < n; ++i) {
-    if (nw_wifi_bss_get(i, &b) || b.signal_dbm <= best) continue;
-    for (unsigned o = 0; o + 2 <= b.ie_len && o + 2 + b.ie[o + 1] <= b.ie_len; o += 2 + b.ie[o + 1])
-      if (b.ie[o] == 7 && b.ie[o + 1] >= 2 && b.ie[o + 2] >= 'A' && b.ie[o + 2] <= 'Z' && b.ie[o + 3] >= 'A' && b.ie[o + 3] <= 'Z') {
-        cc[0] = static_cast<char>(b.ie[o + 2]); cc[1] = static_cast<char>(b.ie[o + 3]); best = b.signal_dbm; break; }
-  }
+  info.count = static_cast<uint16_t>(reg.count);
 }
 // Apple80211 locale response, based on the fuxi port's mapping. This candidate
 // reports ROW for an unannounced country ("XX"); it does not change the firmware
@@ -826,15 +899,21 @@ uint32_t country_locale(const char cc[2]) {
       (cc[0] == 'S' && cc[1] == 'G') || (cc[0] == 'A' && cc[1] == 'U')) return 5;   // APAC
   if ((cc[0] == 'G' && cc[1] == 'B') || (cc[0] == 'D' && cc[1] == 'E') || (cc[0] == 'F' && cc[1] == 'R') ||
       (cc[0] == 'E' && cc[1] == 'S') || (cc[0] == 'I' && cc[1] == 'T') || (cc[0] == 'N' && cc[1] == 'L')) return 2;   // ETSI
-  return 6;   // ROW (also "XX": no Country element heard yet)
+  return 6;   // ROW (also "XX": no verified driver country yet)
 }
 int map_state(unsigned s) { switch (s) { case NW_STA_SCANNING: return 1; case NW_STA_AUTH: return 2; case NW_STA_ASSOC: case NW_STA_KEYS: return 3; case NW_STA_UP: return 4; default: return 0; } }
 
 int apple80211(bool set, apple80211req &rq) {
-  nw_wifi_status st; visible_status(st);
+  nw_wifi_status st;
+  if (!set && (rq.req_type == kLocale || rq.req_type == kCountryCode || rq.req_type == kSupportedChannels ||
+               rq.req_type == kHwSupportedChannels || rq.req_type == kChannelsInfo)) nw_wifi_status_get(&st);
+  else visible_status(st);
   const int type = rq.req_type;
-  // (not on the stack: the largest answer is 4824 bytes and nw_bss_info holds full Wi-Fi 6/7 IEs)
-  struct Out { union { uint8_t raw[5120]; channels_list chans; scan_result res; }; nw_bss_info bss; };
+  // Reuse the heap buffers for raw driver rows and their compact, per-request filtered snapshot.
+  struct Out {
+    union { uint8_t raw[5120]; channels_list chans; scan_result res; nw_wifi_channel driver[NW_WIFI_CHANNELS_MAX]; };
+    union { nw_bss_info bss; reg_snapshot reg; };
+  };
   Out *outp = static_cast<Out *>(IOMallocData(sizeof(Out)));
   if (!outp) return ENOMEM;
   memset(outp, 0, sizeof(Out));
@@ -981,15 +1060,7 @@ int apple80211(bool set, apple80211req &rq) {
       gLastHwScanDoneMs = 0;
       gScanCursor = 0;
       return 0;
-    case kCountryCode: {
-      char cc[4] = {};
-      if (rq.req_len >= 2 && rq.req_data && !copy_in(rq, cc, sizeof cc)) {
-        if (cc[0] >= 'A' && cc[0] <= 'Z' && cc[1] >= 'A' && cc[1] <= 'Z' && !(cc[0] == 'X' && cc[1] == 'X')) {
-          gLastCountry[0] = cc[0]; gLastCountry[1] = cc[1]; gLastCountry[2] = 0;
-        }
-      }
-      return 0;
-    }
+    case kCountryCode: return 0;  // acknowledge the hint; only the driver publishes the effective country
     case kLocale: case kPowerSave: case kAuthType: case kCipherKey: return 0;
     case kAbortScan: return 0;   // accepted; a running scan still runs to its end (seconds) and reports it
     case kSetProperty: {
@@ -1051,22 +1122,30 @@ int apple80211(bool set, apple80211req &rq) {
   case kRate: return answer_value(rq, st.state == NW_STA_UP ? st.tx_rate_100kbps / 10 : 0);
   case kTxPower: return answer_value(rq, 15);
   case kDriverVersion: case kHardwareVersion: { const char *v = type == kDriverVersion ? "nativewifi 1" : "WCN7850"; strlcpy(reinterpret_cast<char *>(out.raw), v, 256); return copy_out(rq, out.raw, 256); }
-  case kLocale: { char cc[3]; country(cc, out.bss); return answer_value(rq, country_locale(cc)); }   // previously unsupported GET; join impact remains unverified
-  case kCountryCode: { char cc[3]; country(cc, out.bss); return answer_bytes(rq, cc, 3); }   // the two letters and a NUL (the daemon asks with a 3-byte buffer)
   case kAssociateResult: return answer_value(rq, static_cast<uint32_t>(gAssocResult));
-  case kSupportedChannels: case kHwSupportedChannels: {
-    out.chans.version = 1; unsigned n = 0;
-    for (uint16_t f : kKnownChannelFreqs) { fill_channel(*reinterpret_cast<channel *>(&out.chans.list[n]), f); out.chans.list[n].flags |= 0x80; n++; }
-    out.chans.count = n; return copy_out(rq, &out.chans, sizeof out.chans); }
   case kRssiBounds: {   // {version, rssi_min, rssi_max, rssi_threshold} in dBm; without this 22G100 wifid keeps threshold=+7 and rejects all auto-join candidates
     const int32_t bounds[4] = { 1, -100, -10, -85 };
     return copy_out(rq, bounds, sizeof bounds); }
-  case kChannelsInfo: {
+  case kLocale: case kCountryCode: case kSupportedChannels: case kHwSupportedChannels: case kChannelsInfo: {
+    const bool fresh = read_regulatory(out.reg, out.driver, gPower && st.state != NW_STA_OFF);
+    const char *cc = fresh ? out.reg.cc : "XX";
+    if (type == kLocale) return answer_value(rq, country_locale(cc));
+    if (type == kCountryCode) return answer_bytes(rq, cc, 3);
+    if (!fresh) return EAGAIN;
+    if (type != kChannelsInfo) {
+      memset(&out.chans, 0, sizeof out.chans);  // overwrites the raw driver snapshot, including unused slots
+      out.chans.version = 1;
+      out.chans.count = out.reg.count;
+      for (unsigned i = 0; i < out.reg.count; ++i) {
+        fill_channel(out.chans.list[i], out.reg.rows[i].mhz);
+        if (!(out.reg.rows[i].flags & NW_CHAN_INDOOR)) out.chans.list[i].flags |= 0x80;
+      }
+      return copy_out(rq, &out.chans, sizeof out.chans);
+    }
     channels_info_native *ci = static_cast<channels_info_native *>(IOMallocData(sizeof(channels_info_native)));
     if (!ci) return ENOMEM;
     struct FreeCi { channels_info_native *p; ~FreeCi() { IOFreeData(p, sizeof(channels_info_native)); } } freeCi{ci};
-    char cc[3]; country(cc, out.bss);
-    fill_channels_info_native(*ci, cc);
+    fill_channels_info_native(*ci, out.reg);
     return copy_out(rq, ci, sizeof(*ci)); }
   case kExternalPowerState: return answer_value(rq, gExtPowerState ? 1u : 0u);
   case kScanResult: {

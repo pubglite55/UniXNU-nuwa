@@ -497,7 +497,7 @@ int nsp_parse_proximity_event(const uint8_t *p, uint32_t n, NspProximityEvent *e
             return -1;
         }
     }
-    return r < 0 || ev->type < 0 ? -1 : 0;
+    return r < 0 || (ev->type != NSP_PROXIMITY_FAR && ev->type != NSP_PROXIMITY_NEAR) ? -1 : 0;
 }
 
 static void copy_text(char *to, uint32_t size, const uint8_t *from, uint32_t n)

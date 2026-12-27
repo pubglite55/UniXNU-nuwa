@@ -50,11 +50,32 @@ static int nw_wifi_bss_get_mock(int i,nw_bss_info *b){if(i<0 || i>=static_cast<i
     end = prefix.index('static int nw_wifi_connect_mock(', start)
     prefix = prefix[:start] + prefix[end:]
     substitutes = r'''
-static bool allocation_failure;
-static unsigned outstanding;
-static void *IOMallocData(size_t n){if(allocation_failure)return nullptr;++outstanding;return std::malloc(n);}
-static void IOFreeData(void *p,size_t){assert(outstanding);--outstanding;std::free(p);}
-static int copyout(const void *src,user_addr_t dst,size_t n){if(copy_fault)return EFAULT;std::memcpy(reinterpret_cast<void*>(dst),src,n);return 0;}
+static bool reg_locked;
+static bool *gLock=&reg_locked;
+static void lck_mtx_lock(bool *lock){assert(lock && !*lock);*lock=true;}
+static void lck_mtx_unlock(bool *lock){assert(lock && *lock);*lock=false;}
+static struct {
+ const char *cc;
+ std::vector<nw_wifi_channel> rows;
+} snapshot;
+static unsigned snapshot_reads;
+// Implement the declared driver ABI: country and rows are copied together, never pre-filtered.
+extern "C" int nw_wifi_channels_get(nw_wifi_channel *out,int capacity,char *cc){
+ assert(reg_locked && out && cc && capacity==NW_WIFI_CHANNELS_MAX);
+ assert(snapshot.rows.size()<=static_cast<size_t>(capacity));
+ ++snapshot_reads;
+ std::memcpy(cc,snapshot.cc,3);
+ if(!snapshot.rows.empty()) std::memcpy(out,snapshot.rows.data(),snapshot.rows.size()*sizeof(*out));
+ return static_cast<int>(snapshot.rows.size());
+}
+static unsigned fail_allocation, outstanding;
+static void *IOMallocData(size_t n){
+ assert(!reg_locked);
+ if(fail_allocation && !--fail_allocation) return nullptr;
+ ++outstanding;return std::malloc(n);
+}
+static void IOFreeData(void *p,size_t){assert(!reg_locked && outstanding);--outstanding;std::free(p);}
+static int copyout(const void *src,user_addr_t dst,size_t n){assert(!reg_locked);if(copy_fault)return EFAULT;std::memcpy(reinterpret_cast<void*>(dst),src,n);return 0;}
 static uint64_t mach_continuous_time(){return 100000000000ull;}
 static void absolutetime_to_nanoseconds(uint64_t value,uint64_t *out){*out=value;}
 // Darwin's libc already declares strlcpy. Keep the substitute private; expose
@@ -75,43 +96,133 @@ static unsigned cases;
 static apple80211req request(int type,void *data,uint32_t bytes,bool kernel=false){
  apple80211req r{};r.req_type=type;r.req_len=bytes;r.req_data=reinterpret_cast<user_addr_t>(data);r.req_kernel=kernel?1:0;return r;
 }
-static void checked(bool set,apple80211req &r,int result=0){assert(apple80211(set,r)==result);assert(!outstanding);++cases;}
+static void checked(bool set,apple80211req &r,int result=0){assert(apple80211(set,r)==result);assert(!outstanding && !reg_locked);++cases;}
 static nw_bss_info bss(const char *cc,int rssi){
  nw_bss_info b{};b.signal_dbm=static_cast<int8_t>(rssi);b.freq_mhz=2437;
  b.ssid_len=3;std::memcpy(b.ssid,"902",3);b.ie_len=5;b.ie[0]=7;b.ie[1]=3;
  b.ie[2]=cc[0];b.ie[3]=cc[1];b.ie[4]=' ';return b;
 }
+static nw_wifi_channel row(uint32_t mhz,uint8_t band,uint32_t flags=0,uint32_t original=0){
+ nw_wifi_channel c{};c.freq_mhz=mhz;c.band=band;c.flags=flags;c.orig_flags=original;return c;
+}
+static void reg_get(apple80211req &r,int result=0){
+ const unsigned before=snapshot_reads;
+ checked(false,r,result);
+ assert(snapshot_reads==before+(gPower && physical.state!=NW_STA_OFF ? 1u : 0u));
+}
+static void check_bytes(const void *data,size_t size,uint8_t byte){
+ const auto *p=static_cast<const uint8_t *>(data);
+ for(size_t i=0;i<size;++i) assert(p[i]==byte);
+}
+struct ExpectedChannel { unsigned number, width; bool indoor=false; };
+// Match by channel, not the driver's enumeration order. Successful empty and unavailable differ.
+static void check_reg(bool kernel,const char *country,int locale,
+                      std::initializer_list<ExpectedChannel> expected,int error=0){
+ char cc[4]={'?','?','?','!'};
+ auto r=request(kCountryCode,cc,3,kernel);reg_get(r);
+ assert(r.req_len==3 && !std::memcmp(cc,country,3) && cc[3]=='!');
+ r=request(kLocale,nullptr,0,kernel);reg_get(r);assert(r.req_val==locale);
+ for(int type:{kSupportedChannels,kHwSupportedChannels}){
+  channels_list list;std::memset(&list,0xa5,sizeof list);
+  r=request(type,&list,sizeof list,kernel);reg_get(r,error);
+  if(error){check_bytes(&list,sizeof list,0xa5);continue;}
+  assert(list.version==1 && list.count==expected.size());
+  for(const auto &e:expected){
+   unsigned i=0;while(i<list.count && list.list[i].channel!=e.number) ++i;
+   assert(i<list.count);
+   const auto &c=list.list[i];
+   const unsigned band=e.number>14 ? SHENG_WIFI_CHANNEL_5GHZ : SHENG_WIFI_CHANNEL_2GHZ;
+   assert(c.version==1 && (c.flags & (SHENG_WIFI_CHANNEL_2GHZ|SHENG_WIFI_CHANNEL_5GHZ))==band);
+   assert((c.flags&2u) && bool(c.flags&0x80u)==!e.indoor);
+  }
+  // The list overlays the raw driver buffer: unused entries must not contain filtered rows.
+  check_bytes(list.list+list.count,sizeof list.list-list.count*sizeof(channel),0);
+ }
+ channels_info_native ci;std::memset(&ci,0xa5,sizeof ci);
+ r=request(kChannelsInfo,&ci,sizeof ci,kernel);reg_get(r,error);
+ if(error){check_bytes(&ci,sizeof ci,0xa5);return;}
+ assert(sizeof(ci)==10016 && ci.count==expected.size() && !std::memcmp(ci.country,country,3));
+ for(const auto &e:expected){
+  unsigned i=0;while(i<ci.count && ci.channel[i]!=e.number) ++i;
+  assert(i<ci.count);
+  const unsigned spec=(e.number>14 ? 0xd000u : 0x1000u) | e.number;
+  assert(ci.channelSpec[i]==spec && ci.firmwareChannelSpec[i]==spec);
+  assert(ci.indoor[i]==e.indoor && !ci.dfs[i] && !ci.passive[i]);
+  assert(ci.supports40MHz[i]==(e.width>=40) && ci.supports80MHz[i]==(e.width==80));
+  assert(ci.channelBitmap[i]==(e.width==80 ? 7u : e.width==40 ? 3u : 1u));
+ }
+}
+static void regulatory_cases(bool kernel){
+ bsses={bss("CN",-80),bss("US",-40)};
+ snapshot={"00",{}};
+ check_reg(kernel,"XX",6,{},EAGAIN);
+ // A populated world domain can bootstrap scanning, without adopting the nearby AP's country.
+ snapshot.rows={row(2437,NW_BAND_2GHZ),row(5180,NW_BAND_5GHZ,NW_CHAN_NO_IR),row(5260,NW_BAND_5GHZ,NW_CHAN_RADAR)};
+ check_reg(kernel,"XX",6,{{6,20}});
+ snapshot.rows={row(5180,NW_BAND_5GHZ,NW_CHAN_NO_IR),row(5260,NW_BAND_5GHZ,NW_CHAN_RADAR)};
+ check_reg(kernel,"XX",6,{},EAGAIN);
+ snapshot.rows={row(5745,NW_BAND_5GHZ,NW_CHAN_INDOOR)};
+ check_reg(kernel,"XX",6,{},EAGAIN);
+ snapshot={"CN",{
+  row(5220,NW_BAND_5GHZ),row(2412,NW_BAND_2GHZ),row(5180,NW_BAND_5GHZ),
+  row(2432,NW_BAND_2GHZ),row(5200,NW_BAND_5GHZ),row(5240,NW_BAND_5GHZ),
+  row(2472,NW_BAND_2GHZ),row(5745,NW_BAND_5GHZ,NW_CHAN_INDOOR),
+  row(5260,NW_BAND_5GHZ,NW_CHAN_RADAR),row(5280,NW_BAND_5GHZ,NW_CHAN_NO_IR),
+  row(5300,NW_BAND_5GHZ,NW_CHAN_DISABLED),row(5320,NW_BAND_5GHZ,NW_CHAN_NO_20MHZ),
+  row(5955,NW_BAND_6GHZ),row(5500,NW_BAND_5GHZ),row(5500,NW_BAND_5GHZ,0,NW_CHAN_DISABLED)}};
+ char hint[3]="JP";auto r=request(kCountryCode,hint,sizeof hint,kernel);checked(true,r);
+ check_reg(kernel,"CN",5,{{1,40},{5,40},{13,20},{36,80},{40,80},{44,80},{48,80},{149,20,true}});
+ uint32_t value[3]={0,0,0xfeedface};r=request(kLocale,value,8,kernel);reg_get(r);
+ assert(value[0]==1 && value[1]==5 && value[2]==0xfeedface);
+ value[0]=0;value[1]=0x11223344;r=request(kLocale,value,4,kernel);reg_get(r);
+ assert(value[0]==1 && value[1]==0x11223344); // bounded partial copy
+ copy_fault=true;
+ r=request(kLocale,value,8,kernel);reg_get(r,kernel?0:EFAULT);
+ channels_info_native ci{};r=request(kChannelsInfo,&ci,sizeof ci,kernel);reg_get(r,kernel?0:EFAULT);
+ copy_fault=false;
+ fail_allocation=2;reg_get(r,ENOMEM); // 207's heap reply, after the driver read
+
+ // Same raw count, new restrictions: no stale widths, no duplicate or previously allowed channel.
+ for(auto &c:snapshot.rows){
+  if(c.freq_mhz==5220) c.flags=NW_CHAN_NO_80MHZ;
+  if(c.freq_mhz==2472) c.flags=NW_CHAN_DISABLED;
+ }
+ bsses[1].ie_len=3; // malformed stronger Country IE and valid weaker IE still cannot override US
+ snapshot.cc="US";
+ check_reg(kernel,"US",1,{{1,40},{5,40},{36,40},{40,40},{44,40},{48,40},{149,20,true}});
+ snapshot.rows={row(5180,NW_BAND_5GHZ,NW_CHAN_DISABLED),row(2437,NW_BAND_2GHZ,NW_CHAN_NO_20MHZ)};
+ check_reg(kernel,"US",1,{}); // authoritative, fully filtered table, not a read failure
+ bsses.clear();
+ snapshot.rows={row(5745,NW_BAND_5GHZ)};
+ check_reg(kernel,"US",1,{{149,20}});
+ snapshot.rows.clear();
+ mock_now_ms+=3999;check_reg(kernel,"XX",6,{},EAGAIN);
+ assert(gLastReg.stale && gLastReg.count==1); // diagnostics only, never copied out
+ ++mock_now_ms;check_reg(kernel,"XX",6,{},EAGAIN);
+ assert(gLastReg.stale && !gLastReg.count);
+ snapshot.rows={row(2437,NW_BAND_2GHZ)};
+ for(const char *bad:{"XX","C1"}){snapshot.cc=bad;check_reg(kernel,"XX",6,{},EAGAIN);}
+ snapshot.cc="CN";
+ for(bool power_off:{false,true}){
+  check_reg(kernel,"CN",5,{{6,20}});
+  if(power_off) gPower=false;else physical.state=NW_STA_OFF;
+  check_reg(kernel,"XX",6,{},EAGAIN); // nonempty driver data must not be read while stopped
+  assert(gLastReg.stale && !gLastReg.count);
+  gPower=true;physical.state=NW_STA_IDLE;
+ }
+ check_reg(kernel,"CN",5,{{6,20}});
+ gLinkSuppressed=true;physical.state=NW_STA_OFF; // visible_status would disguise OFF as IDLE
+ check_reg(kernel,"XX",6,{},EAGAIN);
+ assert(gLastReg.stale && !gLastReg.count);
+ gLinkSuppressed=false;physical.state=NW_STA_IDLE;
+}
 int main(){
  physical.state=NW_STA_IDLE;
- for(bool kernel:{false,true}){
-  bsses={bss("US",-80),bss("CN",-60)};
-  uint32_t value[3]={0,0,0xfeedface};auto r=request(kLocale,value,8,kernel);checked(false,r);
-  assert(value[0]==1 && value[1]==5 && value[2]==0xfeedface);
-  char cc[4]={};r=request(kCountryCode,cc,3,kernel);checked(false,r);assert(!std::memcmp(cc,"CN\0",3) && r.req_len==3 && cc[3]==0);
-  r=request(kLocale,nullptr,0,kernel);checked(false,r);assert(r.req_val==5);
-  value[0]=0;value[1]=0x11223344;r=request(kLocale,value,4,kernel);checked(false,r);
-  assert(value[0]==1 && value[1]==0x11223344); // bounded partial copy
-  copy_fault=true;r=request(kLocale,value,8,kernel);checked(false,r,kernel?0:EFAULT);copy_fault=false;
-  for(int type:{kSupportedChannels,kHwSupportedChannels}){
-   channels_list list{};r=request(type,&list,sizeof list,kernel);checked(false,r);
-   assert(list.version==1 && list.count==26);
-   bool ch6=false,ch44=false,ch13=false;
-   for(unsigned i=0;i<list.count;i++){
-    const auto &c=list.list[i];assert(c.version==1);assert((c.flags&0x80)!=0);
-    ch6|=c.channel==6 && (c.flags&8);ch44|=c.channel==44 && (c.flags&16);ch13|=c.channel==13 && (c.flags&8);
-   }
-   assert(ch6 && ch44 && ch13);
-  }
- }
- // Invalid/malformed Country IEs do not override a valid weaker AP.
- bsses={bss("US",-80),bss("CN",-40)};bsses[1].ie_len=3;
- auto r=request(kLocale,nullptr,0);checked(false,r);assert(r.req_val==1);
- bsses.clear();r=request(kLocale,nullptr,0);checked(false,r);assert(r.req_val==6); // current candidate ROW policy only
- char cc[3]={};r=request(kCountryCode,cc,3);checked(false,r);assert(!std::memcmp(cc,"XX\0",3));
+ for(bool kernel:{false,true}) regulatory_cases(kernel);
  // Existing production reply contract, not the earlier value-only substitute.
- uint32_t state[2]={99,99};r=request(kState,state,sizeof state);checked(false,r);assert(state[0]==1 && state[1]==0);
+ uint32_t state[2]={99,99};auto r=request(kState,state,sizeof state);checked(false,r);assert(state[0]==1 && state[1]==0);
  r=request(999,nullptr,0);checked(false,r,EOPNOTSUPP);
- allocation_failure=true;r=request(kLocale,nullptr,0);checked(false,r,ENOMEM);allocation_failure=false;
+ fail_allocation=1;r=request(kLocale,nullptr,0);checked(false,r,ENOMEM);
  // Full set dispatch still queues to the substitute station, never claims RF authorization.
  for(bool kernel:{false,true}){
   assoc_request join{};join.version=1;join.network.ssid_length=4;std::memcpy(join.network.ssid,"test",4);
@@ -152,7 +263,7 @@ int main(){
    assert(state[0]==1 && state[1]==static_cast<unsigned>(result));
   }
  }
- // Wi-Fi 6 (11ax) HE IE detection, kPhyMode active mode, baudrate sync, kCurrentNetwork fallback, kCountryCode SET.
+ // Wi-Fi 6 (11ax) HE IE detection, kPhyMode active mode, baudrate sync, kCurrentNetwork fallback.
  {
   const uint8_t ap6[6]={0x02,0xaa,0xbb,0xcc,0xdd,0xee};
   nw_bss_info he{}; std::memcpy(he.bssid,ap6,6); he.freq_mhz=5220; he.signal_dbm=-54; he.ssid_len=6; std::memcpy(he.ssid,"wifi6a",6);
@@ -169,11 +280,6 @@ int main(){
   bsses.clear(); gConnectedBssValid=false; physical.signal_dbm=0;
   sheng_wifi_scan_result cur{}; auto cr=request(kCurrentNetwork,&cur,sizeof cur); checked(false,cr);
   assert(cur.version==1 && cur.rssi==-54 && cur.ch.channel==44 && (cur.ch.flags&SHENG_WIFI_CHANNEL_5GHZ));
-  // Persist country code SET when no BSS announces 802.11d.
-  char setcc[3]="CN"; auto scc=request(kCountryCode,setcc,3); checked(true,scc);
-  char gotcc[3]={}; auto gcc=request(kCountryCode,gotcc,3); checked(false,gcc);
-  assert(!std::memcmp(gotcc,"CN\0",3));
-  gLastCountry[0]=0;
   // kCardCaps advertises WPA3-SAE (bit 75 = byte 9 bit 3) for 22G100 IO80211.
   uint8_t caps[19]={}; auto capr=request(kCardCaps,caps,sizeof caps); checked(false,capr);
   assert(capr.req_len==SHENG_WIFI_CAPS_BYTES && (caps[9]&0x08)!=0);
@@ -187,14 +293,8 @@ int main(){
   bsses={torn}; gScanCursor=0; gResultsShown=24;
   sheng_wifi_scan_result sr{}; auto sreq=request(kScanResult,&sr,sizeof sr); checked(false,sreq);
   assert(sr.elements_length==12 && wifi_proto_detect_ie_phy_caps(sr.elements,sr.elements_length)==WIFI_PHY_11AX);
-  // kChannelsInfo (207, 10016B), kHeartbeat (481 SET), kExternalPowerState (483 SET/GET).
+  // kHeartbeat (481 SET), kExternalPowerState (483 SET/GET).
   {
-   bsses={bss("CN",-60)};
-   channels_info_native ci{}; auto cir=request(kChannelsInfo,&ci,sizeof ci); checked(false,cir);
-   assert(sizeof(ci)==10016 && ci.count==26 && ci.country[0]=='C' && ci.country[1]=='N');
-   assert(ci.channel[0]==1 && ci.channelSpec[0]==0x1001 && ci.supports40MHz[0]==1 && ci.supports80MHz[0]==0);
-   assert(ci.channel[13]==36 && ci.channelSpec[13]==0xd024 && ci.supports80MHz[13]==1 && ci.dfs[13]==0);
-   assert(ci.channel[17]==52 && ci.dfs[17]==1 && ci.passive[17]==1);
    auto hbr=request(kHeartbeat,nullptr,0); checked(true,hbr);
    uint8_t ep=1; auto eps=request(kExternalPowerState,&ep,1); checked(true,eps);
    auto epg=request(kExternalPowerState,nullptr,0); checked(false,epg); assert(epg.req_val==1);
@@ -215,7 +315,7 @@ int main(){
    auto setprop2=request(kSetProperty,propbuf,sizeof prop-1); checked(true,setprop2);
   }
  }
- std::printf("PASS: %u production dispatcher cases; locale, country, channels, channels_info, heartbeat/ext-power, rssi_bounds/set-property, reply ABI, errors, simulated legacy and 900-byte joins with result GET, 11ax phy, and fallback current-network (hardware substituted)\n",cases);
+ std::printf("PASS: %u production dispatcher cases; regulatory snapshots (locale, country, channels, channels_info), heartbeat/ext-power, rssi_bounds/set-property, reply ABI, errors, simulated legacy and 900-byte joins with result GET, 11ax phy, and fallback current-network (hardware substituted)\n",cases);
 }
 '''
     unit = prefix + types + substitutes + notifications + callbacks + helpers + dispatch + test

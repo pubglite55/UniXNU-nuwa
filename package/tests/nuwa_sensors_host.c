@@ -749,7 +749,8 @@ static void test_proto(void)
     CHECK(nsp_axes_valid(&accel));
     CHECK_EQ(nsp_axes_parse("", &accel, &gyro, &mag), -1);
     CHECK_EQ(nsp_axes_parse("a+x+y+z", &accel, &gyro, &mag), 0);
-    CHECK(memcmp(&accel, &(NspAxes){{0, 1, 2}, {0, 0, 0}}, sizeof accel) == 0);
+    const NspAxes identity = {{0, 1, 2}, {0, 0, 0}};
+    CHECK(memcmp(&accel, &identity, sizeof accel) == 0);
     CHECK_EQ(nsp_axes_parse("a-y+x+z", &accel, &gyro, &mag), 0);
     CHECK_EQ(nsp_axes_parse("g+y-z+x,m-x+y+z", &accel, &gyro, &mag), 0);
     const int32_t axes_in[3] = {65536, 131072, 196608};
@@ -1798,7 +1799,8 @@ static void test_core_basic(void)
     CHECK_EQ(h.core.sensor[NSK_PROX].active, NSC_OFF);
 
     /* a report for an unknown SUID is not delivered */
-    hub_sensor_event(&h, &(NspSuid){0, 0}, asample, 3, 0, 0);
+    const NspSuid unknown = {0, 0};
+    hub_sensor_event(&h, &unknown, asample, 3, 0, 0);
     CHECK(h.core.unexpected > 0);
     CHECK_EQ(h.sample_count, 6);
 
@@ -1826,6 +1828,91 @@ static void test_core_basic(void)
     CHECK_EQ(h.core.generation, 4);
     nuwa_sns_core_server(&h.core, 1, 9, 0x400, 0x4c, 4);   /* same endpoint: no restart */
     CHECK_EQ(h.core.transitions, transitions + 4);
+}
+
+/* Apply the portable HID dispatch and copyEvent policy to the actual hub callback, not the wire enum. */
+static void check_proximity_hid(const Hub *h, int callbacks, unsigned events, uint16_t mask, int32_t raw, int status)
+{
+    CHECK_EQ(h->core.sensor[NSK_PROX].events, events);
+    CHECK_EQ(h->core.samples[NSK_PROX], events);
+    CHECK_EQ(h->sample_count, callbacks);
+    if (h->sample_count != callbacks || !callbacks) return;
+    const NuwaSnsSample *s = &h->samples[callbacks - 1];
+    CHECK_EQ(s->kind, NSK_PROX);
+    CHECK_EQ(s->value[0], mask != 0);
+    CHECK_EQ(s->value[1], raw);
+    CHECK_EQ(s->status, status);
+    const uint16_t cached_mask = nsh_prox_mask(s->value[0]);
+    const uint32_t cached_level = nsh_prox_level(s->value[1]);
+    CHECK_EQ(cached_mask, mask);
+    CHECK_EQ(cached_level, raw);
+    uint16_t replay_mask = 0xffff;
+    uint32_t replay_level = 0xffffffffu;
+    CHECK(nsh_event_replay(NSH_KIND_PROX, NSH_EVENT_PROXIMITY, cached_mask, (int32_t)cached_level,
+                           &replay_level, &replay_mask));
+    CHECK_EQ(replay_mask, mask);
+    CHECK_EQ(replay_level, raw);
+}
+
+static void test_core_proximity_hid(void)
+{
+    NuwaSnsConfig cfg;
+    nuwa_sns_config_defaults(&cfg);
+    cfg.mode = NSC_MODE_STREAM;
+    cfg.hid_mask = NSH_BIT_PROX;
+    for (unsigned k = 0; k < NSK_COUNT; ++k) if (k != NSK_PROX) cfg.type[k][0] = 0;
+    Hub h;
+    hub_init(&h, &cfg);
+    const NspSuid sp = {0x4444, 0xdddd};
+    nuwa_sns_core_server(&h.core, 1, 7, 0x200, 0x4a, 1);
+    complete_lookup(&h, "proximity", &sp);
+    send_attrs(&h, &sp, expect_request(&h, &sp, NSP_MSG_ATTR_REQ), "prox", 1, NSP_STREAM_ON_CHANGE, 0, 0);
+    nuwa_sns_core_demand(&h.core, NSK_PROX, 1);
+    hub_reply(&h, expect_request(&h, &sp, NSP_MSG_ON_CHANGE_CONFIG), 0, 0);
+    const NuwaSnsSensor *prox = &h.core.sensor[NSK_PROX];
+    CHECK_EQ(prox->active, NSC_ON_CHANGE);
+    const int configured = h.tx_count;
+
+    /* A missing type cannot seed the cache with a synthetic far sample. */
+    const uint8_t missing_type[] = {0x10, 0x05};
+    hub_send_event(&h, &sp, NSP_MSG_PROXIMITY_EVENT, missing_type, sizeof missing_type);
+    CHECK_EQ(prox->bad, 1);
+    CHECK_EQ(h.core.malformed, 1);
+    /* Unknown nonnegative values are not valid FAR/NEAR states; they must not look like FAR at HID. */
+    const uint8_t unknown_type[] = {0x08, 0x02, 0x10, 0x05};
+    hub_send_event(&h, &sp, NSP_MSG_PROXIMITY_EVENT, unknown_type, sizeof unknown_type);
+    CHECK_EQ(prox->bad, 2);
+    CHECK_EQ(h.core.malformed, 2);
+    nuwa_sns_core_demand(&h.core, NSK_PROX, 1);
+    CHECK_EQ(h.sample_count, 0);
+    CHECK_EQ(prox->events, 0);
+
+    uint8_t payload[32];
+    uint32_t n = build_prox_payload(payload, sizeof payload, NSP_PROXIMITY_NEAR, 500, 2);
+    hub_send_event(&h, &sp, NSP_MSG_PROXIMITY_EVENT, payload, n);
+    check_proximity_hid(&h, 1, 1, NSH_PROXIMITY_NEAR, 500, 2);
+    hub_send_event(&h, &sp, NSP_MSG_PROXIMITY_EVENT, payload, n);
+    check_proximity_hid(&h, 2, 2, NSH_PROXIMITY_NEAR, 500, 2);
+
+    /* A valid far tag followed by a truncated ADC must not replace the cached near sample. */
+    const uint8_t truncated[] = {0x08, NSP_PROXIMITY_FAR, 0x10, 0x80};
+    hub_send_event(&h, &sp, NSP_MSG_PROXIMITY_RECURRENT, truncated, sizeof truncated);
+    CHECK_EQ(prox->bad, 3);
+    CHECK_EQ(h.core.malformed, 3);
+    CHECK_EQ(h.sample_count, 2);
+    nuwa_sns_core_demand(&h.core, NSK_PROX, 1);
+    check_proximity_hid(&h, 3, 2, NSH_PROXIMITY_NEAR, 500, 2);
+
+    /* Far clears the mask even with a nonzero level. Recurrent updates count; demand replay does not. */
+    n = build_prox_payload(payload, sizeof payload, NSP_PROXIMITY_FAR, 17, -1);
+    hub_send_event(&h, &sp, NSP_MSG_PROXIMITY_EVENT, payload, n);
+    check_proximity_hid(&h, 4, 3, 0, 17, -1);
+    n = build_prox_payload(payload, sizeof payload, NSP_PROXIMITY_FAR, 23, 3);
+    hub_send_event(&h, &sp, NSP_MSG_PROXIMITY_RECURRENT, payload, n);
+    check_proximity_hid(&h, 5, 4, 0, 23, 3);
+    nuwa_sns_core_demand(&h.core, NSK_PROX, 1);
+    check_proximity_hid(&h, 6, 4, 0, 23, 3);
+    CHECK_EQ(h.tx_count, configured);
 }
 
 static void test_core_modes_and_demands(void)
@@ -3609,6 +3696,7 @@ int main(int argc, char **argv)
     test_ring();
     test_orientation();
     test_core_basic();
+    test_core_proximity_hid();
     test_core_magnetometer();
     test_core_modes_and_demands();
     test_core_errors();

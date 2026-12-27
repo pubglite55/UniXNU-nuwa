@@ -358,6 +358,7 @@ workflows:
                   xcrun clang -std=c11 -Wall -Wextra -Werror -Ipackage package/tests/wifi_scan_host.c -o "$NUWA_TEMP/wifi_scan_host"
                   "$NUWA_TEMP/wifi_scan_host"
                   python3 scripts/check-ath12k-reg-5ghz.py --work-dir "$NUWA_TEMP/ath12k-reg-5ghz" --cc clang
+                  python3 scripts/check-wifi-reg-snapshot-host.py --work-dir "$NUWA_TEMP/wifi-reg-snapshot" --cxx clang++
                   xcrun clang++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -Ipackage package/tests/nuwa_panel_vblank_host.cpp -o "$NUWA_TEMP/nuwa_panel_vblank_host"
                   "$NUWA_TEMP/nuwa_panel_vblank_host"
                   CXX=clang++ python3 scripts/check-nuwa-dpu9-host.py

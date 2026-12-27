@@ -334,6 +334,19 @@ static void assert_power_pins(const FakeNuwa *h, uint32_t reset, const uint8_t *
     assert((h->mclk_cbcr_last[mclk_id] & 1U) == (on ? 1U : 0U));
 }
 
+static void assert_stream_parked(const FakeNuwa *h, const QcomCamPipeline *p, uint32_t idx)
+{
+    const QcomCamStreamState *s = &p->streams[idx];
+    const QcomCamSensorDesc *d = qcom_cam_sensor_desc(s->sensor_id);
+    assert(d && s->streaming == 0 && p->sensors_awake == 0U && p->shared_dma_owner == 0U);
+    assert(s->dma_shared == 0U && s->dma_bytes == 0U);
+    assert(!s->dma_va[0] && !s->dma_va[1] && !s->dma_pa[0] && !s->dma_pa[1]);
+    assert(h->vfe_cfg[d->vfe_region == QCOM_CAM_REG_VFE_LITE1] == 0U);
+    assert(h->csiphy_ctrl5[d->csiphy_region] == 0U && h->csiphy_ctrl6[d->csiphy_region] == 0U);
+    assert_power_pins(h, d->reset_gpio, d->ldo_gpios, d->ldo_gpio_count,
+                      d->mclk_gpio, d->mclk_drv_ma, d->mclk_id, 0);
+}
+
 int main(void)
 {
     assert(qcom_cam_board_select(QCOM_CAM_BOARD_NUWA) == 0);
@@ -743,21 +756,50 @@ int main(void)
     assert(probe_pipe.streams[2].streaming == 0 && probe_pipe.shared_dma_owner == 0U &&
            probe_pipe.sensors_awake == 0U);
 
-    /* 7. Wide IMX989 (idx=0) and Front OV32C (idx=1): NO_TABLE -> -6 with full cleanup */
-    assert(qcom_cam_pipeline_attach_dma(&pipe, 0U, buf0, pa0, buf1, pa1, dma_sz, 1) == 0);
-    assert(qcom_cam_pipeline_start(&pipe, 0U) == -6);
-    assert(pipe.streams[0].streaming == 0 && pipe.shared_dma_owner == 0U && pipe.sensors_awake == 0U);
-    assert(hw.tlmm_io[NUWA_CAM_GPIO_RST_WIDE] == 0U);
-    assert(hw.tlmm_io[NUWA_CAM_GPIO_AVDD_WIDE1] == 0U && hw.tlmm_io[NUWA_CAM_GPIO_AVDD_WIDE2] == 0U &&
-           hw.tlmm_io[NUWA_CAM_GPIO_VAF_WIDE] == 0U);
-    assert((hw.mclk_cbcr_last[2] & 1U) == 0U);
-    assert(hw.csiphy_ctrl6[QCOM_CAM_REG_CSIPHY2] == 0U);
+    /* 7. Retry without stop, idle or re-init. Wide/tele share LITE0, front/ultra LITE1. */
+    for (uint32_t lite = 0U; lite < 2U; lite++) {
+        const uint32_t missing = lite;   /* IMX989 / OV32C */
+        const uint32_t peer = lite + 2U; /* S5KJN1 tele / ultra */
+        const QcomCamStreamState *s = &pipe.streams[missing];
+        for (uint32_t attempt = 0U; attempt < 2U; attempt++) {
+            const uint32_t updates = hw.vfe_updates[lite];
+            const uint32_t writes = hw.cci_wr_cnt[lite];
+            assert(qcom_cam_pipeline_attach_dma(&pipe, missing, buf0, pa0, buf1, pa1, dma_sz, 1) == 0);
+            assert(pipe.shared_dma_owner == missing + 1U);
+            hw.watch_streaming = &s->streaming;
+            assert(qcom_cam_pipeline_start(&pipe, missing) == QCOM_CAM_START_ERR_SENSOR);
+            hw.watch_streaming = NULL;
+            assert(hw.streaming_seen_in_cleanup == 0U);
+            assert(hw.vfe_updates[lite] > updates); /* fresh start, not a cached failure */
+            assert(s->sensor_wr_err == CCI2_ERR_NO_TABLE && s->sensor_wr_ok == 0U);
+            assert(hw.cci_wr_cnt[lite] == writes);
+            assert_stream_parked(&hw, &pipe, missing);
+        }
 
-    assert(qcom_cam_pipeline_attach_dma(&pipe, 1U, buf0, pa0, buf1, pa1, dma_sz, 1) == 0);
-    assert(qcom_cam_pipeline_start(&pipe, 1U) == -6);
-    assert(pipe.streams[1].streaming == 0 && pipe.shared_dma_owner == 0U && pipe.sensors_awake == 0U);
-    assert(hw.tlmm_io[NUWA_CAM_GPIO_RST_FRONT] == 0U && (hw.mclk_cbcr_last[4] & 1U) == 0U);
-    assert(hw.csiphy_ctrl6[QCOM_CAM_REG_CSIPHY4] == 0U);
+        /* Reuse the same DMA pool and engine. A transient CCI error must not stick. */
+        const QcomCamStreamState *live = &pipe.streams[peer];
+        assert(qcom_cam_pipeline_attach_dma(&pipe, peer, buf0, pa0, buf1, pa1, dma_sz, 1) == 0);
+        hw.cci_reset_timeout = 1U;
+        assert(qcom_cam_pipeline_start(&pipe, peer) == QCOM_CAM_START_ERR_SENSOR);
+        hw.cci_reset_timeout = 0U;
+        assert(live->sensor_wr_err == CCI2_ERR_TIMEOUT && live->sensor_wr_ok == 0U);
+        assert_stream_parked(&hw, &pipe, peer);
+
+        assert(qcom_cam_pipeline_attach_dma(&pipe, peer, buf0, pa0, buf1, pa1, dma_sz, 1) == 0);
+        assert(qcom_cam_pipeline_start(&pipe, peer) == 0);
+        assert(pipe.shared_dma_owner == peer + 1U && pipe.sensors_awake == 1U && live->streaming == 1);
+        assert(live->sensor_wr_err == 0U && live->sensor_wr_ok == 314U);
+        assert(live->hw_frames == 0U && hw.vfe_cfg[lite] != 0U && hw.vfe_addr[lite] == (uint32_t)(pa0 >> 8));
+
+        /* The failed stream must not consume the new owner's completion. */
+        hw.csid_bd_st[lite] = CSID780_LITE_BUF_DONE_RDI(0U);
+        ready = 1;
+        assert(qcom_cam_pipeline_isr(&pipe, missing, &ready) == 0 && ready == 0);
+        assert(qcom_cam_pipeline_isr(&pipe, peer, &ready) == 1 && ready == 1);
+        assert(live->hw_frames == 1U && hw.vfe_addr[lite] == (uint32_t)(pa1 >> 8));
+        qcom_cam_pipeline_stop(&pipe, peer);
+        assert_stream_parked(&hw, &pipe, peer);
+    }
 
     /* 8. Safe idle / wake for nuwa (4 resets, 5 LDO GPIOs, MCLK1..4 CBCRs) */
     qcom_cam_pipeline_idle(&pipe);
