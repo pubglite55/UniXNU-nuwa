@@ -22,7 +22,7 @@ diff --git a/scripts/build-boot-runtime.py b/scripts/build-boot-runtime.py
 index 60d9069..10aa2e1 100644
 --- a/scripts/build-boot-runtime.py
 +++ b/scripts/build-boot-runtime.py
-@@ -529,7 +529,69 @@ def main():
+@@ -529,6 +529,69 @@ def main():
              addon = out / 'bluetooth-addon.bin'
              candidate.replace(addon)
              (out / 'bluetooth-service.json').write_bytes((bluetooth / 'report.json').read_bytes())
@@ -66,7 +66,7 @@ index 60d9069..10aa2e1 100644
 +            cellular_agent_bin = os.environ.get('NUWA_CELLULAR_AGENT_BIN', '').strip()
 +            if cellular_agent_bin:
 +                appleid_cmd += ['--cellular-agent-bin', cellular_agent_bin]
-             run(*appleid_cmd)
++            run(*appleid_cmd)
 +            appleid_report = json.loads((appleid / 'report.json').read_text())
 +            appleid_dirs = []
 +            for prefix, relative in appleid_report.get('directories', {}).items():
@@ -92,7 +92,7 @@ index 60d9069..10aa2e1 100644
          apple_auth_report = None
          apple_auth = None
          if request.get('apple_auth_compat', request.get('target') != 'macos27') and request.get('target') != 'macos27' and addon is not None:
-@@ -552,10 +600,10 @@ def main():
+@@ -552,10 +601,10 @@ def main():
              # A Bluetooth runtime without job overrides (macOS: the system's own jobs start it) needs no merged cache.
              if (request.get('wifi_launchd_cache') or
                      (bluetooth_report is not None and bluetooth_report.get('launchd_job_overrides')) or
@@ -105,7 +105,7 @@ index 60d9069..10aa2e1 100644
                      if src_dir is not None and src_dir.is_dir():
                          for plist_file in sorted(src_dir.glob('*.plist')):
                              shutil.copy2(plist_file, merged_daemons / plist_file.name)
-@@ -575,12 +623,15 @@ def main():
+@@ -575,12 +624,15 @@ def main():
              candidate.replace(addon)
              (out / 'wifi-service.json').write_bytes((wifi / 'report.json').read_bytes())
          elif ((bluetooth_report is not None and bluetooth_report.get('launchd_job_overrides')) or
@@ -122,7 +122,7 @@ index 60d9069..10aa2e1 100644
              cache_work = work / 'bluetooth-cache'
              cache_work.mkdir()
              cache = work / 'bluetooth-xpc/launchd.plist'
-@@ -612,13 +663,18 @@ def main():
+@@ -612,13 +664,18 @@ def main():
              (out / ('firmware-' + stem + '.json')).write_bytes((stage / 'report.json').read_bytes())
          appsync_report = None
          if request.get('appsync'):
@@ -144,7 +144,7 @@ index 60d9069..10aa2e1 100644
              appsync_report = json.loads((appsync / 'report.json').read_text())
              directories = [arg for prefix, directory in appsync_report['directories'].items()
                             for arg in (prefix, appsync / directory)]
-@@ -769,7 +825,7 @@ def main():
+@@ -769,7 +826,7 @@ def main():
              candidate.replace(addon)
          if request.get('fingerprint'):
              addon = build_fingerprint_runtime(request, addon, work, out)
