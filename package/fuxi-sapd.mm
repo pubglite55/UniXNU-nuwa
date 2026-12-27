@@ -30,6 +30,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <map>
 #include <string>
 #include <vector>
@@ -162,6 +163,7 @@ struct GuestEngine {
     std::map<std::string, uint64_t> stub_addrs;
     std::map<uint32_t, uint64_t> tls_keys;
     uint32_t next_tls_key = 1;
+    bool last_call_completed = false;
 
     void init_heap() {
         heap_blocks.clear();
@@ -181,6 +183,7 @@ struct GuestEngine {
         stub_addrs.clear();
         tls_keys.clear();
         next_tls_key = 1;
+        last_call_completed = false;
         next_elf_base = 0x10000000ULL;
         next_dl_handle = 0x70000001ULL;
         init_heap();
@@ -437,19 +440,29 @@ struct GuestEngine {
         uc_reg_write(uc, UC_ARM64_REG_X6, &a6);
         uc_reg_write(uc, UC_ARM64_REG_X7, &a7);
 
-        /* Bound guest execution so a runaway/hung FairPlay routine cannot wedge
-         * /health and /sign forever while g_sap.mu is held. */
-        const uint64_t timeout_us = 5ULL * 1000ULL * 1000ULL;
-        const uint64_t max_insns = 200ULL * 1000ULL * 1000ULL;
+        /* Bound guest execution while allowing cold translation of libCoreFP.so
+         * (bsawCXd translates ~3.2k TBs / ~4.55M block execs under strict W^X on SM8550,
+         * which can exceed 5s during boot contention). Unicorn returns UC_ERR_OK even
+         * when stopped early by timeout_us/max_insns, so always verify pc == kRetSentinel. */
+        last_call_completed = false;
+        const uint64_t timeout_us = 30ULL * 1000ULL * 1000ULL;
+        const uint64_t max_insns = 1000ULL * 1000ULL * 1000ULL;
         uc_err err = uc_emu_start(uc, fn, kRetSentinel, timeout_us, max_insns);
+        uint64_t pc = 0;
+        uc_reg_read(uc, UC_ARM64_REG_PC, &pc);
         if (err != UC_ERR_OK) {
-            uint64_t pc = 0;
-            uc_reg_read(uc, UC_ARM64_REG_PC, &pc);
             os_log_error(g_log, "fuxi-sapd: uc_emu_start(0x%llx) error=%{public}s pc=0x%llx timeout=%llus insns=%llu",
                          (unsigned long long)fn, uc_strerror(err), (unsigned long long)pc,
                          (unsigned long long)(timeout_us / 1000000ULL), (unsigned long long)max_insns);
             return 0xFFFFFFFFULL;
         }
+        if (pc != kRetSentinel) {
+            os_log_error(g_log, "fuxi-sapd: uc_emu_start(0x%llx) incomplete pc=0x%llx expected=0x%llx timeout=%llus insns=%llu",
+                         (unsigned long long)fn, (unsigned long long)pc, (unsigned long long)kRetSentinel,
+                         (unsigned long long)(timeout_us / 1000000ULL), (unsigned long long)max_insns);
+            return 0xFFFFFFFFULL;
+        }
+        last_call_completed = true;
         uint64_t ret = 0;
         uc_reg_read(uc, UC_ARM64_REG_X0, &ret);
         return ret;
@@ -797,6 +810,18 @@ struct SapService {
     uint64_t signed_count = 0;
     uint64_t handshake_count = 0;
 
+    std::atomic<bool> atomic_engine_ready{false};
+    std::atomic<bool> atomic_sap_ready{false};
+    std::atomic<uint64_t> atomic_signed{0};
+    std::atomic<uint64_t> atomic_handshakes{0};
+
+    void sync_health_atomics_locked() {
+        atomic_engine_ready.store(engine_ready, std::memory_order_release);
+        atomic_sap_ready.store(sap_ctx != 0, std::memory_order_release);
+        atomic_signed.store(signed_count, std::memory_order_release);
+        atomic_handshakes.store(handshake_count, std::memory_order_release);
+    }
+
     void load_or_create_hwid(FairPlayHWInfo &hw) {
         memset(&hw, 0, sizeof(hw));
         hw.idLength = 6;
@@ -888,10 +913,12 @@ struct SapService {
         hw_g = 0;
         sap_ctx = 0;
         sap_established_ms = 0;
+        sync_health_atomics_locked();
     }
 
     bool ensure_engine_locked() {
         if (engine_ready) return true;
+        int64_t t_eng0 = monotonic_ms();
         reset_engine_locked();
         uc_err err = uc_open(UC_ARCH_ARM64, UC_MODE_ARM, &eng.uc);
         if (err != UC_ERR_OK) {
@@ -941,8 +968,22 @@ struct SapService {
             reset_engine_locked();
             return false;
         }
-        for (uint64_t fn : corefp->init_funcs) eng.call(fn);
-        for (uint64_t fn : storeapi->init_funcs) eng.call(fn);
+        for (uint64_t fn : corefp->init_funcs) {
+            (void)eng.call(fn);
+            if (!eng.last_call_completed) {
+                os_log_error(g_log, "fuxi-sapd: libCoreFP.so init_func 0x%llx did not complete", (unsigned long long)fn);
+                reset_engine_locked();
+                return false;
+            }
+        }
+        for (uint64_t fn : storeapi->init_funcs) {
+            (void)eng.call(fn);
+            if (!eng.last_call_completed) {
+                os_log_error(g_log, "fuxi-sapd: libstoreapi.so init_func 0x%llx did not complete", (unsigned long long)fn);
+                reset_engine_locked();
+                return false;
+            }
+        }
 
         fn_load           = storeapi->exports["N8jdR29h"];
         fn_set_android_id = storeapi->exports["bsawCXd"];
@@ -964,15 +1005,18 @@ struct SapService {
             return false;
         }
         int32_t lrc = (int32_t)eng.call(fn_load, dir_g);
+        bool load_ok = eng.last_call_completed;
         eng.gfree(dir_g);
-        if (lrc != 0) {
-            os_log_error(g_log, "fuxi-sapd: FairPlayLoadLibraryWithPath failed rc=%d", lrc);
+        if (!load_ok || lrc != 0) {
+            os_log_error(g_log, "fuxi-sapd: FairPlayLoadLibraryWithPath failed completed=%d rc=%d",
+                         load_ok ? 1 : 0, lrc);
             reset_engine_locked();
             return false;
         }
 
         char aid[17];
         load_or_create_android_id(aid);
+        int64_t bsaw_ms = 0;
         if (fn_set_android_id) {
             uint64_t aid_g = eng.alloc_cstr(aid);
             if (!aid_g) {
@@ -980,8 +1024,17 @@ struct SapService {
                 reset_engine_locked();
                 return false;
             }
-            (void)eng.call(fn_set_android_id, aid_g, 16ULL);
+            int64_t t_aid0 = monotonic_ms();
+            int32_t brc = (int32_t)eng.call(fn_set_android_id, aid_g, 16ULL);
+            bool aid_ok = eng.last_call_completed;
+            bsaw_ms = monotonic_ms() - t_aid0;
             eng.gfree(aid_g);
+            if (!aid_ok || brc != 0) {
+                os_log_error(g_log, "fuxi-sapd: bsawCXd failed completed=%d rc=%d in %lld ms",
+                             aid_ok ? 1 : 0, brc, (long long)bsaw_ms);
+                reset_engine_locked();
+                return false;
+            }
         }
 
         FairPlayHWInfo hw;
@@ -995,7 +1048,9 @@ struct SapService {
         uc_mem_write(eng.uc, hw_g, &hw, sizeof(hw));
 
         engine_ready = true;
-        os_log_error(g_log, "fuxi-sapd: Unicorn ARM64 SAP engine ready (hwid=%02x%02x%02x%02x%02x%02x aid=%{public}.4s...)",
+        sync_health_atomics_locked();
+        os_log_error(g_log, "fuxi-sapd: Unicorn ARM64 SAP engine ready in %lld ms (bsawCXd=%lld ms hwid=%02x%02x%02x%02x%02x%02x aid=%{public}.4s...)",
+                     (long long)(monotonic_ms() - t_eng0), (long long)bsaw_ms,
                      hw.id[0], hw.id[1], hw.id[2], hw.id[3], hw.id[4], hw.id[5], aid);
         return true;
     }
@@ -1048,6 +1103,13 @@ struct SapService {
         }
         sap_ctx = 0;
         sap_established_ms = 0;
+        sync_health_atomics_locked();
+    }
+
+    void prewarm_engine() {
+        pthread_mutex_lock(&mu);
+        (void)ensure_engine_locked();
+        pthread_mutex_unlock(&mu);
     }
 
     bool ensure_sap_session_locked() {
@@ -1080,11 +1142,15 @@ struct SapService {
         }
         uc_mem_write(eng.uc, ctx_ptr, &zero, 8);
         int32_t rc = (int32_t)eng.call(fn_init, ctx_ptr, hw_g);
+        bool init_ok = eng.last_call_completed;
         uint64_t ctx = 0;
         uc_mem_read(eng.uc, ctx_ptr, &ctx, 8);
         eng.gfree(ctx_ptr);
-        if (rc != 0 || !ctx) {
-            os_log_error(g_log, "fuxi-sapd: FairPlaySAPInit failed rc=%d", rc);
+        if (!init_ok || rc != 0 || !ctx) {
+            os_log_error(g_log, "fuxi-sapd: FairPlaySAPInit failed completed=%d rc=%d", init_ok ? 1 : 0, rc);
+            if (!init_ok || rc == -42151) {
+                reset_engine_locked();
+            }
             return false;
         }
 
@@ -1109,6 +1175,7 @@ struct SapService {
         uc_mem_write(eng.uc, ret_val_g, &zero, 4);
 
         rc = (int32_t)eng.call(fn_exch, 200, hw_g, ctx, cert_g, cached_cert.size(), out_ptr_g, out_len_g, ret_val_g);
+        bool ex1_ok = eng.last_call_completed;
         uint64_t out1_p = 0;
         uint32_t out1_len = 0;
         int32_t rv1 = 0;
@@ -1117,13 +1184,15 @@ struct SapService {
         uc_mem_read(eng.uc, ret_val_g, &rv1, 4);
         eng.gfree(cert_g);
 
-        if (rc != 0 || !out1_p || out1_len == 0) {
-            os_log_error(g_log, "fuxi-sapd: FairPlaySAPExchange step1 failed rc=%d len=%u rv=%d", rc, out1_len, rv1);
-            if (out1_p) dispose_guest_buf(out1_p);
+        if (!ex1_ok || rc != 0 || !out1_p || out1_len == 0) {
+            os_log_error(g_log, "fuxi-sapd: FairPlaySAPExchange step1 failed completed=%d rc=%d len=%u rv=%d",
+                         ex1_ok ? 1 : 0, rc, out1_len, rv1);
+            if (ex1_ok && out1_p) dispose_guest_buf(out1_p);
             eng.gfree(out_ptr_g);
             eng.gfree(out_len_g);
             eng.gfree(ret_val_g);
-            if (fn_tear) eng.call(fn_tear, ctx);
+            if (!ex1_ok) reset_engine_locked();
+            else if (fn_tear) eng.call(fn_tear, ctx);
             return false;
         }
         std::vector<uint8_t> req1(out1_len);
@@ -1169,25 +1238,29 @@ struct SapService {
         uc_mem_write(eng.uc, out_len_g, &zero, 4);
         uc_mem_write(eng.uc, ret_val_g, &zero, 4);
         rc = (int32_t)eng.call(fn_exch, 200, hw_g, ctx, serv_g, servBuf.length, out_ptr_g, out_len_g, ret_val_g);
+        bool ex2_ok = eng.last_call_completed;
         uint64_t out2_p = 0;
         int32_t rv2 = 0;
         uc_mem_read(eng.uc, out_ptr_g, &out2_p, 8);
         uc_mem_read(eng.uc, ret_val_g, &rv2, 4);
         eng.gfree(serv_g);
-        if (out2_p) dispose_guest_buf(out2_p);
+        if (ex2_ok && out2_p) dispose_guest_buf(out2_p);
         eng.gfree(out_ptr_g);
         eng.gfree(out_len_g);
         eng.gfree(ret_val_g);
 
-        if (rc != 0 || rv2 != 0) {
-            os_log_error(g_log, "fuxi-sapd: FairPlaySAPExchange step2 failed rc=%d rv=%d", rc, rv2);
-            if (fn_tear) eng.call(fn_tear, ctx);
+        if (!ex2_ok || rc != 0 || rv2 != 0) {
+            os_log_error(g_log, "fuxi-sapd: FairPlaySAPExchange step2 failed completed=%d rc=%d rv=%d",
+                         ex2_ok ? 1 : 0, rc, rv2);
+            if (!ex2_ok) reset_engine_locked();
+            else if (fn_tear) eng.call(fn_tear, ctx);
             return false;
         }
 
         sap_ctx = ctx;
         sap_established_ms = monotonic_ms();
         handshake_count++;
+        sync_health_atomics_locked();
         os_log_error(g_log, "fuxi-sapd: SAP v1 handshake #%llu OK in %lld ms (cert=%zu req=%zu serv=%lu)",
                      (unsigned long long)handshake_count,
                      (long long)(sap_established_ms - t0),
@@ -1225,6 +1298,7 @@ struct SapService {
             uc_mem_write(eng.uc, out_len_g, &zero, 4);
 
             int32_t rc = (int32_t)eng.call(fn_sign, sap_ctx, msg_g, len, out_ptr_g, out_len_g);
+            bool sign_ok = eng.last_call_completed;
             uint64_t sig_p = 0;
             uint32_t sig_len = 0;
             uc_mem_read(eng.uc, out_ptr_g, &sig_p, 8);
@@ -1234,21 +1308,23 @@ struct SapService {
             eng.gfree(out_ptr_g);
             eng.gfree(out_len_g);
 
-            if (rc == 0 && sig_p && sig_len > 0) {
+            if (sign_ok && rc == 0 && sig_p && sig_len > 0) {
                 sig_out.resize(sig_len);
                 uc_mem_read(eng.uc, sig_p, sig_out.data(), sig_len);
                 dispose_guest_buf(sig_p);
                 signed_count++;
+                sync_health_atomics_locked();
                 if (signed_count <= 10 || (signed_count % 25) == 0) {
                     os_log_error(g_log, "fuxi-sapd: signed #%llu (%zu B -> %u B)",
                                  (unsigned long long)signed_count, len, sig_len);
                 }
                 ok = true;
             } else {
-                if (sig_p) dispose_guest_buf(sig_p);
-                os_log_error(g_log, "fuxi-sapd: FairPlaySAPSign attempt=%d failed rc=%d len=%u; resetting session",
-                             attempt, rc, sig_len);
-                teardown_sap_locked();
+                if (sign_ok && sig_p) dispose_guest_buf(sig_p);
+                os_log_error(g_log, "fuxi-sapd: FairPlaySAPSign attempt=%d failed completed=%d rc=%d len=%u; resetting session",
+                             attempt, sign_ok ? 1 : 0, rc, sig_len);
+                if (!sign_ok) reset_engine_locked();
+                else teardown_sap_locked();
             }
         }
         pthread_mutex_unlock(&mu);
@@ -1256,15 +1332,13 @@ struct SapService {
     }
 
     std::string health_json() {
-        pthread_mutex_lock(&mu);
         char buf[256];
         snprintf(buf, sizeof(buf),
                  "{\"ok\":true,\"engine_loaded\":%s,\"sap_ready\":%s,\"signed\":%llu,\"handshakes\":%llu}",
-                 engine_ready ? "true" : "false",
-                 (sap_ctx != 0) ? "true" : "false",
-                 (unsigned long long)signed_count,
-                 (unsigned long long)handshake_count);
-        pthread_mutex_unlock(&mu);
+                 atomic_engine_ready.load(std::memory_order_acquire) ? "true" : "false",
+                 atomic_sap_ready.load(std::memory_order_acquire) ? "true" : "false",
+                 (unsigned long long)atomic_signed.load(std::memory_order_acquire),
+                 (unsigned long long)atomic_handshakes.load(std::memory_order_acquire));
         return std::string(buf);
     }
 };
@@ -1361,7 +1435,7 @@ static bool recv_http_request(int cfd, std::string &method_out, std::string &pat
 
 static void handle_client(int cfd) {
     @autoreleasepool {
-        struct timeval tv = {20, 0};
+        struct timeval tv = {45, 0};
         (void)setsockopt(cfd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
         (void)setsockopt(cfd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
 
@@ -1460,6 +1534,15 @@ int main(int argc, char **argv) {
 
     os_log_error(g_log, "fuxi-sapd: listening on 127.0.0.1:%u lib_dir=%{public}s",
                  (unsigned)port, g_sap.eng.lib_dir.c_str());
+
+    /* Pre-warm Unicorn ARM64 + libCoreFP.so/bsawCXd cold translation in background
+     * immediately after bind/listen so the first App Store /sign hits a warm engine
+     * without racing launchd startup or client timeouts. */
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        @autoreleasepool {
+            g_sap.prewarm_engine();
+        }
+    });
 
     while (!g_stop) {
         struct pollfd pfd = { lfd, POLLIN, 0 };

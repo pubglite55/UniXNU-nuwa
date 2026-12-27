@@ -1230,22 +1230,31 @@ cmd_uname(client_t *c)
     return client_send_fmt(c, "%s %s %s %s %s\n", u.sysname, u.nodename, u.release, u.version, u.machine) ? 0 : 1;
 }
 
-/* Read-only. Stock 22G100 has no /usr/sbin/sysctl; this is the only way to read kern.unixnu_als_diag. */
+/* Read-only. Stock 22G100 has no /usr/sbin/sysctl; supports plain values up to 256 KiB and
+ * `-b64` binary dumps up to 8 MiB (e.g. kern.unixnu_prev_log SHLOG001) without writing to disk. */
 static int
 cmd_sysctl(client_t *c, int argc, char **argv)
 {
-    if (argc != 2 || argv[1] == NULL || argv[1][0] == '\0' || argv[1][0] == '-' || strchr(argv[1], '=') != NULL) {
-        (void)client_send_fmt(c, "ERR usage: sysctl <name>\n");
+    bool as_b64 = false;
+    const char *name = NULL;
+    if (argc == 2) {
+        name = argv[1];
+    } else if (argc == 3 && argv[1] != NULL && strcmp(argv[1], "-b64") == 0) {
+        as_b64 = true;
+        name = argv[2];
+    }
+    if (name == NULL || name[0] == '\0' || name[0] == '-' || strchr(name, '=') != NULL) {
+        (void)client_send_fmt(c, "ERR usage: sysctl [-b64] <name>\n");
         return 2;
     }
-    const char *name = argv[1];
     size_t len = 0u;
     if (sysctlbyname(name, NULL, &len, NULL, 0) != 0) {
         (void)client_send_fmt(c, "ERR sysctl: %s: %s\n", name, strerror(errno));
         return 1;
     }
-    if (len > 65536u) {
-        (void)client_send_fmt(c, "ERR sysctl: %s: value too large\n", name);
+    const size_t max_len = as_b64 ? (8u * 1024u * 1024u) : (256u * 1024u);
+    if (len > max_len) {
+        (void)client_send_fmt(c, "ERR sysctl: %s: value too large (%zu bytes)\n", name, len);
         return 1;
     }
     unsigned char *buf = malloc(len ? len : 1u);
@@ -1259,8 +1268,20 @@ cmd_sysctl(client_t *c, int argc, char **argv)
         free(buf);
         return 1;
     }
-    int rc;
-    if (got > 0u && buf[got - 1u] == 0u && memchr(buf, 0, got - 1u) == NULL) {
+    int rc = 0;
+    if (as_b64) {
+        char line[80];
+        for (size_t off = 0u; off < got; off += 57u) {
+            size_t chunk = got - off;
+            if (chunk > 57u) chunk = 57u;
+            size_t n = nuwa_sh_base64_encode(buf + off, chunk, line, sizeof line - 1u);
+            line[n++] = '\n';
+            if (!client_send(c, line, n)) {
+                rc = 1;
+                break;
+            }
+        }
+    } else if (got > 0u && buf[got - 1u] == 0u && memchr(buf, 0, got - 1u) == NULL) {
         int nl = got > 1u && buf[got - 2u] == (unsigned char)'\n';
         rc = client_send_fmt(c, nl ? "%s" : "%s\n", (char *)buf) ? 0 : 1;
     } else if (got == 4u) {
@@ -1345,7 +1366,7 @@ cmd_help(client_t *c)
         "  version                      protocol/daemon version\n"
         "  id | whoami                  uid/gid identity\n"
         "  uname                        kernel/system identity\n"
-        "  sysctl <name>                read one sysctl (no write)\n"
+        "  sysctl [-b64] <name>         read one sysctl (no write; -b64 dumps binary up to 8 MiB)\n"
         "  pwd | cd [dir]               working directory\n"
         "  ls [-la] [path...]           list files\n"
         "  cat <path...>                print file contents\n"

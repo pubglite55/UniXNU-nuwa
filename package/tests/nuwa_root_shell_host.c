@@ -426,6 +426,29 @@ test_deploy_command_lines(void)
 
     load_line(buf, sizeof buf, "stat /private/var/jb");
     CHECK(nuwa_sh_split_args(buf, argv, NUWA_SH_MAX_ARGS, &argc) == 0 && argc == 2u);
+
+    load_line(buf, sizeof buf, "sysctl -b64 kern.unixnu_prev_log");
+    CHECK(nuwa_sh_split_args(buf, argv, NUWA_SH_MAX_ARGS, &argc) == 0 && argc == 3u);
+    CHECK(strcmp(argv[0], "sysctl") == 0 && strcmp(argv[1], "-b64") == 0 &&
+          strcmp(argv[2], "kern.unixnu_prev_log") == 0);
+}
+
+static void
+test_base64_encode(void)
+{
+    char out[32];
+    CHECK(nuwa_sh_base64_encode((const unsigned char *)"", 0u, out, sizeof out) == 0u &&
+          strcmp(out, "") == 0);
+    CHECK(nuwa_sh_base64_encode((const unsigned char *)"f", 1u, out, sizeof out) == 4u &&
+          strcmp(out, "Zg==") == 0);
+    CHECK(nuwa_sh_base64_encode((const unsigned char *)"fo", 2u, out, sizeof out) == 4u &&
+          strcmp(out, "Zm8=") == 0);
+    CHECK(nuwa_sh_base64_encode((const unsigned char *)"foo", 3u, out, sizeof out) == 4u &&
+          strcmp(out, "Zm9v") == 0);
+    static const unsigned char bin[] = { 'S', 'H', 'L', 'O', 'G', 0x00, 0xff };
+    CHECK(nuwa_sh_base64_encode(bin, sizeof bin, out, sizeof out) == 12u &&
+          strcmp(out, "U0hMT0cA/w==") == 0);
+    CHECK(nuwa_sh_base64_encode(bin, sizeof bin, out, 12u) == 0u);
 }
 
 int
@@ -440,6 +463,7 @@ main(void)
     test_owner_specs();
     test_recursive_paths();
     test_deploy_command_lines();
+    test_base64_encode();
     printf("PASS: nuwa_root_shell_host (%u checks)\n", checks);
     return 0;
 }

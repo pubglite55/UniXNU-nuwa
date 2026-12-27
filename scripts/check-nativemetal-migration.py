@@ -16,6 +16,7 @@ EXPECTED_PATCHES = (
     '0003-air-to-nir-legacy-store-old-and-inline-inttoptr-sampler.patch',
     '0004-ios18-camera-photos-xr10-and-compressed-fixes.patch',
     '0005-nil-texture-diagnostics.patch',
+    '0006-ios18-ycbcr500-rgba-shadow.patch',
 )
 
 
@@ -195,6 +196,19 @@ def main():
                     f'0005 nm_v2_log_nil_tex call with surfFourCC must pass 9 args (got {len(call_args)}): {call_args}')
             require(call_args[5] in ('nullptr', 'st->_dev'),
                     f'0005 nm_v2_log_nil_tex 6th arg (dev) must be nullptr or st->_dev (got {call_args[5]!r}): {call_args}')
+
+    t6 = patch_texts[EXPECTED_PATCHES[5]]
+    for needle in (
+        'nm_v2_is_ycbcr500_reject_caller',
+        '/Tungsten.framework/',
+        '/PhotosUICore.framework/',
+        'nmv2_objc_runtime_test',
+        'nm_v2_resolve_ycbcr_matrix_mode',
+        'nm_v2_ycbcr420_to_rgba8_rect',
+        'ycbcr500ToRgba',
+        'nmv2-ycbcr500-rgba',
+    ):
+        require(needle in t6, f'0006 missing expected token: {needle}')
 
     board = tomllib.loads((ROOT / 'board.toml').read_text(encoding='utf-8'))
     require(board['payload']['runtime'].get('gpu_backend') == 'native',

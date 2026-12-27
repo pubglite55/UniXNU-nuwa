@@ -1982,7 +1982,7 @@ handle_client(int cfd)
             if (now_ms >= __atomic_load_n(&g_local_sapd_dead_until_ms, __ATOMIC_RELAXED)) {
                 if (http_forward_to_host("127.0.0.1", 8099u, "POST", "/sign",
                                          req_body.data(), req_body.size(),
-                                         500, 25, false, sig, &err)) {
+                                         500, 35, false, sig, &err)) {
                     src = "sapd";
                 } else {
                     __atomic_store_n(&g_local_sapd_dead_until_ms, fuxi_monotonic_ms() + 5000LL, __ATOMIC_RELAXED);

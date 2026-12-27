@@ -349,20 +349,27 @@ static BOOL fuxi_proc_wants_icloud_align(void) {
     if (!p) return NO;
     return !strcmp(p, "akd") || !strcmp(p, "accountsd") ||
            !strcmp(p, "appleaccountd") || !strcmp(p, "Preferences") ||
-           !strcmp(p, "ind") || !strcmp(p, "familycircled") || !strcmp(p, "cloudd");
+           !strcmp(p, "ind") || !strcmp(p, "familycircled") || !strcmp(p, "cloudd") ||
+           !strcmp(p, "cdpd") || !strcmp(p, "dataaccessd") || !strcmp(p, "bird") ||
+           !strcmp(p, "cloudphotod") || !strcmp(p, "findmylocated") ||
+           !strcmp(p, "escrowsecurityalert");
 }
 
 static BOOL fuxi_host_is_icloud(NSString *host) {
     if (!host || host.length == 0) return NO;
     NSString *lh = host.lowercaseString;
-    return [lh isEqualToString:@"icloud.com"] || [lh hasSuffix:@".icloud.com"];
+    return [lh isEqualToString:@"icloud.com"] || [lh hasSuffix:@".icloud.com"] ||
+           [lh isEqualToString:@"icloud.com.cn"] || [lh hasSuffix:@".icloud.com.cn"];
 }
 
 static BOOL fuxi_host_is_gsa(NSString *host, NSString *urlStr) {
     NSString *lh = (host ?: @"").lowercaseString;
     if ([lh isEqualToString:@"gsa.apple.com"] || [lh hasSuffix:@".gsa.apple.com"] ||
         [lh isEqualToString:@"gsas.apple.com"] || [lh hasSuffix:@".gsas.apple.com"] ||
-        [lh isEqualToString:@"idmsa.apple.com"] || [lh hasSuffix:@".idmsa.apple.com"]) {
+        [lh isEqualToString:@"gsa-gpk.apple.com"] || [lh hasSuffix:@".gsa-gpk.apple.com"] ||
+        ([lh hasPrefix:@"gsa-"] && [lh hasSuffix:@".apple.com"]) ||
+        [lh isEqualToString:@"idmsa.apple.com"] || [lh hasSuffix:@".idmsa.apple.com"] ||
+        [lh isEqualToString:@"appleid.apple.com"] || [lh hasSuffix:@".appleid.apple.com"]) {
         return YES;
     }
     return [urlStr containsString:@"/grandslam/GsService2"];
@@ -750,6 +757,8 @@ static IMP gOrigAkDevStrongId, gOrigAkShouldExclBaa, gOrigAkBaaUpdate, gOrigAkBa
 static IMP gOrigAiasReqWithUrl;
 static IMP gOrigAkSessGenTask, gOrigAkSessGenReq;
 static IMP gOrigNsDataTask, gOrigNsDataTaskComp, gOrigNsLocalDataTask, gOrigNsLocalDataTaskComp, gOrigAaDevProvAdd;
+static IMP gOrigNsUploadData, gOrigNsUploadDataComp, gOrigNsUploadStream, gOrigNsUploadFile, gOrigNsUploadFileComp;
+static IMP gOrigNsLocalUploadData, gOrigNsLocalUploadDataComp, gOrigNsLocalUploadStream, gOrigNsLocalUploadFile, gOrigNsLocalUploadFileComp;
 static BOOL gHookedAkAniErr, gHookedAkAniComp, gHookedAkAniReqErr, gHookedAkAniReqComp;
 static BOOL gHookedAkFetchErr, gHookedAkFetchComp, gHookedAkPrivFetchErr, gHookedAkPrivFetchComp;
 static BOOL gHookedAkNativeRinfo, gHookedAkNativeDsid, gHookedAkNativeBaa, gHookedAkNativeVmExempt;
@@ -758,6 +767,8 @@ static BOOL gHookedAkDevStrongId, gHookedAkShouldExclBaa, gHookedAkBaaUpdate, gH
 static BOOL gHookedAiasReqWithUrl;
 static BOOL gHookedAkSessGenTask, gHookedAkSessGenReq;
 static BOOL gHookedNsDataTask, gHookedNsDataTaskComp, gHookedNsLocalDataTask, gHookedNsLocalDataTaskComp, gHookedAaDevProvAdd;
+static BOOL gHookedNsUploadData, gHookedNsUploadDataComp, gHookedNsUploadStream, gHookedNsUploadFile, gHookedNsUploadFileComp;
+static BOOL gHookedNsLocalUploadData, gHookedNsLocalUploadDataComp, gHookedNsLocalUploadStream, gHookedNsLocalUploadFile, gHookedNsLocalUploadFileComp;
 
 static NSString *const kFuxiMdLuFallback = @"53B61E30966EFBBD6F15539294FF5FA753B61E30966EFBBD6F15539294FF5FA7";
 static NSString *const kFuxiClientInfoFallback = @"<MacBookPro13,3> <Mac OS X;26.6;25F84> <com.apple.AuthKit/1 (com.apple.akd/1.0)>";
@@ -1165,6 +1176,60 @@ static NSURLSessionDataTask *fuxi_ns_local_data_task_comp(id self, SEL _cmd, NSU
     return ((NSURLSessionDataTask *(*)(id, SEL, NSURLRequest *, void (^)(NSData *, NSURLResponse *, NSError *)))gOrigNsLocalDataTaskComp)(self, _cmd, patched, completion);
 }
 
+static NSURLSessionUploadTask *fuxi_ns_upload_data(id self, SEL _cmd, NSURLRequest *req, NSData *body) {
+    NSURLRequest *patched = fuxi_apply_wire_headers(req);
+    return ((NSURLSessionUploadTask *(*)(id, SEL, NSURLRequest *, NSData *))gOrigNsUploadData)(self, _cmd, patched, body);
+}
+
+static NSURLSessionUploadTask *fuxi_ns_upload_data_comp(id self, SEL _cmd, NSURLRequest *req, NSData *body,
+                                                        void (^completion)(NSData *, NSURLResponse *, NSError *)) {
+    NSURLRequest *patched = fuxi_apply_wire_headers(req);
+    return ((NSURLSessionUploadTask *(*)(id, SEL, NSURLRequest *, NSData *, void (^)(NSData *, NSURLResponse *, NSError *)))gOrigNsUploadDataComp)(self, _cmd, patched, body, completion);
+}
+
+static NSURLSessionUploadTask *fuxi_ns_upload_stream(id self, SEL _cmd, NSURLRequest *req) {
+    NSURLRequest *patched = fuxi_apply_wire_headers(req);
+    return ((NSURLSessionUploadTask *(*)(id, SEL, NSURLRequest *))gOrigNsUploadStream)(self, _cmd, patched);
+}
+
+static NSURLSessionUploadTask *fuxi_ns_upload_file(id self, SEL _cmd, NSURLRequest *req, NSURL *fileURL) {
+    NSURLRequest *patched = fuxi_apply_wire_headers(req);
+    return ((NSURLSessionUploadTask *(*)(id, SEL, NSURLRequest *, NSURL *))gOrigNsUploadFile)(self, _cmd, patched, fileURL);
+}
+
+static NSURLSessionUploadTask *fuxi_ns_upload_file_comp(id self, SEL _cmd, NSURLRequest *req, NSURL *fileURL,
+                                                        void (^completion)(NSData *, NSURLResponse *, NSError *)) {
+    NSURLRequest *patched = fuxi_apply_wire_headers(req);
+    return ((NSURLSessionUploadTask *(*)(id, SEL, NSURLRequest *, NSURL *, void (^)(NSData *, NSURLResponse *, NSError *)))gOrigNsUploadFileComp)(self, _cmd, patched, fileURL, completion);
+}
+
+static NSURLSessionUploadTask *fuxi_ns_local_upload_data(id self, SEL _cmd, NSURLRequest *req, NSData *body) {
+    NSURLRequest *patched = fuxi_apply_wire_headers(req);
+    return ((NSURLSessionUploadTask *(*)(id, SEL, NSURLRequest *, NSData *))gOrigNsLocalUploadData)(self, _cmd, patched, body);
+}
+
+static NSURLSessionUploadTask *fuxi_ns_local_upload_data_comp(id self, SEL _cmd, NSURLRequest *req, NSData *body,
+                                                              void (^completion)(NSData *, NSURLResponse *, NSError *)) {
+    NSURLRequest *patched = fuxi_apply_wire_headers(req);
+    return ((NSURLSessionUploadTask *(*)(id, SEL, NSURLRequest *, NSData *, void (^)(NSData *, NSURLResponse *, NSError *)))gOrigNsLocalUploadDataComp)(self, _cmd, patched, body, completion);
+}
+
+static NSURLSessionUploadTask *fuxi_ns_local_upload_stream(id self, SEL _cmd, NSURLRequest *req) {
+    NSURLRequest *patched = fuxi_apply_wire_headers(req);
+    return ((NSURLSessionUploadTask *(*)(id, SEL, NSURLRequest *))gOrigNsLocalUploadStream)(self, _cmd, patched);
+}
+
+static NSURLSessionUploadTask *fuxi_ns_local_upload_file(id self, SEL _cmd, NSURLRequest *req, NSURL *fileURL) {
+    NSURLRequest *patched = fuxi_apply_wire_headers(req);
+    return ((NSURLSessionUploadTask *(*)(id, SEL, NSURLRequest *, NSURL *))gOrigNsLocalUploadFile)(self, _cmd, patched, fileURL);
+}
+
+static NSURLSessionUploadTask *fuxi_ns_local_upload_file_comp(id self, SEL _cmd, NSURLRequest *req, NSURL *fileURL,
+                                                              void (^completion)(NSData *, NSURLResponse *, NSError *)) {
+    NSURLRequest *patched = fuxi_apply_wire_headers(req);
+    return ((NSURLSessionUploadTask *(*)(id, SEL, NSURLRequest *, NSURL *, void (^)(NSData *, NSURLResponse *, NSError *)))gOrigNsLocalUploadFileComp)(self, _cmd, patched, fileURL, completion);
+}
+
 static void fuxi_aa_dev_prov_add(id self, SEL _cmd, NSMutableURLRequest *req, BOOL sendEmpty) {
     (void)self;
     (void)_cmd;
@@ -1401,7 +1466,7 @@ static id fuxi_aias_request_with_url(id self, SEL _cmd, id url, id data, id clie
     if ([url isKindOfClass:NSURL.class]) {
         NSString *urlStr = [(NSURL *)url absoluteString] ?: @"";
         NSString *host = [(NSURL *)url host] ?: @"";
-        if ([host hasSuffix:@"gsa.apple.com"] || [urlStr containsString:@"/grandslam/GsService2"]) {
+        if (fuxi_host_is_gsa(host, urlStr)) {
             NSDictionary *ani = fuxi_fetch_anisette();
             NSString *gsaCi = fuxi_ani_gsa_client_info(ani);
             NSString *gsaDevId = fuxi_ani_gsa_device_id(ani);
@@ -1565,8 +1630,9 @@ static BOOL gHookedAkUrlSessHdrs, gHookedAkUrlSessReqOrHdrs;
 static void fuxi_patch_anisette_hdr_dict(NSMutableDictionary *m, NSDictionary *ani, NSURL *url) {
     NSString *host = url.host ?: @"";
     NSString *urlStr = url.absoluteString ?: @"";
-    BOOL isGsa = [host hasSuffix:@"gsa.apple.com"] || [urlStr containsString:@"/grandslam/GsService2"];
-    BOOL isSetup = [urlStr containsString:@"/setup/signin/v2/login"] ||
+    BOOL isGsa = fuxi_host_is_gsa(host, urlStr);
+    BOOL isSetup = fuxi_host_is_icloud(host) ||
+                   [urlStr containsString:@"/setup/signin/v2/login"] ||
                    [urlStr containsString:@"/setup/prefpane/"] ||
                    [urlStr containsString:@"/setup/iosbuddy/"] ||
                    [urlStr containsString:@"/setup/authenticate"];
@@ -1940,7 +2006,7 @@ static NSData *fuxi_sapd_sign(NSData *payload) {
 
     /* 1. Try local on-device fuxi-sapd (127.0.0.1:8099/sign). */
     if (nowMs >= __atomic_load_n(&gSapdDeadUntilMs, __ATOMIC_RELAXED)) {
-        NSData *sig = fuxi_http_request_raw("127.0.0.1", 8099, "POST", "/sign", payload, 500, 25, &st1, &err1);
+        NSData *sig = fuxi_http_request_raw("127.0.0.1", 8099, "POST", "/sign", payload, 500, 35, &st1, &err1);
         if (st1 == 200 && sig.length > 0) {
             __atomic_store_n(&gSapdDeadUntilMs, 0LL, __ATOMIC_RELAXED);
             if (__atomic_fetch_add(&gMescalLogCnt, 1u, __ATOMIC_RELAXED) < 20u) {
@@ -1956,7 +2022,7 @@ static NSData *fuxi_sapd_sign(NSData *payload) {
     if (fuxi_monotonic_ms() < __atomic_load_n(&gMescalRelayDeadUntilMs, __ATOMIC_RELAXED)) {
         return nil;
     }
-    NSData *sig = fuxi_http_request_raw("127.0.0.1", 6969, "POST", "/mescal-sign", payload, 2000, 25, &st2, &err2);
+    NSData *sig = fuxi_http_request_raw("127.0.0.1", 6969, "POST", "/mescal-sign", payload, 2000, 35, &st2, &err2);
     if (st2 == 200 && sig.length > 0) {
         __atomic_store_n(&gMescalRelayDeadUntilMs, 0LL, __ATOMIC_RELAXED);
         if (__atomic_fetch_add(&gMescalLogCnt, 1u, __ATOMIC_RELAXED) < 20u) {
@@ -2681,9 +2747,19 @@ static void fuxi_install_hooks(void) {
         Class nsSess = objc_getClass("NSURLSession");
         fuxi_swizzle(nsSess, "dataTaskWithRequest:", (IMP)fuxi_ns_data_task, &gOrigNsDataTask, &gHookedNsDataTask, "-[NSURLSession dataTaskWithRequest:]");
         fuxi_swizzle(nsSess, "dataTaskWithRequest:completionHandler:", (IMP)fuxi_ns_data_task_comp, &gOrigNsDataTaskComp, &gHookedNsDataTaskComp, "-[NSURLSession dataTaskWithRequest:completionHandler:]");
+        fuxi_swizzle(nsSess, "uploadTaskWithRequest:fromData:", (IMP)fuxi_ns_upload_data, &gOrigNsUploadData, &gHookedNsUploadData, "-[NSURLSession uploadTaskWithRequest:fromData:]");
+        fuxi_swizzle(nsSess, "uploadTaskWithRequest:fromData:completionHandler:", (IMP)fuxi_ns_upload_data_comp, &gOrigNsUploadDataComp, &gHookedNsUploadDataComp, "-[NSURLSession uploadTaskWithRequest:fromData:completionHandler:]");
+        fuxi_swizzle(nsSess, "uploadTaskWithStreamedRequest:", (IMP)fuxi_ns_upload_stream, &gOrigNsUploadStream, &gHookedNsUploadStream, "-[NSURLSession uploadTaskWithStreamedRequest:]");
+        fuxi_swizzle(nsSess, "uploadTaskWithRequest:fromFile:", (IMP)fuxi_ns_upload_file, &gOrigNsUploadFile, &gHookedNsUploadFile, "-[NSURLSession uploadTaskWithRequest:fromFile:]");
+        fuxi_swizzle(nsSess, "uploadTaskWithRequest:fromFile:completionHandler:", (IMP)fuxi_ns_upload_file_comp, &gOrigNsUploadFileComp, &gHookedNsUploadFileComp, "-[NSURLSession uploadTaskWithRequest:fromFile:completionHandler:]");
         Class nsLocal = objc_getClass("__NSURLSessionLocal");
         fuxi_swizzle(nsLocal, "dataTaskWithRequest:", (IMP)fuxi_ns_local_data_task, &gOrigNsLocalDataTask, &gHookedNsLocalDataTask, "-[__NSURLSessionLocal dataTaskWithRequest:]");
         fuxi_swizzle(nsLocal, "dataTaskWithRequest:completionHandler:", (IMP)fuxi_ns_local_data_task_comp, &gOrigNsLocalDataTaskComp, &gHookedNsLocalDataTaskComp, "-[__NSURLSessionLocal dataTaskWithRequest:completionHandler:]");
+        fuxi_swizzle(nsLocal, "uploadTaskWithRequest:fromData:", (IMP)fuxi_ns_local_upload_data, &gOrigNsLocalUploadData, &gHookedNsLocalUploadData, "-[__NSURLSessionLocal uploadTaskWithRequest:fromData:]");
+        fuxi_swizzle(nsLocal, "uploadTaskWithRequest:fromData:completionHandler:", (IMP)fuxi_ns_local_upload_data_comp, &gOrigNsLocalUploadDataComp, &gHookedNsLocalUploadDataComp, "-[__NSURLSessionLocal uploadTaskWithRequest:fromData:completionHandler:]");
+        fuxi_swizzle(nsLocal, "uploadTaskWithStreamedRequest:", (IMP)fuxi_ns_local_upload_stream, &gOrigNsLocalUploadStream, &gHookedNsLocalUploadStream, "-[__NSURLSessionLocal uploadTaskWithStreamedRequest:]");
+        fuxi_swizzle(nsLocal, "uploadTaskWithRequest:fromFile:", (IMP)fuxi_ns_local_upload_file, &gOrigNsLocalUploadFile, &gHookedNsLocalUploadFile, "-[__NSURLSessionLocal uploadTaskWithRequest:fromFile:]");
+        fuxi_swizzle(nsLocal, "uploadTaskWithRequest:fromFile:completionHandler:", (IMP)fuxi_ns_local_upload_file_comp, &gOrigNsLocalUploadFileComp, &gHookedNsLocalUploadFileComp, "-[__NSURLSessionLocal uploadTaskWithRequest:fromFile:completionHandler:]");
     }
 
     if (gRoles & kRoleAnisette) {
@@ -3488,7 +3564,9 @@ __attribute__((constructor)) static void fuxi_appleid_init(void) {
     } else if (!strcmp(prog, "Preferences")) {
         gRoles = kRoleKeychain | kRoleAbsinthe | kRoleFairPlayUA | kRoleAnisette | kRoleMescal;
     } else if (!strcmp(prog, "ind") || !strcmp(prog, "familycircled") || !strcmp(prog, "cloudd") ||
-               !strcmp(prog, "cdpd")) {
+               !strcmp(prog, "cdpd") || !strcmp(prog, "dataaccessd") || !strcmp(prog, "bird") ||
+               !strcmp(prog, "cloudphotod") || !strcmp(prog, "findmylocated") ||
+               !strcmp(prog, "escrowsecurityalert")) {
         gRoles = kRoleKeychain | kRoleAbsinthe | kRoleAnisette;
     }
     if (gRoles != kRoleNone) {

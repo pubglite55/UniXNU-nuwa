@@ -453,4 +453,25 @@ nuwa_sh_recursive_path_forbidden(const char *path)
     return !any;
 }
 
+static inline size_t
+nuwa_sh_base64_encode(const unsigned char *src, size_t len, char *out, size_t cap)
+{
+    static const char kB64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    if (out == NULL || cap == 0u) return 0u;
+    size_t need = ((len + 2u) / 3u) * 4u;
+    if (need + 1u > cap) return 0u;
+    size_t j = 0u;
+    for (size_t i = 0u; i < len; i += 3u) {
+        uint32_t v = (uint32_t)src[i] << 16u;
+        if (i + 1u < len) v |= (uint32_t)src[i + 1u] << 8u;
+        if (i + 2u < len) v |= (uint32_t)src[i + 2u];
+        out[j++] = kB64[(v >> 18u) & 0x3fu];
+        out[j++] = kB64[(v >> 12u) & 0x3fu];
+        out[j++] = (i + 1u < len) ? kB64[(v >> 6u) & 0x3fu] : '=';
+        out[j++] = (i + 2u < len) ? kB64[v & 0x3fu] : '=';
+    }
+    out[j] = '\0';
+    return j;
+}
+
 #endif /* NUWA_ROOT_SHELL_CORE_H */
