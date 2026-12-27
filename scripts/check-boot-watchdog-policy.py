@@ -29,7 +29,8 @@ prefix=r'''
 #include "NuwaBasebandGate.h"
 #undef strlcat
 #define strlcat k_strlcat
-static size_t k_strlcat(char *d,const char *s,size_t n){size_t dl=strnlen(d,n),sl=strlen(s);if(dl==n)return n+sl;size_t c=sl<n-dl-1?sl:n-dl-1;memcpy(d+dl,s,c);d[dl+c]=0;return dl+sl;}
+static size_t k_bounded_len(const char *s,size_t n){size_t i=0;while(i<n&&s[i])++i;return i;}
+static size_t k_strlcat(char *d,const char *s,size_t n){size_t dl=k_bounded_len(d,n),sl=strlen(s);if(dl==n)return n+sl;size_t c=sl<n-dl-1?sl:n-dl-1;memcpy(d+dl,s,c);d[dl+c]=0;return dl+sl;}
 #include <fcntl.h>
 // Keep syscall stand-ins independent of host SDK typedefs.
 #define user_addr_t uintptr_t
