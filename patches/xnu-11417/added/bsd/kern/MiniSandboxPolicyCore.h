@@ -107,12 +107,20 @@ nm_is_hidden_path(const char *path)
 	static const char *const exact_or_tree[] = {
 	    "/private/var/jb", "/private/var/ngpu", "/etc/inject.conf",
 	    "/private/etc/inject.conf", "/private/var/root", "/var/root", "/private/var/tmp",
-	    "/Library/LaunchDaemons", "/Applications/Sileo.app",
-	    "/Applications/Cydia.app", "/Applications/Zebra.app", "/Applications/Filza.app",
+	    "/Library/LaunchDaemons", "/Library/MobileSubstrate",
+	    "/Applications/Sileo.app", "/Applications/Cydia.app",
+	    "/Applications/Zebra.app", "/Applications/Filza.app",
 	    "/Applications/NewTerm.app", "/bin/bash", "/bin/sh", "/usr/bin/ssh",
 	    "/usr/sbin/sshd", "/private/var/mobile/Library/Preferences/com.saurik.Cydia.plist",
 	    "/private/var/hakios", "/private/var/hakios_sapd", "/private/var/hakios_clash",
-	    "/private/var/hakios-fonts", "/private/var/unixnu"
+	    "/private/var/hakios-fonts", "/private/var/unixnu",
+	    "/.procursus_strapped", "/jb",
+	    "/private/var/db/fuxi-redwood-adi", "/var/db/fuxi-redwood-adi",
+	    "/private/var/lib/apt", "/private/var/lib/cydia",
+	    "/var/lib/apt", "/var/lib/cydia",
+	    "/etc/apt", "/private/etc/apt",
+	    "/usr/lib/TweakInject", "/usr/lib/libhooker.dylib",
+	    "/usr/lib/libsubstitute.dylib", "/usr/libexec/cydia"
 	};
 	size_t i;
 	if (path == NULL || path[0] != '/') {
@@ -143,7 +151,13 @@ nm_is_hidden_path(const char *path)
 	    nm_path_eq_or_under(path, "/usr/bin/ssh") ||
 	    nm_path_eq_or_under(path, "/usr/sbin/sshd") ||
 	    nm_prefix(path, "/usr/libexec/fuxi-") ||
-	    nm_prefix(path, "/usr/libexec/unixnu-");
+	    nm_prefix(path, "/usr/libexec/unixnu-") ||
+	    (nm_prefix(path, "/usr/libexec/") && strncmp(path + 13u, "redwood_", 8u) == 0) ||
+	    (nm_prefix(path, "/private/var/log/") && strncmp(path + 17u, "redwood_", 8u) == 0) ||
+	    (nm_prefix(path, "/var/log/") && strncmp(path + 9u, "redwood_", 8u) == 0) ||
+	    nm_prefix(path, "/System/Library/LaunchDaemons/org.unixnu.") ||
+	    nm_prefix(path, "/usr/lib/libFuxi") ||
+	    nm_prefix(path, "/usr/lib/libNuwa");
 }
 
 static inline bool
@@ -314,6 +328,99 @@ static inline bool
 nm_should_deny_readdir(uint32_t category, bool enabled, const char *path)
 {
 	return enabled && category == NM_VALCAT_APP_STORE && nm_is_app_readdir_denied_dir(path);
+}
+
+static inline bool
+nm_should_deny_dir_open(uint32_t category, bool enabled, const char *path)
+{
+	static const char *const exact[] = {
+	    "/Applications", "/Library/Ringtones", "/usr/libexec", "/bin", "/sbin"
+	};
+	size_t i;
+	if (!enabled || category != NM_VALCAT_APP_STORE || path == NULL || path[0] != '/') {
+		return false;
+	}
+	path = nm_skip_extra_slashes(path);
+	for (i = 0u; i < sizeof(exact) / sizeof(exact[0]); i++) {
+		if (strcmp(path, exact[i]) == 0) {
+			return true;
+		}
+	}
+	return false;
+}
+
+#define NM_AF_INET   2u
+#define NM_AF_INET6  30u
+
+static inline bool
+nm_is_loopback_ipv4(uint32_t ipv4_host)
+{
+	return (ipv4_host >> 24) == 127u;
+}
+
+static inline bool
+nm_is_loopback_ipv6(const uint8_t *ipv6_bytes)
+{
+	size_t i;
+	if (ipv6_bytes == NULL) {
+		return false;
+	}
+	for (i = 0u; i < 15u; i++) {
+		if (ipv6_bytes[i] != 0u) {
+			break;
+		}
+	}
+	if (i == 15u && ipv6_bytes[15] == 1u) {
+		return true;
+	}
+	for (i = 0u; i < 10u; i++) {
+		if (ipv6_bytes[i] != 0u) {
+			return false;
+		}
+	}
+	return ipv6_bytes[10] == 0xffu && ipv6_bytes[11] == 0xffu &&
+	    ipv6_bytes[12] == 127u;
+}
+
+static inline bool
+nm_is_jb_probe_port(uint16_t port)
+{
+	switch (port) {
+	case 22u:
+	case 44u:
+	case 2222u:
+	case 2223u:
+	case 6969u:
+	case 8099u:
+	case 19836u:
+	case 19837u:
+	case 27042u:
+		return true;
+	default:
+		return false;
+	}
+}
+
+static inline bool
+nm_should_deny_connect(uint32_t category, bool enabled, uint32_t family,
+    uint16_t port, uint32_t ipv4_host, const uint8_t *ipv6_bytes)
+{
+	if (!enabled || category != NM_VALCAT_APP_STORE || !nm_is_jb_probe_port(port)) {
+		return false;
+	}
+	if (family == NM_AF_INET) {
+		return nm_is_loopback_ipv4(ipv4_host);
+	}
+	if (family == NM_AF_INET6) {
+		return nm_is_loopback_ipv6(ipv6_bytes);
+	}
+	return false;
+}
+
+static inline bool
+nm_should_deny_priv(uint32_t category, bool enabled, int priv, int priv_global_proc_info)
+{
+	return enabled && category == NM_VALCAT_APP_STORE && priv == priv_global_proc_info;
 }
 
 static inline bool

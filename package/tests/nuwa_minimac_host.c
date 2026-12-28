@@ -192,6 +192,63 @@ static inline bool nm_should_deny_readdir(uint32_t category, bool enabled, const
 	return enabled && category == NM_VALCAT_APP_STORE && nm_is_hidden_path(path);
 }
 
+static inline bool nm_should_deny_dir_open(uint32_t category, bool enabled, const char *path)
+{
+	static const char *const exact[] = {
+		"/Applications", "/Library/Ringtones", "/usr/libexec", "/bin", "/sbin"
+	};
+	size_t i;
+
+	if (!enabled || category != NM_VALCAT_APP_STORE || path == NULL || path[0] != '/') {
+		return false;
+	}
+	for (i = 0u; i < sizeof(exact) / sizeof(exact[0]); i++) {
+		if (strcmp(path, exact[i]) == 0) {
+			return true;
+		}
+	}
+	return false;
+}
+
+#define NM_AF_INET 2u
+#define NM_AF_INET6 30u
+
+static inline bool nm_should_deny_connect(uint32_t category, bool enabled, uint32_t family,
+    uint16_t port, uint32_t ipv4_host, const uint8_t *ipv6_bytes)
+{
+	if (!enabled || category != NM_VALCAT_APP_STORE) {
+		return false;
+	}
+	if (port != 22u && port != 44u && port != 2222u && port != 2223u &&
+	    port != 6969u && port != 8099u && port != 19836u && port != 19837u &&
+	    port != 27042u) {
+		return false;
+	}
+	if (family == NM_AF_INET) {
+		return (ipv4_host >> 24) == 127u;
+	}
+	if (family == NM_AF_INET6 && ipv6_bytes != NULL) {
+		size_t i;
+
+		for (i = 0u; i < 15u && ipv6_bytes[i] == 0u; i++) {
+		}
+		if (i == 15u && ipv6_bytes[15] == 1u) {
+			return true;
+		}
+		for (i = 0u; i < 10u && ipv6_bytes[i] == 0u; i++) {
+		}
+		return i == 10u && ipv6_bytes[10] == 0xffu && ipv6_bytes[11] == 0xffu &&
+		    ipv6_bytes[12] == 127u;
+	}
+	return false;
+}
+
+static inline bool nm_should_deny_priv(uint32_t category, bool enabled, int priv,
+    int priv_global_proc_info)
+{
+	return enabled && category == NM_VALCAT_APP_STORE && priv == priv_global_proc_info;
+}
+
 static inline bool nm_should_deny_sysctl(uint32_t category, bool enabled, const char *name)
 {
 	return enabled && category == NM_VALCAT_APP_STORE && name != NULL &&
@@ -398,6 +455,17 @@ static void test_hide_paths(void)
 		"/usr/libexec/fuxi-sapd",
 		"/usr/libexec/fuxi-anisetted",
 		"/usr/libexec/unixnu-boot",
+		"/.procursus_strapped",
+		"/jb",
+		"/private/var/db/fuxi-redwood-adi",
+		"/var/db/fuxi-redwood-adi",
+		"/usr/libexec/" "redwood_fpd",
+		"/usr/libexec/" "redwood_nacd",
+		"/private/var/log/" "redwood_fpdec.log",
+		"/System/Library/LaunchDaemons/org.unixnu.redwood.fpd.plist",
+		"/usr/lib/libFuxiAppleID.dylib",
+		"/usr/lib/libNuwaFairPlayStore.dylib",
+		"/Library/MobileSubstrate/MobileSubstrate.dylib",
 		NULL
 	};
 	static const char *visible[] = {
@@ -869,6 +937,45 @@ static void test_header_file(const char *root)
 }
 #endif
 
+static void test_dir_open_connect_priv(void)
+{
+	static const uint8_t lo6[16] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 };
+	static const uint8_t lo4mapped[16] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 127, 0, 0, 1 };
+	static const uint8_t pub6[16] = { 0x20, 0x01, 0x48, 0x60, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x88, 0x88 };
+	static const uint16_t probe_ports[] = { 22u, 44u, 2222u, 2223u, 6969u, 8099u, 19836u, 19837u, 27042u };
+	size_t i;
+
+	expect_eq_int(nm_should_deny_dir_open(k_app, true, "/Applications"), 1, "dir open /Applications");
+	expect_eq_int(nm_should_deny_dir_open(k_app, true, "/Library/Ringtones"), 1, "dir open /Library/Ringtones");
+	expect_eq_int(nm_should_deny_dir_open(k_app, true, "/usr/libexec"), 1, "dir open /usr/libexec");
+	expect_eq_int(nm_should_deny_dir_open(k_app, true, "/bin"), 1, "dir open /bin");
+	expect_eq_int(nm_should_deny_dir_open(k_app, true, "/sbin"), 1, "dir open /sbin");
+	expect_eq_int(nm_should_deny_dir_open(k_app, false, "/Applications"), 0, "dir open disabled");
+	expect_eq_int(nm_should_deny_dir_open(NM_VALCAT_PLATFORM, true, "/Applications"), 0, "dir open platform");
+	expect_eq_int(nm_should_deny_dir_open(k_app, true, "/Applications/MobileSafari.app"), 0, "dir open child allow");
+	expect_eq_int(nm_should_deny_dir_open(k_app, true, "/System/Library"), 0, "dir open system lib allow");
+
+	for (i = 0u; i < sizeof(probe_ports) / sizeof(probe_ports[0]); i++) {
+		expect_eq_int(nm_should_deny_connect(k_app, true, NM_AF_INET, probe_ports[i], 0x7f000001u, NULL),
+		    1, "ipv4 loopback probe port");
+		expect_eq_int(nm_should_deny_connect(k_app, true, NM_AF_INET6, probe_ports[i], 0u, lo6),
+		    1, "ipv6 loopback probe port");
+		expect_eq_int(nm_should_deny_connect(k_app, true, NM_AF_INET6, probe_ports[i], 0u, lo4mapped),
+		    1, "ipv4-mapped ipv6 loopback probe port");
+		expect_eq_int(nm_should_deny_connect(NM_VALCAT_PLATFORM, true, NM_AF_INET, probe_ports[i], 0x7f000001u, NULL),
+		    0, "platform loopback probe allow");
+	}
+	expect_eq_int(nm_should_deny_connect(k_app, true, NM_AF_INET, 443u, 0x7f000001u, NULL), 0, "loopback 443 allow");
+	expect_eq_int(nm_should_deny_connect(k_app, true, NM_AF_INET, 22u, 0x08080808u, NULL), 0, "non-loopback 22 allow");
+	expect_eq_int(nm_should_deny_connect(k_app, true, NM_AF_INET6, 22u, 0u, pub6), 0, "non-loopback ipv6 22 allow");
+	expect_eq_int(nm_should_deny_connect(k_app, false, NM_AF_INET, 22u, 0x7f000001u, NULL), 0, "connect disabled");
+
+	expect_eq_int(nm_should_deny_priv(k_app, true, 1002, 1002), 1, "deny PRIV_GLOBAL_PROC_INFO");
+	expect_eq_int(nm_should_deny_priv(k_app, true, 1001, 1002), 0, "allow other priv");
+	expect_eq_int(nm_should_deny_priv(NM_VALCAT_PLATFORM, true, 1002, 1002), 0, "platform priv allow");
+	expect_eq_int(nm_should_deny_priv(k_app, false, 1002, 1002), 0, "priv disabled");
+}
+
 int main(int argc, char **argv)
 {
 	const char *root = (argc > 1 && argv[1] != NULL) ? argv[1] : ".";
@@ -880,6 +987,7 @@ int main(int argc, char **argv)
 	test_fork_write_readdir();
 	test_sysctl_iokit_sandbox();
 	test_teamid();
+	test_dir_open_connect_priv();
 #ifndef NUWA_MINIMAC_HEADER_MISSING
 	test_header_file(root);
 #else

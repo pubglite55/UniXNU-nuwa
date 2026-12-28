@@ -635,11 +635,15 @@ static BOOL fuxi_absinthe_relay_reachable(void) {
         char host[64] = {0};
         uint16_t port = 16969;
         if (fuxi_load_absinthe_relay(host, sizeof(host), &port)) {
-            body = fuxi_http_request_raw(host, port, "GET", "/healthz", nil, 2500, 3, &st, &err);
+            body = fuxi_http_request_raw(host, port, "GET", "/healthz", nil, 2500, 4, &st, &err);
             ok = (st == 200 && body.length > 0);
         } else {
             err = ENOENT;
         }
+    }
+    if (!ok) {
+        body = fuxi_http_request_raw("127.0.0.1", 19836, "GET", "/healthz", nil, 1500, 4, &st, &err);
+        ok = (st == 200 && body.length > 0);
     }
     sLastCheckMs = nowMs;
     sLastOk = ok;
@@ -654,7 +658,7 @@ static BOOL fuxi_absinthe_relay_reachable(void) {
 static NSData *fuxi_relay_absinthe_sign(NSData *payload) {
     if (!payload) return nil;
     int st = 0, err = 0;
-    NSData *sig = fuxi_http_request_raw("127.0.0.1", 6969, "POST", "/absinthe-sign", payload, 1500, 22, &st, &err);
+    NSData *sig = fuxi_http_request_raw("127.0.0.1", 6969, "POST", "/absinthe-sign", payload, 1500, 50, &st, &err);
     if (st == 200 && sig.length > 0) {
         return sig;
     }
@@ -662,13 +666,17 @@ static NSData *fuxi_relay_absinthe_sign(NSData *payload) {
         char host[64] = {0};
         uint16_t port = 16969;
         if (fuxi_load_absinthe_relay(host, sizeof(host), &port)) {
-            sig = fuxi_http_request_raw(host, port, "POST", "/absinthe-sign", payload, 3000, 15, &st, &err);
+            sig = fuxi_http_request_raw(host, port, "POST", "/absinthe-sign", payload, 3000, 50, &st, &err);
             if (st == 200 && sig.length > 0) {
                 return sig;
             }
         } else {
             err = ENOENT;
         }
+    }
+    sig = fuxi_http_request_raw("127.0.0.1", 19836, "POST", "/absinthe-sign", payload, 2000, 50, &st, &err);
+    if (st == 200 && sig.length > 0) {
+        return sig;
     }
     os_log_error(gLog, "FuxiAppleID: AAAbsintheSigner relay sign failed (http=%d errno=%d)", st, err);
     return nil;
@@ -1783,15 +1791,17 @@ static IMP gOrigAmsSessDataTask;
 static BOOL gHookedAmsSessDataTask;
 static IMP gOrigAmsAnisetteHdrs;
 static BOOL gHookedAmsAnisetteHdrs;
-static IMP gOrigAmsAnisetteSyncTask, gOrigAmsAnisetteProvTask;
-static BOOL gHookedAmsAnisetteSyncTask, gHookedAmsAnisetteProvTask;
-static IMP gOrigAmsAnisetteSyncCls, gOrigAmsAnisetteProvCls, gOrigAmsAnisetteEraseCls;
-static BOOL gHookedAmsAnisetteSyncCls, gHookedAmsAnisetteProvCls, gHookedAmsAnisetteEraseCls;
+static IMP gOrigAmsAniHandleAction, gOrigAmsAniSyncCls, gOrigAmsAniEraseCls, gOrigAmsAniEraseInfoCls;
+static BOOL gHookedAmsAniHandleAction, gHookedAmsAniSyncCls, gHookedAmsAniEraseCls, gHookedAmsAniEraseInfoCls;
+static IMP gOrigAmsProvStart, gOrigAmsProvFinish;
+static BOOL gHookedAmsProvStart, gHookedAmsProvFinish;
 static IMP gOrigNsSessDataTaskAuth;
 static BOOL gHookedNsSessDataTaskAuth;
 static IMP gOrigKbSyncAcct, gOrigKbSyncLegacy, gOrigKbSyncSwift;
 static BOOL gHookedKbSyncAcct, gHookedKbSyncLegacy, gHookedKbSyncSwift;
-static int64_t gStoreAmdReprovCooldownUntilMs = 0;
+static pthread_mutex_t gAmsReprovMu = PTHREAD_MUTEX_INITIALIZER;
+static int64_t gAmsLastReprovSec[4] = {0, 0, 0, 0};
+static uint32_t gAmsActLogCnt = 0;
 static void fuxi_sapd_log(NSString *msg);
 static int64_t fuxi_monotonic_ms(void);
 
@@ -1816,6 +1826,75 @@ static void fuxi_sapd_log(NSString *msg) {
     if (!msg.length || !gLog) return;
     NSString *clipped = (msg.length > 900) ? [msg substringToIndex:900] : msg;
     os_log_error(gLog, "FuxiAppleID: %{public}@", clipped);
+}
+
+static NSDictionary *fuxi_anisetted_post_json(NSString *path, const char *contentType, NSData *body, int *statusOut) {
+    if (statusOut) *statusOut = 0;
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return nil;
+    struct timeval tv = {18, 0};
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+    int one = 1;
+    setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+    struct sockaddr_in addr = {};
+    addr.sin_len = sizeof(addr);
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(6969);
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    int rc;
+    do {
+        rc = connect(fd, (struct sockaddr *)&addr, sizeof(addr));
+    } while (rc < 0 && errno == EINTR);
+    if (rc != 0) {
+        close(fd);
+        return nil;
+    }
+    char req[512];
+    int rl = snprintf(req, sizeof(req),
+                      "POST %s HTTP/1.1\r\nHost: 127.0.0.1:6969\r\nContent-Type: %s\r\nContent-Length: %lu\r\nConnection: close\r\n\r\n",
+                      path.UTF8String, contentType ?: "application/octet-stream", (unsigned long)body.length);
+    if (rl > 0) {
+        size_t off = 0;
+        while (off < (size_t)rl) {
+            ssize_t nw = send(fd, req + off, (size_t)rl - off, 0);
+            if (nw < 0 && errno == EINTR) continue;
+            if (nw <= 0) { close(fd); return nil; }
+            off += (size_t)nw;
+        }
+    }
+    if (body.length > 0) {
+        const uint8_t *p = (const uint8_t *)body.bytes;
+        size_t off = 0;
+        while (off < (size_t)body.length) {
+            ssize_t nw = send(fd, p + off, (size_t)body.length - off, 0);
+            if (nw < 0 && errno == EINTR) continue;
+            if (nw <= 0) { close(fd); return nil; }
+            off += (size_t)nw;
+        }
+    }
+    NSMutableData *resp = [NSMutableData data];
+    char buf[2048];
+    ssize_t n;
+    for (;;) {
+        n = recv(fd, buf, sizeof(buf), 0);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) break;
+        [resp appendBytes:buf length:(size_t)n];
+    }
+    close(fd);
+    NSData *sep = [@"\r\n\r\n" dataUsingEncoding:NSASCIIStringEncoding];
+    NSRange r = [resp rangeOfData:sep options:0 range:NSMakeRange(0, resp.length)];
+    if (r.location == NSNotFound) return nil;
+    NSString *hdrStr = [[NSString alloc] initWithBytes:resp.bytes length:r.location encoding:NSASCIIStringEncoding] ?: @"";
+    int code = 0;
+    const char *sp = strchr(hdrStr.UTF8String, ' ');
+    if (sp) code = atoi(sp + 1);
+    if (statusOut) *statusOut = code;
+    NSData *respBody = [resp subdataWithRange:NSMakeRange(NSMaxRange(r), resp.length - NSMaxRange(r))];
+    if (!respBody.length) return nil;
+    id parsed = [NSJSONSerialization JSONObjectWithData:respBody options:0 error:nil];
+    return [parsed isKindOfClass:NSDictionary.class] ? (NSDictionary *)parsed : nil;
 }
 
 static NSDictionary *fuxi_anisetted_get_json(NSString *path) {
@@ -1904,105 +1983,219 @@ static id fuxi_ams_anisette_ihdrs(id self, SEL _cmd, id req, id account, long ty
     return ((id (*)(id, SEL, id, id, long))gOrigAmsAnisetteHdrs)(self, _cmd, req, account, type);
 }
 
-static id fuxi_ams_binary_promise_success(void) {
-    Class bp = objc_getClass("AMSBinaryPromise");
-    if (bp && [bp respondsToSelector:sel_registerName("promiseWithSuccess")]) {
-        return ((id (*)(id, SEL))objc_msgSend)((id)bp, sel_registerName("promiseWithSuccess"));
+/* AMSAnisette + AMSAnisetteProvisionTask CoreADI leaf hooks (ported from nx789j):
+ * - +[AMSAnisette _eraseProvisioningForType:account:] and _syncMachineWithActionData:type:account:bag:
+ *   MUST return AMSURLAction * ([AMSURLAction retryAction] or nil), NEVER AMSBinaryPromise!
+ *   Returning AMSBinaryPromise caused unrecognized-selector SIGABRT in AppStore/appstored.
+ * - Hook ONLY AMSAnisetteProvisionTask's two CoreADI leaves (_startProvisioningWithOutputSessionID:error:
+ *   and _processFinishProvisioningResult:sessionID:error:) so stock AMS executes md/amd-finish-provisioning
+ *   with genuine account cookies, tokens, guid, kbsync, and keybag import. */
+static id fuxi_ams_ani_handle_action(id self, SEL _cmd, id actionName, id actionData, id account, long type, id bag) {
+    if (__atomic_fetch_add(&gAmsActLogCnt, 1, __ATOMIC_RELAXED) < 16) {
+        const char *an = [actionName isKindOfClass:NSString.class] ? [(NSString *)actionName UTF8String] : "(nil)";
+        unsigned long dlen = [actionData isKindOfClass:NSData.class] ? (unsigned long)[(NSData *)actionData length] : 0UL;
+        uint64_t dsid = fuxi_extract_dsid(account);
+        os_log_error(gLog, "FuxiAppleID: AMSAnisette _handleActionName=%{public}s type=%ld data=%luB dsid=%llu",
+                     an ?: "(nil)", type, dlen, (unsigned long long)dsid);
     }
-    Class pr = objc_getClass("AMSPromise");
-    if (pr && [pr respondsToSelector:sel_registerName("promiseWithResult:")]) {
-        return ((id (*)(id, SEL, id))objc_msgSend)((id)pr, sel_registerName("promiseWithResult:"), @YES);
-    }
-    return nil;
+    return gOrigAmsAniHandleAction
+        ? ((id (*)(id, SEL, id, id, id, long, id))gOrigAmsAniHandleAction)(self, _cmd, actionName, actionData, account, type, bag)
+        : nil;
 }
 
-static BOOL fuxi_ams_run_store_action(const char *op, long type, id account) {
-    if (type == 2L) {
-        if (!strcmp(op, "erase")) {
-            (void)fuxi_anisetted_get_json(@"/store/erase");
-            __atomic_store_n(&gStoreAmdReprovCooldownUntilMs, 0LL, __ATOMIC_RELAXED);
-            os_log_error(gLog, "FuxiAppleID: AMSAnisette %s type=2 -> /store/erase OK", op);
-            return YES;
-        }
-        int64_t nowMs = fuxi_monotonic_ms();
-        int64_t untilMs = __atomic_load_n(&gStoreAmdReprovCooldownUntilMs, __ATOMIC_RELAXED);
-        BOOL reprov = NO;
-        if (nowMs >= untilMs) {
-            __atomic_store_n(&gStoreAmdReprovCooldownUntilMs, nowMs + 30000LL, __ATOMIC_RELAXED);
-            NSDictionary *d = fuxi_anisetted_get_json(@"/store?reprovision=1");
-            reprov = (d != nil);
-        }
-        os_log_error(gLog, "FuxiAppleID: AMSAnisette %s type=2 -> anisetted OK (reprov=%d)", op, reprov ? 1 : 0);
-        return YES;
+static BOOL fuxi_ams_trigger_local_erase(long type, id account, BOOL *rateLimitedOut) {
+    if (rateLimitedOut) *rateLimitedOut = NO;
+    if (type != 1L && type != 2L) return NO;
+    uint64_t dsid = (type == 1L) ? fuxi_extract_dsid(account) : 0ULL;
+    if (type == 1L && (dsid == 0ULL || dsid == UINT64_MAX || dsid == UINT64_MAX - 1ULL)) return NO;
+    int64_t nowSec = (int64_t)time(NULL);
+    pthread_mutex_lock(&gAmsReprovMu);
+    if (gAmsLastReprovSec[type] > 0 && nowSec >= gAmsLastReprovSec[type] && (nowSec - gAmsLastReprovSec[type]) < 15LL) {
+        pthread_mutex_unlock(&gAmsReprovMu);
+        if (rateLimitedOut) *rateLimitedOut = YES;
+        return NO;
     }
-    if (type == 1L) {
-        uint64_t dsid = fuxi_extract_dsid(account);
-        if (dsid != 0ULL && dsid != UINT64_MAX && dsid != UINT64_MAX - 1ULL) {
-            NSString *path = !strcmp(op, "erase")
-                ? [NSString stringWithFormat:@"/md/erase?dsid=%llu", (unsigned long long)dsid]
-                : [NSString stringWithFormat:@"/md?dsid=%llu", (unsigned long long)dsid];
-            (void)fuxi_anisetted_get_json(path);
-        }
-        os_log_error(gLog, "FuxiAppleID: AMSAnisette %s type=1 dsid=%llu -> anisetted OK", op, (unsigned long long)dsid);
+    gAmsLastReprovSec[type] = nowSec;
+    pthread_mutex_unlock(&gAmsReprovMu);
+
+    NSString *suffix = (type == 2L)
+        ? @"/store/erase"
+        : [NSString stringWithFormat:@"/md/erase?dsid=%llu", (unsigned long long)dsid];
+    int st = 0;
+    (void)fuxi_anisetted_post_json(suffix, "application/json", nil, &st);
+    if (st == 200) {
+        os_log_error(gLog, "FuxiAppleID: AMSAnisette local erase OK (type=%ld dsid=%llu)", type, (unsigned long long)dsid);
         return YES;
     }
     return NO;
 }
 
-static id fuxi_ams_anisette_sync_task(id self, SEL _cmd) {
-    long type = 0L;
-    id account = nil;
-    if ([self respondsToSelector:sel_registerName("type")]) {
-        type = ((long (*)(id, SEL))objc_msgSend)(self, sel_registerName("type"));
+static id fuxi_ams_url_retry_action(void) {
+    Class actCls = objc_getClass("AMSURLAction");
+    if (actCls && [(id)actCls respondsToSelector:sel_registerName("retryAction")]) {
+        return ((id (*)(id, SEL))objc_msgSend)((id)actCls, sel_registerName("retryAction"));
     }
-    if ([self respondsToSelector:sel_registerName("account")]) {
-        account = ((id (*)(id, SEL))objc_msgSend)(self, sel_registerName("account"));
-    }
-    if (fuxi_ams_run_store_action("syncTask", type, account)) {
-        id p = fuxi_ams_binary_promise_success();
-        if (p) return p;
-    }
-    return gOrigAmsAnisetteSyncTask ? ((id (*)(id, SEL))gOrigAmsAnisetteSyncTask)(self, _cmd) : nil;
+    return nil;
 }
 
-static id fuxi_ams_anisette_prov_task(id self, SEL _cmd) {
-    long type = 0L;
-    id account = nil;
-    if ([self respondsToSelector:sel_registerName("type")]) {
-        type = ((long (*)(id, SEL))objc_msgSend)(self, sel_registerName("type"));
+static id fuxi_ams_anisette_erase_common(IMP orig, id self, SEL _cmd, long type, id account) {
+    if (type == 1L || type == 2L) {
+        BOOL limited = NO;
+        if (fuxi_ams_trigger_local_erase(type, account, &limited)) {
+            id retry = fuxi_ams_url_retry_action();
+            if (retry) return retry;
+        }
+        if (limited) {
+            os_log_error(gLog, "FuxiAppleID: AMSAnisette RP rate-limited (type=%ld) -> stop retry loop", type);
+            return nil;
+        }
     }
-    if ([self respondsToSelector:sel_registerName("account")]) {
-        account = ((id (*)(id, SEL))objc_msgSend)(self, sel_registerName("account"));
-    }
-    if (fuxi_ams_run_store_action("provTask", type, account)) {
-        id p = fuxi_ams_binary_promise_success();
-        if (p) return p;
-    }
-    return gOrigAmsAnisetteProvTask ? ((id (*)(id, SEL))gOrigAmsAnisetteProvTask)(self, _cmd) : nil;
-}
-
-static id fuxi_ams_anisette_sync_cls(id self, SEL _cmd, id data, long type, id account, id bag) {
-    if (fuxi_ams_run_store_action("syncCls", type, account)) {
-        id p = fuxi_ams_binary_promise_success();
-        if (p) return p;
-    }
-    return gOrigAmsAnisetteSyncCls ? ((id (*)(id, SEL, id, long, id, id))gOrigAmsAnisetteSyncCls)(self, _cmd, data, type, account, bag) : nil;
-}
-
-static id fuxi_ams_anisette_prov_cls(id self, SEL _cmd, id data, long type, id account, id bag) {
-    if (fuxi_ams_run_store_action("provCls", type, account)) {
-        id p = fuxi_ams_binary_promise_success();
-        if (p) return p;
-    }
-    return gOrigAmsAnisetteProvCls ? ((id (*)(id, SEL, id, long, id, id))gOrigAmsAnisetteProvCls)(self, _cmd, data, type, account, bag) : nil;
+    return orig ? ((id (*)(id, SEL, long, id))orig)(self, _cmd, type, account) : nil;
 }
 
 static id fuxi_ams_anisette_erase_cls(id self, SEL _cmd, long type, id account) {
-    if (fuxi_ams_run_store_action("erase", type, account)) {
-        id p = fuxi_ams_binary_promise_success();
-        if (p) return p;
+    return fuxi_ams_anisette_erase_common(gOrigAmsAniEraseCls, self, _cmd, type, account);
+}
+
+static id fuxi_ams_anisette_erase_info_cls(id self, SEL _cmd, long type, id account) {
+    return fuxi_ams_anisette_erase_common(gOrigAmsAniEraseInfoCls, self, _cmd, type, account);
+}
+
+static id fuxi_ams_anisette_sync_cls(id self, SEL _cmd, id actionData, long type, id account, id bag) {
+    if (type == 1L || type == 2L) {
+        BOOL limited = NO;
+        if (fuxi_ams_trigger_local_erase(type, account, &limited)) {
+            id retry = fuxi_ams_url_retry_action();
+            if (retry) return retry;
+        }
+        if (limited) {
+            os_log_error(gLog, "FuxiAppleID: AMSAnisette SM rate-limited (type=%ld) -> stop retry loop", type);
+            return nil;
+        }
     }
-    return gOrigAmsAnisetteEraseCls ? ((id (*)(id, SEL, long, id))gOrigAmsAnisetteEraseCls)(self, _cmd, type, account) : nil;
+    return gOrigAmsAniSyncCls
+        ? ((id (*)(id, SEL, id, long, id, id))gOrigAmsAniSyncCls)(self, _cmd, actionData, type, account, bag)
+        : nil;
+}
+
+static NSData *fuxi_ams_prov_start(id self, SEL _cmd, uint32_t *outSessionID, NSError *__autoreleasing *error) {
+    long type = [self respondsToSelector:sel_registerName("type")]
+        ? ((long (*)(id, SEL))objc_msgSend)(self, sel_registerName("type")) : 0L;
+    id account = [self respondsToSelector:sel_registerName("account")]
+        ? ((id (*)(id, SEL))objc_msgSend)(self, sel_registerName("account")) : nil;
+    id dataObj = [self respondsToSelector:sel_registerName("data")]
+        ? ((id (*)(id, SEL))objc_msgSend)(self, sel_registerName("data")) : nil;
+    NSData *spim = [dataObj isKindOfClass:NSData.class] ? (NSData *)dataObj : nil;
+    uint64_t dsid = (type == 1L) ? fuxi_extract_dsid(account) : 0ULL;
+    BOOL validTarget = (spim.length > 0) &&
+                       (type == 2L || (type == 1L && dsid > 0ULL && dsid != UINT64_MAX && dsid != UINT64_MAX - 1ULL));
+    if (!validTarget) {
+        return gOrigAmsProvStart
+            ? ((NSData *(*)(id, SEL, uint32_t *, NSError *__autoreleasing *))gOrigAmsProvStart)(self, _cmd, outSessionID, error)
+            : nil;
+    }
+    NSString *suffix = (type == 2L)
+        ? @"/store/start"
+        : [NSString stringWithFormat:@"/md/start?dsid=%llu", (unsigned long long)dsid];
+    int st = 0;
+    NSDictionary *parsed = fuxi_anisetted_post_json(suffix, "application/octet-stream", spim, &st);
+    if (st == 200 && parsed) {
+        id sidObj = parsed[@"session_id"];
+        id cpimB64 = parsed[@"cpim"];
+        uint32_t sid = [sidObj isKindOfClass:NSNumber.class] ? [(NSNumber *)sidObj unsignedIntValue] : 0u;
+        NSData *cpim = [cpimB64 isKindOfClass:NSString.class]
+            ? [[NSData alloc] initWithBase64EncodedString:(NSString *)cpimB64 options:NSDataBase64DecodingIgnoreUnknownCharacters] : nil;
+        if (sid > 0u && cpim.length > 0) {
+            if (outSessionID) *outSessionID = sid;
+            if (error) *error = nil;
+            os_log_error(gLog, "FuxiAppleID: AMSAnisetteProvisionTask start OK (type=%ld dsid=%llu sid=%u spim=%lu->cpim=%lu)",
+                         type, (unsigned long long)dsid, sid, (unsigned long)spim.length, (unsigned long)cpim.length);
+            return cpim;
+        }
+    }
+    os_log_error(gLog, "FuxiAppleID: AMSAnisetteProvisionTask start FAIL (type=%ld dsid=%llu http=%d)",
+                 type, (unsigned long long)dsid, st);
+    if (error) {
+        *error = [NSError errorWithDomain:@"AMSErrorDomain"
+                                     code:307
+                                 userInfo:@{ NSLocalizedDescriptionKey: @"fuxi-anisetted start provisioning failed" }];
+    }
+    return nil;
+}
+
+static BOOL fuxi_ams_prov_finish(id self, SEL _cmd, id result, uint32_t sessionID, NSError *__autoreleasing *error) {
+    long type = [self respondsToSelector:sel_registerName("type")]
+        ? ((long (*)(id, SEL))objc_msgSend)(self, sel_registerName("type")) : 0L;
+    id account = [self respondsToSelector:sel_registerName("account")]
+        ? ((id (*)(id, SEL))objc_msgSend)(self, sel_registerName("account")) : nil;
+    uint64_t dsid = (type == 1L) ? fuxi_extract_dsid(account) : 0ULL;
+    BOOL validTarget = (sessionID > 0u) &&
+                       (type == 2L || (type == 1L && dsid > 0ULL && dsid != UINT64_MAX && dsid != UINT64_MAX - 1ULL));
+    if (!validTarget) {
+        return gOrigAmsProvFinish
+            ? ((BOOL (*)(id, SEL, id, uint32_t, NSError *__autoreleasing *))gOrigAmsProvFinish)(self, _cmd, result, sessionID, error)
+            : NO;
+    }
+    id obj = (result && [result respondsToSelector:sel_registerName("object")])
+        ? ((id (*)(id, SEL))objc_msgSend)(result, sel_registerName("object")) : nil;
+    NSDictionary *dict = [obj isKindOfClass:NSDictionary.class] ? (NSDictionary *)obj : nil;
+    id si = dict[@"settingInfo"];
+    id tk = dict[@"transportKey"];
+    id kb = dict[@"keybag"];
+
+    NSData *kbData = [kb isKindOfClass:NSData.class] ? (NSData *)kb
+        : ([kb isKindOfClass:NSString.class] ? [[NSData alloc] initWithBase64EncodedString:(NSString *)kb options:NSDataBase64DecodingIgnoreUnknownCharacters] : nil);
+    if (kbData.length > 0) {
+        Class kbCls = objc_getClass("AMSKeybag");
+        if (kbCls && [(id)kbCls respondsToSelector:sel_registerName("sharedInstance")]) {
+            id kbInst = ((id (*)(id, SEL))objc_msgSend)((id)kbCls, sel_registerName("sharedInstance"));
+            if (kbInst && [kbInst respondsToSelector:sel_registerName("importKeybagWithData:error:")]) {
+                NSError *kbErr = nil;
+                BOOL kbOk = ((BOOL (*)(id, SEL, id, NSError *__autoreleasing *))objc_msgSend)(
+                    kbInst, sel_registerName("importKeybagWithData:error:"), kbData, &kbErr);
+                if (!kbOk) {
+                    os_log_error(gLog, "FuxiAppleID: AMSAnisetteProvisionTask importKeybag failed");
+                    if (error) *error = kbErr;
+                    return NO;
+                }
+            }
+        }
+    }
+
+    NSString *siStr = [si isKindOfClass:NSString.class] ? (NSString *)si
+        : ([si isKindOfClass:NSData.class] ? [(NSData *)si base64EncodedStringWithOptions:0] : nil);
+    NSString *tkStr = [tk isKindOfClass:NSString.class] ? (NSString *)tk
+        : ([tk isKindOfClass:NSData.class] ? [(NSData *)tk base64EncodedStringWithOptions:0] : nil);
+    if (!siStr.length || !tkStr.length) {
+        os_log_error(gLog, "FuxiAppleID: AMSAnisetteProvisionTask finish missing settingInfo/transportKey (type=%ld dsid=%llu)",
+                     type, (unsigned long long)dsid);
+        if (error) {
+            *error = [NSError errorWithDomain:@"AMSErrorDomain"
+                                         code:307
+                                     userInfo:@{ NSLocalizedDescriptionKey: @"finish provisioning missing settingInfo/transportKey" }];
+        }
+        return NO;
+    }
+    NSData *jsonBody = [NSJSONSerialization dataWithJSONObject:@{ @"settingInfo": siStr, @"transportKey": tkStr } options:0 error:nil];
+    NSString *suffix = (type == 2L)
+        ? [NSString stringWithFormat:@"/store/finish?session_id=%u", sessionID]
+        : [NSString stringWithFormat:@"/md/finish?dsid=%llu&session_id=%u", (unsigned long long)dsid, sessionID];
+    int st = 0;
+    (void)fuxi_anisetted_post_json(suffix, "application/json", jsonBody, &st);
+    if (st == 200) {
+        if (error) *error = nil;
+        os_log_error(gLog, "FuxiAppleID: AMSAnisetteProvisionTask finish OK (type=%ld dsid=%llu sid=%u)",
+                     type, (unsigned long long)dsid, sessionID);
+        return YES;
+    }
+    os_log_error(gLog, "FuxiAppleID: AMSAnisetteProvisionTask finish FAIL (type=%ld dsid=%llu sid=%u http=%d)",
+                 type, (unsigned long long)dsid, sessionID, st);
+    if (error) {
+        *error = [NSError errorWithDomain:@"AMSErrorDomain"
+                                     code:307
+                                 userInfo:@{ NSLocalizedDescriptionKey: @"fuxi-anisetted finish provisioning failed" }];
+    }
+    return NO;
 }
 
 static BOOL fuxi_method_returns_object(Class cls, const char *selName) {
@@ -2758,6 +2951,441 @@ static id fuxi_bag_value_for_key_priv(id self, SEL _cmd, id key, NSUInteger valu
 }
 
 // ============================================================================
+// 4B. iCloud Extended Alignment: LakituRequest, AALoginDelegates/AccountRequest,
+//     AKAppleIDSession sync, cdpd non-SEP guard, cloudd Persona + C2 HTTP/3,
+//     and Settings Clean Sign-Out + IDSSignInController 5s anti-hang
+// ============================================================================
+static IMP gOrigAaLoginDelUrlReq, gOrigAaLoginAcctUrlReq, gOrigLakituUrlReq, gOrigAkSyncHdrsForReq;
+static BOOL gHookedAaLoginDelUrlReq, gHookedAaLoginAcctUrlReq, gHookedLakituUrlReq, gHookedAkSyncHdrsForReq;
+
+static NSURLRequest *fuxi_align_subclass_url_req(IMP orig, id self, SEL _cmd, const char *tag) {
+    NSURLRequest *req = orig ? ((NSURLRequest *(*)(id, SEL))orig)(self, _cmd) : nil;
+    if (!req || !req.URL || ![req isKindOfClass:NSURLRequest.class]) return req;
+    if (fuxi_proc_wants_icloud_align() && fuxi_host_is_icloud(req.URL.host ?: @"")) {
+        NSMutableURLRequest *mreq = [req isKindOfClass:NSMutableURLRequest.class]
+            ? (NSMutableURLRequest *)req : [req mutableCopy];
+        fuxi_align_icloud_mreq(mreq);
+        os_log(gLog, "FuxiAppleID: %{public}s aligned %{public}@", tag, mreq.URL.host ?: @"");
+        return mreq;
+    }
+    return req;
+}
+
+static NSURLRequest *fuxi_aa_login_delegates_url_req(id self, SEL _cmd) {
+    return fuxi_align_subclass_url_req(gOrigAaLoginDelUrlReq, self, _cmd, "AALoginDelegatesRequest");
+}
+
+static NSURLRequest *fuxi_aa_login_acct_url_req(id self, SEL _cmd) {
+    return fuxi_align_subclass_url_req(gOrigAaLoginAcctUrlReq, self, _cmd, "AALoginAccountRequest");
+}
+
+static NSURLRequest *fuxi_lakitu_url_req(id self, SEL _cmd) {
+    return fuxi_align_subclass_url_req(gOrigLakituUrlReq, self, _cmd, "LakituRequest");
+}
+
+static NSDictionary *fuxi_ak_sync_hdrs_for_req(id self, SEL _cmd, NSURLRequest *req) {
+    NSDictionary *origHdrs = gOrigAkSyncHdrsForReq
+        ? ((NSDictionary *(*)(id, SEL, NSURLRequest *))gOrigAkSyncHdrsForReq)(self, _cmd, req) : nil;
+    NSString *host = ([req isKindOfClass:NSURLRequest.class] && req.URL) ? (req.URL.host ?: @"") : @"";
+    if (!fuxi_proc_wants_icloud_align() || !fuxi_host_is_icloud(host)) {
+        return origHdrs;
+    }
+    NSDictionary *ani = fuxi_fetch_anisette();
+    if (!ani) return origHdrs;
+    NSMutableDictionary *m = [origHdrs isKindOfClass:NSDictionary.class]
+        ? [origHdrs mutableCopy] : [NSMutableDictionary dictionary];
+    fuxi_patch_gsa_header_dict(m, ani, NO, YES);
+    return [m copy];
+}
+
+/* ---- cdpd non-SEP interactive CDP/Octagon guard (cdpd only) ---- */
+static BOOL fuxi_cdpd_guard_enabled(void) {
+    int fd = open("/private/var/db/fuxi-redwood-adi/cdpd_guard.txt", O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return YES;
+    char buf[16] = {0};
+    ssize_t n = read(fd, buf, sizeof(buf) - 1);
+    close(fd);
+    if (n > 0 && buf[0] == '0') return NO;
+    return YES;
+}
+
+static IMP gOrigCdpdHandleState, gOrigCdpdRepairCdp, gOrigCdpdRepairPdp;
+static IMP gOrigCdpdShouldRepair, gOrigCdpdShouldAuthRepair, gOrigCdpdShouldSilentEscrow;
+static IMP gOrigCdpdPostFollowUp, gOrigCdpdAllowEnroll;
+static BOOL gHookedCdpdHandleState, gHookedCdpdRepairCdp, gHookedCdpdRepairPdp;
+static BOOL gHookedCdpdShouldRepair, gHookedCdpdShouldAuthRepair, gHookedCdpdShouldSilentEscrow;
+static BOOL gHookedCdpdPostFollowUp, gHookedCdpdAllowEnroll;
+
+static void fuxi_cdpd_handle_state(id self, SEL _cmd, id ctx, id uiProvider, void (^completion)(BOOL, BOOL, NSError *)) {
+    if (uiProvider != nil && fuxi_cdpd_guard_enabled()) {
+        os_log_error(gLog, "FuxiAppleID[cdpd]: short-circuit interactive handleCloudDataProtectionState");
+        if (completion) {
+            void (^cb)(BOOL, BOOL, NSError *) = [completion copy];
+            dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ cb(YES, NO, nil); });
+        }
+        return;
+    }
+    if (gOrigCdpdHandleState) ((void (*)(id, SEL, id, id, void (^)(BOOL, BOOL, NSError *)))gOrigCdpdHandleState)(self, _cmd, ctx, uiProvider, completion);
+}
+
+static void fuxi_cdpd_repair_cdp(id self, SEL _cmd, id ctx, id uiProvider, void (^completion)(BOOL, NSError *)) {
+    if (uiProvider != nil && fuxi_cdpd_guard_enabled()) {
+        os_log_error(gLog, "FuxiAppleID[cdpd]: short-circuit interactive repairCloudDataProtectionState");
+        if (completion) {
+            void (^cb)(BOOL, NSError *) = [completion copy];
+            dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ cb(YES, nil); });
+        }
+        return;
+    }
+    if (gOrigCdpdRepairCdp) ((void (*)(id, SEL, id, id, void (^)(BOOL, NSError *)))gOrigCdpdRepairCdp)(self, _cmd, ctx, uiProvider, completion);
+}
+
+static void fuxi_cdpd_repair_pdp(id self, SEL _cmd, id ctx, id uiProvider, void (^completion)(BOOL, NSError *)) {
+    if (uiProvider != nil && fuxi_cdpd_guard_enabled()) {
+        os_log_error(gLog, "FuxiAppleID[cdpd]: short-circuit interactive repairPDPState");
+        if (completion) {
+            void (^cb)(BOOL, NSError *) = [completion copy];
+            dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ cb(YES, nil); });
+        }
+        return;
+    }
+    if (gOrigCdpdRepairPdp) ((void (*)(id, SEL, id, id, void (^)(BOOL, NSError *)))gOrigCdpdRepairPdp)(self, _cmd, ctx, uiProvider, completion);
+}
+
+static void fuxi_cdpd_should_repair(id self, SEL _cmd, id ctx, BOOL forceFetch, void (^completion)(BOOL, NSError *)) {
+    if (fuxi_cdpd_guard_enabled()) {
+        if (completion) {
+            void (^cb)(BOOL, NSError *) = [completion copy];
+            dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ cb(NO, nil); });
+        }
+        return;
+    }
+    if (gOrigCdpdShouldRepair) ((void (*)(id, SEL, id, BOOL, void (^)(BOOL, NSError *)))gOrigCdpdShouldRepair)(self, _cmd, ctx, forceFetch, completion);
+}
+
+static void fuxi_cdpd_should_auth_repair(id self, SEL _cmd, id ctx, BOOL forceFetch, void (^completion)(BOOL, NSError *)) {
+    if (fuxi_cdpd_guard_enabled()) {
+        if (completion) {
+            void (^cb)(BOOL, NSError *) = [completion copy];
+            dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ cb(NO, nil); });
+        }
+        return;
+    }
+    if (gOrigCdpdShouldAuthRepair) ((void (*)(id, SEL, id, BOOL, void (^)(BOOL, NSError *)))gOrigCdpdShouldAuthRepair)(self, _cmd, ctx, forceFetch, completion);
+}
+
+static void fuxi_cdpd_should_silent_escrow(id self, SEL _cmd, id ctx, BOOL usingCache, void (^completion)(BOOL, NSError *)) {
+    if (fuxi_cdpd_guard_enabled()) {
+        if (completion) {
+            void (^cb)(BOOL, NSError *) = [completion copy];
+            dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ cb(NO, nil); });
+        }
+        return;
+    }
+    if (gOrigCdpdShouldSilentEscrow) ((void (*)(id, SEL, id, BOOL, void (^)(BOOL, NSError *)))gOrigCdpdShouldSilentEscrow)(self, _cmd, ctx, usingCache, completion);
+}
+
+static void fuxi_cdpd_post_followup(id self, SEL _cmd, id fctx, void (^completion)(BOOL, NSError *)) {
+    if (fuxi_cdpd_guard_enabled()) {
+        if (completion) {
+            void (^cb)(BOOL, NSError *) = [completion copy];
+            dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ cb(YES, nil); });
+        }
+        return;
+    }
+    if (gOrigCdpdPostFollowUp) ((void (*)(id, SEL, id, void (^)(BOOL, NSError *)))gOrigCdpdPostFollowUp)(self, _cmd, fctx, completion);
+}
+
+static BOOL fuxi_cdpd_allow_enroll(id self, SEL _cmd) {
+    if (fuxi_cdpd_guard_enabled()) return NO;
+    return gOrigCdpdAllowEnroll ? ((BOOL (*)(id, SEL))gOrigCdpdAllowEnroll)(self, _cmd) : NO;
+}
+
+/* ---- cloudd Dual-Persona normalization & C2RequestOptions alignment/HTTP3 opt-out ---- */
+static pthread_mutex_t gClouddMu = PTHREAD_MUTEX_INITIALIZER;
+static char gClouddRealPersona[64] = "";
+static NSUInteger gClouddRealPersonaType = 1u;
+static BOOL gClouddPersonaResolved = NO;
+static __thread int tInClouddPersonaResolve = 0;
+
+static BOOL fuxi_is_legacy_synth_persona(const char *s) {
+    return s != NULL && strcasecmp(s, "11111111-1111-4111-8111-000000000501") == 0;
+}
+
+static BOOL fuxi_host_disable_http3(NSString *host) {
+    if (![host isKindOfClass:NSString.class] || !host.length) return NO;
+    NSString *lh = host.lowercaseString;
+    return [lh isEqualToString:@"icloud-content.com"] || [lh hasSuffix:@".icloud-content.com"] ||
+           [lh isEqualToString:@"icloud-content.com.cn"] || [lh hasSuffix:@".icloud-content.com.cn"];
+}
+
+static NSString *fuxi_cloudd_normalize_persona(id maybeStr, NSUInteger *typeOut) {
+    if (![maybeStr isKindOfClass:NSString.class]) return maybeStr;
+    NSString *s = (NSString *)maybeStr;
+    if (!fuxi_is_legacy_synth_persona(s.UTF8String)) return s;
+    char cached[64] = "";
+    NSUInteger cachedType = 1u;
+    BOOL ready = NO;
+    pthread_mutex_lock(&gClouddMu);
+    if (gClouddPersonaResolved && gClouddRealPersona[0]) {
+        strlcpy(cached, gClouddRealPersona, sizeof(cached));
+        cachedType = gClouddRealPersonaType;
+        ready = YES;
+    }
+    pthread_mutex_unlock(&gClouddMu);
+    if (!ready && tInClouddPersonaResolve == 0) {
+        tInClouddPersonaResolve++;
+        NSString *found = nil;
+        NSUInteger ftype = 1u;
+        Class ckpCls = objc_getClass("CKPersona");
+        if (ckpCls) {
+            SEL sels[2] = { sel_registerName("launchPersona"), sel_registerName("currentPersona") };
+            for (int i = 0; i < 2 && !found; ++i) {
+                if (![(id)ckpCls respondsToSelector:sels[i]]) continue;
+                id p = ((id (*)(id, SEL))objc_msgSend)((id)ckpCls, sels[i]);
+                if (!p || ![p respondsToSelector:sel_registerName("identifier")]) continue;
+                if ([p respondsToSelector:sel_registerName("isDataSeparated")] &&
+                    ((NSInteger (*)(id, SEL))objc_msgSend)(p, sel_registerName("isDataSeparated")) == 1) continue;
+                id pid = ((id (*)(id, SEL))objc_msgSend)(p, sel_registerName("identifier"));
+                if ([pid isKindOfClass:NSString.class] && [(NSString *)pid length] > 0 &&
+                    !fuxi_is_legacy_synth_persona([(NSString *)pid UTF8String])) {
+                    found = (NSString *)pid;
+                    if ([p respondsToSelector:sel_registerName("type")]) {
+                        ftype = ((NSUInteger (*)(id, SEL))objc_msgSend)(p, sel_registerName("type"));
+                    }
+                }
+            }
+        }
+        if (!found) {
+            Class umCls = objc_getClass("UMUserPersonaAttributes");
+            SEL attrSel = sel_registerName("personaAttributesForPersonaType:");
+            if (umCls && [(id)umCls respondsToSelector:attrSel]) {
+                id attrs = ((id (*)(id, SEL, NSUInteger))objc_msgSend)((id)umCls, attrSel, 0u);
+                if (attrs && [attrs respondsToSelector:sel_registerName("userPersonaUniqueString")]) {
+                    id pid = ((id (*)(id, SEL))objc_msgSend)(attrs, sel_registerName("userPersonaUniqueString"));
+                    if ([pid isKindOfClass:NSString.class] && [(NSString *)pid length] > 0 &&
+                        !fuxi_is_legacy_synth_persona([(NSString *)pid UTF8String])) {
+                        found = (NSString *)pid;
+                    }
+                }
+            }
+        }
+        tInClouddPersonaResolve--;
+        const char *finalStr = (found.length > 0) ? found.UTF8String : "FEEDEEEE-DDDD-CCCC-BBBB-0000000001F5";
+        pthread_mutex_lock(&gClouddMu);
+        if (!gClouddPersonaResolved) {
+            strlcpy(gClouddRealPersona, finalStr, sizeof(gClouddRealPersona));
+            gClouddRealPersonaType = ftype ?: 1u;
+            gClouddPersonaResolved = YES;
+        }
+        strlcpy(cached, gClouddRealPersona, sizeof(cached));
+        cachedType = gClouddRealPersonaType;
+        pthread_mutex_unlock(&gClouddMu);
+    } else if (!ready) {
+        strlcpy(cached, "FEEDEEEE-DDDD-CCCC-BBBB-0000000001F5", sizeof(cached));
+    }
+    if (typeOut) *typeOut = cachedType;
+    return [NSString stringWithUTF8String:cached] ?: s;
+}
+
+typedef id (*FuxiCkpInitIdTypeFn)(__attribute__((ns_consumed)) id, SEL, NSString *, NSUInteger) __attribute__((ns_returns_retained));
+static IMP gOrigCkpWithIdErr, gOrigUmAttrStr, gOrigUmAttrStrErr, gOrigCkdAcctPrimaryPersona;
+static FuxiCkpInitIdTypeFn gOrigCkpInitIdType;
+static IMP gOrigC2SessCfgName, gOrigC2CopyDecorateReq, gOrigC2DecorateTask;
+static BOOL gHookedCkpWithIdErr, gHookedCkpInitIdType, gHookedUmAttrStr, gHookedUmAttrStrErr, gHookedCkdAcctPrimaryPersona;
+static BOOL gHookedC2SessCfgName, gHookedC2CopyDecorateReq, gHookedC2DecorateTask;
+
+static id fuxi_ckp_with_id_err(id self, SEL _cmd, NSString *identifier, NSError *__autoreleasing *error) {
+    NSString *eff = fuxi_cloudd_normalize_persona(identifier, NULL);
+    return gOrigCkpWithIdErr ? ((id (*)(id, SEL, NSString *, NSError *__autoreleasing *))gOrigCkpWithIdErr)(self, _cmd, eff, error) : nil;
+}
+
+__attribute__((ns_returns_retained))
+static id fuxi_ckp_init_id_type(__attribute__((ns_consumed)) id self, SEL _cmd, NSString *identifier, NSUInteger type) {
+    NSUInteger resolvedType = 0u;
+    NSString *eff = fuxi_cloudd_normalize_persona(identifier, &resolvedType);
+    NSUInteger effType = (eff != identifier && type == 0u && resolvedType != 0u) ? resolvedType : type;
+    return gOrigCkpInitIdType ? gOrigCkpInitIdType(self, _cmd, eff, effType) : nil;
+}
+
+static id fuxi_um_attr_str(id self, SEL _cmd, NSString *uniqueStr) {
+    NSString *eff = fuxi_cloudd_normalize_persona(uniqueStr, NULL);
+    return gOrigUmAttrStr ? ((id (*)(id, SEL, NSString *))gOrigUmAttrStr)(self, _cmd, eff) : nil;
+}
+
+static id fuxi_um_attr_str_err(id self, SEL _cmd, NSString *uniqueStr, NSError *__autoreleasing *error) {
+    NSString *eff = fuxi_cloudd_normalize_persona(uniqueStr, NULL);
+    return gOrigUmAttrStrErr ? ((id (*)(id, SEL, NSString *, NSError *__autoreleasing *))gOrigUmAttrStrErr)(self, _cmd, eff, error) : nil;
+}
+
+static id fuxi_ckd_acct_primary_persona(id self, SEL _cmd, NSString *personaID) {
+    NSString *eff = fuxi_cloudd_normalize_persona(personaID, NULL);
+    return gOrigCkdAcctPrimaryPersona ? ((id (*)(id, SEL, NSString *))gOrigCkdAcctPrimaryPersona)(self, _cmd, eff) : nil;
+}
+
+static BOOL fuxi_c2_opts_disable_http3(id c2Opts, NSString *cfgName) {
+    if ([cfgName isKindOfClass:NSString.class] && [cfgName.lowercaseString containsString:@"icloud-content.com"]) {
+        return YES;
+    }
+    if (!c2Opts) return NO;
+    if ([c2Opts respondsToSelector:sel_registerName("originalHost")]) {
+        id h = ((id (*)(id, SEL))objc_msgSend)(c2Opts, sel_registerName("originalHost"));
+        if (fuxi_host_disable_http3(h)) return YES;
+    }
+    if ([c2Opts respondsToSelector:sel_registerName("invokedURL")]) {
+        id u = ((id (*)(id, SEL))objc_msgSend)(c2Opts, sel_registerName("invokedURL"));
+        if ([u isKindOfClass:NSURL.class] && fuxi_host_disable_http3(((NSURL *)u).host)) return YES;
+    }
+    return NO;
+}
+
+static id fuxi_c2_sess_cfg_name(id self, SEL _cmd, NSString *name) {
+    id cfg = gOrigC2SessCfgName ? ((id (*)(id, SEL, NSString *))gOrigC2SessCfgName)(self, _cmd, name) : nil;
+    if (cfg && fuxi_c2_opts_disable_http3(self, name)) {
+        SEL setH3 = sel_registerName("set_allowsHTTP3:");
+        if ([cfg respondsToSelector:setH3]) ((void (*)(id, SEL, BOOL))objc_msgSend)(cfg, setH3, NO);
+    }
+    return cfg;
+}
+
+static id fuxi_c2_copy_decorate_req(id self, SEL _cmd, id req) {
+    id decorated = gOrigC2CopyDecorateReq ? ((id (*)(id, SEL, id))gOrigC2CopyDecorateReq)(self, _cmd, req) : nil;
+    if (!decorated) return nil;
+    if ([decorated isKindOfClass:NSMutableURLRequest.class]) {
+        NSMutableURLRequest *mreq = (NSMutableURLRequest *)decorated;
+        NSString *host = mreq.URL.host ?: @"";
+        if (fuxi_host_is_icloud(host)) {
+            NSDictionary *ani = fuxi_fetch_anisette();
+            if (ani) {
+                NSString *ci = fuxi_ani_gsa_client_info(ani);
+                NSString *devId = fuxi_ani_gsa_device_id(ani);
+                if (ci.length > 0) [mreq setValue:ci forHTTPHeaderField:@"X-MMe-Client-Info"];
+                if (devId.length > 0) {
+                    if ([mreq valueForHTTPHeaderField:@"X-CloudKit-DeviceID"] != nil) [mreq setValue:devId forHTTPHeaderField:@"X-CloudKit-DeviceID"];
+                    if ([mreq valueForHTTPHeaderField:@"X-Mme-Device-Id"] != nil) [mreq setValue:devId forHTTPHeaderField:@"X-Mme-Device-Id"];
+                    if ([mreq valueForHTTPHeaderField:@"X-Apple-Device-Id"] != nil) [mreq setValue:devId forHTTPHeaderField:@"X-Apple-Device-Id"];
+                }
+            }
+        }
+        if (fuxi_c2_opts_disable_http3(self, nil) || fuxi_host_disable_http3(host)) {
+            SEL setH3 = sel_registerName("setAssumesHTTP3Capable:");
+            if ([mreq respondsToSelector:setH3]) ((void (*)(id, SEL, BOOL))objc_msgSend)(mreq, setH3, NO);
+        }
+    }
+    return decorated;
+}
+
+static id fuxi_c2_decorate_task(id self, SEL _cmd, id task) {
+    id ret = gOrigC2DecorateTask ? ((id (*)(id, SEL, id))gOrigC2DecorateTask)(self, _cmd, task) : nil;
+    id probe = task ?: ret;
+    BOOL match = fuxi_c2_opts_disable_http3(self, nil);
+    if (!match && [probe isKindOfClass:NSURLSessionTask.class]) {
+        NSURLSessionTask *st = (NSURLSessionTask *)probe;
+        match = fuxi_host_disable_http3(st.originalRequest.URL.host) || fuxi_host_disable_http3(st.currentRequest.URL.host);
+    }
+    if (match) {
+        for (id t in (ret && ret != task ? @[task ?: [NSNull null], ret] : @[probe ?: [NSNull null]])) {
+            if (!t || t == [NSNull null]) continue;
+            SEL setH3 = sel_registerName("set_assumesHTTP3Capable:");
+            if ([t respondsToSelector:setH3]) ((void (*)(id, SEL, BOOL))objc_msgSend)(t, setH3, NO);
+            SEL setQ = sel_registerName("set_allowsQUIC:");
+            if ([t respondsToSelector:setQ]) ((void (*)(id, SEL, BOOL))objc_msgSend)(t, setQ, NO);
+        }
+    }
+    return ret;
+}
+
+/* ---- Settings Clean Sign-Out + 5s IDSSignInController Anti-Hang ---- */
+static IMP gOrigAaSoStart, gOrigAauiCompletedRestore, gOrigAauiConvCompletedRestore;
+static IMP gOrigAauiDlsKnown, gOrigAauiDlsEnabled, gOrigAaBetterSignOut, gOrigAauiSignOutRedesign, gOrigAauiSoOpts;
+static IMP gOrigAcdCanRemove, gOrigIdsSignInTimeout, gOrigIdsSignInCred, gOrigIdsSignInUser;
+static BOOL gHookedAaSoStart, gHookedAauiCompletedRestore, gHookedAauiConvCompletedRestore;
+static BOOL gHookedAauiDlsKnown, gHookedAauiDlsEnabled, gHookedAaBetterSignOut, gHookedAauiSignOutRedesign, gHookedAauiSoOpts;
+static BOOL gHookedAcdCanRemove, gHookedIdsSignInTimeout, gHookedIdsSignInCred, gHookedIdsSignInUser;
+
+static void fuxi_aa_so_start(id self, SEL _cmd, id acct, id comp) {
+    os_log_error(gLog, "FuxiAppleID: SignOut signOutAppleAccount:start");
+    void (^origCb)(BOOL, NSError *) = comp;
+    void (^wrap)(BOOL, NSError *) = ^(BOOL ok, NSError *err) {
+        os_log_error(gLog, "FuxiAppleID: SignOut signOutAppleAccount:done ok=%d err=%{public}@",
+                     ok ? 1 : 0, err.description ?: @"(nil)");
+        if (origCb) origCb(ok, err);
+    };
+    if (gOrigAaSoStart) ((void (*)(id, SEL, id, id))gOrigAaSoStart)(self, _cmd, acct, wrap);
+}
+
+static void fuxi_aaui_completed_restore(id self, SEL _cmd, id comp) {
+    (void)self;
+    (void)_cmd;
+    void (^cb)(BOOL) = comp;
+    if (cb) cb(YES);
+}
+
+static BOOL fuxi_aaui_dls_state_known(id self, SEL _cmd) {
+    (void)self;
+    (void)_cmd;
+    return YES;
+}
+
+static BOOL fuxi_aaui_dls_enabled(id self, SEL _cmd) {
+    (void)self;
+    (void)_cmd;
+    return NO;
+}
+
+static BOOL fuxi_signout_flag_no(id self, SEL _cmd) {
+    (void)self;
+    (void)_cmd;
+    return NO;
+}
+
+static id fuxi_aaui_so_dataclass_opts(id self, SEL _cmd) {
+    (void)self;
+    (void)_cmd;
+    return @{};
+}
+
+static BOOL fuxi_acd_can_remove(id self, SEL _cmd, id account, id store, NSError *__autoreleasing *error) {
+    NSError *localErr = nil;
+    BOOL ok = gOrigAcdCanRemove
+        ? ((BOOL (*)(id, SEL, id, id, NSError *__autoreleasing *))gOrigAcdCanRemove)(self, _cmd, account, store, &localErr)
+        : YES;
+    if (!ok && localErr) {
+        NSString *acctType = nil;
+        if ([account respondsToSelector:sel_registerName("accountType")]) {
+            id at = ((id (*)(id, SEL))objc_msgSend)(account, sel_registerName("accountType"));
+            if ([at respondsToSelector:sel_registerName("identifier")]) {
+                id ident = ((id (*)(id, SEL))objc_msgSend)(at, sel_registerName("identifier"));
+                if ([ident isKindOfClass:NSString.class]) acctType = (NSString *)ident;
+            }
+        }
+        if ([acctType isEqualToString:@"com.apple.account.AppleAccount"] &&
+            [localErr.domain isEqualToString:@"com.apple.accounts"] && localErr.code == 17) {
+            os_log_error(gLog, "FuxiAppleID[accountsd]: ACDAccountNotifier.canRemoveAccount override AppleAccount error 17 -> YES");
+            if (error) *error = nil;
+            return YES;
+        }
+    }
+    if (error) *error = localErr;
+    return ok;
+}
+
+static double fuxi_ids_signin_timeout(id self, SEL _cmd) {
+    double orig = gOrigIdsSignInTimeout ? ((double (*)(id, SEL))gOrigIdsSignInTimeout)(self, _cmd) : 5.0;
+    return (orig > 5.0 || orig <= 0.0) ? 5.0 : orig;
+}
+
+static void fuxi_ids_signin_cred(id self, SEL _cmd, id user, id cred, unsigned long long svc, BOOL waitReg, id comp) {
+    (void)waitReg;
+    if (gOrigIdsSignInCred) ((void (*)(id, SEL, id, id, unsigned long long, BOOL, id))gOrigIdsSignInCred)(self, _cmd, user, cred, svc, NO, comp);
+}
+
+static void fuxi_ids_signin_user(id self, SEL _cmd, id user, unsigned long long svc, BOOL waitReg, id comp) {
+    (void)waitReg;
+    if (gOrigIdsSignInUser) ((void (*)(id, SEL, id, unsigned long long, BOOL, id))gOrigIdsSignInUser)(self, _cmd, user, svc, NO, comp);
+}
+
+// ============================================================================
 // Helper + Hook installer
 // ============================================================================
 static void fuxi_swizzle_any(Class cls, const char *selName, IMP replacement, IMP *origOut, BOOL *flag, const char *label) {
@@ -2890,6 +3518,8 @@ static void fuxi_install_hooks(void) {
         fuxi_swizzle(aaResp, "initWithHTTPResponse:data:bodyIsPlist:", (IMP)fuxi_aa_response_init, &gOrigAaResponseInit, &gHookedAaResponse, "-[AAResponse initWithHTTPResponse:data:bodyIsPlist:]");
         Class aaReq = objc_getClass("AARequest");
         fuxi_swizzle(aaReq, "urlRequest", (IMP)fuxi_aa_url_request, &gOrigAaUrlRequest, &gHookedAaUrlRequest, "-[AARequest urlRequest]");
+        fuxi_swizzle(objc_getClass("AALoginDelegatesRequest"), "urlRequest", (IMP)fuxi_aa_login_delegates_url_req, &gOrigAaLoginDelUrlReq, &gHookedAaLoginDelUrlReq, "-[AALoginDelegatesRequest urlRequest]");
+        fuxi_swizzle(objc_getClass("AALoginAccountRequest"), "urlRequest", (IMP)fuxi_aa_login_acct_url_req, &gOrigAaLoginAcctUrlReq, &gHookedAaLoginAcctUrlReq, "-[AALoginAccountRequest urlRequest]");
         Class aaCtx = objc_getClass("AAURLSessionContext");
         fuxi_swizzle(aaCtx, "URLSession:task:getAppleIDHeadersForResponse:completionHandler:", (IMP)fuxi_aa_ctx_appleid_hdrs, &gOrigAaCtxAppleIdHdrs, &gHookedAaCtxAppleIdHdrs, "-[AAURLSessionContext URLSession:task:getAppleIDHeadersForResponse:completionHandler:]");
         fuxi_swizzle(aaCtx, "_additionalAbsintheHeadersForData:withFlowID:completion:", (IMP)fuxi_aa_ctx_absinthe_hdrs, &gOrigAaCtxAbsintheHdrs, &gHookedAaCtxAbsintheHdrs, "-[AAURLSessionContext _additionalAbsintheHeadersForData:withFlowID:completion:]");
@@ -2919,8 +3549,51 @@ static void fuxi_install_hooks(void) {
 
     if (gRoles & kRoleAnisette) {
         Class akSess = objc_getClass("AKAppleIDSession");
+        fuxi_swizzle(akSess, "appleIDHeadersForRequest:", (IMP)fuxi_ak_sync_hdrs_for_req, &gOrigAkSyncHdrsForReq, &gHookedAkSyncHdrsForReq, "-[AKAppleIDSession appleIDHeadersForRequest:]");
         fuxi_swizzle(akSess, "URLSession:task:getAppleIDHeadersForResponse:completionHandler:", (IMP)fuxi_ak_urlsess_hdrs, &gOrigAkUrlSessHdrs, &gHookedAkUrlSessHdrs, "-[AKAppleIDSession URLSession:task:getAppleIDHeadersForResponse:completionHandler:]");
         fuxi_swizzle(akSess, "URLSession:task:getAppleIDRequestOrHeadersForResponse:completionHandler:", (IMP)fuxi_ak_urlsess_req_or_hdrs, &gOrigAkUrlSessReqOrHdrs, &gHookedAkUrlSessReqOrHdrs, "-[AKAppleIDSession URLSession:task:getAppleIDRequestOrHeadersForResponse:completionHandler:]");
+        const char *icProg = getprogname();
+        if (icProg && !strcmp(icProg, "com.apple.sbd")) {
+            fuxi_swizzle_any(objc_getClass("LakituRequest"), "urlRequest", (IMP)fuxi_lakitu_url_req, &gOrigLakituUrlReq, &gHookedLakituUrlReq, "-[LakituRequest urlRequest]");
+        } else if (icProg && !strcmp(icProg, "cdpd")) {
+            Class cdpH = objc_getClass("CDPDClientHandler");
+            fuxi_swizzle(cdpH, "handleCloudDataProtectionStateWithContext:uiProvider:completion:", (IMP)fuxi_cdpd_handle_state, &gOrigCdpdHandleState, &gHookedCdpdHandleState, "-[CDPDClientHandler handleCloudDataProtectionState...]");
+            fuxi_swizzle(cdpH, "repairCloudDataProtectionStateWithContext:uiProvider:completion:", (IMP)fuxi_cdpd_repair_cdp, &gOrigCdpdRepairCdp, &gHookedCdpdRepairCdp, "-[CDPDClientHandler repairCloudDataProtectionState...]");
+            fuxi_swizzle(cdpH, "repairPDPStateWithContext:uiProvider:completion:", (IMP)fuxi_cdpd_repair_pdp, &gOrigCdpdRepairPdp, &gHookedCdpdRepairPdp, "-[CDPDClientHandler repairPDPState...]");
+            fuxi_swizzle(cdpH, "shouldPerformRepairForContext:forceFetch:completion:", (IMP)fuxi_cdpd_should_repair, &gOrigCdpdShouldRepair, &gHookedCdpdShouldRepair, "-[CDPDClientHandler shouldPerformRepair...]");
+            fuxi_swizzle(cdpH, "shouldPerformAuthenticatedRepairForContext:forceFetch:completion:", (IMP)fuxi_cdpd_should_auth_repair, &gOrigCdpdShouldAuthRepair, &gHookedCdpdShouldAuthRepair, "-[CDPDClientHandler shouldPerformAuthenticatedRepair...]");
+            fuxi_swizzle(cdpH, "shouldPerformSilentEscrowRecordRepairWithContext:usingCache:completion:", (IMP)fuxi_cdpd_should_silent_escrow, &gOrigCdpdShouldSilentEscrow, &gHookedCdpdShouldSilentEscrow, "-[CDPDClientHandler shouldPerformSilentEscrow...]");
+            fuxi_swizzle(cdpH, "postFollowUpWithContext:completion:", (IMP)fuxi_cdpd_post_followup, &gOrigCdpdPostFollowUp, &gHookedCdpdPostFollowUp, "-[CDPDClientHandler postFollowUpWithContext:completion:]");
+            fuxi_swizzle(objc_getClass("CDPDStateMachine"), "shouldAllowCDPEnrollment", (IMP)fuxi_cdpd_allow_enroll, &gOrigCdpdAllowEnroll, &gHookedCdpdAllowEnroll, "-[CDPDStateMachine shouldAllowCDPEnrollment]");
+        } else if (icProg && !strcmp(icProg, "cloudd")) {
+            Class ckp = objc_getClass("CKPersona");
+            fuxi_swizzle_class(ckp, "personaWithIdentifier:error:", (IMP)fuxi_ckp_with_id_err, &gOrigCkpWithIdErr, &gHookedCkpWithIdErr, "+[CKPersona personaWithIdentifier:error:]");
+            fuxi_swizzle(ckp, "initWithIdentifier:type:", (IMP)fuxi_ckp_init_id_type, (IMP *)&gOrigCkpInitIdType, &gHookedCkpInitIdType, "-[CKPersona initWithIdentifier:type:]");
+            Class umAttr = objc_getClass("UMUserPersonaAttributes");
+            fuxi_swizzle_class(umAttr, "personaAttributesForPersonaUniqueString:", (IMP)fuxi_um_attr_str, &gOrigUmAttrStr, &gHookedUmAttrStr, "+[UMUserPersonaAttributes personaAttributesForPersonaUniqueString:]");
+            fuxi_swizzle_class(umAttr, "personaAttributesForPersonaUniqueString:withError:", (IMP)fuxi_um_attr_str_err, &gOrigUmAttrStrErr, &gHookedUmAttrStrErr, "+[UMUserPersonaAttributes personaAttributesForPersonaUniqueString:withError:]");
+            fuxi_swizzle(objc_getClass("CKDAccountStore"), "primaryAccountWithPersonaIdentifier:", (IMP)fuxi_ckd_acct_primary_persona, &gOrigCkdAcctPrimaryPersona, &gHookedCkdAcctPrimaryPersona, "-[CKDAccountStore primaryAccountWithPersonaIdentifier:]");
+            Class c2 = objc_getClass("C2RequestOptions");
+            fuxi_swizzle(c2, "sessionConfigurationWithName:", (IMP)fuxi_c2_sess_cfg_name, &gOrigC2SessCfgName, &gHookedC2SessCfgName, "-[C2RequestOptions sessionConfigurationWithName:]");
+            fuxi_swizzle(c2, "copyAndDecorateRequest:", (IMP)fuxi_c2_copy_decorate_req, &gOrigC2CopyDecorateReq, &gHookedC2CopyDecorateReq, "-[C2RequestOptions copyAndDecorateRequest:]");
+            fuxi_swizzle(c2, "decorateTask:", (IMP)fuxi_c2_decorate_task, &gOrigC2DecorateTask, &gHookedC2DecorateTask, "-[C2RequestOptions decorateTask:]");
+        } else if (icProg && (!strcmp(icProg, "Preferences") || !strcmp(icProg, "appleaccountd"))) {
+            fuxi_swizzle(objc_getClass("AASignOutFlowController"), "signOutAppleAccount:completion:", (IMP)fuxi_aa_so_start, &gOrigAaSoStart, &gHookedAaSoStart, "-[AASignOutFlowController signOutAppleAccount:completion:]");
+            fuxi_swizzle_any(objc_getClass("AAUISignOutFlowControllerDelegate"), "_completedRestoreFromiCloud:", (IMP)fuxi_aaui_completed_restore, &gOrigAauiCompletedRestore, &gHookedAauiCompletedRestore, "-[AAUISignOutFlowControllerDelegate _completedRestoreFromiCloud:]");
+            fuxi_swizzle_any(objc_getClass("AAUIConversionSignOutFlowControllerDelegate"), "_completedRestoreFromiCloud:", (IMP)fuxi_aaui_completed_restore, &gOrigAauiConvCompletedRestore, &gHookedAauiConvCompletedRestore, "-[AAUIConversionSignOutFlowControllerDelegate _completedRestoreFromiCloud:]");
+            Class dls = objc_getClass("AAUIDeviceLocatorService");
+            fuxi_swizzle(dls, "isStateKnown", (IMP)fuxi_aaui_dls_state_known, &gOrigAauiDlsKnown, &gHookedAauiDlsKnown, "-[AAUIDeviceLocatorService isStateKnown]");
+            fuxi_swizzle(dls, "isEnabled", (IMP)fuxi_aaui_dls_enabled, &gOrigAauiDlsEnabled, &gHookedAauiDlsEnabled, "-[AAUIDeviceLocatorService isEnabled]");
+            fuxi_swizzle_class(objc_getClass("AAFeatureFlags"), "isBetterSignOutEnabled", (IMP)fuxi_signout_flag_no, &gOrigAaBetterSignOut, &gHookedAaBetterSignOut, "+[AAFeatureFlags isBetterSignOutEnabled]");
+            fuxi_swizzle_class(objc_getClass("AAUIFeatureFlags"), "isSignOutRedesignEnabled", (IMP)fuxi_signout_flag_no, &gOrigAauiSignOutRedesign, &gHookedAauiSignOutRedesign, "+[AAUIFeatureFlags isSignOutRedesignEnabled]");
+            fuxi_swizzle_any(objc_getClass("AAUISignOutController"), "_dataclassOptions", (IMP)fuxi_aaui_so_dataclass_opts, &gOrigAauiSoOpts, &gHookedAauiSoOpts, "-[AAUISignOutController _dataclassOptions]");
+            Class idsCtrl = objc_getClass("IDSSignInController");
+            fuxi_swizzle(idsCtrl, "_serviceSignInTimeout", (IMP)fuxi_ids_signin_timeout, &gOrigIdsSignInTimeout, &gHookedIdsSignInTimeout, "-[IDSSignInController _serviceSignInTimeout]");
+            fuxi_swizzle(idsCtrl, "signInWithUsername:credential:forService:waitUntilRegistered:completion:", (IMP)fuxi_ids_signin_cred, &gOrigIdsSignInCred, &gHookedIdsSignInCred, "-[IDSSignInController signInWithUsername:credential:...]");
+            fuxi_swizzle(idsCtrl, "signInWithUsername:forService:waitUntilRegistered:completion:", (IMP)fuxi_ids_signin_user, &gOrigIdsSignInUser, &gHookedIdsSignInUser, "-[IDSSignInController signInWithUsername:forService:...]");
+        } else if (icProg && !strcmp(icProg, "accountsd")) {
+            fuxi_swizzle(objc_getClass("ACDAccountNotifier"), "canRemoveAccount:inStore:error:", (IMP)fuxi_acd_can_remove, &gOrigAcdCanRemove, &gHookedAcdCanRemove, "-[ACDAccountNotifier canRemoveAccount:inStore:error:]");
+        }
 
         /* Inside akd, every system-wide Anisette lookup converges on AKNativeAnisetteService.
          * Without SEP, ADIGetIDMSRouting fails with -45059 and triggers 60s provisioning timeouts.
@@ -3016,23 +3689,21 @@ static void fuxi_install_hooks(void) {
         if (amsAni) {
             Class meta = object_getClass(amsAni);
             fuxi_swizzle(meta, "_headersForRequest:account:type:", (IMP)fuxi_ams_anisette_ihdrs, &gOrigAmsAnisetteHdrs, &gHookedAmsAnisetteHdrs, "+[AMSAnisette _headersForRequest:account:type:]");
+            fuxi_swizzle(meta, "_handleActionName:actionData:account:type:bag:", (IMP)fuxi_ams_ani_handle_action, &gOrigAmsAniHandleAction, &gHookedAmsAniHandleAction, "+[AMSAnisette _handleActionName:actionData:account:type:bag:]");
             if (fuxi_method_returns_object(meta, "_syncMachineWithActionData:type:account:bag:")) {
-                fuxi_swizzle(meta, "_syncMachineWithActionData:type:account:bag:", (IMP)fuxi_ams_anisette_sync_cls, &gOrigAmsAnisetteSyncCls, &gHookedAmsAnisetteSyncCls, "+[AMSAnisette _syncMachineWithActionData:type:account:bag:]");
+                fuxi_swizzle(meta, "_syncMachineWithActionData:type:account:bag:", (IMP)fuxi_ams_anisette_sync_cls, &gOrigAmsAniSyncCls, &gHookedAmsAniSyncCls, "+[AMSAnisette _syncMachineWithActionData:type:account:bag:]");
             }
-            if (fuxi_method_returns_object(meta, "_provisionMachineWithActionData:type:account:bag:")) {
-                fuxi_swizzle(meta, "_provisionMachineWithActionData:type:account:bag:", (IMP)fuxi_ams_anisette_prov_cls, &gOrigAmsAnisetteProvCls, &gHookedAmsAnisetteProvCls, "+[AMSAnisette _provisionMachineWithActionData:type:account:bag:]");
+            if (fuxi_method_returns_object(meta, "_eraseProvisioningForType:account:")) {
+                fuxi_swizzle(meta, "_eraseProvisioningForType:account:", (IMP)fuxi_ams_anisette_erase_cls, &gOrigAmsAniEraseCls, &gHookedAmsAniEraseCls, "+[AMSAnisette _eraseProvisioningForType:account:]");
             }
             if (fuxi_method_returns_object(meta, "_eraseProvisioningInformationForType:account:")) {
-                fuxi_swizzle(meta, "_eraseProvisioningInformationForType:account:", (IMP)fuxi_ams_anisette_erase_cls, &gOrigAmsAnisetteEraseCls, &gHookedAmsAnisetteEraseCls, "+[AMSAnisette _eraseProvisioningInformationForType:account:]");
+                fuxi_swizzle(meta, "_eraseProvisioningInformationForType:account:", (IMP)fuxi_ams_anisette_erase_info_cls, &gOrigAmsAniEraseInfoCls, &gHookedAmsAniEraseInfoCls, "+[AMSAnisette _eraseProvisioningInformationForType:account:]");
             }
         }
-        Class amsSyncTask = objc_getClass("AMSAnisetteSyncTask");
-        if (fuxi_method_returns_object(amsSyncTask, "performSync")) {
-            fuxi_swizzle(amsSyncTask, "performSync", (IMP)fuxi_ams_anisette_sync_task, &gOrigAmsAnisetteSyncTask, &gHookedAmsAnisetteSyncTask, "-[AMSAnisetteSyncTask performSync]");
-        }
         Class amsProvTask = objc_getClass("AMSAnisetteProvisionTask");
-        if (fuxi_method_returns_object(amsProvTask, "performProvisioning")) {
-            fuxi_swizzle(amsProvTask, "performProvisioning", (IMP)fuxi_ams_anisette_prov_task, &gOrigAmsAnisetteProvTask, &gHookedAmsAnisetteProvTask, "-[AMSAnisetteProvisionTask performProvisioning]");
+        if (amsProvTask) {
+            fuxi_swizzle(amsProvTask, "_startProvisioningWithOutputSessionID:error:", (IMP)fuxi_ams_prov_start, &gOrigAmsProvStart, &gHookedAmsProvStart, "-[AMSAnisetteProvisionTask _startProvisioningWithOutputSessionID:error:]");
+            fuxi_swizzle(amsProvTask, "_processFinishProvisioningResult:sessionID:error:", (IMP)fuxi_ams_prov_finish, &gOrigAmsProvFinish, &gHookedAmsProvFinish, "-[AMSAnisetteProvisionTask _processFinishProvisioningResult:sessionID:error:]");
         }
         Class amsKb = objc_getClass("AMSKeybag");
         if (amsKb) {
@@ -3721,7 +4392,7 @@ __attribute__((constructor)) static void fuxi_appleid_init(void) {
         gRoles = kRoleKeychain | kRoleAnisette;
         fuxi_install_akd_aps_hook();
     } else if (!strcmp(prog, "apsd")) {
-        gRoles = kRolePush;
+        gRoles = kRoleKeychain | kRolePush;
     } else if (!strcmp(prog, "accountsd")) {
         gRoles = kRoleKeychain | kRoleAbsinthe | kRoleBagShim | kRoleFairPlayUA | kRoleAnisette | kRoleMescal | kRoleStoreCatalog;
     } else if (!strcmp(prog, "appstored") || !strcmp(prog, "itunesstored") ||

@@ -3,7 +3,7 @@ new file mode 100644
 index 0000000..0000000
 --- /dev/null
 +++ b/bsd/kern/MiniSandboxPolicyCore.h
-@@ -0,0 +418,418 @@
+@@ -0,0 +1,525 @@
 +/*
 + * MiniSandboxPolicyCore.h
 + * 22G100 / XNU 11417.140.69 additive policy decision helpers.
@@ -113,12 +113,20 @@ index 0000000..0000000
 +	static const char *const exact_or_tree[] = {
 +	    "/private/var/jb", "/private/var/ngpu", "/etc/inject.conf",
 +	    "/private/etc/inject.conf", "/private/var/root", "/var/root", "/private/var/tmp",
-+	    "/Library/LaunchDaemons", "/Applications/Sileo.app",
-+	    "/Applications/Cydia.app", "/Applications/Zebra.app", "/Applications/Filza.app",
++	    "/Library/LaunchDaemons", "/Library/MobileSubstrate",
++	    "/Applications/Sileo.app", "/Applications/Cydia.app",
++	    "/Applications/Zebra.app", "/Applications/Filza.app",
 +	    "/Applications/NewTerm.app", "/bin/bash", "/bin/sh", "/usr/bin/ssh",
 +	    "/usr/sbin/sshd", "/private/var/mobile/Library/Preferences/com.saurik.Cydia.plist",
 +	    "/private/var/hakios", "/private/var/hakios_sapd", "/private/var/hakios_clash",
-+	    "/private/var/hakios-fonts", "/private/var/unixnu"
++	    "/private/var/hakios-fonts", "/private/var/unixnu",
++	    "/.procursus_strapped", "/jb",
++	    "/private/var/db/fuxi-redwood-adi", "/var/db/fuxi-redwood-adi",
++	    "/private/var/lib/apt", "/private/var/lib/cydia",
++	    "/var/lib/apt", "/var/lib/cydia",
++	    "/etc/apt", "/private/etc/apt",
++	    "/usr/lib/TweakInject", "/usr/lib/libhooker.dylib",
++	    "/usr/lib/libsubstitute.dylib", "/usr/libexec/cydia"
 +	};
 +	size_t i;
 +	if (path == NULL || path[0] != '/') {
@@ -149,7 +157,13 @@ index 0000000..0000000
 +	    nm_path_eq_or_under(path, "/usr/bin/ssh") ||
 +	    nm_path_eq_or_under(path, "/usr/sbin/sshd") ||
 +	    nm_prefix(path, "/usr/libexec/fuxi-") ||
-+	    nm_prefix(path, "/usr/libexec/unixnu-");
++	    nm_prefix(path, "/usr/libexec/unixnu-") ||
++	    (nm_prefix(path, "/usr/libexec/") && strncmp(path + 13u, "redwood_", 8u) == 0) ||
++	    (nm_prefix(path, "/private/var/log/") && strncmp(path + 17u, "redwood_", 8u) == 0) ||
++	    (nm_prefix(path, "/var/log/") && strncmp(path + 9u, "redwood_", 8u) == 0) ||
++	    nm_prefix(path, "/System/Library/LaunchDaemons/org.unixnu.") ||
++	    nm_prefix(path, "/usr/lib/libFuxi") ||
++	    nm_prefix(path, "/usr/lib/libNuwa");
 +}
 +
 +static inline bool
@@ -323,6 +337,99 @@ index 0000000..0000000
 +}
 +
 +static inline bool
++nm_should_deny_dir_open(uint32_t category, bool enabled, const char *path)
++{
++	static const char *const exact[] = {
++	    "/Applications", "/Library/Ringtones", "/usr/libexec", "/bin", "/sbin"
++	};
++	size_t i;
++	if (!enabled || category != NM_VALCAT_APP_STORE || path == NULL || path[0] != '/') {
++		return false;
++	}
++	path = nm_skip_extra_slashes(path);
++	for (i = 0u; i < sizeof(exact) / sizeof(exact[0]); i++) {
++		if (strcmp(path, exact[i]) == 0) {
++			return true;
++		}
++	}
++	return false;
++}
++
++#define NM_AF_INET   2u
++#define NM_AF_INET6  30u
++
++static inline bool
++nm_is_loopback_ipv4(uint32_t ipv4_host)
++{
++	return (ipv4_host >> 24) == 127u;
++}
++
++static inline bool
++nm_is_loopback_ipv6(const uint8_t *ipv6_bytes)
++{
++	size_t i;
++	if (ipv6_bytes == NULL) {
++		return false;
++	}
++	for (i = 0u; i < 15u; i++) {
++		if (ipv6_bytes[i] != 0u) {
++			break;
++		}
++	}
++	if (i == 15u && ipv6_bytes[15] == 1u) {
++		return true;
++	}
++	for (i = 0u; i < 10u; i++) {
++		if (ipv6_bytes[i] != 0u) {
++			return false;
++		}
++	}
++	return ipv6_bytes[10] == 0xffu && ipv6_bytes[11] == 0xffu &&
++	    ipv6_bytes[12] == 127u;
++}
++
++static inline bool
++nm_is_jb_probe_port(uint16_t port)
++{
++	switch (port) {
++	case 22u:
++	case 44u:
++	case 2222u:
++	case 2223u:
++	case 6969u:
++	case 8099u:
++	case 19836u:
++	case 19837u:
++	case 27042u:
++		return true;
++	default:
++		return false;
++	}
++}
++
++static inline bool
++nm_should_deny_connect(uint32_t category, bool enabled, uint32_t family,
++    uint16_t port, uint32_t ipv4_host, const uint8_t *ipv6_bytes)
++{
++	if (!enabled || category != NM_VALCAT_APP_STORE || !nm_is_jb_probe_port(port)) {
++		return false;
++	}
++	if (family == NM_AF_INET) {
++		return nm_is_loopback_ipv4(ipv4_host);
++	}
++	if (family == NM_AF_INET6) {
++		return nm_is_loopback_ipv6(ipv6_bytes);
++	}
++	return false;
++}
++
++static inline bool
++nm_should_deny_priv(uint32_t category, bool enabled, int priv, int priv_global_proc_info)
++{
++	return enabled && category == NM_VALCAT_APP_STORE && priv == priv_global_proc_info;
++}
++
++static inline bool
 +nm_should_deny_sysctl(uint32_t category, bool enabled, const char *name)
 +{
 +	if (!enabled || category != NM_VALCAT_APP_STORE || name == NULL) {
@@ -427,7 +534,7 @@ new file mode 100644
 index 0000000..0000000
 --- /dev/null
 +++ b/bsd/kern/kern_minimac.c
-@@ -0,0 +1,295 @@
+@@ -0,0 +1,394 @@
 +/*
 + * Additive nuwa MiniMAC policy for iOS 18.6.2 / 22G100.
 + * SPDX-License-Identifier: APSL-2.0
@@ -442,6 +549,9 @@ index 0000000..0000000
 +#include <sys/namei.h>
 +#include <sys/codesign.h>
 +#include <sys/vnode.h>
++#include <sys/priv.h>
++#include <sys/socket.h>
++#include <netinet/in.h>
 +#include <security/mac_framework.h>
 +#include <security/mac_policy.h>
 +#include <pexpert/pexpert.h>
@@ -458,6 +568,8 @@ index 0000000..0000000
 +static uint32_t nuwa_minimac_readdir_denied;
 +static uint32_t nuwa_minimac_sysctl_denied;
 +static uint32_t nuwa_minimac_iokit_denied;
++static uint32_t nuwa_minimac_connect_denied;
++static uint32_t nuwa_minimac_priv_denied;
 +static char nuwa_jb_diag_comm[32];
 +static mac_policy_handle_t nuwa_minimac_handle;
 +
@@ -582,9 +694,34 @@ index 0000000..0000000
 +{
 +	char path[MAXPATHLEN];
 +	#pragma unused(cred, label)
-+	if ((acc_mode & FWRITE) == 0 || !nuwa_minimac_category_is_app_store(current_proc()) ||
-+	    !nuwa_minimac_vnode_path(vp, path) ||
-+	    !nm_should_deny_write(NM_VALCAT_APP_STORE, true, path, false)) {
++	if (!nuwa_minimac_category_is_app_store(current_proc()) ||
++	    !nuwa_minimac_vnode_path(vp, path)) {
++		return 0;
++	}
++	if ((acc_mode & FWRITE) != 0) {
++		if (nm_should_deny_write(NM_VALCAT_APP_STORE, true, path, false)) {
++			(void)__atomic_add_fetch(&nuwa_minimac_write_denied, 1u, __ATOMIC_RELAXED);
++			return EPERM;
++		}
++		return 0;
++	}
++	if (vp != NULLVP && vp->v_type == VDIR &&
++	    nm_should_deny_dir_open(NM_VALCAT_APP_STORE, true, path)) {
++		(void)__atomic_add_fetch(&nuwa_minimac_readdir_denied, 1u, __ATOMIC_RELAXED);
++		return EPERM;
++	}
++	return 0;
++}
++
++static int
++nuwa_minimac_vnode_check_create(kauth_cred_t cred, struct vnode *dvp,
++    struct label *dlabel, struct componentname *cnp, struct vnode_attr *vap)
++{
++	char path[MAXPATHLEN];
++	#pragma unused(cred, dlabel, cnp, vap)
++	if (!nuwa_minimac_category_is_app_store(current_proc()) ||
++	    !nuwa_minimac_vnode_path(dvp, path) ||
++	    !nm_should_deny_write(NM_VALCAT_APP_STORE, true, path, true)) {
 +		return 0;
 +	}
 +	(void)__atomic_add_fetch(&nuwa_minimac_write_denied, 1u, __ATOMIC_RELAXED);
@@ -664,6 +801,13 @@ index 0000000..0000000
 +}
 +
 +static int
++nuwa_minimac_iokit_check_filter_properties(kauth_cred_t cred, io_object_t entry)
++{
++	#pragma unused(cred, entry)
++	return nuwa_minimac_category_is_app_store(current_proc()) ? 1 : 0;
++}
++
++static int
 +nuwa_minimac_iokit_check_get_property(kauth_cred_t cred, io_object_t entry,
 +    const char *name)
 +{
@@ -676,12 +820,70 @@ index 0000000..0000000
 +	return EPERM;
 +}
 +
++static int
++nuwa_minimac_socket_check_connect(kauth_cred_t cred, socket_t so,
++    struct label *socklabel, struct sockaddr *addr)
++{
++	uint32_t family = 0u;
++	uint16_t port = 0u;
++	uint32_t ipv4_host = 0u;
++	struct sockaddr_in6 sin6_copy;
++	const uint8_t *ipv6_bytes = NULL;
++	#pragma unused(cred, so, socklabel)
++	if (addr == NULL || !nuwa_minimac_category_is_app_store(current_proc())) {
++		return 0;
++	}
++	if (addr->sa_family == AF_INET) {
++		struct sockaddr_in sin_copy;
++		if (addr->sa_len < sizeof(sin_copy)) {
++			return 0;
++		}
++		memcpy(&sin_copy, addr, sizeof(sin_copy));
++		family = NM_AF_INET;
++		port = ntohs(sin_copy.sin_port);
++		ipv4_host = ntohl(sin_copy.sin_addr.s_addr);
++	} else if (addr->sa_family == AF_INET6) {
++		if (addr->sa_len < sizeof(sin6_copy)) {
++			return 0;
++		}
++		memcpy(&sin6_copy, addr, sizeof(sin6_copy));
++		family = NM_AF_INET6;
++		port = ntohs(sin6_copy.sin6_port);
++		ipv6_bytes = (const uint8_t *)&sin6_copy.sin6_addr;
++	} else {
++		return 0;
++	}
++	if (!nm_should_deny_connect(NM_VALCAT_APP_STORE, true, family, port,
++	    ipv4_host, ipv6_bytes)) {
++		return 0;
++	}
++	(void)__atomic_add_fetch(&nuwa_minimac_connect_denied, 1u, __ATOMIC_RELAXED);
++	return ECONNREFUSED;
++}
++
++static int
++nuwa_minimac_priv_check(kauth_cred_t cred, int priv)
++{
++	#pragma unused(cred)
++	if (!nm_should_deny_priv(NM_VALCAT_APP_STORE,
++	    nuwa_minimac_category_is_app_store(current_proc()),
++	    priv, PRIV_GLOBAL_PROC_INFO)) {
++		return 0;
++	}
++	(void)__atomic_add_fetch(&nuwa_minimac_priv_denied, 1u, __ATOMIC_RELAXED);
++	return EPERM;
++}
++
 +static struct mac_policy_ops nuwa_minimac_ops = {
 +	.mpo_proc_check_fork = nuwa_minimac_proc_check_fork,
++	.mpo_priv_check = nuwa_minimac_priv_check,
++	.mpo_socket_check_connect = nuwa_minimac_socket_check_connect,
 +	.mpo_system_check_sysctlbyname = nuwa_minimac_system_check_sysctlbyname,
++	.mpo_iokit_check_filter_properties = nuwa_minimac_iokit_check_filter_properties,
 +	.mpo_iokit_check_get_property = nuwa_minimac_iokit_check_get_property,
 +	.mpo_vnode_check_lookup_preflight = nuwa_minimac_vnode_check_lookup_preflight,
 +	.mpo_vnode_check_open = nuwa_minimac_vnode_check_open,
++	.mpo_vnode_check_create = nuwa_minimac_vnode_check_create,
 +	.mpo_vnode_check_access = nuwa_minimac_vnode_check_access,
 +	.mpo_vnode_check_readdir = nuwa_minimac_vnode_check_readdir,
 +	.mpo_vnode_check_write = nuwa_minimac_vnode_check_write
@@ -721,6 +923,10 @@ index 0000000..0000000
 +    &nuwa_minimac_sysctl_denied, 0, "APP_STORE sysctl denials");
 +SYSCTL_UINT(_hw, OID_AUTO, nuwa_minimac_iokit_denied, CTLFLAG_RD | CTLFLAG_LOCKED,
 +    &nuwa_minimac_iokit_denied, 0, "APP_STORE IOKit property denials");
++SYSCTL_UINT(_hw, OID_AUTO, nuwa_minimac_connect_denied, CTLFLAG_RD | CTLFLAG_LOCKED,
++    &nuwa_minimac_connect_denied, 0, "APP_STORE loopback probe connect denials");
++SYSCTL_UINT(_hw, OID_AUTO, nuwa_minimac_priv_denied, CTLFLAG_RD | CTLFLAG_LOCKED,
++    &nuwa_minimac_priv_denied, 0, "APP_STORE global proc info priv denials");
 +SYSCTL_STRING(_hw, OID_AUTO, nuwa_jb_diag_comm, CTLFLAG_RW | CTLFLAG_LOCKED,
 +    nuwa_jb_diag_comm, sizeof(nuwa_jb_diag_comm), "process name selected for MiniMAC diagnostics");
 diff --git a/bsd/conf/files b/bsd/conf/files

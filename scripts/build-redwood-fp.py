@@ -61,6 +61,12 @@ LAUNCHD_JOB = {
     'KeepAlive': True,
     'EnablePressuredExit': False,
     'ProcessType': 'Adaptive',
+    'JetsamProperties': {
+        'ActiveSoftMemoryLimit': 64,
+        'InactiveHardMemoryLimit': 48,
+        'JetsamMemoryLimit': 64,
+        'JetsamPriority': 100,
+    },
     'ThrottleInterval': 3,
     'UserName': 'root',
 }

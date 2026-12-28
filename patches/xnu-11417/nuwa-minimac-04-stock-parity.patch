@@ -115,7 +115,7 @@ diff --git a/bsd/kern/kern_proc.c b/bsd/kern/kern_proc.c
 diff --git a/bsd/vfs/vfs_syscalls.c b/bsd/vfs/vfs_syscalls.c
 --- a/bsd/vfs/vfs_syscalls.c
 +++ b/bsd/vfs/vfs_syscalls.c
-@@ -3740,6 +3740,19 @@
+@@ -3740,6 +3740,20 @@
  	vfs_getfstypename(mp, sfs->f_fstypename, MFSTYPENAMELEN);
  	strlcpy(&sfs->f_mntonname[0], &vsfs->f_mntonname[0], MAXPATHLEN);
  	strlcpy(&sfs->f_mntfromname[0], &vsfs->f_mntfromname[0], MAXPATHLEN);
@@ -125,6 +125,7 @@ diff --git a/bsd/vfs/vfs_syscalls.c b/bsd/vfs/vfs_syscalls.c
 +			if (strcmp(sfs->f_mntonname, "/") == 0) {
 +				strlcpy(sfs->f_fstypename, "apfs", MFSTYPENAMELEN);
 +				strlcpy(sfs->f_mntfromname, "/dev/disk1s1s1", MAXPATHLEN);
++				sfs->f_flags |= MNT_RDONLY;
 +			} else if (strcmp(sfs->f_mntonname, "/private/var") == 0) {
 +				strlcpy(sfs->f_fstypename, "apfs", MFSTYPENAMELEN);
 +				strlcpy(sfs->f_mntfromname, "/dev/disk1s2", MAXPATHLEN);

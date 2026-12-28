@@ -32,6 +32,7 @@ static BOOL nuwa_fp_installer_process(void) {
 
 static BOOL nuwa_fp_armed(void) {
     struct stat st;
+    if (lstat(NUWA_FP_APPS_ARMED_PATH, &st) == 0 && S_ISREG(st.st_mode)) return YES;
     return lstat(NUWA_FP_ARMED_PATH, &st) == 0 && S_ISREG(st.st_mode);
 }
 
@@ -43,6 +44,9 @@ static NSString *nuwa_fp_bundle_path(id object) {
         id value = ((id (*)(id, SEL))objc_msgSend)(object, sel);
         NSString *path = [value isKindOfClass:[NSURL class]] ? [(NSURL *)value path] :
                          ([value isKindOfClass:[NSString class]] ? (NSString *)value : nil);
+        if (path != nil && [path hasPrefix:@"/var/containers/Bundle/Application/"]) {
+            path = [@"/private" stringByAppendingString:path];
+        }
         if (path != nil && nuwa_fp_path_is_safe_bundle(path.fileSystemRepresentation)) return path;
     }
     return nil;

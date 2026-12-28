@@ -16,8 +16,11 @@
 #define NUWA_FP_ARMED_PATH NUWA_FP_STATE_DIR "/.rw_fpdec_armed"
 #define NUWA_FP_SINF_DIR "/private/var/tmp"
 #define NUWA_FP_MARKER_DIR "/private/var/containers/Bundle/Application"
+#define NUWA_FP_APPS_ARMED_PATH NUWA_FP_MARKER_DIR "/.rw_fpdec_armed"
 #define NUWA_FP_HTTP_HOST "127.0.0.1"
 #define NUWA_FP_HTTP_PORT 19837u
+#define NUWA_FP_ANI_PORT 6969u
+#define NUWA_FP_SAPD_PORT 8099u
 #define NUWA_FP_HTTP_TIMEOUT_MS 5000u
 #define NUWA_FP_SINF_MAX_BYTES (1024u * 1024u)
 #define NUWA_FP_SINF_LRU_CAPACITY 8u
@@ -416,6 +419,453 @@ static inline int nuwa_fp_http_post(const char *host, uint16_t port, const char 
         if (space == NULL || !isdigit((unsigned char)space[1]) ||
             !isdigit((unsigned char)space[2]) || !isdigit((unsigned char)space[3])) goto done;
         *http_status_out = (space[1] - '0') * 100 + (space[2] - '0') * 10 + (space[3] - '0');
+    }
+    ok = 1;
+done:
+    if (fd != NUWA_FP_INVALID_SOCKET) NUWA_FP_CLOSE_SOCKET(fd);
+#if defined(_WIN32)
+    WSACleanup();
+#endif
+    return ok;
+}
+
+static inline int nuwa_dd_ascii_tolower(unsigned char c) {
+    return (c >= 'A' && c <= 'Z') ? (int)(c + ('a' - 'A')) : (int)c;
+}
+
+static inline int nuwa_dd_str_eq_ci(const char *a, const char *b) {
+    if (a == NULL || b == NULL) return 0;
+    while (*a != '\0' && *b != '\0') {
+        if (nuwa_dd_ascii_tolower((unsigned char)*a) != nuwa_dd_ascii_tolower((unsigned char)*b)) return 0;
+        ++a;
+        ++b;
+    }
+    return *a == '\0' && *b == '\0';
+}
+
+static inline int nuwa_dd_has_prefix_ci(const char *s, const char *pfx) {
+    if (s == NULL || pfx == NULL) return 0;
+    while (*pfx != '\0') {
+        if (*s == '\0' || nuwa_dd_ascii_tolower((unsigned char)*s) != nuwa_dd_ascii_tolower((unsigned char)*pfx)) return 0;
+        ++s;
+        ++pfx;
+    }
+    return 1;
+}
+
+static inline int nuwa_dd_has_suffix_ci(const char *s, size_t slen, const char *sfx) {
+    size_t flen;
+    if (s == NULL || sfx == NULL) return 0;
+    flen = strlen(sfx);
+    if (slen < flen) return 0;
+    for (size_t i = 0u; i < flen; ++i) {
+        if (nuwa_dd_ascii_tolower((unsigned char)s[slen - flen + i]) !=
+            nuwa_dd_ascii_tolower((unsigned char)sfx[i])) return 0;
+    }
+    return 1;
+}
+
+static inline int nuwa_dd_header_value_safe(const char *val, size_t max_len) {
+    size_t len = 0u;
+    if (val == NULL || val[0] == '\0' || max_len == 0u) return 0;
+    for (; val[len] != '\0'; ++len) {
+        unsigned char c = (unsigned char)val[len];
+        if (len >= max_len || c < 0x20u || c == 0x7fu) return 0;
+    }
+    return len > 0u;
+}
+
+static inline int nuwa_dd_cookie_host_allowed(const char *host) {
+    size_t len;
+    if (!nuwa_dd_header_value_safe(host, 255u)) return 0;
+    len = strlen(host);
+    for (size_t i = 0u; i < len; ++i) {
+        unsigned char c = (unsigned char)host[i];
+        if (c == ' ' || c == '@' || c == ':' || c == '/' || c == '?' || c == '#') return 0;
+    }
+    if (nuwa_dd_str_eq_ci(host, "itunes.apple.com") || nuwa_dd_str_eq_ci(host, "apps.apple.com")) return 1;
+    return (len > 17u && nuwa_dd_has_suffix_ci(host, len, ".itunes.apple.com")) ||
+           (len > 15u && nuwa_dd_has_suffix_ci(host, len, ".apps.apple.com"));
+}
+
+static inline int nuwa_dd_is_buy_host(const char *host) {
+    size_t len;
+    if (!nuwa_dd_cookie_host_allowed(host)) return 0;
+    len = strlen(host);
+    if (nuwa_dd_str_eq_ci(host, "buy.itunes.apple.com")) return 1;
+    if (len <= 21u || len > 64u || !nuwa_dd_has_suffix_ci(host, len, "-buy.itunes.apple.com")) return 0;
+    for (size_t i = 0u; i < len - 21u; ++i) {
+        unsigned char c = (unsigned char)host[i];
+        if (!isalnum(c)) return 0;
+    }
+    return 1;
+}
+
+static inline int nuwa_dd_is_buy_product_path(const char *path) {
+    if (path == NULL) return 0;
+    return strcmp(path, "/WebObjects/MZBuy.woa/wa/buyProduct") == 0 ||
+           strcmp(path, "/WebObjects/MZFinance.woa/wa/buyProduct") == 0;
+}
+
+static inline int nuwa_dd_is_download_capture_path(const char *path) {
+    if (path == NULL || path[0] == '\0') return 0;
+    if (nuwa_dd_is_buy_product_path(path)) return 1;
+    return strcmp(path, "/WebObjects/MZFinance.woa/wa/redownloadProduct") == 0 ||
+           strcmp(path, "/WebObjects/MZBuy.woa/wa/redownloadProduct") == 0 ||
+           strcmp(path, "/WebObjects/MZFinance.woa/wa/volumeStoreDownloadProduct") == 0 ||
+           strcmp(path, "/WebObjects/MZBuy.woa/wa/volumeStoreDownloadProduct") == 0 ||
+           strcmp(path, "/WebObjects/DownloadDispatch.woa/wa/ent/download") == 0 ||
+           strcmp(path, "/contentRestore") == 0 ||
+           strcmp(path, "/r/redownload") == 0 ||
+           strcmp(path, "/up/updateProduct") == 0 ||
+           strstr(path, "contentRestore") != NULL ||
+           strstr(path, "redownload") != NULL ||
+           strstr(path, "downloadProduct") != NULL ||
+           strstr(path, "buyProduct") != NULL ||
+           strstr(path, "updateProduct") != NULL;
+}
+
+static inline int nuwa_dd_is_thinning_header(const char *name) {
+    if (name == NULL || name[0] == '\0') return 0;
+    return nuwa_dd_str_eq_ci(name, "X-Apple-TA-Device") ||
+           nuwa_dd_str_eq_ci(name, "X-Apple-TA-OS-Version") ||
+           nuwa_dd_has_prefix_ci(name, "X-Apple-TA-") ||
+           nuwa_dd_has_prefix_ci(name, "X-Apple-Thinning") ||
+           nuwa_dd_has_prefix_ci(name, "X-Apple-Asset-Thinning");
+}
+
+static inline int nuwa_dd_is_thinning_param_key(const char *key) {
+    if (key == NULL || key[0] == '\0') return 0;
+    return nuwa_dd_str_eq_ci(key, "variant-id") ||
+           nuwa_dd_str_eq_ci(key, "variantId") ||
+           nuwa_dd_str_eq_ci(key, "variant_id") ||
+           nuwa_dd_str_eq_ci(key, "thinning-variant") ||
+           nuwa_dd_str_eq_ci(key, "thinningVariant") ||
+           nuwa_dd_str_eq_ci(key, "device-variant") ||
+           nuwa_dd_str_eq_ci(key, "deviceVariant") ||
+           nuwa_dd_str_eq_ci(key, "hasAppThinning") ||
+           nuwa_dd_str_eq_ci(key, "appThinning");
+}
+
+static inline int nuwa_dd_sanitize_key_name(const char *name, char *out, size_t cap) {
+    size_t len = 0u;
+    if (out != NULL && cap > 0u) out[0] = '\0';
+    if (name == NULL || name[0] == '\0' || out == NULL || cap < 2u) return 0;
+    while (name[len] != '\0') {
+        unsigned char c = (unsigned char)name[len];
+        int ok = isalnum(c) || c == '-' || c == '_' || c == '.';
+        if (!ok || len >= 48u || len + 1u >= cap) { out[0] = '\0'; return 0; }
+        out[len] = (char)c;
+        ++len;
+    }
+    out[len] = '\0';
+    return len > 0u;
+}
+
+static inline int nuwa_dd_is_cloneable_auth_header(const char *name) {
+    static const char *const k_allowed[] = {
+        "X-Token", "X-Dsid", "iCloud-DSID", "X-Apple-ADSID",
+        "X-Apple-GS-Token", "X-Apple-GS-Token-Identifier",
+        "X-Apple-Store-Front", "X-Apple-Tz", "X-Apple-Client-Versions",
+        "X-Apple-Client-Application", "X-Apple-I-MD", "X-Apple-I-MD-M",
+        "X-Apple-I-MD-RINFO", "X-Apple-I-MD-LU", "X-Apple-I-SRL-NO",
+        "X-MMe-Client-Info", "X-Mme-Device-Id", "Accept-Language",
+        "X-Apple-Requesting-Process", "X-Apple-Issuing-Process",
+    };
+    if (name == NULL || name[0] == '\0') return 0;
+    for (size_t i = 0u; i < sizeof(k_allowed) / sizeof(k_allowed[0]); ++i) {
+        if (nuwa_dd_str_eq_ci(name, k_allowed[i])) return 1;
+    }
+    return 0;
+}
+
+static inline int nuwa_dd_is_cloneable_buy_header(const char *name) {
+    static const char *const k_deny[] = {
+        "Host", "Content-Length", "Content-Type", "Connection",
+        "Keep-Alive", "Transfer-Encoding", "Proxy-Connection",
+        "TE", "Trailer", "Upgrade", "Accept-Encoding",
+        "Cookie", "User-Agent", "X-Apple-ActionSignature",
+        "X-Apple-AMD", "X-Apple-AMD-M", "X-Apple-AMD-RINFO",
+        "X-Apple-MD", "X-Apple-MD-M",
+        "X-Apple-I-MD", "X-Apple-I-MD-M", "X-Apple-I-MD-RINFO", "X-Apple-I-MD-LU",
+    };
+    char clean[64];
+    if (!nuwa_dd_sanitize_key_name(name, clean, sizeof(clean))) return 0;
+    if (nuwa_dd_is_thinning_header(clean)) return 0;
+    for (size_t i = 0u; i < sizeof(k_deny) / sizeof(k_deny[0]); ++i) {
+        if (nuwa_dd_str_eq_ci(clean, k_deny[i])) return 0;
+    }
+    return 1;
+}
+
+static inline int nuwa_dd_validate_asset(const char *url, size_t dp_info_len, uint64_t file_size) {
+    size_t len, host_len;
+    const char *h0;
+    const char *h1;
+    (void)file_size;
+    if (dp_info_len != 0u || url == NULL || strncmp(url, "https://", 8u) != 0) return 0;
+    len = strlen(url);
+    if (len <= 10u || len > 16384u) return 0;
+    for (size_t i = 0u; i < len; ++i) {
+        unsigned char c = (unsigned char)url[i];
+        if (c < 0x20u || c == 0x7fu || c == '\\' || c == '#') return 0;
+    }
+    h0 = url + 8u;
+    h1 = h0;
+    while (*h1 != '\0' && *h1 != '/' && *h1 != '?') {
+        unsigned char c = (unsigned char)*h1;
+        if (c == '@' || c == ':' || c == ' ' || c == '%') return 0;
+        ++h1;
+    }
+    host_len = (size_t)(h1 - h0);
+    if (host_len == 0u || host_len > 255u) return 0;
+    return (host_len > 10u && nuwa_dd_has_suffix_ci(h0, host_len, ".apple.com")) ||
+           (host_len > 14u && nuwa_dd_has_suffix_ci(h0, host_len, ".cdn-apple.com")) ||
+           (host_len > 12u && nuwa_dd_has_suffix_ci(h0, host_len, ".mzstatic.com"));
+}
+
+static inline uint64_t nuwa_dd_compute_disk_usage(uint64_t existing_disk, uint64_t file_size, uint64_t uncompressed_size) {
+    uint64_t half = file_size / 2ULL;
+    uint64_t est = (file_size <= (UINT64_MAX - half)) ? (file_size + half) : UINT64_MAX;
+    uint64_t need = (uncompressed_size > est) ? uncompressed_size : est;
+    return existing_disk > need ? existing_disk : need;
+}
+
+static inline int nuwa_dd_build_pod_buy_host(const char *pod_raw, char *out, size_t cap) {
+    char digits[6];
+    size_t nd = 0u;
+    static const char k_sfx[] = "-buy.itunes.apple.com";
+    if (out != NULL && cap > 0u) out[0] = '\0';
+    if (pod_raw == NULL || out == NULL || cap < 26u) return 0;
+    while (*pod_raw == ' ' || *pod_raw == '\t') ++pod_raw;
+    if (*pod_raw == 'p' || *pod_raw == 'P') ++pod_raw;
+    while (*pod_raw >= '0' && *pod_raw <= '9') {
+        if (nd >= 4u) return 0;
+        digits[nd++] = *pod_raw++;
+    }
+    while (*pod_raw == ' ' || *pod_raw == '\t') ++pod_raw;
+    if (nd == 0u || digits[0] == '0' || *pod_raw != '\0') return 0;
+    if (1u + nd + sizeof(k_sfx) > cap) return 0;
+    out[0] = 'p';
+    memcpy(out + 1u, digits, nd);
+    memcpy(out + 1u + nd, k_sfx, sizeof(k_sfx));
+    return nuwa_dd_is_buy_host(out);
+}
+
+static inline void nuwa_dd_extract_pod_tag(const char *buy_host, char *out, size_t cap) {
+    size_t len, pfx_len;
+    if (out == NULL || cap == 0u) return;
+    out[0] = '\0';
+    if (buy_host == NULL || !nuwa_dd_is_buy_host(buy_host)) {
+        if (cap >= 5u) memcpy(out, "none", 5u);
+        return;
+    }
+    if (nuwa_dd_str_eq_ci(buy_host, "buy.itunes.apple.com")) {
+        if (cap >= 4u) memcpy(out, "buy", 4u);
+        return;
+    }
+    len = strlen(buy_host);
+    pfx_len = (len > 21u) ? (len - 21u) : 0u;
+    if (pfx_len == 0u || pfx_len >= cap || pfx_len > 12u) {
+        if (cap >= 5u) memcpy(out, "none", 5u);
+        return;
+    }
+    for (size_t i = 0u; i < pfx_len; ++i) out[i] = (char)nuwa_dd_ascii_tolower((unsigned char)buy_host[i]);
+    out[pfx_len] = '\0';
+}
+
+static inline int nuwa_dd_hex_nibble(unsigned char c) {
+    if (c >= '0' && c <= '9') return (int)(c - '0');
+    if (c >= 'a' && c <= 'f') return (int)(c - 'a' + 10);
+    if (c >= 'A' && c <= 'F') return (int)(c - 'A' + 10);
+    return -1;
+}
+
+static inline int nuwa_dd_parse_hw_tail4_hex(const char *raw, uint8_t tail4_out[4], char clean_out[41], size_t *hex_len_out) {
+    static const char k_hex[] = "0123456789ABCDEF";
+    uint8_t nibbles[40];
+    size_t n = 0u, nbytes;
+    if (clean_out != NULL) clean_out[0] = '\0';
+    if (hex_len_out != NULL) *hex_len_out = 0u;
+    if (raw == NULL) return 0;
+    for (size_t i = 0u; raw[i] != '\0'; ++i) {
+        unsigned char c = (unsigned char)raw[i];
+        int v;
+        if (i >= 64u) return 0;
+        if (c == ':' || c == '-') continue;
+        v = nuwa_dd_hex_nibble(c);
+        if (v < 0 || n >= 40u) return 0;
+        nibbles[n++] = (uint8_t)v;
+    }
+    if (n != 12u && n != 24u && n != 32u && n != 40u) return 0;
+    nbytes = n / 2u;
+    for (size_t i = 0u; i < nbytes; ++i) {
+        uint8_t b = (uint8_t)((nibbles[i * 2u] << 4) | nibbles[i * 2u + 1u]);
+        if (clean_out != NULL) {
+            clean_out[i * 2u] = k_hex[b >> 4];
+            clean_out[i * 2u + 1u] = k_hex[b & 0x0fu];
+        }
+        if (tail4_out != NULL && i >= (nbytes - 4u)) {
+            tail4_out[i - (nbytes - 4u)] = b;
+        }
+    }
+    if (clean_out != NULL) clean_out[n] = '\0';
+    if (hex_len_out != NULL) *hex_len_out = n;
+    return 1;
+}
+
+static inline void nuwa_dd_build_serial_bytes_tail4(const uint8_t tail4[4], uint8_t out9[9]) {
+    static const uint8_t k_prefix[5] = { 0x54u, 0xc8u, 0xb0u, 0xa9u, 0x88u };
+    if (tail4 == NULL || out9 == NULL) return;
+    memcpy(out9, k_prefix, 5u);
+    memcpy(out9 + 5u, tail4, 4u);
+}
+
+static inline size_t nuwa_dd_combined_dp_len(size_t top_dp_len, size_t sinf_dp_len) {
+    return (top_dp_len > 0u) ? top_dp_len : sinf_dp_len;
+}
+
+static inline int nuwa_dd_should_overwrite_buy_cookie(int is_buy_host, int has_existing_buy_cookie) {
+    return is_buy_host != 0 || has_existing_buy_cookie == 0;
+}
+
+static inline int nuwa_fp_should_auto_enroll_online(int is_appstored, int armed, uint64_t dsid, int has_xtoken,
+                                                     uint64_t done_dsid, uint64_t last_dsid,
+                                                     int64_t now_ms, int64_t last_ms) {
+    if (!is_appstored || armed || dsid == 0ULL || !has_xtoken) return 0;
+    if (done_dsid == dsid) return 0;
+    if (last_dsid == dsid && last_ms > 0LL && now_ms >= last_ms && (now_ms - last_ms) < 120000LL) return 0;
+    return 1;
+}
+
+static inline uint32_t nuwa_dd_rotl32(uint32_t x, unsigned n) {
+    return (x << n) | (x >> (32u - n));
+}
+
+static inline void nuwa_dd_sha1_block(uint32_t state[5], const uint8_t blk[64]) {
+    uint32_t w[80], a, b, c, d, e;
+    for (unsigned i = 0u; i < 16u; ++i) {
+        w[i] = ((uint32_t)blk[i * 4u] << 24) | ((uint32_t)blk[i * 4u + 1u] << 16) |
+               ((uint32_t)blk[i * 4u + 2u] << 8) | (uint32_t)blk[i * 4u + 3u];
+    }
+    for (unsigned i = 16u; i < 80u; ++i) {
+        w[i] = nuwa_dd_rotl32(w[i - 3u] ^ w[i - 8u] ^ w[i - 14u] ^ w[i - 16u], 1u);
+    }
+    a = state[0]; b = state[1]; c = state[2]; d = state[3]; e = state[4];
+    for (unsigned i = 0u; i < 80u; ++i) {
+        uint32_t f, k, tmp;
+        if (i < 20u) { f = (b & c) | ((~b) & d); k = 0x5A827999u; }
+        else if (i < 40u) { f = b ^ c ^ d; k = 0x6ED9EBA1u; }
+        else if (i < 60u) { f = (b & c) | (b & d) | (c & d); k = 0x8F1BBCDCu; }
+        else { f = b ^ c ^ d; k = 0xCA62C1D6u; }
+        tmp = nuwa_dd_rotl32(a, 5u) + f + e + k + w[i];
+        e = d; d = c; c = nuwa_dd_rotl32(b, 30u); b = a; a = tmp;
+    }
+    state[0] += a; state[1] += b; state[2] += c; state[3] += d; state[4] += e;
+}
+
+static inline void nuwa_dd_sha1(const uint8_t *data, size_t len, uint8_t out20[20]) {
+    uint32_t state[5] = { 0x67452301u, 0xEFCDAB89u, 0x98BADCFEu, 0x10325476u, 0xC3D2E1F0u };
+    uint8_t tail[128];
+    size_t off = 0u, rem, padded;
+    uint64_t bitlen;
+    if (out20 == NULL) return;
+    if (data == NULL) len = 0u;
+    while (len - off >= 64u) { nuwa_dd_sha1_block(state, data + off); off += 64u; }
+    memset(tail, 0, sizeof(tail));
+    rem = len - off;
+    if (rem > 0u) memcpy(tail, data + off, rem);
+    tail[rem] = 0x80u;
+    padded = (rem < 56u) ? 64u : 128u;
+    bitlen = (uint64_t)len * 8ULL;
+    for (unsigned i = 0u; i < 8u; ++i) tail[padded - 1u - i] = (uint8_t)((bitlen >> (i * 8u)) & 0xffu);
+    nuwa_dd_sha1_block(state, tail);
+    if (padded == 128u) nuwa_dd_sha1_block(state, tail + 64u);
+    for (unsigned i = 0u; i < 5u; ++i) {
+        out20[i * 4u] = (uint8_t)((state[i] >> 24) & 0xffu);
+        out20[i * 4u + 1u] = (uint8_t)((state[i] >> 16) & 0xffu);
+        out20[i * 4u + 2u] = (uint8_t)((state[i] >> 8) & 0xffu);
+        out20[i * 4u + 3u] = (uint8_t)(state[i] & 0xffu);
+    }
+}
+
+static inline int nuwa_fp_http_request_loopback(uint16_t port, const char *method, const char *path,
+                                                const char *content_type, const uint8_t *req_body, size_t req_len,
+                                                uint8_t *resp_out, size_t resp_cap, size_t *resp_len_out,
+                                                uint32_t timeout_ms, int *http_status_out) {
+    nuwa_fp_socket_t fd = NUWA_FP_INVALID_SOCKET;
+    struct sockaddr_in address;
+    char req_hdr[512];
+    int hl;
+    size_t used = 0u;
+    int ok = 0;
+    const char *sep;
+#if defined(_WIN32)
+    WSADATA wsa;
+#endif
+    if (resp_len_out != NULL) *resp_len_out = 0u;
+    if (http_status_out != NULL) *http_status_out = 0;
+    if (port == 0u || method == NULL || path == NULL || path[0] != '/' || resp_out == NULL || resp_cap < 32u) return 0;
+    if (strchr(path, '\r') != NULL || strchr(path, '\n') != NULL) return 0;
+#if defined(_WIN32)
+    if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) return 0;
+#endif
+    fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd == NUWA_FP_INVALID_SOCKET) goto done;
+    if (!nuwa_fp_socket_set_timeout(fd, timeout_ms)) goto done;
+    memset(&address, 0, sizeof(address));
+    address.sin_family = AF_INET;
+    address.sin_port = htons(port);
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    for (;;) {
+#if defined(_WIN32)
+        if (connect(fd, (const struct sockaddr *)&address, (int)sizeof(address)) == 0) break;
+        if (WSAGetLastError() != WSAEINTR) goto done;
+#else
+        if (connect(fd, (const struct sockaddr *)&address, (socklen_t)sizeof(address)) == 0) break;
+        if (errno != EINTR) goto done;
+#endif
+    }
+    hl = snprintf(req_hdr, sizeof(req_hdr),
+                  "%s %s HTTP/1.1\r\nHost: 127.0.0.1:%u\r\n%s%s%sContent-Length: %zu\r\nConnection: close\r\n\r\n",
+                  method, path, (unsigned)port,
+                  content_type != NULL ? "Content-Type: " : "",
+                  content_type != NULL ? content_type : "",
+                  content_type != NULL ? "\r\n" : "",
+                  req_len);
+    if (hl <= 0 || (size_t)hl >= sizeof(req_hdr)) goto done;
+    if (!nuwa_fp_socket_send_all(fd, req_hdr, (size_t)hl)) goto done;
+    if (req_body != NULL && req_len > 0u && !nuwa_fp_socket_send_all(fd, (const char *)req_body, req_len)) goto done;
+    for (;;) {
+#if defined(_WIN32)
+        int n = recv(fd, (char *)resp_out + used, (int)((resp_cap - used - 1u) > 0x7fffffffU ? 0x7fffffffU : resp_cap - used - 1u), 0);
+        if (n == SOCKET_ERROR && WSAGetLastError() == WSAEINTR) continue;
+        if (n == 0) break;
+        if (n < 0) goto done;
+#else
+        ssize_t n = recv(fd, resp_out + used, resp_cap - used - 1u, 0);
+        if (n < 0 && errno == EINTR) continue;
+        if (n == 0) break;
+        if (n < 0) goto done;
+#endif
+        used += (size_t)n;
+        if (used + 1u >= resp_cap) break;
+    }
+    resp_out[used] = 0u;
+    if (used < 12u || memcmp(resp_out, "HTTP/1.", 7u) != 0) goto done;
+    sep = strstr((const char *)resp_out, "\r\n\r\n");
+    if (sep == NULL) goto done;
+    if (http_status_out != NULL) {
+        const char *sp = strchr((const char *)resp_out, ' ');
+        if (sp == NULL || !isdigit((unsigned char)sp[1]) || !isdigit((unsigned char)sp[2]) || !isdigit((unsigned char)sp[3])) goto done;
+        *http_status_out = (sp[1] - '0') * 100 + (sp[2] - '0') * 10 + (sp[3] - '0');
+    }
+    {
+        size_t hdr_len = (size_t)((const uint8_t *)sep - resp_out) + 4u;
+        size_t body_len = used - hdr_len;
+        if (body_len > 0u) memmove(resp_out, resp_out + hdr_len, body_len);
+        resp_out[body_len] = 0u;
+        if (resp_len_out != NULL) *resp_len_out = body_len;
     }
     ok = 1;
 done:

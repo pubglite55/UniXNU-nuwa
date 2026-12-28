@@ -2011,7 +2011,12 @@ handle_client(int cfd)
         if (fuxi_ani_path_is_endpoint(path, "/absinthe-healthz")) {
             std::vector<uint8_t> resp_body;
             int err = 0;
-            if (absinthe_forward_http("GET", "/healthz", NULL, 0u, 2500, 3, false, resp_body, &err)) {
+            bool ok = absinthe_forward_http("GET", "/healthz", NULL, 0u, 2500, 4, false, resp_body, &err);
+            if (!ok) {
+                ok = http_forward_to_host("127.0.0.1", 19836u, "GET", "/healthz",
+                                          NULL, 0u, 1500, 4, false, resp_body, &err);
+            }
+            if (ok) {
                 send_http_json(cfd, 200, "OK", std::string((const char *)resp_body.data(), resp_body.size()));
             } else {
                 char ebuf[128];
@@ -2028,10 +2033,18 @@ handle_client(int cfd)
                 close(cfd);
                 return;
             }
+            struct timeval stv = {55, 0};
+            (void)setsockopt(cfd, SOL_SOCKET, SO_SNDTIMEO, &stv, sizeof(stv));
             std::vector<uint8_t> sig;
             int err = 0;
-            if (absinthe_forward_http("POST", "/absinthe-sign", req_body.data(), req_body.size(),
-                                      3000, 15, true, sig, &err)) {
+            bool ok = absinthe_forward_http("POST", "/absinthe-sign", req_body.data(), req_body.size(),
+                                            3000, 50, true, sig, &err);
+            if (!ok) {
+                ok = http_forward_to_host("127.0.0.1", 19836u, "POST", "/absinthe-sign",
+                                          req_body.data(), req_body.size(),
+                                          2000, 50, true, sig, &err);
+            }
+            if (ok) {
                 os_log_error(g_log, "fuxi-anisetted: proxied /absinthe-sign %zu B -> sig=%zu B",
                              req_body.size(), sig.size());
                 send_http_binary(cfd, 200, "OK", sig.data(), sig.size());

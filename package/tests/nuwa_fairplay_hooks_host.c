@@ -103,6 +103,51 @@ static void test_decrypt_json(void) {
     assert(!nuwa_fp_build_decrypt_json("/private/var/containers/Bundle/Application/../App.app", body, sizeof(body)));
 }
 
+static void test_download_dispatch_helpers(void) {
+    char host[64];
+    char pod[16];
+    uint8_t tail4[4];
+    char clean[41];
+    size_t hex_len = 0u;
+    uint8_t serial9[9];
+    uint8_t digest[20];
+    static const uint8_t k_sha1_abc[20] = {
+        0xa9, 0x99, 0x3e, 0x36, 0x47, 0x06, 0x81, 0x6a, 0xba, 0x3e,
+        0x25, 0x71, 0x78, 0x50, 0xc2, 0x6c, 0x9c, 0xd0, 0xd8, 0x9d
+    };
+
+    assert(nuwa_dd_is_buy_host("buy.itunes.apple.com"));
+    assert(nuwa_dd_is_buy_host("p47-buy.itunes.apple.com"));
+    assert(!nuwa_dd_is_buy_host("evil-buy.itunes.apple.com.bad"));
+    assert(nuwa_dd_is_download_capture_path("/WebObjects/MZBuy.woa/wa/buyProduct"));
+    assert(nuwa_dd_is_download_capture_path("/WebObjects/DownloadDispatch.woa/wa/ent/download"));
+    assert(nuwa_dd_is_thinning_header("X-Apple-TA-Device"));
+    assert(nuwa_dd_is_thinning_header("x-apple-thinning-variant"));
+    assert(!nuwa_dd_is_thinning_header("X-Token"));
+    assert(nuwa_dd_is_thinning_param_key("variantId"));
+    assert(!nuwa_dd_is_thinning_param_key("salableAdamId"));
+    assert(nuwa_dd_validate_asset("https://iosapps.itunes.apple.com/itunes-assets/Purple/app.ipa", 0u, 1024u));
+    assert(!nuwa_dd_validate_asset("https://iosapps.itunes.apple.com/itunes-assets/Purple/app.ipa", 16u, 1024u));
+    assert(!nuwa_dd_validate_asset("http://iosapps.itunes.apple.com/app.ipa", 0u, 1024u));
+    assert(!nuwa_dd_validate_asset("https://evil.example.com/app.ipa", 0u, 1024u));
+    assert(nuwa_dd_build_pod_buy_host("p47", host, sizeof(host)));
+    assert(strcmp(host, "p47-buy.itunes.apple.com") == 0);
+    nuwa_dd_extract_pod_tag(host, pod, sizeof(pod));
+    assert(strcmp(pod, "p47") == 0);
+    assert(nuwa_dd_parse_hw_tail4_hex("aa:bb:cc:dd:ee:ff", tail4, clean, &hex_len));
+    assert(hex_len == 12u && strcmp(clean, "AABBCCDDEEFF") == 0);
+    assert(tail4[0] == 0xcc && tail4[1] == 0xdd && tail4[2] == 0xee && tail4[3] == 0xff);
+    nuwa_dd_build_serial_bytes_tail4(tail4, serial9);
+    assert(serial9[0] == 0x54 && serial9[5] == 0xcc && serial9[8] == 0xff);
+    nuwa_dd_sha1((const uint8_t *)"abc", 3u, digest);
+    assert(memcmp(digest, k_sha1_abc, 20u) == 0);
+    assert(nuwa_fp_should_auto_enroll_online(1, 0, 12345ULL, 1, 0ULL, 0ULL, 1000LL, 0LL));
+    assert(!nuwa_fp_should_auto_enroll_online(1, 1, 12345ULL, 1, 0ULL, 0ULL, 1000LL, 0LL));
+    assert(!nuwa_fp_should_auto_enroll_online(1, 0, 12345ULL, 1, 12345ULL, 0ULL, 1000LL, 0LL));
+    assert(!nuwa_fp_should_auto_enroll_online(1, 0, 12345ULL, 1, 0ULL, 12345ULL, 50000LL, 1000LL));
+    assert(nuwa_fp_should_auto_enroll_online(1, 0, 12345ULL, 1, 0ULL, 12345ULL, 130000LL, 1000LL));
+}
+
 int main(void) {
     test_variant_decision();
     test_lru();
@@ -110,6 +155,7 @@ int main(void) {
     test_enroll_json();
     test_policy();
     test_decrypt_json();
+    test_download_dispatch_helpers();
     puts("nuwa_fairplay_hooks_host: PASS");
     return 0;
 }

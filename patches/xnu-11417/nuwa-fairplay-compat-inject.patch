@@ -5,7 +5,7 @@ All additions are DEVELOPMENT/DEBUG-only, preserving 22G100 release parity.
 diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
 --- a/bsd/kern/kern_exec.c
 +++ b/bsd/kern/kern_exec.c
-@@ -1344,13 +1344,51 @@
+@@ -1344,13 +1344,61 @@
  			off = (PE_parse_boot_argn("fuxi-no-appleid-fix", &v, sizeof(v)) && v != 0) ? 1 : 0;
  			__atomic_store_n(&fuxi_appleid_off, off, __ATOMIC_RELAXED);
  		}
@@ -28,9 +28,11 @@ diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
 +					static const char *const nuwa_fp_store_targets[] = {
 +						"/System/Library/PrivateFrameworks/AppStoreDaemon.framework/Support/appstored",
 +						"/Applications/AppStore.app/AppStore",
++						"/System/Applications/AppStore.app/AppStore",
 +					};
 +					static const char *const nuwa_fp_install_targets[] = {
 +						"/usr/libexec/installd",
++						"/usr/libexec/installcoordinationd",
 +						"/System/Library/PrivateFrameworks/MobileInstallation.framework/"
 +						"XPCServices/com.apple.MobileInstallationHelperService.xpc/"
 +						"com.apple.MobileInstallationHelperService",
@@ -39,7 +41,15 @@ diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
 +					for (size_t i = 0; i < sizeof(nuwa_fp_store_targets) / sizeof(nuwa_fp_store_targets[0]); ++i) {
 +						if (strcmp(fpath, nuwa_fp_store_targets[i]) == 0) {
 +							fp_store_target = 1;
-+						break;
++							break;
++						}
++					}
++					if (!fp_store_target) {
++						static const char appstore_sfx[] = "/AppStore.app/AppStore";
++						size_t fnlen = strlen(fpath);
++						if (fnlen >= sizeof(appstore_sfx) - 1 &&
++						    strcmp(fpath + fnlen - (sizeof(appstore_sfx) - 1), appstore_sfx) == 0) {
++							fp_store_target = 1;
 +						}
 +					}
 +					if (fp_store_target && !fp_off) {
@@ -66,7 +76,7 @@ diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
  				}
  				zfree(ZV_NAMEI, fpath);
  			}
-@@ -6205,8 +6244,9 @@
+@@ -6205,8 +6254,9 @@
  	}
  
  #if DEVELOPMENT || DEBUG
@@ -78,7 +88,7 @@ diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
  		static const char prefix[] = "DYLD_INSERT_LIBRARIES=";
  		const size_t capacity = (size_t)(imgp->ip_strendp - imgp->ip_endargv) + sizeof(prefix) + strlen(library) + 2;
  		char *value = kalloc_data(capacity, Z_WAITOK);
-@@ -9717,7 +9757,7 @@
+@@ -9717,7 +9767,7 @@
  
  #if DEVELOPMENT || DEBUG
  	if (0 == error) {
@@ -87,7 +97,7 @@ diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
  		proc_lock(p);
  		if (fuxi_compat) {
  			p->p_lflag |= FUXI_P_LCOMPAT;
-@@ -9721,7 +9761,8 @@
+@@ -9721,7 +9771,8 @@
  		}
  		proc_unlock(p);
  		if (fuxi_compat) {

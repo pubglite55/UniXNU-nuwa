@@ -12,6 +12,9 @@
 #include <sys/namei.h>
 #include <sys/codesign.h>
 #include <sys/vnode.h>
+#include <sys/priv.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
 #include <security/mac_framework.h>
 #include <security/mac_policy.h>
 #include <pexpert/pexpert.h>
@@ -28,6 +31,8 @@ static uint32_t nuwa_minimac_write_denied;
 static uint32_t nuwa_minimac_readdir_denied;
 static uint32_t nuwa_minimac_sysctl_denied;
 static uint32_t nuwa_minimac_iokit_denied;
+static uint32_t nuwa_minimac_connect_denied;
+static uint32_t nuwa_minimac_priv_denied;
 static char nuwa_jb_diag_comm[32];
 static mac_policy_handle_t nuwa_minimac_handle;
 
@@ -152,9 +157,34 @@ nuwa_minimac_vnode_check_open(kauth_cred_t cred, struct vnode *vp,
 {
 	char path[MAXPATHLEN];
 	#pragma unused(cred, label)
-	if ((acc_mode & FWRITE) == 0 || !nuwa_minimac_category_is_app_store(current_proc()) ||
-	    !nuwa_minimac_vnode_path(vp, path) ||
-	    !nm_should_deny_write(NM_VALCAT_APP_STORE, true, path, false)) {
+	if (!nuwa_minimac_category_is_app_store(current_proc()) ||
+	    !nuwa_minimac_vnode_path(vp, path)) {
+		return 0;
+	}
+	if ((acc_mode & FWRITE) != 0) {
+		if (nm_should_deny_write(NM_VALCAT_APP_STORE, true, path, false)) {
+			(void)__atomic_add_fetch(&nuwa_minimac_write_denied, 1u, __ATOMIC_RELAXED);
+			return EPERM;
+		}
+		return 0;
+	}
+	if (vp != NULLVP && vp->v_type == VDIR &&
+	    nm_should_deny_dir_open(NM_VALCAT_APP_STORE, true, path)) {
+		(void)__atomic_add_fetch(&nuwa_minimac_readdir_denied, 1u, __ATOMIC_RELAXED);
+		return EPERM;
+	}
+	return 0;
+}
+
+static int
+nuwa_minimac_vnode_check_create(kauth_cred_t cred, struct vnode *dvp,
+    struct label *dlabel, struct componentname *cnp, struct vnode_attr *vap)
+{
+	char path[MAXPATHLEN];
+	#pragma unused(cred, dlabel, cnp, vap)
+	if (!nuwa_minimac_category_is_app_store(current_proc()) ||
+	    !nuwa_minimac_vnode_path(dvp, path) ||
+	    !nm_should_deny_write(NM_VALCAT_APP_STORE, true, path, true)) {
 		return 0;
 	}
 	(void)__atomic_add_fetch(&nuwa_minimac_write_denied, 1u, __ATOMIC_RELAXED);
@@ -234,6 +264,13 @@ nuwa_minimac_system_check_sysctlbyname(kauth_cred_t cred, const char *namestring
 }
 
 static int
+nuwa_minimac_iokit_check_filter_properties(kauth_cred_t cred, io_object_t entry)
+{
+	#pragma unused(cred, entry)
+	return nuwa_minimac_category_is_app_store(current_proc()) ? 1 : 0;
+}
+
+static int
 nuwa_minimac_iokit_check_get_property(kauth_cred_t cred, io_object_t entry,
     const char *name)
 {
@@ -246,12 +283,70 @@ nuwa_minimac_iokit_check_get_property(kauth_cred_t cred, io_object_t entry,
 	return EPERM;
 }
 
+static int
+nuwa_minimac_socket_check_connect(kauth_cred_t cred, socket_t so,
+    struct label *socklabel, struct sockaddr *addr)
+{
+	uint32_t family = 0u;
+	uint16_t port = 0u;
+	uint32_t ipv4_host = 0u;
+	struct sockaddr_in6 sin6_copy;
+	const uint8_t *ipv6_bytes = NULL;
+	#pragma unused(cred, so, socklabel)
+	if (addr == NULL || !nuwa_minimac_category_is_app_store(current_proc())) {
+		return 0;
+	}
+	if (addr->sa_family == AF_INET) {
+		struct sockaddr_in sin_copy;
+		if (addr->sa_len < sizeof(sin_copy)) {
+			return 0;
+		}
+		memcpy(&sin_copy, addr, sizeof(sin_copy));
+		family = NM_AF_INET;
+		port = ntohs(sin_copy.sin_port);
+		ipv4_host = ntohl(sin_copy.sin_addr.s_addr);
+	} else if (addr->sa_family == AF_INET6) {
+		if (addr->sa_len < sizeof(sin6_copy)) {
+			return 0;
+		}
+		memcpy(&sin6_copy, addr, sizeof(sin6_copy));
+		family = NM_AF_INET6;
+		port = ntohs(sin6_copy.sin6_port);
+		ipv6_bytes = (const uint8_t *)&sin6_copy.sin6_addr;
+	} else {
+		return 0;
+	}
+	if (!nm_should_deny_connect(NM_VALCAT_APP_STORE, true, family, port,
+	    ipv4_host, ipv6_bytes)) {
+		return 0;
+	}
+	(void)__atomic_add_fetch(&nuwa_minimac_connect_denied, 1u, __ATOMIC_RELAXED);
+	return ECONNREFUSED;
+}
+
+static int
+nuwa_minimac_priv_check(kauth_cred_t cred, int priv)
+{
+	#pragma unused(cred)
+	if (!nm_should_deny_priv(NM_VALCAT_APP_STORE,
+	    nuwa_minimac_category_is_app_store(current_proc()),
+	    priv, PRIV_GLOBAL_PROC_INFO)) {
+		return 0;
+	}
+	(void)__atomic_add_fetch(&nuwa_minimac_priv_denied, 1u, __ATOMIC_RELAXED);
+	return EPERM;
+}
+
 static struct mac_policy_ops nuwa_minimac_ops = {
 	.mpo_proc_check_fork = nuwa_minimac_proc_check_fork,
+	.mpo_priv_check = nuwa_minimac_priv_check,
+	.mpo_socket_check_connect = nuwa_minimac_socket_check_connect,
 	.mpo_system_check_sysctlbyname = nuwa_minimac_system_check_sysctlbyname,
+	.mpo_iokit_check_filter_properties = nuwa_minimac_iokit_check_filter_properties,
 	.mpo_iokit_check_get_property = nuwa_minimac_iokit_check_get_property,
 	.mpo_vnode_check_lookup_preflight = nuwa_minimac_vnode_check_lookup_preflight,
 	.mpo_vnode_check_open = nuwa_minimac_vnode_check_open,
+	.mpo_vnode_check_create = nuwa_minimac_vnode_check_create,
 	.mpo_vnode_check_access = nuwa_minimac_vnode_check_access,
 	.mpo_vnode_check_readdir = nuwa_minimac_vnode_check_readdir,
 	.mpo_vnode_check_write = nuwa_minimac_vnode_check_write
@@ -291,5 +386,9 @@ SYSCTL_UINT(_hw, OID_AUTO, nuwa_minimac_sysctl_denied, CTLFLAG_RD | CTLFLAG_LOCK
     &nuwa_minimac_sysctl_denied, 0, "APP_STORE sysctl denials");
 SYSCTL_UINT(_hw, OID_AUTO, nuwa_minimac_iokit_denied, CTLFLAG_RD | CTLFLAG_LOCKED,
     &nuwa_minimac_iokit_denied, 0, "APP_STORE IOKit property denials");
+SYSCTL_UINT(_hw, OID_AUTO, nuwa_minimac_connect_denied, CTLFLAG_RD | CTLFLAG_LOCKED,
+    &nuwa_minimac_connect_denied, 0, "APP_STORE loopback probe connect denials");
+SYSCTL_UINT(_hw, OID_AUTO, nuwa_minimac_priv_denied, CTLFLAG_RD | CTLFLAG_LOCKED,
+    &nuwa_minimac_priv_denied, 0, "APP_STORE global proc info priv denials");
 SYSCTL_STRING(_hw, OID_AUTO, nuwa_jb_diag_comm, CTLFLAG_RW | CTLFLAG_LOCKED,
     nuwa_jb_diag_comm, sizeof(nuwa_jb_diag_comm), "process name selected for MiniMAC diagnostics");

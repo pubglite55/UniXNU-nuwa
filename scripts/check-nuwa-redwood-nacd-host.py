@@ -192,9 +192,9 @@ def check_fuxi_appleid():
     lines = text.splitlines()
     apsd_index = next((i for i, line in enumerate(lines) if 'strcmp(prog, "apsd")' in line), None)
     need(apsd_index is not None and any(
-        'gRoles = kRolePush;' in lines[i]
+        'gRoles = kRoleKeychain | kRolePush;' in lines[i]
         for i in range(apsd_index, min(apsd_index + 3, len(lines)))),
-         'FuxiAppleID.mm getprogname apsd branch must set gRoles = kRolePush')
+         'FuxiAppleID.mm getprogname apsd branch must set gRoles = kRoleKeychain | kRolePush')
     need('fuxi_host_equals_localhost' in text and 'fuxi_is_loopback_host' in text and
          'IN6_IS_ADDR_LOOPBACK' in text and 'inet_pton(AF_INET6' in text,
          'FuxiAppleID.mm missing loopback host detection for 127.0.0.1 / ::1 / localhost')
@@ -221,20 +221,33 @@ def check_fuxi_appleid():
     need('st2 == 0 || st2 == 404' in text and 'st2 == 0 || st2 == 404 || st2 == 503' not in text,
          'FuxiAppleID.mm sapd signing fallback must keep the configured relay path for errors/404 only')
     for needle in (
-        'AMSAnisetteSyncTask',
         'AMSAnisetteProvisionTask',
+        '_handleActionName:actionData:account:type:bag:',
         '_syncMachineWithActionData:type:account:bag:',
-        '_provisionMachineWithActionData:type:account:bag:',
+        '_eraseProvisioningForType:account:',
         '_eraseProvisioningInformationForType:account:',
-        'fuxi_ams_run_store_action',
-        'fuxi_method_returns_object',
-        '/store?reprovision=1',
+        '_startProvisioningWithOutputSessionID:error:',
+        '_processFinishProvisioningResult:sessionID:error:',
+        'fuxi_anisetted_post_json',
+        'AMSURLAction',
+        '/store/start',
+        '/store/finish',
+        '/md/start',
+        '/md/finish',
         '/store/erase',
         'com.apple.sbd',
         'EscrowSecurityAlert',
         'ProtectedCloudKeySyncing',
         '/setup/prefpane/loginDelegates',
         'X-MMe-Nas-Qualify',
+        'LakituRequest',
+        'C2RequestOptions',
+        'CDPDClientHandler',
+        'ACDAccountNotifier',
+        'IDSSignInController',
+        'appleIDHeadersForRequest:',
+        'AALoginDelegatesRequest',
+        'AALoginAccountRequest',
     ):
         need(needle in text, f'FuxiAppleID.mm missing {needle}')
     ani_text = read_text(DEVICE / 'package/fuxi-anisetted.mm')
