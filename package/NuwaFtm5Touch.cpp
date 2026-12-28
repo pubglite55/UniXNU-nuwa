@@ -4,6 +4,7 @@
 // (matching hardware-verified B-track nuwa_input.c) and publishes to NativeHidInput via seqlock + sink.
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOLib.h>
+#include <IOKit/IOLocks.h>
 #include <IOKit/IOMemoryDescriptor.h>
 #include <kern/clock.h>
 #include <kern/thread.h>
@@ -40,7 +41,7 @@ extern "C" void nuwa_cpufreq_wake(void) __attribute__((weak_import));
 extern "C" void nuwa_gpu_dcvs_wake(void) __attribute__((weak_import));
 extern "C" bool sheng_buttons_press(uint32_t mask, uint32_t ms) __attribute__((weak_import));
 
-static void nuwaTtwOnDisplayPower(bool on);
+static void nuwaTtwOnDisplayPower();
 
 static void (*volatile gTouchSink)(void *);
 static void *volatile gTouchSinkContext;
@@ -56,14 +57,14 @@ extern "C" void native_touch_set_sink(void (*sink)(void *), void *context) {
 }
 
 extern "C" void nuwa_touch_on_display_sleep(void) {
-    __atomic_store_n(&gTouchDisplayAsleep, 1u, __ATOMIC_RELEASE);
-    nuwaTtwOnDisplayPower(false);
+    __atomic_store_n(&gTouchDisplayAsleep, 1u, __ATOMIC_SEQ_CST);
+    nuwaTtwOnDisplayPower();
 }
 
 extern "C" void nuwa_touch_on_display_wake(void) {
-    __atomic_store_n(&gTouchDisplayAsleep, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&gTouchDisplayAsleep, 0u, __ATOMIC_SEQ_CST);
     __atomic_store_n(&gTouchWakeKick, 1u, __ATOMIC_RELEASE);
-    nuwaTtwOnDisplayPower(true);
+    nuwaTtwOnDisplayPower();
 }
 
 namespace {
@@ -96,22 +97,12 @@ constexpr uint32_t kTapWakePowerMask = 1u << 1;
 constexpr uint32_t kTapWakePulseMs = 25u;
 
 nuwa_ttw_state_t gTtw;
-volatile uint32_t gTtwLock = 0;
+IOSimpleLock *gTtwLock = nullptr;  // Published once by the touch thread; never allocated in a display callback.
 
 uint64_t ttwNowNs() {
     uint64_t ns = 0;
     absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
     return ns;
-}
-
-void ttwSpinLock() {
-    while (__atomic_exchange_n(&gTtwLock, 1u, __ATOMIC_ACQUIRE)) {
-        __asm__ volatile("yield" ::: "memory");
-    }
-}
-
-void ttwSpinUnlock() {
-    __atomic_store_n(&gTtwLock, 0u, __ATOMIC_RELEASE);
 }
 
 struct MmioRegion {
@@ -187,11 +178,15 @@ bool cmdDbLookup(uintptr_t db, const char *name, uint32_t *addrOut) {
     return false;
 }
 
-void rpmhSend1(uintptr_t tcsBase, unsigned tcs, uint32_t addr, uint32_t val) {
+bool rpmhSend1(uintptr_t tcsBase, uint32_t addr, uint32_t val) {
+    if (!sm8550_apps_smmu_lock || !sm8550_apps_smmu_unlock) return false;
     AppsSmmuLock smmuLock;
-    if (!smmuLock.ready()) return;
-    const uint32_t b = kRscTcsStride * tcs;
-    const uint32_t bit = 1u << tcs;
+    if (!smmuLock.ready()) return false;
+    constexpr uint32_t b = kRscTcsStride * NUWA_FTM5_RPMH_TCS;
+    constexpr uint32_t bit = 1u << NUWA_FTM5_RPMH_TCS;
+    // Check ownership under the same guard as the IRQ mask and programming. Never fall back to TCS 0.
+    if (!nuwa_ftm5_tcs_idle(rd32(tcsBase, b + 0x28u), rd32(tcsBase, b + 0x24u), rd32(tcsBase, b + 0x2cu))) return false;
+    wr32(tcsBase, 0x00u, nuwa_ftm5_irq_enable(rd32(tcsBase, 0x00u)));
     wr32(tcsBase, b + 0x24u, 0);
     wr32(tcsBase, 0x08u, bit);
     wr32(tcsBase, b + 0x34u, 0x10108u);
@@ -206,6 +201,7 @@ void rpmhSend1(uintptr_t tcsBase, unsigned tcs, uint32_t addr, uint32_t val) {
     wr32(tcsBase, b + 0x24u, 0);
     wr32(tcsBase, b + 0x2cu, 0);
     wr32(tcsBase, b + 0x20u, 0);
+    return true;
 }
 
 bool rpmhEnableRails() {
@@ -223,31 +219,15 @@ bool rpmhEnableRails() {
     if (magic == kCmdDbMagic && cmdDbLookup(db.va, "ldob12", &ldob12) && cmdDbLookup(db.va, "ldom6", &ldom6) &&
         ((drvId >> 16) & 0xffu) >= 3u && drvId != 0xffffffffu) {
         const uintptr_t tcsBase = rsc.va + kRscTcsOff;
-        unsigned chosen = 0;
-        for (unsigned t = 0; t < 3u; ++t) {
-            const uint32_t b = kRscTcsStride * t;
-            const uint32_t st = rd32(tcsBase, b + 0x28u);
-            const uint32_t ctl = rd32(tcsBase, b + 0x24u);
-            const uint32_t en = rd32(tcsBase, b + 0x2cu);
-            if ((st & 1u) && ctl == 0u && en == 0u) {
-                chosen = t;
-                break;
-            }
-        }
-        // Only the chosen TCS needs its completion latch; never enable the shared TCS 2 IRQ bit
-        // (AdspProbe's SPI 5 handler services only TCS 1; bit 2 would raise an unhandled level-IRQ storm on CPU 0).
-        const uint32_t irqBit = chosen == 2u ? 0u : (1u << chosen);
-        wr32(tcsBase, 0x00u, (rd32(tcsBase, 0x00u) & ~0x4u) | irqBit);
+        auto enableRail = [tcsBase](uint32_t ldo, uint32_t mv) {
+            return rpmhSend1(tcsBase, ldo + 8u, 7u) && rpmhSend1(tcsBase, ldo, mv) && rpmhSend1(tcsBase, ldo + 4u, 1u);
+        };
         // Enable VDD (ldob12 1.8V) then AVDD (ldom6 3.2V).
-        rpmhSend1(tcsBase, chosen, ldob12 + 8u, 7u);
-        rpmhSend1(tcsBase, chosen, ldob12 + 0u, 1800u);
-        rpmhSend1(tcsBase, chosen, ldob12 + 4u, 1u);
-        IOSleep(2);
-        rpmhSend1(tcsBase, chosen, ldom6 + 8u, 7u);
-        rpmhSend1(tcsBase, chosen, ldom6 + 0u, 3200u);
-        rpmhSend1(tcsBase, chosen, ldom6 + 4u, 1u);
-        IOSleep(15);
-        ok = true;
+        if (enableRail(ldob12, 1800u)) {
+            IOSleep(2);
+            ok = enableRail(ldom6, 3200u);
+            if (ok) IOSleep(15);
+        }
     } else {
         IOLog("NuwaFtm5Touch: RPMh init skipped magic=%x drv=%x\n", magic, drvId);
     }
@@ -600,20 +580,13 @@ void touchThread(void *, wait_result_t) {
 
     nuwa_ftm5_state st;
     nuwa_ftm5_init(&st, static_cast<int>(superRes), static_cast<int>(flipX), static_cast<int>(flipY));
-    {
-        ttwSpinLock();
-        // Preserve an asleep transition that arrived before this thread started.
-        const uint8_t wasAsleep = gTtw.asleep;
-        const uint8_t hadContacts = gTtw.had_contacts_at_sleep;
-        const uint64_t enteredNs = gTtw.sleep_entered_ns;
-        nuwa_ttw_init(&gTtw, ttwEnabled != 0u ? 1u : 0u);
-        if (wasAsleep) {
-            gTtw.asleep = 1u;
-            gTtw.had_contacts_at_sleep = hadContacts;
-            gTtw.sleep_entered_ns = enteredNs;
-        }
-        ttwSpinUnlock();
-        native_touch_ttw[0] = ttwEnabled != 0u ? 1u : 0u;
+    IOSimpleLock *const ttwLock = ttwEnabled ? IOSimpleLockAlloc() : nullptr;
+    if (ttwLock) {
+        nuwa_ttw_init(&gTtw, 1u);
+        // Pair publication with the display callbacks' store/load so neither side can miss an early sleep.
+        __atomic_store_n(&gTtwLock, ttwLock, __ATOMIC_SEQ_CST);
+        nuwaTtwOnDisplayPower();
+        native_touch_ttw[0] = 1u;
     }
     nuwa_ftm5_watchdog wd = {};
     nanoseconds_to_absolutetime(16000000ULL, &gKeepalive.keepaliveIntervalAbs);
@@ -644,7 +617,7 @@ void touchThread(void *, wait_result_t) {
                 wasAsleep = true;
                 nuwa_ftm5_watchdog_reset(&wd, 0u);
                 sleepIdleTicks = 0u;
-                if (ttwEnabled == 0u) {
+                if (!ttwLock) {
                     if (nuwa_ftm5_clear_contacts(&st)) publishContacts(0u, ids, xs, ys);
                     ttwContacts = 0u;
                 } else {
@@ -654,7 +627,7 @@ void touchThread(void *, wait_result_t) {
                     if (ttwContacts != 0u) publishContacts(0u, ids, xs, ys);
                 }
             }
-            if (ttwEnabled == 0u) {
+            if (!ttwLock) {
                 IOSleep(20u);
                 continue;
             }
@@ -696,11 +669,11 @@ void touchThread(void *, wait_result_t) {
                     ttwLastX = rx;
                     ttwLastY = ry;
                 }
-                ttwSpinLock();
+                const IOInterruptState irqState = IOSimpleLockLockDisableInterrupt(ttwLock);
                 const nuwa_ttw_action_t ttwAct = nuwa_ttw_on_touch_xy(&gTtw, ttwContacts, packed, rx, ry, ttwNowNs());
                 const uint32_t wakeCount = gTtw.wake_pulses;
                 native_touch_ttw[2] = gTtw.suppressed_reports;
-                ttwSpinUnlock();
+                IOSimpleLockUnlockEnableInterrupt(ttwLock, irqState);
                 ttwContacts = packed;
                 if (ttwAct == NUWA_TTW_WAKE) {
                     native_touch_ttw[1] = native_touch_ttw[1] + 1u;
@@ -792,10 +765,13 @@ void touchThread(void *, wait_result_t) {
 
 }  // namespace
 
-static void nuwaTtwOnDisplayPower(bool on) {
-    ttwSpinLock();
-    nuwa_ttw_on_display_power(&gTtw, on ? 1u : 0u, ttwNowNs(), native_touch_contacts);
-    ttwSpinUnlock();
+static void nuwaTtwOnDisplayPower() {
+    IOSimpleLock *const lock = __atomic_load_n(&gTtwLock, __ATOMIC_SEQ_CST);
+    if (!lock) return;
+    const IOInterruptState irqState = IOSimpleLockLockDisableInterrupt(lock);
+    const bool asleep = __atomic_load_n(&gTouchDisplayAsleep, __ATOMIC_SEQ_CST) != 0u;
+    nuwa_ttw_on_display_power(&gTtw, asleep ? 0u : 1u, ttwNowNs(), native_touch_contacts);
+    IOSimpleLockUnlockEnableInterrupt(lock, irqState);
 }
 
 extern "C" void native_touch_probe(void) {

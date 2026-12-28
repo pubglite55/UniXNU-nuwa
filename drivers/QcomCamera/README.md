@@ -46,9 +46,11 @@ nuwa DTBO / LineageOS camera DTSI (see `.tmp/camera-evidence/nuwa-camera-evidenc
 - **nuwa rails** (14 RPMh votes): `bobb2 3104`, `smpg4 1350`, `smpg6 1900`, `ldoe1 880`, `ldoe3 1200`, `ldom5 1800`,
   `ldom2 1056`, `ldom1 1104`, `ldom3 2800`, `ldom4 2800`, `ldoc1 1056`, `ldoc2 1056`, `ldob14 3104`, `ldob16 3104` mV.
   The CCI2 controller exists in the base DTB but is disabled by the nuwa overlay (`fragment@45`), so only CCI0/CCI1 are used.
-- **CAMNOC BCM votes**: CN0 `0x60004001`, MM0 `0x60800200`, MM1 `0x60000001`; shared TCS 2 never touches `RSC_DRV_IRQ_ENABLE`.
-- **SMMU**: `SCR0.CLIENTPD` bit 0 = 1 selects global bypass; otherwise SIDs `0x800` and `0x820` share context bank `num_cb - 1`
-  (69) with unmasked top-down SMR allocation and no TLBSYNC.
+- **CAMNOC BCM votes**: CN0 `0x60004001`, MM0 `0x61000400` (DPU9 MNOC_HF floor), MM1 `0x60000001`; shared TCS 2 never touches `RSC_DRV_IRQ_ENABLE`.
+- **SMMU**: `SCR0.CLIENTPD` bit 0 = 1 selects global bypass; otherwise SIDs `0x800` and `0x820` use existing compatible mappings or a free low context bank
+  allocated bottom-up below USB (66) and TZ/HYP (67-68). SMRs remain unmasked, top-down, with no TLBSYNC.
+- **Power sequencing**: Iris and camera share MM1; last release retains MMCX/MXC and the MM0 floor. This driver
+  uses CSID/VFE Lite directly. There is no ICP firmware load or IPE0/BPS embedded CDM reset path to reorder.
 - **CSID/VFE sharing**: SM8550 has two lite engines. On nuwa wide+tele share `CSID_LITE0/VFE_LITE0`, front+ultra share
   `CSID_LITE1/VFE_LITE1`; the shared ping-pong DMA pool permits one streaming sensor at a time.
   `csidIrqDispatch` scans active streams for the matching CSID region; `CSID_LITE0/1` attach at INTID 637/408 with `edge=true`.

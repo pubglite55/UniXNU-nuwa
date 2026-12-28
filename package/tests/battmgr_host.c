@@ -100,6 +100,73 @@ static void load_port_cycle(ShengBattmgr *b, int32_t port, int32_t voltage_uv, u
     run_cycle(b);
 }
 
+static void test_status_heartbeat(void)
+{
+    ShengBattmgr b;
+    ShengBatterySnapshot s;
+    load_port_cycle(&b, 6, 8931000, 0, 0);
+    b.value[BmUsbMax] = 3000000;
+    sheng_battmgr_snapshot(&b, &s);
+    CHECK(s.adapter_mv == 9000 && b.value[BmUsbVoltage] == 8931000 && s.adapter_watts == 27);
+    CHECK(sheng_battmgr_should_notify_status(&b, &s, 0));
+    for (unsigned ms = 2070; ms < 30000; ms += 2070) {
+        b.value[BmUsbVoltage] = 8870000 + (int32_t)ms * 10;
+        b.value[BmCurrent] -= 19000;
+        b.value[BmTemperature]++;
+        sheng_battmgr_snapshot(&b, &s);
+        CHECK(!sheng_battmgr_should_notify_status(&b, &s, ms));
+    }
+    CHECK(!sheng_battmgr_should_notify_status(&b, &s, 29999));
+    CHECK(sheng_battmgr_should_notify_status(&b, &s, 30000));
+    CHECK(!sheng_battmgr_should_notify_status(&b, &s, 30001));
+    b.value[BmUsbVoltage] = 12003000;
+    sheng_battmgr_snapshot(&b, &s);
+    CHECK(s.adapter_mv == 12000 && sheng_battmgr_should_notify_status(&b, &s, 30002));
+    b.value[BmUsbMax] = 0;
+    b.value[BmUsbCurrent] = 1700000;
+    sheng_battmgr_snapshot(&b, &s);
+    CHECK(sheng_battmgr_should_notify_status(&b, &s, 30003));
+    b.value[BmUsbCurrent] = 1000000;  /* measured draw, not a new contract */
+    sheng_battmgr_snapshot(&b, &s);
+    CHECK(!sheng_battmgr_should_notify_status(&b, &s, 30004));
+    b.value[BmPowerMax] = 120;
+    b.value[BmPdVerified] = 1;
+    sheng_battmgr_snapshot(&b, &s);
+    CHECK(s.adapter_watts == 120 && sheng_battmgr_should_notify_status(&b, &s, 30005));
+    b.value[BmCapacity] = 10000;
+    sheng_battmgr_snapshot(&b, &s);
+    CHECK(s.charging && s.fully_charged && sheng_battmgr_should_notify_status(&b, &s, 30005));
+    b.value[BmStatus] = 4;
+    sheng_battmgr_snapshot(&b, &s);
+    CHECK(!s.charging && s.fully_charged && sheng_battmgr_should_notify_status(&b, &s, 30006));
+    b.value[BmUsbOnline] = 0;
+    sheng_battmgr_snapshot(&b, &s);
+    CHECK(!s.external && sheng_battmgr_should_notify_status(&b, &s, 30007));
+    CHECK(!sheng_battmgr_should_notify_status(&b, &s, 60006));
+    CHECK(sheng_battmgr_should_notify_status(&b, &s, 60007));
+
+    static const int pd[][2] = {{-1, 0}, {4400, 5000}, {5600, 5000}, {7249, 7000}, {7250, 7500},
+                                {8200, 9000}, {9800, 9000}, {11200, 12000}, {12800, 12000},
+                                {14200, 15000}, {15800, 15000}, {19000, 20000}, {21000, 20000}};
+    b.value[BmUsbOnline] = 1;
+    b.value[BmUsbAdapter] = 8;
+    for (unsigned i = 0; i < sizeof pd / sizeof pd[0]; ++i) {
+        b.value[BmUsbVoltage] = pd[i][0] * 1000;
+        sheng_battmgr_snapshot(&b, &s);
+        CHECK(s.adapter_mv == pd[i][1]);
+    }
+    b.value[BmUsbAdapter] = 1;
+    b.value[BmUsbVoltage] = 4599000;
+    sheng_battmgr_snapshot(&b, &s);
+    CHECK(s.adapter_mv == 4599);  /* an SDP's sag is not a PD contract */
+    b.value[BmUsbMax] = 900000;
+    sheng_battmgr_snapshot(&b, &s);
+    CHECK(sheng_battmgr_should_notify_status(&b, &s, 60008));
+    b.value[BmUsbVoltage] = 5001000;  /* 4 W -> 5 W by ADC rounding alone */
+    sheng_battmgr_snapshot(&b, &s);
+    CHECK(s.adapter_watts == 5 && !sheng_battmgr_should_notify_status(&b, &s, 60009));
+}
+
 int main(void)
 {
     ShengBattmgr b;
@@ -514,6 +581,7 @@ int main(void)
     sheng_battmgr_timeout(&b);
     CHECK(b.mtbf_write_result == -60 && b.mtbf_write_failures == 1 && b.mtbf_errors == mtbf_errors_before_write_timeout + 1 && b.mtbf_phase == 0 && !b.mtbf_in_flight);
 
+    test_status_heartbeat();
     printf("PASS battery manager: %u checks\n", checks);
     return 0;
 }

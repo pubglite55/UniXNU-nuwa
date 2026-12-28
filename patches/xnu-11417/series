@@ -77,6 +77,7 @@ zzyf-sheng-amp.patch
 zzyd-sheng-audio-addon-mount.patch
 source-storage-runtime.patch
 zzzz-sheng-ipados27-bringup.patch
+nuwa-iris-vt-kobj.patch
 vmwait-dyld-pager-source-release.patch
 zzzzzz-sheng-latency-trace.patch
 zzzzzzzz-sheng-exit-latency.patch

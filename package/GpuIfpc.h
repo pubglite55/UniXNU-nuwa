@@ -34,6 +34,8 @@
 #define SHENG_A740_PIPE_BV (2u << 12)
 
 /* GMU core register dword offsets (a6xx_gmu.xml, A6XX-A7XX). */
+#define SHENG_GMU_REG_GX_STATUS 0x1f8d0u
+#define SHENG_GMU_GX_OFF_MASK 0x3u
 #define SHENG_GMU_REG_KEEPALIVE 0x1f8c3u
 #define SHENG_GMU_REG_AO_AHB_FENCE_CTRL 0x23b10u
 #define SHENG_GMU_REG_AHB_FENCE_STATUS 0x23b13u
@@ -217,22 +219,27 @@ static inline bool sheng_gpu_ifpc_runtime_enabled(bool wanted, unsigned preempt_
     return wanted && (preempt_mode == 1u || preempt_mode == 2u) && gpu_perf != 1u;
 }
 
-/* Load-gated IFPC keepalive thresholds: pause IFPC (hold GMU_OOB_GPU_SET and bypass
- * fenced CP_RB_WPTR writes) during active 3D rendering so the 300 us GMU IFPC hysteresis
- * does not collapse/restore GX between back-to-back submits, and release OOB once idle
- * at floor for >= 200 ms or immediately on panel_off. */
+/* Load-gated IFPC keepalive thresholds: pause IFPC (hold GMU_OOB_GPU_SET) during active
+ * 3D rendering so the 300 us GMU IFPC hysteresis does not collapse/restore GX between
+ * back-to-back submits, and resume IFPC once completely idle at floor for >= 200 ms,
+ * under sustained light compositor load (cur_level <= 2 && busy_pm < 80) for >= 500 ms,
+ * or immediately on panel_off. */
 #define SHENG_GPU_IFPC_PAUSE_LEVEL 5u
 #define SHENG_GPU_IFPC_PAUSE_BUSY_PM 250u
 #define SHENG_GPU_IFPC_RESUME_BUSY_PM 100u
 #define SHENG_GPU_IFPC_RESUME_QUIET_NS 200000000ull
+#define SHENG_GPU_IFPC_LIGHT_MAX_LEVEL 2u
+#define SHENG_GPU_IFPC_LIGHT_BUSY_PM 80u
+#define SHENG_GPU_IFPC_RESUME_LIGHT_NS 500000000ull
 
-static inline int sheng_gpu_ifpc_should_pause(
+static inline int sheng_gpu_ifpc_should_pause_ex(
     unsigned cur_level,
     unsigned floor_level,
     uint32_t busy_pm,
     int active_render,
     int panel_off,
     uint64_t quiet_ns,
+    uint64_t light_ns,
     int currently_paused)
 {
     if (panel_off) return 0;
@@ -245,7 +252,132 @@ static inline int sheng_gpu_ifpc_should_pause(
         quiet_ns >= SHENG_GPU_IFPC_RESUME_QUIET_NS) {
         return 0;
     }
+    if (!active_render && cur_level <= SHENG_GPU_IFPC_LIGHT_MAX_LEVEL &&
+        busy_pm < SHENG_GPU_IFPC_LIGHT_BUSY_PM &&
+        light_ns >= SHENG_GPU_IFPC_RESUME_LIGHT_NS) {
+        return 0;
+    }
     return 1;
+}
+
+static inline int sheng_gpu_ifpc_should_pause(
+    unsigned cur_level,
+    unsigned floor_level,
+    uint32_t busy_pm,
+    int active_render,
+    int panel_off,
+    uint64_t quiet_ns,
+    int currently_paused)
+{
+    return sheng_gpu_ifpc_should_pause_ex(
+        cur_level, floor_level, busy_pm, active_render, panel_off,
+        quiet_ns, 0ull, currently_paused);
+}
+
+/* All transitions run under the IFPC lock. A holder owns one reference, not
+ * the lock, across GX access. A failed SET (including ACK timeout) must be
+ * unwound before a subsequent holder can attempt another SET. */
+typedef struct sheng_gpu_ifpc_state {
+    uint32_t oob_refcount;
+    bool load_paused_oob;
+} sheng_gpu_ifpc_state_t;
+
+static inline int sheng_gpu_ifpc_oob_acquire_locked(
+    sheng_gpu_ifpc_state_t *st, int (*set)(void *), void (*clear)(void *), void *cookie)
+{
+    if (!st || !set || !clear || st->oob_refcount == UINT32_MAX) return -1;
+    if (st->oob_refcount == 0u && set(cookie) != 0) {
+        clear(cookie);
+        return -2;
+    }
+    ++st->oob_refcount;
+    return 0;
+}
+
+static inline void sheng_gpu_ifpc_oob_release_locked(
+    sheng_gpu_ifpc_state_t *st, void (*clear)(void *), void *cookie)
+{
+    if (st && clear && st->oob_refcount && --st->oob_refcount == 0u) clear(cookie);
+}
+
+/* A sticky drop reports a prior write; only live AO fence and power/clock
+ * state can authorize GX MMIO after an acknowledged OOB. */
+static inline int sheng_gpu_ifpc_gx_live_ready(
+    const struct sheng_gpu_ifpc_ops *ops,
+    void *cookie)
+{
+    if (!ops || !ops->read_gmu || !ops->delay_us) return -1;
+    const int fence_rc = sheng_gpu_ifpc_irq_poll_fence(ops, cookie);
+    if (fence_rc != 0) return fence_rc;
+    uint32_t gx = SHENG_GMU_GX_OFF_MASK;
+    if (ops->read_gmu(cookie, SHENG_GMU_REG_GX_STATUS, &gx) != 0) return -2;
+    if ((gx & SHENG_GMU_GX_OFF_MASK) != 0u) return -3;
+    return 0;
+}
+
+struct sheng_gpu_ifpc_guard_ops {
+    const struct sheng_gpu_ifpc_ops *base;
+    int (*write_gmu)(void *, uint32_t, uint32_t);
+    int (*oob_acquire)(void *);
+    void (*oob_release)(void *);
+};
+
+/* CP_RB_WPTR alone can request auto-wake through a closed fence. The write
+ * that triggered wake may have been discarded even if DROP reads clear.
+ * Check both registers after every kick. Never W1C the preemption bit. */
+static inline int sheng_gpu_ifpc_kick(const struct sheng_gpu_ifpc_guard_ops *ops,
+    void *cookie, uint32_t reg, uint32_t value, int retry)
+{
+    const struct sheng_gpu_ifpc_ops *base = ops->base;
+    uint32_t status = 0, ctrl = 0;
+    if (retry) {
+        if (ops->write_gmu(cookie, SHENG_GMU_REG_AHB_FENCE_STATUS_CLR, 1u)) return -2;
+        base->barrier(cookie);
+    }
+    if (base->write_gpu(cookie, reg, value)) return -2;
+    base->barrier(cookie);
+    if (base->read_gmu(cookie, SHENG_GMU_REG_AHB_FENCE_STATUS, &status) ||
+        base->read_gmu(cookie, SHENG_GMU_REG_AO_AHB_FENCE_CTRL, &ctrl)) return -2;
+    return (status & 1u) || ctrl ? -3 : 0;
+}
+
+static inline int sheng_gpu_ifpc_fenced_write_safe(const struct sheng_gpu_ifpc_guard_ops *ops,
+    void *cookie, uint32_t reg, uint32_t value, uint32_t *retries_out)
+{
+    if (retries_out) *retries_out = 0;
+    if (!ops || !ops->base || !ops->write_gmu || !ops->base->write_gpu ||
+        !ops->base->read_gmu || !ops->base->barrier || !ops->base->delay_us ||
+        !ops->oob_acquire || !ops->oob_release) return -1;
+    const struct sheng_gpu_ifpc_ops *base = ops->base;
+    int rc = sheng_gpu_ifpc_kick(ops, cookie, reg, value, 0);
+    uint32_t retries = 0;
+    /* At most four 500 us auto-wake windows. Re-trigger on a slow wake;
+     * if still gated at 2 ms, force an acknowledged wake before retrying. */
+    for (unsigned round = 0; rc == -3 && round < 4u; ++round) {
+        unsigned poll = 0;
+        for (; poll < 50u; ++poll) {
+            uint32_t ctrl = 0, gx = 0;
+            if (base->read_gmu(cookie, SHENG_GMU_REG_AO_AHB_FENCE_CTRL, &ctrl) ||
+                base->read_gmu(cookie, SHENG_GMU_REG_GX_STATUS, &gx)) return -2;
+            if (!ctrl && !(gx & SHENG_GMU_GX_OFF_MASK)) break;
+            base->delay_us(cookie, 10u);
+        }
+        if (round == 3u && poll == 50u) break;
+        ++retries;
+        if (retries_out) *retries_out = retries;
+        rc = sheng_gpu_ifpc_kick(ops, cookie, reg, value, 1);
+    }
+    if (rc != -3) return rc;
+    if (ops->oob_acquire(cookie)) return -3;
+    for (unsigned attempt = 0; attempt < 2u && rc == -3; ++attempt) {
+        rc = sheng_gpu_ifpc_gx_live_ready(base, cookie);
+        if (rc != 0) break;
+        ++retries;
+        if (retries_out) *retries_out = retries;
+        rc = sheng_gpu_ifpc_kick(ops, cookie, reg, value, 1);
+    }
+    ops->oob_release(cookie);
+    return rc;
 }
 
 #endif /* SHENG_GPU_IFPC_H */

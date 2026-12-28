@@ -455,7 +455,7 @@ int main(void)
     }
     /* Exact BCM one-hot votes (CN0 / MM0 / MM1) */
     assert(rpmh_log_has(&hw, 0x31100U, 0x60004001U));
-    assert(rpmh_log_has(&hw, 0x31200U, 0x60800200U));
+    assert(rpmh_log_has(&hw, 0x31200U, 0x61000400U));
     assert(rpmh_log_has(&hw, 0x31300U, 0x60000001U));
 
     /* nuwa MCLK1..4 = 19.2 MHz from BI_TCXO (src 0, hid 1) */
@@ -599,7 +599,7 @@ int main(void)
     assert(qcom_cam_pipeline_attach_dma(&pipe, 3U, buf0, pa0, buf1, pa1, dma_sz, 1) == -4);
     assert(qcom_cam_pipeline_start(&pipe, 2U) == 0);
     assert(pipe.streams[2].streaming == 1 && pipe.sensors_awake == 1U);
-    assert(pipe.smmu_cb == 69U);
+    assert(pipe.smmu_cb == 0U);
     assert(gSmmu[(0x0800U + 4U * 102U) / 4U] == 0x80000800U);
     assert(gSmmu[(0x0800U + 4U * 101U) / 4U] == 0x80000820U);
     assert(gSmmu[(0x0800U + 4U * 9U) / 4U] == 0U);

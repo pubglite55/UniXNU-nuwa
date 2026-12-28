@@ -3,9 +3,9 @@ index bbc5d69..7b90ee9 100644
 --- a/bsd/kern/kern_memorystatus.c
 +++ b/bsd/kern/kern_memorystatus.c
 @@ -1968,6 +1968,13 @@ initialize_entitled_max_task_limit()
- 
+
  #endif /* CONFIG_JETSAM */
- 
+
 +/*
 + * nuwa: NativeAdrenoMetal + Turnip runtime raises baseline widget/daemon
 + * footprint to ~47-68 MB; floor positive per-process memlimits to avoid
@@ -13,18 +13,18 @@ index bbc5d69..7b90ee9 100644
 + * Override or disable (=0) via boot-arg jetsam-min-mb=<MB>.
 + */
 +static int32_t memorystatus_min_memlimit_mb = 128;
- 
+
  __private_extern__ void
  memorystatus_init(void)
 @@ -2033,6 +2040,9 @@ memorystatus_init(void)
  		PE_get_default("kern.jetsam_idle_snapshot", &memorystatus_idle_snapshot, sizeof(memorystatus_idle_snapshot));
  	}
- 
+
 +	PE_parse_boot_argn("jetsam-min-mb", &memorystatus_min_memlimit_mb,
 +	    sizeof(memorystatus_min_memlimit_mb));
 +
  	memorystatus_sysproc_aging_aggr_pages = (unsigned int)MEMSTAT_PERCENT_TOTAL_PAGES(MEMORYSTATUS_AGGR_SYSPROC_AGING_PERCENTAGE);
- 
+
  	if (max_mem <= MEMORYSTATUS_SMALL_MEMORY_THRESHOLD) {
 @@ -3167,6 +3177,20 @@ memstat_set_memlimits_locked(proc_t p, int32_t active_limit,
  	if (default_inactive_limit && inactive_limit == default_inactive_limit) {
@@ -47,3 +47,52 @@ index bbc5d69..7b90ee9 100644
  #if DEVELOPMENT || DEBUG
  	if (p->p_memlimit_increase) {
  		/* Apply memlimit increase (for testing with overlay roots) */
+diff --git a/bsd/kern/kern_exit.c b/bsd/kern/kern_exit.c
+--- a/bsd/kern/kern_exit.c
++++ b/bsd/kern/kern_exit.c
+@@ -1912,6 +1912,32 @@ proc_handle_critical_exit(proc_t p, int rv)
+ 	}
+ }
+
++/* Separate per-boot budgets so extension churn cannot drown out the UI processes. */
++static bool
++nuwa_should_log_ui_exit(proc_t p, int rv)
++{
++	static uint32_t ui_logged, extension_logged;
++	const char *name = p->p_name;
++	if (!strcmp(name, "chronod") || !strcmp(name, "backboardd")) {
++		return true; /* Existing bring-up diagnostics. */
++	}
++	if (!strcmp(name, "SpringBoard") || !strcmp(name, "iconservicesagent") ||
++	    !strcmp(name, "InputUI") || !strcmp(name, "kbd") || !strcmp(name, "Spotlight")) {
++		return os_atomic_inc_orig(&ui_logged, relaxed) < 128;
++	}
++	if (!WIFSIGNALED(rv) || (!strnstr(name, "Widget", sizeof(p->p_name)) &&
++	    !strnstr(name, "Poster", sizeof(p->p_name)))) {
++		return false;
++	}
++	os_reason_t reason = p->p_exit_reason;
++	if (WTERMSIG(rv) == SIGKILL && (!reason || (reason->osr_namespace == OS_REASON_JETSAM &&
++	    (reason->osr_code == JETSAM_REASON_MEMORY_IDLE_EXIT ||
++	    reason->osr_code == JETSAM_REASON_MEMORY_LONGIDLE_EXIT)))) {
++		return false;
++	}
++	return os_atomic_inc_orig(&extension_logged, relaxed) < 6;
++}
++
+ void
+ proc_prepareexit(proc_t p, int rv, boolean_t perf_notify)
+ {
+@@ -1944,9 +1970,10 @@ proc_prepareexit(proc_t p, int rv, boolean_t perf_notify)
+ 	}
+
+ 	/* Bring-up: why the home-screen processes exit (the abort message travels in the exit reason). */
+-	if (!strcmp(p->p_name, "chronod") || !strcmp(p->p_name, "backboardd") || !strcmp(p->p_name, "SpringBoard")) {
++	if (nuwa_should_log_ui_exit(p, rv)) {
+ 		char *desc = p->p_exit_reason ? exit_reason_get_string_desc(p->p_exit_reason) : NULL;
+-		printf("sheng-exit: %s[%d] status 0x%x reason ns %u code 0x%llx: %s\n", p->p_name, proc_getpid(p), rv,
++		printf("sheng-exit: %s[%d] status 0x%x sig %d reason ns %u code 0x%llx: %s\n",
++		    p->p_name, proc_getpid(p), rv, WIFSIGNALED(rv) ? WTERMSIG(rv) : 0,
+ 		    p->p_exit_reason ? p->p_exit_reason->osr_namespace : 0,
+ 		    p->p_exit_reason ? (unsigned long long)p->p_exit_reason->osr_code : 0ULL, desc ? desc : "(no description)");
+ 	}

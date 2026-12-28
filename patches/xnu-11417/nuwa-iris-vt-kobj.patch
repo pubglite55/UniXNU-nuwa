@@ -1,0 +1,55 @@
+Limit Iris VideoToolbox to its actual arm64 transport RPCs on an already
+opened connection. Do not use the wildcard published by VtParavirt for
+service open or property changes. Keep the existing AGX map/unmap policy.
+
+diff --git a/iokit/Kernel/IOUserClient.cpp b/iokit/Kernel/IOUserClient.cpp
+--- a/iokit/Kernel/IOUserClient.cpp
++++ b/iokit/Kernel/IOUserClient.cpp
+@@ -4358,9 +4358,10 @@ native_sandbox_grant(IOService * service)
+ 	if (!list) {
+ 		return false;
+ 	}
+-	/* "*": every process that opens the service (the GPU: every Metal client runs the driver's plugin, no name list). */
++	/* Iris uses the normal service and client checks, not the GPU wildcard. */
+ 	if (list->isEqualTo("*")) {
+-		return true;
++		return strcmp(service->getMetaClass()->getClassName(),
++		           "AppleVideoToolboxParavirtualizationDriver") != 0;
+ 	}
+ 	proc_selfname(name, sizeof(name));
+ 	for (const char * at = list->getCStringNoCopy(); *at;) {
+diff --git a/osfmk/device/iokit_rpc.c b/osfmk/device/iokit_rpc.c
+--- a/osfmk/device/iokit_rpc.c
++++ b/osfmk/device/iokit_rpc.c
+@@ -130,21 +130,27 @@ iokit_lookup_connect_port(
+ 	return iokit_lookup_io_object(port, IKOT_IOKIT_CONNECT);
+ }
+
+-/* io_connect_map_memory_into_task (2863) and io_connect_unmap_memory_from_task (2864) on the native GPU driver's user client:
+- * allowed past the sandbox's kobject filter (ipc_kobject_server_internal). Any other routine or object: false. */
++/* IDs from 11417 device.defs. The optional Iris driver checks the concrete
++ * AppleVideoToolboxParavirtualizationUserClient type, not a service property. */
+ extern boolean_t native_adreno_connect_granted(io_object_t obj);
++extern boolean_t native_vt_connect_granted(io_object_t obj) __attribute__((weak_import));
+ boolean_t native_kobj_map_grant(ipc_port_t port, mach_msg_id_t msgh_id);
+ boolean_t
+ native_kobj_map_grant(ipc_port_t port, mach_msg_id_t msgh_id)
+ {
+-	if ((msgh_id != 2863 && msgh_id != 2864) || !IP_VALID(port) || ip_kotype(port) != IKOT_IOKIT_CONNECT) {
++	const bool gpu_map = msgh_id == 2863 || msgh_id == 2864;
++	/* io_service_close, io_connect_method, io_connect_set_notification_port_64 */
++	const bool vt_rpc = msgh_id == 2816 || msgh_id == 2865 || msgh_id == 2867;
++	if ((!gpu_map && (!vt_rpc || !native_vt_connect_granted)) ||
++	    !IP_VALID(port) || ip_kotype(port) != IKOT_IOKIT_CONNECT) {
+ 		return FALSE;
+ 	}
+ 	io_object_t obj = iokit_lookup_connect_port(port);
+ 	if (!obj) {
+ 		return FALSE;
+ 	}
+-	boolean_t granted = native_adreno_connect_granted(obj);
++	boolean_t granted = gpu_map ? native_adreno_connect_granted(obj) :
++	    native_vt_connect_granted(obj);
+ 	iokit_remove_connect_reference(obj);
+ 	return granted;
+ }

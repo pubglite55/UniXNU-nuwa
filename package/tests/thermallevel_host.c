@@ -182,6 +182,10 @@ static void test_multi_handheld(void) {
   groups[THERMAL_GROUP_OTHER] = 55000;
   struct thermal_level_ext_input in = {38900, THERMAL_NONE, 1000000000ull};
   assert(thermal_level_step_multi(&s, &ext, groups, 1, ++samples, &in) == THERMAL_LEVEL_NOMINAL);
+  /* A cool USB plug-in can report maximum BATT_CHG_CTRL_LIM. It is not system thermal pressure. */
+  in.charger_level = 15;
+  assert(thermal_level_step_multi(&s, &ext, groups, 1, ++samples, &in) == THERMAL_LEVEL_NOMINAL);
+  assert(ext.reading[THERMAL_LEVEL_EXT_CHG] == 15 && ext.crossed[THERMAL_LEVEL_EXT_CHG] == 0);
   in.batt_mc = 39000;
   assert(thermal_level_step_multi(&s, &ext, groups, 1, ++samples, &in) == THERMAL_LEVEL_MODERATE);
   in.batt_mc = 42000;

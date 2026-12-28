@@ -18,6 +18,7 @@ EXPECTED_PATCHES = (
     '0004-ios18-camera-photos-xr10-and-compressed-fixes.patch',
     '0005-nil-texture-diagnostics.patch',
     '0006-ios18-ycbcr500-rgba-shadow.patch',
+    '0007-ios18-ycbcr-420-swizzle-and-520-srgb.patch',
 )
 
 
@@ -400,6 +401,17 @@ def main():
         'nmv2-ycbcr500-rgba',
     ):
         require(needle in t6, f'0006 missing expected token: {needle}')
+
+    t7 = patch_texts[EXPECTED_PATCHES[6]]
+    for needle in (
+        'case NM_FMT_YCBCR_420V:',
+        'case NM_FMT_YCBCR_420F:',
+        'case NM_FMT_YCBCR_P010:',
+        'A6XX_TEX_Z',
+        'expected_ycbcr_swiz',
+        'rawMtlFmt == 520u',
+    ):
+        require(needle in t7, f'0007 missing expected token: {needle}')
 
     board = tomllib.loads((ROOT / 'board.toml').read_text(encoding='utf-8'))
     require(board['payload']['runtime'].get('gpu_backend') == 'native',

@@ -410,15 +410,10 @@ static bool hex_to_hw6(NSString *hex, uint8_t out[6]) {
     return true;
 }
 
-static bool hw6_from_state(uint8_t out[6], std::string *guid_upper_out = nullptr) {
-    id state = read_parent_state();
-    if (![state isKindOfClass:[NSDictionary class]]) {
-        (void)fetch_loopback_json(6969u, "/store", 12);
-        state = read_parent_state();
-    }
+static bool hw6_from_state_dict(id state, uint8_t out[6], std::string *guid_upper_out) {
     if (![state isKindOfClass:[NSDictionary class]]) return false;
     NSDictionary *d = (NSDictionary *)state;
-    for (NSString *key in @[@"store_guid", @"hw_hex", @"device_id"]) {
+    for (NSString *key in @[@"store_guid", @"guid", @"hw_hex", @"device_id"]) {
         id value = d[key];
         if ([value isKindOfClass:[NSString class]] && hex_to_hw6((NSString *)value, out)) {
             if (guid_upper_out) {
@@ -431,6 +426,15 @@ static bool hw6_from_state(uint8_t out[6], std::string *guid_upper_out = nullptr
         }
     }
     return false;
+}
+
+static bool hw6_from_state(uint8_t out[6], std::string *guid_upper_out = nullptr) {
+    if (hw6_from_state_dict(read_parent_state(), out, guid_upper_out)) return true;
+    NSDictionary *kb = fetch_loopback_json(6969u, "/kbsync?dsid=1", 12);
+    if (hw6_from_state_dict(kb, out, guid_upper_out)) return true;
+    if (hw6_from_state_dict(read_parent_state(), out, guid_upper_out)) return true;
+    (void)fetch_loopback_json(6969u, "/store", 12);
+    return hw6_from_state_dict(read_parent_state(), out, guid_upper_out);
 }
 
 static void load_enroll_limits_locked(void) {

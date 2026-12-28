@@ -22,6 +22,18 @@ enum {
     NUWA_FTM5_RECOVER_COOLDOWN = 500,   /* ~2s minimum between watchdog recoveries */
 };
 
+/* SM8550 apps RSC: TCS 0/1 belong to WLAN/ADSP, 2 is shared active, 3 is sleep.
+ * Only the ADSP interrupt is serviced; touch must never enable bit 2. */
+#define NUWA_FTM5_RPMH_TCS 2u
+
+static inline uint32_t nuwa_ftm5_irq_enable(uint32_t current) {
+    return current & ~(1u << NUWA_FTM5_RPMH_TCS);
+}
+
+static inline int nuwa_ftm5_tcs_idle(uint32_t status, uint32_t control, uint32_t enabled) {
+    return (status & 1u) && !control && !enabled;
+}
+
 enum nuwa_ftm5_recover_tier {
     NUWA_FTM5_TIER_REARM = 0,
     NUWA_FTM5_TIER_SPI4 = 1,

@@ -3,14 +3,16 @@ and track active GPU render client leases (250 ms lock-free seqlock table)
 for Prime core reservation and GpuPowerProbe/ArmCpu render-state consumers.
 Background threads (role < 3, sched_pri <= 20, or <= 10 during an active GPU
 render lease) stay off Prime CPU 7 when any other idle CPU exists.
-Backported cleanly to xnu-11417 without xnu-12377 sched_clutch or struct thread ABI changes.
+On arm64, sched_rt_avoid_cpu0=0 disables boot-core avoidance. RT work on the
+P cluster prefers X3 (7), then A715 (3-4). sheng_sched_low_power=1 steers
+normal-priority and lower work to idle A710s (5-6) before using Prime.
+All placement is local to xnu-11417 sched_prim.c; no thread or clutch ABI change.
 
 diff --git a/osfmk/kern/sched_prim.c b/osfmk/kern/sched_prim.c
-index e48077a..ceae39c 100644
 --- a/osfmk/kern/sched_prim.c
 +++ b/osfmk/kern/sched_prim.c
-@@ -277,6 +277,246 @@ TUNABLE_DEV_WRITEABLE(int, safe_fixed_multiplier, "safe_fixed_multiplier", SAFE_
- 
+@@ -277,6 +277,265 @@ TUNABLE_DEV_WRITEABLE(int, safe_fixed_multiplier, "safe_fixed_multiplier", SAFE_
+
  #define         MAX_POLL_QUANTA                 2
  TUNABLE(int, max_poll_quanta, "poll", MAX_POLL_QUANTA);
 +TUNABLE(int, sheng_edge_prime_cpu, "edge-prime-cpu", -1);
@@ -148,6 +150,25 @@ index e48077a..ceae39c 100644
 +}
 +
 +#if __AMP__
++/* Writable so a board power policy can update the boot default atomically. */
++TUNABLE_WRITEABLE(uint32_t, sheng_sched_low_power, "sheng_sched_low_power", 0);
++
++static inline uint64_t
++sheng_low_power_idle_map(processor_set_t pset, thread_t thread, uint64_t idle_map)
++{
++	if (pset->pset_type != PSET_AMP_P || sheng_edge_prime_cpu != 7 ||
++	    thread->sched_pri > BASEPRI_DEFAULT || !os_atomic_load(&sheng_sched_low_power, relaxed)) {
++		return 0;
++	}
++	/* Retain perfcontrol's exclusions; never force a busy or offline core. */
++	uint64_t eligible = idle_map & ~pset->perfcontrol_cpu_migration_bitmask;
++	if (eligible == 0) {
++		eligible = idle_map;
++	}
++	const uint64_t a710 = eligible & 0x60ULL; /* CPUs 5-6 */
++	return a710 != 0 ? a710 : (eligible & ~(1ULL << 7));
++}
++
 +static inline bool
 +sheng_sched_tid_is_gpu_render(uint64_t tid, uint64_t now)
 +{
@@ -253,16 +274,44 @@ index e48077a..ceae39c 100644
 +	}
 +	return lsb_first(map);
 +}
- 
+
  #define         SCHED_POLL_YIELD_SHIFT          4               /* 1/16 */
  int             sched_poll_yield_shift = SCHED_POLL_YIELD_SHIFT;
-@@ -5836,6 +6063,32 @@ choose_processor(
+@@ -2230,14 +2489,18 @@ sched_vm_group_maintenance(void)
+ 	simple_unlock(&sched_vm_group_list_lock);
+ }
+
+-#if defined(__x86_64__)
++#if defined(__x86_64__) || defined(__arm64__)
+ #define SCHED_AVOID_CPU0 1
+ #else
+ #define SCHED_AVOID_CPU0 0
+ #endif
+
+ int sched_allow_rt_smt = 1;
++#if defined(__arm64__)
++TUNABLE_WRITEABLE(int, sched_avoid_cpu0, "sched_rt_avoid_cpu0", SCHED_AVOID_CPU0);
++#else
+ int sched_avoid_cpu0 = SCHED_AVOID_CPU0;
++#endif
+ int sched_allow_rt_steal = 1;
+ int sched_backup_cpu_timeout_count = 5; /* The maximum number of 10us delays to wait before using a backup cpu */
+
+@@ -5836,6 +6099,40 @@ choose_processor(
  					 * that needn't be avoided, don't continue running on the same core.
  					 */
  					if (!(bit_test(processor->processor_set->perfcontrol_cpu_migration_bitmask, processor->cpu_id) && non_avoided_idle_map != 0)) {
 +#if __AMP__
 +						if (pset->pset_type == PSET_AMP_P && sheng_edge_prime_cpu >= 0 && sheng_edge_prime_cpu < 64 &&
 +						    thread->sched_pri < BASEPRI_RTQUEUES) {
++							const uint64_t low_power = sheng_low_power_idle_map(pset, thread, idle_map);
++							if (low_power != 0) {
++								if (bit_test(low_power, processor->cpu_id)) {
++									return processor;
++								}
++								processor = PROCESSOR_NULL;
++								break;
++							}
 +							const uint64_t prime_bit = 1ULL << sheng_edge_prime_cpu;
 +							const uint32_t role = sheng_sched_thread_prime_role(thread);
 +							const uint64_t avail_idle = non_avoided_idle_map != 0 ? non_avoided_idle_map : idle_map;
@@ -289,7 +338,20 @@ index e48077a..ceae39c 100644
  						return processor;
  					}
  				}
-@@ -5985,10 +6230,7 @@ no_available_cpus:
+@@ -5978,6 +6275,12 @@ no_available_cpus:
+ 		 */
+ 		uint64_t idle_map = (pset->cpu_state_map[PROCESSOR_IDLE] & pset->recommended_bitmask);
+ 		uint64_t preferred_idle_map = idle_map & pset->perfcontrol_cpu_preferred_bitmask;
++#if __AMP__
++		uint64_t low_power = sheng_low_power_idle_map(pset, thread, idle_map);
++		if (low_power != 0) {
++			preferred_idle_map = (preferred_idle_map & low_power) != 0 ? (preferred_idle_map & low_power) : low_power;
++		}
++#endif
+
+ 		/* there shouldn't be a pending AST if the processor is idle */
+ 		assert((idle_map & pset->pending_AST_URGENT_cpu_mask) == 0);
+@@ -5985,10 +6288,7 @@ no_available_cpus:
  		/*
  		 * Look at the preferred cores first.
  		 */
@@ -301,7 +363,7 @@ index e48077a..ceae39c 100644
  		if (cpuid >= 0) {
  			processor = processor_array[cpuid];
  			pset->cpu_preferred_last_chosen = cpuid;
-@@ -6000,10 +6242,7 @@ no_available_cpus:
+@@ -6000,10 +6300,7 @@ no_available_cpus:
  		 */
  		if (pset->perfcontrol_cpu_migration_bitmask != 0) {
  			uint64_t non_avoided_idle_map = idle_map & ~pset->perfcontrol_cpu_migration_bitmask;
@@ -313,7 +375,7 @@ index e48077a..ceae39c 100644
  			if (cpuid >= 0) {
  				processor = processor_array[cpuid];
  				pset->cpu_preferred_last_chosen = cpuid;
-@@ -6014,7 +6253,7 @@ no_available_cpus:
+@@ -6014,7 +6311,7 @@ no_available_cpus:
  		/*
  		 * Fall back to any remaining idle cores if none of the preferred ones and non-avoided ones are available.
  		 */
@@ -322,3 +384,60 @@ index e48077a..ceae39c 100644
  		if (cpuid >= 0) {
  			processor = processor_array[cpuid];
  			return processor;
+@@ -10081,6 +10378,29 @@
+
+ #endif /* CONFIG_SCHED_EDGE */
+
++/* Only rank CPUs already selected by XNU; keep CPU0 as a last resort. */
++static inline cpumap_t
++sheng_rt_preferred_map(processor_set_t pset, cpumap_t map)
++{
++#if defined(__arm64__)
++	if (sched_avoid_cpu0 && (map & ~1ULL) != 0) {
++		bit_clear(map, 0);
++	}
++#if __AMP__
++	if (pset->pset_type == PSET_AMP_P) {
++		if (bit_test(map, 7)) {
++			return 1ULL << 7;
++		}
++		if (map & 0x18ULL) { /* A715: CPUs 3-4 */
++			return map & 0x18ULL;
++		}
++	}
++#endif
++#endif
++	(void)pset;
++	return map;
++}
++
+ /* pset is locked */
+ static bool
+ processor_is_fast_track_candidate_for_realtime_thread(processor_set_t pset, processor_t processor)
+@@ -10094,7 +10414,7 @@ processor_is_fast_track_candidate_for_realtime_thread(processor_set_t pset, processor_t processor)
+
+ 	cpumap_t fasttrack_map = pset_available_cpumap(pset) & ~pset->pending_AST_URGENT_cpu_mask & ~pset->realtime_map;
+
+-	return bit_test(fasttrack_map, cpuid);
++	return bit_test(sheng_rt_preferred_map(pset, fasttrack_map), cpuid);
+ }
+
+ #if CONFIG_SCHED_SMT
+@@ -10239,7 +10559,7 @@ choose_processor_for_realtime_thread(processor_set_t pset, processor_t skip_processor, bool skip_spills)
+ 		cpu_map &= ~pset->rt_pending_spill_cpu_mask;
+ 	}
+
+-	int rotid = lsb_first(cpu_map);
++	int rotid = lsb_first(sheng_rt_preferred_map(pset, cpu_map));
+ 	if (rotid >= 0) {
+ 		return processor_array[rotid];
+ 	}
+@@ -10252,7 +10572,7 @@ choose_processor_for_realtime_thread(processor_set_t pset, processor_t skip_processor, bool skip_spills)
+ 	 */
+ 	cpumap_t non_realtime_map = pset_available_cpumap(pset) & ~pset->realtime_map;
+ 	if (bit_count(non_realtime_map) > rt_runq_count(pset)) {
+-		cpu_map = non_realtime_map;
++		cpu_map = sheng_rt_preferred_map(pset, non_realtime_map);
+ 		assert(cpu_map != 0);
+ 		int cpuid = bit_first(cpu_map);
+ 		assert(cpuid >= 0);

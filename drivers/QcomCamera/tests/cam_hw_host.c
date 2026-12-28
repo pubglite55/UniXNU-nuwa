@@ -167,7 +167,7 @@ int main(void)
     /* Verify icc-sm8550.c / bcm-voter.c encodings: CN0 (one-hot keepalive), MM0 (BW), MM1 (one-hot) */
     assert(hw.bcm_cnt == 3U);
     assert(hw.bcm_data[0] == 0x60004001U);
-    assert(hw.bcm_data[1] == 0x60800200U);
+    assert(hw.bcm_data[1] == 0x61000400U);
     assert(hw.bcm_data[2] == 0x60000001U);
 
     /* 3. Verify mainline-exact CSI3PHYTIMER (PLL0_EVEN/1.5 => src=2, hid=2) and CSI4PHYTIMER (PLL0_ODD/1 => src=3, hid=1) */

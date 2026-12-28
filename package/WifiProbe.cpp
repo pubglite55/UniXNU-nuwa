@@ -86,7 +86,7 @@ char native_wifi_text[512][112]; volatile uint32_t native_wifi_text_n;
 // The same messages of level 6 and below (notices, warnings, errors) in a ring of their own, which the driver's debug lines do not push out.
 char native_wifi_note[128][112]; volatile uint32_t native_wifi_note_n;
 // T2 PCIe ASPM L1 telemetry: [0] ready, [1] supported, [2] enabled, [3] rc_lnkcap, [4] ep_lnkcap, [5] rc_lnkctl<<16 | ep_lnkctl.
-// Firmware load clears ASPM (endpointLinkSetup). L1 is opt-in after MSI attach via boot-arg wifi-aspm=1.
+// Firmware load clears ASPM (endpointLinkSetup). wifi-aspm=0 overrides the board's L1 default.
 volatile uint32_t native_wifi_aspm[6];}
 
 extern kmod_info_t g_kernel_kmod_info;
@@ -1299,7 +1299,8 @@ void wifiStack(volatile uint32_t *m, uint64_t barBytes) {
     nw_wifi_irq_mode(gMsiAttached);
     pLog(6, msi ? "wifi: MSI line not attached, polling" : "wifi: MSI line attached (SPI 141), sleeping between interrupts");
     if (msi) native_wifi_logf(4, "wifi: MSI attach result %d", msi);
-    // ASPM stays off through firmware load (endpointLinkSetup). Opt in only after MSI is up.
+    // nw_wifi_start returns at stage 2; the firmware and station finish on nw_wifi_step.
+    // Do not program L1 until stage 4, and never in polling mode.
     if (!gAspmLock) gAspmLock = IOLockAlloc();
     if (gAspmLock && gCfg && gDbi && gPcieCap) {
         IOLockLock(gAspmLock);
@@ -1313,12 +1314,6 @@ void wifiStack(volatile uint32_t *m, uint64_t barBytes) {
         native_wifi_aspm[5] = ((gDbi[kLinkControl / 4] & 0xffffu) << 16) | (gCfg[(gPcieCap + 0x10) / 4] & 0xffffu);
         __atomic_store_n(&gAspmSupported, (uint32_t)sup, __ATOMIC_RELEASE);
         __atomic_store_n(&gAspmReady, 1u, __ATOMIC_RELEASE);
-        uint32_t wantAspm = 0u;
-        PE_parse_boot_argn("wifi-aspm", &wantAspm, sizeof wantAspm);
-        if (wantAspm != 0u && gMsiAttached && sup) {
-            (void)applyWifiAspmLocked(true);
-            native_wifi_logf(6, "wifi: PCIe ASPM L1 enabled (rc/ep=%08x)", native_wifi_aspm[5]);
-        }
         IOLockUnlock(gAspmLock);
     }
     uint64_t nextReport = 0, sliceStarted = pNowNs(), reportStarted = sliceStarted;
@@ -1330,7 +1325,15 @@ void wifiStack(volatile uint32_t *m, uint64_t barBytes) {
         const uint64_t stepNs = pNowNs() - began;
         activeNs += stepNs; rounds++;
         if (stepNs > longestStep) longestStep = stepNs;
-        if (!netDone && nw_wifi_stats.stage >= 4) {netDone = true; netStart();}
+        if (!netDone && nw_wifi_stats.stage >= 4) {
+            netDone = true;
+            uint32_t wantAspm = 0u;
+            PE_parse_boot_argn("wifi-aspm", &wantAspm, sizeof wantAspm);
+            if (!r && wantAspm && gMsiAttached && __atomic_load_n(&gAspmSupported, __ATOMIC_ACQUIRE) &&
+                !sheng_wifi_aspm_control(1, 1) && __atomic_load_n(&gAspmEnabled, __ATOMIC_ACQUIRE))
+                native_wifi_logf(6, "wifi: PCIe ASPM L1 enabled (rc/ep=%08x)", native_wifi_aspm[5]);
+            netStart();
+        }
         if (!busy) {
             if (gMsiAttached) {const unsigned wait = nw_wifi_wait_ms(1000); if (wait) msiWait(wait);}
             else IOSleep(1);

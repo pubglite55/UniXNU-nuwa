@@ -21,6 +21,7 @@
 #include <string.h>
 
 #include "QcomCameraDarwin.h"
+#include "../../../package/NuwaMmRails.h"
 
 extern "C" {
 bool sm8550_apps_smmu_lock(void) __attribute__((weak_import));
@@ -62,6 +63,32 @@ struct CameraBridge {
 };
 
 CameraBridge gCam;
+
+/* Probe runs before publication; thereafter gCam.lock serializes all client
+ * transitions. A second start that loses the shared DMA race must never
+ * release another stream's vote. */
+bool cameraRailsHeld;
+bool cameraRailsGet()
+{
+    if (!cameraRailsHeld) cameraRailsHeld = nuwa_mm_rail_get(NUWA_MM_CLIENT_CAMERA) == 0;
+    return cameraRailsHeld;
+}
+
+void cameraRailsPutIfIdle()
+{
+    if (!cameraRailsHeld) return;
+    for (uint32_t i = 0; i < gCam.pipe.active_streams; ++i) {
+        if (__atomic_load_n(&gCam.pipe.streams[i].streaming, __ATOMIC_ACQUIRE)) return;
+    }
+    nuwa_mm_rail_put(NUWA_MM_CLIENT_CAMERA);
+    cameraRailsHeld = false;
+}
+
+void cameraIdle()
+{
+    qcom_cam_pipeline_idle(&gCam.pipe);
+    cameraRailsPutIfIdle();
+}
 
 #if defined(__aarch64__) && !defined(QCOM_CAM_HOST_STUB)
 inline size_t dcacheLineSize()
@@ -410,9 +437,11 @@ extern "C" int qcom_camera_probe(void)
     };
     qcom_cam_pipeline_init(&gCam.pipe, &ops);
 
-    const int rc = qcom_cam_pipeline_bringup(&gCam.pipe, dbCopy, SM8550_CAM_SZ_CMD_DB, kDefaultTcsIdx);
+    const int rc = cameraRailsGet()
+        ? qcom_cam_pipeline_bringup(&gCam.pipe, dbCopy, SM8550_CAM_SZ_CMD_DB, kDefaultTcsIdx) : -1;
     IOFreeData(dbCopy, SM8550_CAM_SZ_CMD_DB);
     if (rc != 0) {
+        cameraRailsPutIfIdle();
         native_camera_stats[0] = -10 + rc;
         syncStats();
         unmapAllHardware();
@@ -443,7 +472,7 @@ extern "C" int qcom_camera_probe(void)
     }
 
     /* Park both sensors safely in low-power reset with MCLK2/MCLK4 gated until streaming starts */
-    qcom_cam_pipeline_idle(&gCam.pipe);
+    cameraIdle();
     gCam.initialized = true;
     statStore(0, dmaPreallocated ? 2 : 3);
     syncStats();
@@ -454,7 +483,7 @@ extern "C" void qcom_camera_shutdown(void)
 {
     if (!gCam.initialized && !gCam.lock) return;
     if (gCam.lock) IOLockLock(gCam.lock);
-    qcom_cam_pipeline_idle(&gCam.pipe);
+    cameraIdle();
     freeSharedDma(gCam.sharedDma[0]);
     freeSharedDma(gCam.sharedDma[1]);
     unmapAllHardware();
@@ -484,12 +513,17 @@ extern "C" int qcom_camera_start(uint32_t idx)
         return -2;
     }
     if (statLoadI32(&native_camera_stats[0]) == 3) statStore(0, 2); /* lazy DMA retry succeeded */
+    if (!cameraRailsGet()) {
+        IOLockUnlock(gCam.lock);
+        return -1;
+    }
     const int arc = qcom_cam_pipeline_attach_dma(
         &gCam.pipe, idx,
         gCam.sharedDma[0].va, gCam.sharedDma[0].pa,
         gCam.sharedDma[1].va, gCam.sharedDma[1].pa,
         static_cast<uint32_t>(dmaBytes), 1);
     if (arc != 0) {
+        cameraRailsPutIfIdle();
         IOLockUnlock(gCam.lock);
         return arc;
     }
@@ -498,6 +532,7 @@ extern "C" int qcom_camera_start(uint32_t idx)
     dcacheCleanInv(gCam.sharedDma[0].va, dmaBytes);
     dcacheCleanInv(gCam.sharedDma[1].va, dmaBytes);
     const int rc = qcom_cam_pipeline_start(&gCam.pipe, idx);
+    if (rc != 0) cameraRailsPutIfIdle();
     syncStats();
     IOLockUnlock(gCam.lock);
     return rc;
@@ -535,6 +570,7 @@ extern "C" void qcom_camera_stop(uint32_t idx)
     if (!gCam.initialized || idx >= gCam.pipe.active_streams) return;
     IOLockLock(gCam.lock);
     qcom_cam_pipeline_stop(&gCam.pipe, idx);
+    cameraRailsPutIfIdle();
     syncStats();
     IOLockUnlock(gCam.lock);
 }
@@ -543,7 +579,7 @@ extern "C" void qcom_camera_idle(void)
 {
     if (!gCam.initialized) return;
     IOLockLock(gCam.lock);
-    qcom_cam_pipeline_idle(&gCam.pipe);
+    cameraIdle();
     syncStats();
     IOLockUnlock(gCam.lock);
 }

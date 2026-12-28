@@ -20,6 +20,12 @@ typedef struct {
 static uint32_t cv_rd(void *ctx, uint32_t region, uint32_t off)
 {
     FakeCv *f = (FakeCv *)ctx;
+    if (region == QCOM_CAM_REG_APPS_SMMU) {
+        /* No reads OR writes through reserved context windows. */
+        assert(off < 0x1000U + 4U * 66U || off >= 0x1000U + 4U * 69U);
+        assert(off < 0x1800U + 4U * 66U || off >= 0x1800U + 4U * 69U);
+        assert(off < 0x80000U + 0x1000U * 66U || off >= 0x80000U + 0x1000U * 69U);
+    }
     if (region == QCOM_CAM_REG_CSID_LITE0) {
         if (off == CSID780_HW_VERSION) return 0x07080000U;
         if (off == CSID780_TOP_IRQ_STATUS) return f->csid_top_st;
@@ -52,6 +58,12 @@ static uint32_t cv_rd(void *ctx, uint32_t region, uint32_t off)
 static void cv_wr(void *ctx, uint32_t region, uint32_t off, uint32_t val)
 {
     FakeCv *f = (FakeCv *)ctx;
+    if (region == QCOM_CAM_REG_APPS_SMMU) {
+        /* No reads OR writes through reserved context windows. */
+        assert(off < 0x1000U + 4U * 66U || off >= 0x1000U + 4U * 69U);
+        assert(off < 0x1800U + 4U * 66U || off >= 0x1800U + 4U * 69U);
+        assert(off < 0x80000U + 0x1000U * 66U || off >= 0x80000U + 0x1000U * 69U);
+    }
     if (region == QCOM_CAM_REG_CSID_LITE0) {
         if (off == CSID780_RST_CMD) f->csid_top_st = CSID780_TOP_IRQ_RESET_DONE;
         if (off == CSID780_TOP_IRQ_CLEAR) f->csid_top_st &= ~val;
@@ -180,20 +192,41 @@ int main(void)
     /* Live SM8550 state: CLIENTPD=0, cb 69 bank_ready -> skip CB rewrites, NO TLBSYNC,
      * allocate top-down (slots 102 & 101, avoiding slot 9), unmasked 0x80000800 & 0x80000820. */
     reset_smmu_sm8550(&f);
-    assert(qcom_cam_smmu_ensure_bypass_range(&ops, 0x8A3400000ULL, 0xB30000ULL, &cb) == 0 && cb == 69U);
-    assert(f.smmu_cb_writes == 0U);
+    f.smmu_smr[0] = 0x80000444U;
+    f.smmu_s2cr[0] = 0U; /* CB0 already referenced even with SCTLR.M clear */
+    f.smmu_cbar[1] = 1U;
+    f.smmu_cba2r[2] = 1U;
+    f.smmu_cb_sctlr[3] = 1U;
+    assert(qcom_cam_smmu_ensure_bypass_range(&ops, 0x8A3400000ULL, 0xB30000ULL, &cb) == 0 && cb == 4U);
+    assert(f.smmu_cb_writes == 3U);
+    assert(f.smmu_cbar[4] == 0x10000U && f.smmu_cba2r[4] == 1U);
+    assert(f.smmu_s2cr[103] == 69U && f.smmu_s2cr[104] == 69U);
     assert(f.smmu_tlbsync == 0U);
     assert(f.smmu_s2cr_writes == 2U && f.smmu_smr_writes == 2U);
-    assert(f.smmu_s2cr[102] == 69U && f.smmu_smr[102] == 0x80000800U);
-    assert(f.smmu_s2cr[101] == 69U && f.smmu_smr[101] == 0x80000820U);
+    assert(f.smmu_s2cr[102] == 4U && f.smmu_smr[102] == 0x80000800U);
+    assert(f.smmu_s2cr[101] == 4U && f.smmu_smr[101] == 0x80000820U);
     assert(f.smmu_smr[9] == 0U);
+    assert(qcom_cam_smmu_ensure_bypass(&ops, &cb) == 0 && cb == QCOM_CAM_SMMU_ALREADY_MAPPED);
+    assert(f.smmu_cb_writes == 3U && f.smmu_smr_writes == 2U);
+
+    reset_smmu_sm8550(&f);
+    for (uint32_t i = 0; i < 66U; ++i) f.smmu_cb_sctlr[i] = 1U;
+    assert(qcom_cam_smmu_ensure_bypass(&ops, &cb) == -6);
+    assert(!f.smmu_cb_writes && !f.smmu_smr_writes);
+    for (uint32_t i = 66U; i <= 68U; ++i) {
+        reset_smmu_sm8550(&f);
+        f.smmu_smr[0] = 0x80000800U;
+        f.smmu_s2cr[0] = i;
+        assert(qcom_cam_smmu_ensure_bypass(&ops, &cb) == -4);
+        assert(!f.smmu_cb_writes && !f.smmu_smr_writes);
+    }
 
     /* SMR readback failure returns -9 and still unlocks */
     reset_smmu_sm8550(&f);
     f.smmu_fail_smr_rb = 1U;
     assert(qcom_cam_smmu_ensure_bypass(&ops, &cb) == -9);
 
-    assert(f.lock_calls == 6 && f.unlock_calls == 6);
+    assert(f.lock_calls == 11 && f.unlock_calls == 11);
 
     printf("PASS cam_csid_vfe_host\n");
     return 0;

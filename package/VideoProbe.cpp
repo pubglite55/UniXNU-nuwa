@@ -4,8 +4,7 @@
  * as a threaded interrupt, the deferred work (autosuspend and the system error recovery), the clocks and power domains through
  * Sm8550VideoCc, the RPMh votes, and the firmware through the peripheral authentication service (PAS 9) from the Data addon.
  *
- * RPMh: on the first power-on MMCX and MXC are voted to nominal and the MM1 bus clock enabled; the votes are never lowered (one
- * fixed operating point, MVS0 at 1332 MHz, the core at 444 MHz). Nothing else is voted. */
+ * RPMh: Iris and the camera share MM1. Retain nominal MMCX/MXC for MDSS/DSI across idle. */
 #include <IOKit/IOLib.h>
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOBufferMemoryDescriptor.h>
@@ -14,6 +13,7 @@
 #include <pexpert/pexpert.h>
 #include <sys/errno.h>
 #include "AppsSmmuLock.h"
+#include "NuwaMmRails.h"
 #include "QcomIrisDevice.h"
 extern "C" {
 #include "QcomMdt.h"
@@ -32,7 +32,7 @@ int armcpu_spi_mask(uint32_t, bool) __attribute__((weak_import));
 extern volatile int native_gpu_addon_stage;
 /* [0] stage (negative: the step that failed), [1] its error, [2] bank | asid << 8 | output bits << 24, [3] interrupts, [4] thread
  * passes, [5] core state, [6] last system error, [7] recoveries, [8] suspends, [9] resumes, [10] firmware load result, [11] videocc
- * failed step | value << 8, [12] SCM x0 of the last failed call, [13] its x1, [14] RPMh resources found (bit 0 mmcx, 1 mxc, 2 MM1),
+ * failed step | value << 8, [12] SCM x0 of the last failed call, [13] its x1, [14] active RPMh votes (bit 0 mmcx, 1 mxc, 2 MM1),
  * [15] the last table status, [16] bytes mapped / 4 KiB, [17] live buffers. native_video_text: the firmware's image version. */
 volatile int32_t native_video_stats[24];
 char native_video_text[128];
@@ -144,7 +144,7 @@ struct TablePages {
 int publishTable(void *, volatile uint64_t *page, size_t bytes) {cleanToPoc(page, bytes); return 0;}
 
 struct Video {
-    Window vpu, gcc, videocc, smmu, rsc;
+    Window vpu, gcc, videocc, smmu;
     IOLock *lock;
     struct qcom_iris_core core;
     struct qcom_iris_vpu_io vpuIo;
@@ -154,7 +154,7 @@ struct Video {
     struct qcom_iris_mmu mmu;
     TablePages tables;
     QcomIrisBuffer uc;
-    bool voted, ready, initSignalled;
+    bool ready, initSignalled;
     IOSimpleLock *irqLock;
     unsigned irqDepth;
     volatile uint32_t irqPending;
@@ -218,52 +218,98 @@ ScmResult scm(uint32_t svc, uint32_t command, unsigned count, uint64_t a, uint64
 bool scmOk(const ScmResult &r) {return r.x0 == 0 && r.x1 == 0;}
 constexpr uint32_t kSvcBoot = 0x01, kBootSetRemoteState = 0x0a, kSvcMp = 0x0c, kMpVideoVar = 0x08;
 
-// ---- RPMh: MMCX and MXC at nominal, MM1 enabled; raised once, never lowered ----
-bool vote()
+// ---- One shared active TCS for Iris and camera, independent of Iris startup. ----
+struct {
+    Window rsc;
+    QcomRscLayout layout;
+    uint32_t mxc, mmcx, mm1, mxcLevel, mmcxLevel;
+    NuwaMmRailState state;
+    bool ready;
+} mm;
+
+bool mmResourcesLocked()
 {
-    if (v.voted) return true;
+    if (mm.ready) return true;
     uint8_t *db = static_cast<uint8_t *>(IOMallocData(kCmdDbSize));
     Window dbw = {};
-    bool ok = db && mapWindow(dbw, kCmdDb, kCmdDbSize) && (v.rsc.va || mapWindow(v.rsc, kRsc, 0x10000));
-    if (ok) {
+    if (db && mapWindow(dbw, kCmdDb, kCmdDbSize) && (mm.rsc.va || mapWindow(mm.rsc, kRsc, 0x10000))) {
         for (uint32_t i = 0; i < kCmdDbSize; i += 4) {const uint32_t w = rd(dbw, i); memcpy(db + i, &w, 4);}
-        const QcomRscLayout layout = qcom_rsc_layout(rd(v.rsc, 0));
-        QcomRpmhResource mmcx, mxc, mm1;
-        uint32_t mmcxLevel = 0, mxcLevel = 0;
-        if (!qcom_cmd_db_find(db, kCmdDbSize, "mmcx.lvl", &mmcx) && !qcom_rpmh_level_index(&mmcx, kLevelNominal, &mmcxLevel))
-            native_video_stats[14] |= 1;
-        if (!qcom_cmd_db_find(db, kCmdDbSize, "mxc.lvl", &mxc) && !qcom_rpmh_level_index(&mxc, kLevelNominal, &mxcLevel))
-            native_video_stats[14] |= 2;
-        if (!qcom_cmd_db_find(db, kCmdDbSize, "MM1", &mm1)) native_video_stats[14] |= 4;
-        ok = native_video_stats[14] == 7;
-        AppsSmmuLock guard;
-        auto send = [&](uint32_t address, uint32_t value) {
-            QcomRpmhWrite writes[16];
-            const unsigned n = qcom_rpmh_active_request(&layout, kOwnedTcs, &address, &value, 1, writes, 16);
-            for (unsigned i = 0; i < n; ++i) wr(v.rsc, kRscTcs + writes[i].offset, writes[i].value);
-            IOSleep(2);
-            const unsigned m = qcom_rpmh_finish(&layout, kOwnedTcs, writes, 16);
-            for (unsigned i = 0; i < m; ++i) wr(v.rsc, kRscTcs + writes[i].offset, writes[i].value);
-        };
-        if (ok) {
-            send(mxc.address, mxcLevel);
-            send(mmcx.address, mmcxLevel);
-            // bcm_mm1 has an enable mask: BCM_TCS_CMD(commit, valid, vote_x 0, vote_y enable_mask 1)
-            send(mm1.address, 1u << 30 | 1u << 29 | 1u);
+        QcomRpmhResource mmcx{}, mxc{}, mm1{};
+        if (!qcom_cmd_db_find(db, kCmdDbSize, "mmcx.lvl", &mmcx) &&
+            !qcom_rpmh_level_index(&mmcx, kLevelNominal, &mm.mmcxLevel) && mm.mmcxLevel &&
+            !qcom_cmd_db_find(db, kCmdDbSize, "mxc.lvl", &mxc) &&
+            !qcom_rpmh_level_index(&mxc, kLevelNominal, &mm.mxcLevel) && mm.mxcLevel &&
+            !qcom_cmd_db_find(db, kCmdDbSize, "MM1", &mm1)) {
+            mm.layout = qcom_rsc_layout(rd(mm.rsc, 0));
+            mm.mxc = mxc.address;
+            mm.mmcx = mmcx.address;
+            mm.mm1 = mm1.address;
+            mm.ready = true;
         }
     }
     unmap(dbw);
     if (db) IOFreeData(db, kCmdDbSize);
-    v.voted = ok;
-    return ok;
+    return mm.ready;
 }
 
+bool mmSendLocked(uint32_t address, uint32_t value)
+{
+    const uint32_t base = kRscTcs + kOwnedTcs * mm.layout.tcs_stride;
+    const uint32_t bit = 1u << kOwnedTcs;
+    if (!(rd(mm.rsc, base + mm.layout.status) & 1u)) return false;
+    QcomRpmhWrite writes[16];
+    const unsigned n = qcom_rpmh_active_request(&mm.layout, kOwnedTcs, &address, &value, 1, writes, 16);
+    if (!n) return false;
+    // Clear only TCS 2's stale completion; never change RSC_DRV_IRQ_ENABLE.
+    wr(mm.rsc, kRscTcs + mm.layout.irq_clear, bit);
+    for (unsigned i = 0; i < n; ++i) wr(mm.rsc, kRscTcs + writes[i].offset, writes[i].value);
+    bool done = false;
+    for (unsigned ms = 0; ms < 50; ++ms) {
+        if ((rd(mm.rsc, kRscTcs + mm.layout.irq_status) & bit) ||
+            ((rd(mm.rsc, base + mm.layout.status) & 1u) &&
+             (rd(mm.rsc, base + mm.layout.cmd_data + 4u) & (1u << 16)))) {
+            done = true;
+            break;
+        }
+        IOSleep(1);
+    }
+    const unsigned m = qcom_rpmh_finish(&mm.layout, kOwnedTcs, writes, 16);
+    for (unsigned i = 0; i < m; ++i) wr(mm.rsc, kRscTcs + writes[i].offset, writes[i].value);
+    return done && m;
+}
+} // namespace
+
+extern "C" int nuwa_mm_rail_get(uint32_t client)
+{
+    AppsSmmuLock guard;
+    if (!guard.ready() || !sm8550_apps_smmu_lock) return -EBUSY;
+    const int plan = nuwa_mm_rail_plan_get(&mm.state, client);
+    if (plan <= 0) return plan < 0 ? -EINVAL : 0;
+    const bool ok = mmResourcesLocked() && mmSendLocked(mm.mxc, mm.mxcLevel) &&
+                    mmSendLocked(mm.mmcx, mm.mmcxLevel) && mmSendLocked(mm.mm1, nuwa_mm_rail_bcm_cmd(1));
+    nuwa_mm_rail_commit_get(&mm.state, client, ok);
+    native_video_stats[14] = (int32_t)mm.state.active_mask;
+    return ok ? 0 : -EIO;
+}
+
+extern "C" void nuwa_mm_rail_put(uint32_t client)
+{
+    AppsSmmuLock guard;
+    if (!guard.ready() || !sm8550_apps_smmu_lock || nuwa_mm_rail_plan_put(&mm.state, client) != 1) return;
+    // 1 -> 0 only gates MM1. MMCX/MXC and the MNOC_HF MM0 display vote stay up.
+    const bool ok = mmSendLocked(mm.mm1, nuwa_mm_rail_bcm_cmd(0));
+    nuwa_mm_rail_commit_put(&mm.state, client, ok);
+    native_video_stats[14] = (int32_t)mm.state.active_mask;
+}
+
+namespace {
 // ---- the core's platform ops ----
 int powerOnController(void *)
 {
-    if (!vote()) return -EIO;
+    if (nuwa_mm_rail_get(NUWA_MM_CLIENT_VIDEO)) return -EIO;
     if (!sm8550_video_cc_configure(&v.ccIo, &v.cc, kMvs0Hz) || !sm8550_video_cc_controller_on(&v.ccIo, &v.cc)) {
         native_video_stats[11] = (int32_t)(v.cc.failed_step | v.cc.failed_value << 8);
+        nuwa_mm_rail_put(NUWA_MM_CLIENT_VIDEO);
         return -EIO;
     }
     return 0;
@@ -280,7 +326,11 @@ void powerOffHardware(void *)
     (void)sm8550_video_cc_hardware_mode(&v.ccIo, &v.cc, false);
     sm8550_video_cc_hardware_off(&v.ccIo, &v.cc);
 }
-void powerOffController(void *) {sm8550_video_cc_controller_off(&v.ccIo, &v.cc);}
+void powerOffController(void *)
+{
+    sm8550_video_cc_controller_off(&v.ccIo, &v.cc);
+    nuwa_mm_rail_put(NUWA_MM_CLIENT_VIDEO);
+}
 
 int fileRead(void *context, uint64_t offset, void *to, size_t length) {return sheng_fw_read(context, offset, to, length);}
 // iris_load_fw_to_memory (qcom_mdt_load: metadata, memory setup, segments) and iris_fw_load (authentication, content protection)

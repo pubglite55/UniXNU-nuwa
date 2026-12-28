@@ -78,7 +78,19 @@ static void test_chip_id_and_watchdog(void) {
     assert(wd.empty_irq_reads == 0u);
 }
 
+static void test_rpmh_active_slot(void) {
+    assert(NUWA_FTM5_RPMH_TCS == 2u);
+    assert(nuwa_ftm5_irq_enable(0u) == 0u);
+    assert(nuwa_ftm5_irq_enable(0xffffffffu) == 0xfffffffbu);
+    assert(nuwa_ftm5_irq_enable(0x3u) == 0x3u);
+    assert(nuwa_ftm5_tcs_idle(1u, 0u, 0u));
+    assert(!nuwa_ftm5_tcs_idle(0u, 0u, 0u));
+    assert(!nuwa_ftm5_tcs_idle(1u, 1u << 16, 0u));
+    assert(!nuwa_ftm5_tcs_idle(1u, 0u, 1u));
+}
+
 int main(void) {
+    test_rpmh_active_slot();
     test_event_decode_and_clear();
     test_chip_id_and_watchdog();
     printf("PASS: nuwa_ftm5_host\n");

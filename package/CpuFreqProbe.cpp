@@ -41,6 +41,7 @@ bool sheng_thermal_boost_snapshot(ShengThermalBoostSnapshot *out);
 extern volatile uint32_t armcpu_cpu_init_completed;
 void sched_perfcontrol_update_recommended_cores(uint32_t recommended_cores);
 uint64_t sheng_cpu_idle_mach(int cpu);
+void nuwa_wifi_display_power(bool on) __attribute__((weak_import));
 // Strong default for the sheng hook referenced weak_import by GpuPowerProbe.cpp.
 // sheng_sched_has_active_gpu_render is a strong symbol in patches/xnu-11417/sheng-edge-prime-cpu.patch
 // (osfmk/kern/sched_prim.c); a local false stub would duplicate it at static link.
@@ -1165,6 +1166,7 @@ extern "C" void sheng_cpufreq_poll(void) {
 
 extern "C" void nuwa_cpufreq_display_power(bool on) {
     __atomic_store_n(&gDisplayPowered, on, __ATOMIC_RELEASE);
+    if (nuwa_wifi_display_power) nuwa_wifi_display_power(on);
     if (on) {
         __atomic_fetch_add(&gGovWakeSeq, 1u, __ATOMIC_RELEASE);
         thread_wakeup((event_t)&gGovWakeSeq);

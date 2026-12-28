@@ -36,6 +36,9 @@ struct MockGpu {
     uint32_t fence_ctrl_polls_remaining = 0;
     uint32_t last_reg = 0;
     uint32_t last_val = 0;
+    sheng_gpu_ifpc_state_t state{};
+    uint32_t sets = 0, clears = 0, drop_clears = 0, gx_status = 0;
+    bool fail_set = false, stuck_off = false;
     bool fail_read = false;
     bool fail_write = false;
 };
@@ -68,6 +71,7 @@ static int mockWriteGpu(void *cookie, uint32_t reg, uint32_t val)
 static int mockReadGmu(void *cookie, uint32_t gmu_dword, uint32_t *val)
 {
     auto *m = static_cast<MockGpu *>(cookie);
+    if (gmu_dword == SHENG_GMU_REG_GX_STATUS) { *val = m->gx_status; return 0; }
     if (gmu_dword == SHENG_GMU_REG_AHB_FENCE_STATUS) {
         if (m->drop_polls_remaining > 0) {
             --m->drop_polls_remaining;
@@ -253,6 +257,86 @@ static void testLoadKeepalivePolicy(void)
     CHECK(sheng_gpu_ifpc_should_pause(10u, 1u, 1000u, 1, 1, 0ull, 1) == 0);
 }
 
+static int mockSet(void *cookie)
+{
+    auto *m = static_cast<MockGpu *>(cookie);
+    ++m->sets;
+    if (m->fail_set) return -1;
+    if (!m->stuck_off) m->gx_status = m->fence_ctrl_polls_remaining = 0;
+    return 0;
+}
+static void mockClear(void *cookie) { ++static_cast<MockGpu *>(cookie)->clears; }
+static int mockAcquire(void *cookie)
+{
+    return sheng_gpu_ifpc_oob_acquire_locked(&static_cast<MockGpu *>(cookie)->state, mockSet, mockClear, cookie);
+}
+static void mockRelease(void *cookie)
+{
+    sheng_gpu_ifpc_oob_release_locked(&static_cast<MockGpu *>(cookie)->state, mockClear, cookie);
+}
+static int mockDropClear(void *cookie, uint32_t reg, uint32_t value)
+{
+    CHECK(reg == SHENG_GMU_REG_AHB_FENCE_STATUS_CLR && value == 1u);
+    ++static_cast<MockGpu *>(cookie)->drop_clears;
+    return 0;
+}
+static void testOobAndLightLoad()
+{
+    MockGpu m;
+    CHECK(mockAcquire(&m) == 0 && mockAcquire(&m) == 0 && mockAcquire(&m) == 0);
+    CHECK(m.sets == 1 && m.state.oob_refcount == 3);
+    mockRelease(&m);
+    mockRelease(&m);
+    CHECK(m.clears == 0 && m.state.oob_refcount == 1);
+    mockRelease(&m);
+    mockRelease(&m);
+    CHECK(m.clears == 1 && !m.state.oob_refcount);
+    m.fail_set = true;
+    CHECK(mockAcquire(&m) != 0 && !m.state.oob_refcount && m.clears == 2);
+    m.state.oob_refcount = UINT32_MAX;
+    CHECK(mockAcquire(&m) != 0 && m.state.oob_refcount == UINT32_MAX && m.sets == 2);
+    CHECK(sheng_gpu_ifpc_should_pause_ex(2, 1, 79, 0, 0, 0, 499999999, 1) == 1);
+    CHECK(sheng_gpu_ifpc_should_pause_ex(2, 1, 79, 0, 0, 0, 500000000, 1) == 0);
+    CHECK(sheng_gpu_ifpc_should_pause_ex(2, 1, 80, 0, 0, 0, 500000000, 1) == 1);
+    CHECK(sheng_gpu_ifpc_should_pause_ex(3, 1, 79, 0, 0, 0, 500000000, 1) == 1);
+    CHECK(sheng_gpu_ifpc_should_pause_ex(2, 1, 79, 1, 0, 0, 500000000, 1) == 1);
+}
+static void testBoundaryKick()
+{
+    const sheng_gpu_ifpc_ops base{mockReadGpu, mockWriteGpu, mockReadGmu, mockBarrier, mockDelayUs};
+    const sheng_gpu_ifpc_guard_ops ops{&base, mockDropClear, mockAcquire, mockRelease};
+    uint32_t retries = 0;
+    auto kick = [&](MockGpu &m) { return sheng_gpu_ifpc_fenced_write_safe(&ops, &m, 0x807, 0x123, &retries); };
+    MockGpu m;
+    CHECK(kick(m) == 0 && retries == 0 && m.writes == 1 && !m.sets);
+    m = {};
+    m.fence_ctrl_polls_remaining = 8; // closed even though no DROP latched
+    CHECK(kick(m) == 0 && retries == 1 && m.writes == 2 && m.total_delay_us == 70 && !m.sets);
+    m = {};
+    m.drop_polls_remaining = 2;
+    CHECK(kick(m) == 0 && retries == 2 && m.drop_clears == 2 && !m.sets);
+    m = {};
+    m.fence_ctrl_polls_remaining = 1000;
+    m.gx_status = 3;
+    CHECK(kick(m) == 0 && m.total_delay_us == 2000 && retries == 4 && m.writes == 5);
+    CHECK(m.sets == 1 && m.clears == 1 && m.last_reg == 0x807 && m.last_val == 0x123);
+    m = {};
+    m.fail_set = true;
+    m.drop_polls_remaining = 100;
+    CHECK(kick(m) == -3 && m.sets == 1 && m.clears == 1 && m.writes == 5);
+    m = {};
+    m.gx_status = 3;
+    m.stuck_off = true;
+    m.drop_polls_remaining = 100;
+    CHECK(kick(m) == -3 && m.sets == 1 && m.clears == 1 && m.writes == 4);
+    m = {};
+    m.drop_polls_remaining = 100;
+    CHECK(kick(m) == -3 && retries == 6 && m.clears == 1 && !m.state.oob_refcount);
+    m = {};
+    m.fail_write = true;
+    CHECK(kick(m) == -2 && !m.sets && retries == 0);
+}
+
 static void testRuntimeEnablePolicy(void)
 {
     /* Active: gpu-ifpc=1, gpu-preempt=1|2, gpu-perf!=1. */
@@ -285,6 +369,8 @@ int main(void)
     testIrqPollFence();
     testLoadKeepalivePolicy();
     testRuntimeEnablePolicy();
+    testOobAndLightLoad();
+    testBoundaryKick();
     printf("gpu_ifpc_host: %u checks PASS\n", gChecks);
     return 0;
 }

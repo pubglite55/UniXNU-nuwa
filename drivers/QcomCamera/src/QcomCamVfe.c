@@ -106,9 +106,11 @@ int qcom_cam_smmu_ensure_bypass_range(const QcomCamOps *ops, uint64_t dma_pa,
 
     const uint32_t pg_size = 0x1000U;
     const uint32_t cb_base = num_page * pg_size;
-    /* Shared pass-through context bank is always num_cb - 1 (matches board SMMU contract). */
-    const uint32_t cb_idx  = num_cb - 1U;
-    const uint32_t cb_off  = cb_base + cb_idx * pg_size;
+    /* SM8550: 66 belongs to USB, 67/68 to TZ/HYP. Never probe their CB
+     * pages, even when a matching SMR points there. Leave the board's
+     * shared high bypass bank alone rather than assuming NUMCB - 1 is free. */
+    const uint32_t cb_limit = num_cb < 66U ? num_cb : 66U;
+    uint8_t cb_used[66] = { 0 };
 
     const uint32_t sids[2] = {
         SM8550_CAM_SMMU_SID,
@@ -118,7 +120,6 @@ int qcom_cam_smmu_ensure_bypass_range(const QcomCamOps *ops, uint64_t dma_pa,
 
     uint32_t slots[2]  = { 0xFFFFFFFFU, 0xFFFFFFFFU };
     int      reused[2] = { 0, 0 };
-    uint32_t sharing   = 0U;
 
     /* Scan top-down to match board SMR allocation (keeps low firmware/peripheral slots untouched). */
     for (uint32_t n = num_smr; n > 0U; n--) {
@@ -142,13 +143,12 @@ int qcom_cam_smmu_ensure_bypass_range(const QcomCamOps *ops, uint64_t dma_pa,
         const uint32_t mask     = (smr >> 16) & 0x7FFFU;
         const uint32_t s2type   = (s2cr >> 16) & 3U;
         const uint32_t cb       = s2cr & 0xFFU;
-        const int      our_bank = (s2type == 0U && cb == cb_idx);
-        int matched_any = 0;
+        if (s2type == 0U && cb < cb_limit) cb_used[cb] = 1U;
 
         for (uint32_t k = 0U; k < sid_count; k++) {
             if (((sids[k] ^ id) & 0x7FFFU & ~mask) != 0U) continue;
-            matched_any = 1;
-            const uint32_t sctlr = (s2type == 0U && cb < num_cb)
+            /* Existing routes to the known shared bank 69 remain valid. */
+            const uint32_t sctlr = (s2type == 0U && cb < num_cb && (cb < cb_limit || cb == 69U))
                                        ? ops->rd32(ops->ctx, QCOM_CAM_REG_APPS_SMMU, cb_base + cb * pg_size)
                                        : 0xFFFFFFFFU;
             if (s2type == 1U || (s2type == 0U && (sctlr & 1U) == 0U)) {
@@ -160,14 +160,11 @@ int qcom_cam_smmu_ensure_bypass_range(const QcomCamOps *ops, uint64_t dma_pa,
                 goto out;
             }
         }
-        if (!matched_any && our_bank) sharing++;
     }
 
     uint32_t need_write = 0U;
-    uint32_t any_reused = 0U;
     for (uint32_t k = 0U; k < sid_count; k++) {
-        if (reused[k]) any_reused = 1U;
-        else {
+        if (!reused[k]) {
             need_write = 1U;
             if (slots[k] == 0xFFFFFFFFU) { rc = -5; goto out; }
         }
@@ -180,20 +177,24 @@ int qcom_cam_smmu_ensure_bypass_range(const QcomCamOps *ops, uint64_t dma_pa,
         goto out;
     }
 
-    const uint32_t sctlr = ops->rd32(ops->ctx, QCOM_CAM_REG_APPS_SMMU, cb_off);
-    const uint32_t cbar  = ops->rd32(ops->ctx, QCOM_CAM_REG_APPS_SMMU, pg_size + 4U * cb_idx);
-    const uint32_t cba2r = ops->rd32(ops->ctx, QCOM_CAM_REG_APPS_SMMU, pg_size + 0x800U + 4U * cb_idx);
-    const int bank_ready = (sctlr == 0U && cbar == 0x00010000U && (cba2r & ~1U) == 0U && (cba2r & 1U) != 0U);
-    if ((sctlr & 1U) != 0U || ((sharing != 0U || any_reused != 0U) && !bank_ready)) {
-        rc = -6;
-        goto out;
+    /* Allocate bottom-up under the shared SMMU lock. A disabled stage-1
+     * bit alone does not make a context free: skip live routes, programmed
+     * bank attributes, nonzero control and pending faults (CB_FSR). */
+    uint32_t cb_idx = 0U;
+    for (; cb_idx < cb_limit; ++cb_idx) {
+        const uint32_t off = cb_base + cb_idx * pg_size;
+        if (cb_used[cb_idx] ||
+            ops->rd32(ops->ctx, QCOM_CAM_REG_APPS_SMMU, pg_size + 4U * cb_idx) ||
+            ops->rd32(ops->ctx, QCOM_CAM_REG_APPS_SMMU, pg_size + 0x800U + 4U * cb_idx) ||
+            ops->rd32(ops->ctx, QCOM_CAM_REG_APPS_SMMU, off) ||
+            ops->rd32(ops->ctx, QCOM_CAM_REG_APPS_SMMU, off + 0x58U)) continue;
+        break;
     }
-
-    if (!bank_ready) {
-        ops->wr32(ops->ctx, QCOM_CAM_REG_APPS_SMMU, cb_off, 0U);
-        ops->wr32(ops->ctx, QCOM_CAM_REG_APPS_SMMU, pg_size + 0x800U + 4U * cb_idx, 1U);
-        ops->wr32(ops->ctx, QCOM_CAM_REG_APPS_SMMU, pg_size + 4U * cb_idx, 0x00010000U);
-    }
+    if (cb_idx == cb_limit) { rc = -6; goto out; }
+    const uint32_t cb_off = cb_base + cb_idx * pg_size;
+    ops->wr32(ops->ctx, QCOM_CAM_REG_APPS_SMMU, cb_off, 0U);
+    ops->wr32(ops->ctx, QCOM_CAM_REG_APPS_SMMU, pg_size + 0x800U + 4U * cb_idx, 1U);
+    ops->wr32(ops->ctx, QCOM_CAM_REG_APPS_SMMU, pg_size + 4U * cb_idx, 0x00010000U);
     if (ops->rd32(ops->ctx, QCOM_CAM_REG_APPS_SMMU, cb_off) != 0U ||
         ops->rd32(ops->ctx, QCOM_CAM_REG_APPS_SMMU, pg_size + 0x800U + 4U * cb_idx) != 1U ||
         ops->rd32(ops->ctx, QCOM_CAM_REG_APPS_SMMU, pg_size + 4U * cb_idx) != 0x00010000U) {

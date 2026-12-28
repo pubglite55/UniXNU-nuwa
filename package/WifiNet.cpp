@@ -13,6 +13,7 @@
 #include <IOKit/IOUserClient.h>
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <kern/clock.h>
+#include "WifiAwdl.h"
 #include "WifiAwdlIoucRing.h"
 #include <libkern/OSAtomic.h>
 #include <libkern/c++/OSData.h>
@@ -1235,7 +1236,6 @@ errno_t if_ioctl(ifnet_t ifp, unsigned long cmd, void *data) {
 }  // namespace
 #if !SHENG_WIFI_ETHERNET
 
-extern "C" void sheng_wifi_awdl_radio_power(int on);
 class IO80211Controller;
 IO80211Controller *gWlanController;
 class IO80211Controller : public IOService { OSDeclareDefaultStructors(IO80211Controller); };
@@ -1945,6 +1945,49 @@ extern "C" unsigned sheng_wifi_rx_rows(char rows[][120], unsigned max) {
   if (n < max) snprintf(rows[n++], 120, "tcp gaps closed after <2ms %u <10ms %u <50ms %u <150ms %u more %u", gTcp.closed[0], gTcp.closed[1], gTcp.closed[2],
                         gTcp.closed[3], gTcp.closed[4]);
   return n;
+}
+
+// Panel changes are hints for awdl0 only. Never touch the station, take the
+// AWDL lock or vote on the display workloop, even before attach or on OOM.
+static thread_call_t gDisplayPowerCall;
+static uint32_t gDisplayPowerWant = 1u;
+static uint32_t gWifiSystemSleeping;
+
+static void wifiDisplayPowerAsync(thread_call_param_t, thread_call_param_t) {
+  if (!__atomic_load_n(&gWifiSystemSleeping, __ATOMIC_ACQUIRE))
+    sheng_wifi_awdl_panel_power(__atomic_load_n(&gDisplayPowerWant, __ATOMIC_ACQUIRE));
+}
+
+extern "C" void nuwa_wifi_display_power(bool on) {
+  const uint32_t want = on ? 1u : 0u;
+  if (__atomic_exchange_n(&gDisplayPowerWant, want, __ATOMIC_SEQ_CST) == want) return;
+  if (thread_call_t call = __atomic_load_n(&gDisplayPowerCall, __ATOMIC_SEQ_CST))
+    thread_call_enter(call);
+}
+
+// Published once after successful AWDL attach. Replay an early panel-off hint.
+extern "C" void sheng_wifi_display_start(void) {
+  thread_call_t call = thread_call_allocate_with_options(
+      wifiDisplayPowerAsync, nullptr, THREAD_CALL_PRIORITY_HIGH, THREAD_CALL_OPTIONS_ONCE);
+  if (!call) return;
+  __atomic_store_n(&gDisplayPowerCall, call, __ATOMIC_SEQ_CST);
+  if (!__atomic_load_n(&gDisplayPowerWant, __ATOMIC_SEQ_CST)) thread_call_enter(call);
+}
+
+extern "C" void sheng_wifi_sleep_radio(int sleeping) {
+  thread_call_t call = __atomic_load_n(&gDisplayPowerCall, __ATOMIC_ACQUIRE);
+  if (sleeping) {
+    // Block new wakes and drain an in-flight panel vote before acknowledging sleep.
+    __atomic_store_n(&gWifiSystemSleeping, 1u, __ATOMIC_RELEASE);
+    if (call) thread_call_cancel_wait(call);
+    sheng_wifi_awdl_sleep_quiesce();
+  } else {
+    // With no worker, ignore panel hints rather than stranding AWDL after wake.
+    const uint32_t want = __atomic_load_n(&gDisplayPowerWant, __ATOMIC_SEQ_CST);
+    if (!call || want) sheng_wifi_awdl_panel_power(1);
+    __atomic_store_n(&gWifiSystemSleeping, 0u, __ATOMIC_SEQ_CST);
+    if (call && want != __atomic_load_n(&gDisplayPowerWant, __ATOMIC_SEQ_CST)) thread_call_enter(call);
+  }
 }
 
 // Called once the module has a station interface and a hardware address.

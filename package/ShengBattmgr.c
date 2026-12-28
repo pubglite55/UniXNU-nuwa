@@ -367,6 +367,18 @@ static uint32_t family(int type)
     }
 }
 
+/* Stable PD adapter details for powerd. Leave the actual USB voltage in BmUsbVoltage for diagnostics and limits. */
+static int adapter_nominal_mv(int mv)
+{
+    if (mv <= 0) return 0;
+    if (mv >= 4400 && mv <= 5600) return 5000;
+    if (mv >= 8200 && mv <= 9800) return 9000;
+    if (mv >= 11200 && mv <= 12800) return 12000;
+    if (mv >= 14200 && mv <= 15800) return 15000;
+    if (mv >= 19000 && mv <= 21000) return 20000;
+    return ((mv + 250) / 500) * 500;  /* intermediate PPS voltages */
+}
+
 void sheng_battmgr_snapshot(const ShengBattmgr *b, ShengBatterySnapshot *s)
 {
 #define HAS(f) (((b->valid | b->charge_known) >> (f)) & 1u)
@@ -414,10 +426,36 @@ void sheng_battmgr_snapshot(const ShengBattmgr *b, ShengBatterySnapshot *s)
         const int verified_pd = adapter >= 6 && adapter <= 8 && HAS(BmPdVerified) && V(BmPdVerified) != 0;
         s->adapter_watts = HAS(BmPowerMax) && V(BmPowerMax) > 0 && (verified_pd || measured_watts <= 0)
             ? V(BmPowerMax) : measured_watts;
+        if (adapter >= 6 && adapter <= 8) s->adapter_mv = adapter_nominal_mv(s->adapter_mv);
     } else {
         s->adapter_family = 0;
         s->adapter_mv = s->adapter_ma = s->adapter_watts = 0;
     }
 #undef HAS
 #undef V
+}
+
+int sheng_battmgr_should_notify_status(ShengBattmgr *b, const ShengBatterySnapshot *s, uint64_t now_ms)
+{
+    /* Only advertised current and verified PD power describe the contract. Instantaneous
+     * draw and measured watts can vary on every refresh, even when charging has stopped. */
+    const int rated = ((b->valid >> BmUsbMax) & 1u) && b->value[BmUsbMax] > 0;
+    const int pd = s->adapter_family == family(6);
+    const int verified = pd && ((b->valid >> BmPdVerified) & 1u) && b->value[BmPdVerified] &&
+                         ((b->valid >> BmPowerMax) & 1u) && b->value[BmPowerMax] > 0;
+    const ShengBatteryStatusKey cur = {
+        s->present, s->percent, s->critical, s->external_known, s->external, s->status_known,
+        s->charging, s->fully_charged, s->adapter_family, pd ? s->adapter_mv : adapter_nominal_mv(s->adapter_mv),
+        rated ? s->adapter_ma : 0, verified ? s->adapter_watts : 0
+    };
+    const ShengBatteryStatusKey *prev = &b->last_status;
+    if (b->status_notified && now_ms >= b->last_notify_ms && now_ms - b->last_notify_ms < SHENG_BATTMGR_STATUS_HEARTBEAT_MS &&
+        prev->present == cur.present && prev->percent == cur.percent && prev->critical == cur.critical &&
+        prev->external_known == cur.external_known && prev->external == cur.external && prev->status_known == cur.status_known &&
+        prev->charging == cur.charging && prev->fully_charged == cur.fully_charged && prev->adapter_family == cur.adapter_family &&
+        prev->adapter_mv == cur.adapter_mv && prev->rated_ma == cur.rated_ma && prev->rated_watts == cur.rated_watts) return 0;
+    b->last_status = cur;
+    b->last_notify_ms = now_ms;
+    b->status_notified = 1;
+    return 1;
 }

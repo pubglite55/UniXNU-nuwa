@@ -14,8 +14,8 @@ builtin_match=re.search(r'char PE_builtin_boot_args\[\]=.*?;',s,re.S)
 if not builtin_match:raise SystemExit('PE_builtin_boot_args missing')
 builtin_decl=builtin_match.group(0)
 builtin_args=''.join(re.findall(r'"((?:[^"\\]|\\.)*)"',builtin_decl))
-if not {'log-video=1','log-display=1'}<=set(builtin_args.split()):
-    raise SystemExit('PE_builtin_boot_args must enable log-video=1 and log-display=1')
+if not {'log-video=1','log-display=1','wifi-aspm=1'}<=set(builtin_args.split()):
+    raise SystemExit('PE_builtin_boot_args must enable log-video=1, log-display=1 and wifi-aspm=1')
 prefix=r'''
 #ifdef __APPLE__
 #define _DARWIN_C_SOURCE 1
@@ -78,9 +78,30 @@ main=r'''
 static unsigned char scratch[4096];
 static void reset(void){enabled=1;memset(disable_arg,0,sizeof(disable_arg));calls=opens=closes=md_error=open_error=short_write=chown_error=bad_owner=close_error=marker_exists=0;written_size=0;setup_arg=reset_arg=lite_arg=ids_present=ids_arg=baseband_present=baseband_arg=unlink_error=unlinks=0;enable_arg[0]=0;}
 static int run(void){return sheng_boot_watchdog_policy(NULL,(uintptr_t)scratch);}
+static void check_job(const char *name,int disabled){
+ char key[100];snprintf(key,sizeof(key),"<key>%s</key>",name);
+ const char *value=strstr((char*)written_data,key);
+ if(disabled<0){assert(!value);return;}
+ assert(value);value+=strlen(key);
+ assert(!strstr(value,key));
+ assert(disabled?!strncmp(value,"<true/>",7):!strncmp(value,"<false/>",8));
+}
 int main(void){
- assert(strstr(PE_builtin_boot_args,"log-video=1")&&strstr(PE_builtin_boot_args,"log-display=1"));
- reset();enabled=0;assert(!run()&&!calls);
+ assert(strstr(PE_builtin_boot_args,"log-video=1")&&strstr(PE_builtin_boot_args,"log-display=1")&&strstr(PE_builtin_boot_args,"wifi-aspm=1"));
+ const char *hardware[]={"com.apple.nearbyd","com.apple.lskdd","com.apple.filesystems.fskitd","com.apple.aonsensed","com.apple.centaurid"};
+ const char *active[]={"com.apple.apsd","com.apple.cloudd","com.apple.akd","com.apple.accountsd","com.apple.ProtectedCloudKeySyncing","com.apple.locationd","org.unixnu.redwood.fpd"};
+ for(int lite=0;lite<=2;++lite){
+  reset();enabled=0;lite_arg=lite;assert(!run()&&opens==2&&closes==2);
+  for(size_t i=0;i<sizeof(hardware)/sizeof(*hardware);++i)check_job(hardware[i],1);
+  for(size_t i=0;i<sizeof(active)/sizeof(*active);++i)check_job(active[i],-1);
+  check_job("com.apple.watchdogd",-1);check_job("com.apple.CommCenter",lite?1:-1);
+  check_job("com.apple.passd",lite?1:-1);check_job("com.apple.fairplayd.A2",lite?1:-1);check_job("com.apple.fairplayd.H2",lite?1:-1);
+  reset();enabled=0;lite_arg=lite;strcpy(disable_arg,"com.apple.nearbyd,com.apple.lskdd");
+  strcpy(enable_arg,"com.apple.nearbyd,com.apple.aonsensed,com.apple.filesystems.fskitd,com.apple.centaurid,com.apple.lskd,com.apple.nearbyd");
+  assert(!run());
+  for(size_t i=0;i<sizeof(hardware)/sizeof(*hardware);++i)check_job(hardware[i],!strcmp(hardware[i],"com.apple.lskdd"));
+  check_job("com.apple.lskd",0);
+ }
  reset();enabled=0;strcpy(disable_arg,"com.apple.identityservicesd,com.apple.locationd");assert(!run()&&strstr((char*)written_data,"<key>com.apple.identityservicesd</key><true/><key>com.apple.locationd</key><true/>")&&!strstr((char*)written_data,"watchdogd"));
  reset();strcpy(disable_arg,"com.apple.locationd");assert(!run()&&strstr((char*)written_data,"watchdogd")&&strstr((char*)written_data,"com.apple.locationd"));
  reset();strcpy(disable_arg,"bad<label");assert(run()==EINVAL&&!opens);
@@ -114,18 +135,20 @@ int main(void){
  assert(!strcmp(baseline,(char*)written_data)&&!strstr(baseline,"com.apple.identityservicesd"));
  reset();lite_arg=1;ids_present=1;ids_arg=1;strcpy(disable_arg,"com.apple.cameracaptured");assert(!run()&&!strcmp(baseline,(char*)written_data));
  reset();lite_arg=1;strcpy(disable_arg,"com.apple.identityservicesd");assert(!run()&&strstr((char*)written_data,ids));
- reset();enabled=0;ids_present=1;ids_arg=0;assert(!run()&&!opens);
- reset();enabled=0;lite_arg=3;assert(!run()&&!opens);
+ reset();enabled=0;ids_present=1;ids_arg=0;assert(!run()&&opens==2);check_job("com.apple.identityservicesd",-1);
+ reset();enabled=0;lite_arg=3;assert(!run()&&opens==2);check_job("com.apple.photoanalysisd",-1);
  /* setup=1 removes Setup's completion flags (both files) before the policy, and works without any other option. */
- reset();enabled=0;setup_arg=1;assert(!run()&&unlinks==2&&!strcmp(unlinked[0],"/private/var/mobile/Library/Preferences/com.apple.purplebuddy.plist")&&!strcmp(unlinked[1],"/private/var/mobile/Library/Preferences/com.apple.purplebuddy.notbackedup.plist")&&!opens);
+ reset();enabled=0;setup_arg=1;assert(!run()&&unlinks==2&&!strcmp(unlinked[0],"/private/var/mobile/Library/Preferences/com.apple.purplebuddy.plist")&&!strcmp(unlinked[1],"/private/var/mobile/Library/Preferences/com.apple.purplebuddy.notbackedup.plist")&&opens==2);
  reset();setup_arg=1;assert(!run()&&unlinks==2&&opens==2);
  reset();setup_arg=1;unlink_error=ENOENT;assert(!run()&&unlinks==2);   /* already absent is fine */
  reset();setup_arg=1;unlink_error=EACCES;assert(run()==EACCES&&unlinks==1&&!opens);
- reset();setup_arg=0;assert(!run()&&!unlinks);setup_arg=2;enabled=0;assert(!run()&&!unlinks);
+ reset();setup_arg=0;assert(!run()&&!unlinks);reset();setup_arg=2;enabled=0;assert(!run()&&!unlinks);
  reset();enabled=0;reset_arg=2;assert(!run()&&unlinks==2);   /* erase Data and show Hello */
  reset();enabled=0;reset_arg=1;assert(!run()&&!unlinks);   /* erase Data, Setup stays skipped */
  /* enable-jobs=<label>[,...] writes each label as enabled (false), alone or beside disabled jobs. */
- reset();enabled=0;strcpy(enable_arg,"com.openssh.sshd");assert(!run()&&strstr((char*)written_data,"<key>com.openssh.sshd</key><false/>")&&!strstr((char*)written_data,"<true/>"));
+ reset();enabled=0;strcpy(enable_arg,"com.openssh.sshd");assert(!run());check_job("com.openssh.sshd",0);check_job("com.apple.nearbyd",1);
+ reset();enabled=0;strcpy(enable_arg,always_disabled_jobs);assert(!run()&&!strstr((char*)written_data,"<true/>"));
+ for(size_t i=0;i<sizeof(hardware)/sizeof(*hardware);++i)check_job(hardware[i],0);
  reset();enabled=0;strcpy(disable_arg,"com.apple.cameracaptured");strcpy(enable_arg,"com.openssh.sshd,com.example.two");assert(!run()&&strstr((char*)written_data,"<key>com.apple.cameracaptured</key><true/>")&&strstr((char*)written_data,"<key>com.openssh.sshd</key><false/><key>com.example.two</key><false/>"));
  reset();enabled=0;strcpy(enable_arg,"bad<label");assert(run()==EINVAL&&!opens);
  /* baseband=1 skips disabling com.apple.CommCenter under lite=1; baseband absent or 0 keeps it disabled. */
@@ -139,4 +162,4 @@ san=[] if args.no_sanitize else ['-fsanitize=address,undefined']
 subprocess.run([args.cc,'-std=c11','-Wall','-Wextra','-Werror','-O1','-g',*san,'-I',str(root/'package'),str(out/'test.c'),'-o',str(out/'test')],check=True,timeout=45)
 subprocess.run([str(out/'test')],check=True,timeout=10)
 (out/'report.json').write_text(json.dumps(dict(passed=True,sanitizers=bool(san),source_body_sha256=hashlib.sha256(body.encode()).hexdigest(),syscalls_substituted=True,hardware_policy_accepted=False),indent=2)+'\n')
-print('PASS: production policy initializer; IDS-only opt-in and restore, exact content, ownership/mode checks, partial-write/close failures, marker and cleanup')
+print('PASS: production policy initializer; hardware exclusions and overrides, ASPM, IDS-only opt-in and restore, exact content, ownership/mode checks, partial-write/close failures, marker and cleanup')

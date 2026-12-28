@@ -281,7 +281,8 @@ class ShengBattery : public IOPMPowerSource {
                    s.percent, s.voltage_mv, s.current_ma, s.external, s.charging, s.fully_charged,
                    s.full_mah, s.design_mah, s.temperature, s.temperature_valid);
         }
-        updateStatus();
+        // Only throttle the powerd broadcast. Keep raw readings, VBUS and the DSP queue current on every cycle.
+        if (sheng_battmgr_should_notify_status(&bm, &s, chargeNowMs())) updateStatus();
     }
     void counters() {
         native_battery_stats[6] = (int32_t)bm.cycles_done;

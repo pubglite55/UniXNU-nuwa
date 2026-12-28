@@ -146,9 +146,11 @@ def main():
             'gpuHwInit(true)',
             'native_gpu_ifpc',
             'sheng_gpu_ifpc_build_pwrup',
-            'sheng_gpu_ifpc_fenced_write',
+            'sheng_gpu_ifpc_fenced_write_safe',
+            'sheng_gpu_ifpc_oob_acquire_locked',
+            'sheng_gpu_ifpc_oob_release_locked',
             'sheng_gpu_ifpc_irq_poll_fence',
-            'sheng_gpu_ifpc_should_pause',
+            'sheng_gpu_ifpc_should_pause_ex',
             'sheng_gpu_ifpc_runtime_enabled(',
             'bool ifpcRuntimeEnabled()',
             'gVoteInputs.enable_ifpc = ifpcRuntimeEnabled()',
@@ -198,19 +200,36 @@ def main():
             raise SystemExit('FAIL: unused eligible local/assignment remains in GpuPowerProbe.cpp')
         checks += 1
 
-        # gpuIrq fence-timeout path must read/W1C status and wake waiters before returning.
-        try:
-            irq_start = probe.index('void gpuIrq(void *) {')
-            fence_fail = probe.index('sheng_gpu_ifpc_irq_poll_fence(&kIfpcOps, nullptr) != 0', irq_start)
-            fence_fail_end = probe.index('return;', fence_fail)
-            fail_block = probe[fence_fail:fence_fail_end]
-        except ValueError as exc:
-            raise SystemExit(f'FAIL: cannot locate gpuIrq fence-timeout block: {exc}')
-        for needle in ('native_gpu_ifpc[8]', 'A740_RBBM_INT_0_STATUS', 'A740_RBBM_INT_CLEAR_CMD',
-                       'thread_wakeup(event_t(&gIrqCount))'):
-            if needle not in fail_block:
-                raise SystemExit(f'FAIL: gpuIrq fence-timeout cleanup missing {needle!r}')
-            checks += 1
+        # Hard IRQ must not touch GX, even on timeout. Check that the worker
+        # gates read/W1C on both the OOB reference and live fence/clock state.
+        def function_body(signature):
+            start = probe.index(signature)
+            return probe[start:probe.index('\n}', start)]
+
+        irq = function_body('void gpuIrq(void *) {')
+        worker = function_body('static void gpuIrqWorker(')
+        if re.search(r'gpuRd|gpuWr|[Rr]ing(Read|Write)|A740_|[Oo]ob|IOLock|gColdDevice', irq):
+            raise SystemExit('FAIL: GX access or sleepable work in hard IRQ')
+        if not re.search(r'thread_call_allocate_with_options\(gpuIrqWorker, nullptr,\s*'
+                         r'THREAD_CALL_PRIORITY_HIGH, THREAD_CALL_OPTIONS_ONCE\)', probe):
+            raise SystemExit('FAIL: missing serialized high priority IRQ worker')
+        checks += 2
+        for body, ordered in (
+            (irq, ['armcpu_spi_mask(332u, true)', 'thread_call_enter(gGpuIrqCall)']),
+            (worker, ['ifpcOobAcquire(nullptr)', '!held || sheng_gpu_ifpc_gx_live_ready',
+                      'A740_RBBM_INT_0_STATUS', 'A740_RBBM_INT_CLEAR_CMD',
+                      'if (held) ifpcOobRelease(nullptr)', 'native_gpu_ifpc[8]',
+                      'thread_wakeup(event_t(&gIrqCount))', 'armcpu_spi_mask(332u, false)',
+                      'return;', 'ifpcOobRelease(nullptr)', 'armcpu_spi_mask(332u, false)',
+                      'native_adreno_gpu_interrupt(status)']),
+        ):
+            pos = 0
+            for needle in ordered:
+                pos = body.find(needle, pos)
+                if pos < 0:
+                    raise SystemExit(f'FAIL: GPU IRQ ordering missing {needle!r}')
+                pos += len(needle)
+                checks += 1
 
         # heartbeat() must park while the system sleeps before touching GMU/GPU MMIO.
         try:

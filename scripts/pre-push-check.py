@@ -489,6 +489,9 @@ def check_host_tests():
               '-I', str(DEVICE / 'package'), str(DEVICE / 'package/tests/nuwa_ftm5_host.c'), '-o', str(out / ('t_ftm5' + suffix))],
              out / ('t_ftm5' + suffix)),
             ([cc, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', *san,
+              '-I', str(DEVICE / 'package'), str(DEVICE / 'package/tests/nuwa_mm_rails_host.c'), '-o', str(out / ('t_mmrails' + suffix))],
+             out / ('t_mmrails' + suffix)),
+            ([cc, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', *san,
               '-I', str(DEVICE / 'package'), str(DEVICE / 'package/tests/nuwa_tap_to_wake_host.c'), '-o', str(out / ('t_ttw' + suffix))],
              out / ('t_ttw' + suffix)),
             ([cc, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', *san,
@@ -591,6 +594,14 @@ def check_host_tests():
     print(f'  {armcpu_idle}')
     gpu_power = run_cmd(gpu_power_cmd).strip().splitlines()[-1]
     print(f'  {gpu_power}')
+    if cxx:
+        wifi_power_cmd = [sys.executable, str(DEVICE / 'scripts/check-wifi-power-host.py'), '--cxx', cxx]
+        wifi_module = Path(os.environ.get('ATH12K_WIFI_DIR', DEVICE / 'drivers/Ath12kWifi'))
+        if (wifi_module / 'include/nw_abi.h').is_file():
+            wifi_power_cmd += ['--module', str(wifi_module)]
+            print(f'  {run_cmd(wifi_power_cmd).strip().splitlines()[-1]}')
+        else:
+            print('  WARN: drivers/Ath12kWifi not checked out; skipping Wi-Fi power host test')
     checkdirs = run_cmd([sys.executable, str(DEVICE / 'scripts/check-union-root-checkdirs-host.py')]).strip().splitlines()[-1]
     print(f'  {checkdirs}')
     board_overrides = run_cmd([sys.executable, str(DEVICE / 'scripts/check-board-overrides.py')]).strip().splitlines()[-1]

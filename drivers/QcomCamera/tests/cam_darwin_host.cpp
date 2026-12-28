@@ -20,6 +20,24 @@
 #include <kern/sched_prim.h>
 
 #include "QcomCameraDarwin.h"
+#include "../../../package/NuwaMmRails.h"
+
+static NuwaMmRailState gRails{};
+static bool gFailRailGet;
+extern "C" int nuwa_mm_rail_get(uint32_t client)
+{
+    assert(client == NUWA_MM_CLIENT_CAMERA);
+    if (nuwa_mm_rail_plan_get(&gRails, client) == 1) {
+        nuwa_mm_rail_commit_get(&gRails, client, !gFailRailGet);
+        return gFailRailGet ? -1 : 0;
+    }
+    return 0;
+}
+extern "C" void nuwa_mm_rail_put(uint32_t client)
+{
+    assert(client == NUWA_MM_CLIENT_CAMERA && (gRails.clients_mask & client));
+    if (nuwa_mm_rail_plan_put(&gRails, client) == 1) nuwa_mm_rail_commit_put(&gRails, client, 1);
+}
 
 struct IOLock {
     int depth;
@@ -317,6 +335,7 @@ int main(int argc, char **argv)
          * retries allocation lazily. */
         gFailDmaAllocOn = 2;
         assert(qcom_camera_probe() == 0);
+        assert(!gRails.clients_mask && gRails.active_mask == NUWA_MM_RAIL_DISPLAY_RETAINED);
         assert(native_camera_stats[0] == 3);
         assert(gIrqAttachedCnt == 2);
         assert(gDmaAllocAttempts == 2);
@@ -371,6 +390,9 @@ int main(int argc, char **argv)
         assert(*regWord(SM8550_CAM_PA_APPS_RSC, 0x0D00u) == 0u);
 
         /* Tele S5KJN1 (idx=2) on CSIPHY3/CSID_LITE0/CCI0 M0 */
+        gFailRailGet = true;
+        assert(qcom_camera_start(2u) != 0 && !gRails.clients_mask);
+        gFailRailGet = false;
         const int preLocks = gSmmuLockCnt;
         assert(preLocks == gSmmuUnlockCnt && preLocks > 0);
         assert(qcom_camera_start(2u) == 0);
@@ -384,7 +406,7 @@ int main(int argc, char **argv)
         assert(*regWord(SM8550_CAM_PA_TLMM, NUWA_CAM_GPIO_AVDD_TELE * 0x1000u + 4u) == 2u);
         assert((*regWord(SM8550_CAM_PA_CAMCC, CAMCC_MCLK3_CBCR) & 1u) == 1u);
         qcom_camera_get_info(&info);
-        assert(info.tele_streaming == 1u && info.sensors_awake == 1u && info.smmu_cb == 69u);
+        assert(info.tele_streaming == 1u && info.sensors_awake == 1u && info.smmu_cb == 0u);
 
         /* Duplicate start on an already-streaming stream is idempotent and must
          * not re-attach or zero live ping-pong DMA buffers / reset frame state. */
@@ -399,6 +421,7 @@ int main(int argc, char **argv)
         /* Starting another stream while tele holds the shared pool still returns -4
          * without touching the live buffers. */
         assert(qcom_camera_start(3u) == -4);
+        assert(gRails.clients_mask == NUWA_MM_CLIENT_CAMERA);
         assert(gLiveDmaBuf[0][0] == 0xAB && gLiveDmaBuf[1][0] == 0xAB);
         memset(gLiveDmaBuf[0], 0, gLastDmaCapacity);
         memset(gLiveDmaBuf[1], 0, gLastDmaCapacity);
@@ -435,6 +458,7 @@ int main(int argc, char **argv)
         assert(qcom_camera_set_exposure(2u, 1024u) == 0);
         assert(qcom_camera_set_gain(2u, 0x0080u) == 0);
         qcom_camera_stop(2u);
+        assert(!gRails.clients_mask && gRails.active_mask == NUWA_MM_RAIL_DISPLAY_RETAINED);
         qcom_camera_get_info(&info);
         assert(info.tele_streaming == 0u && info.sensors_awake == 0u);
         assert(*regWord(SM8550_CAM_PA_TLMM, NUWA_CAM_GPIO_RST_TELE * 0x1000u + 4u) == 0u);
@@ -454,6 +478,7 @@ int main(int argc, char **argv)
 
         /* Wide IMX989 (idx=0) and Front OV32C (idx=1) lack tables -> -6 + cleanup */
         assert(qcom_camera_start(0u) == -6);
+        assert(!gRails.clients_mask && gRails.on_count == gRails.off_count);
         qcom_camera_get_info(&info);
         assert(info.rear_streaming == 0u && info.sensors_awake == 0u);
         assert(*regWord(SM8550_CAM_PA_TLMM, NUWA_CAM_GPIO_RST_WIDE * 0x1000u + 4u) == 0u);
@@ -463,6 +488,7 @@ int main(int argc, char **argv)
         /* Shared DMA pool must be released after the failed start so Tele can restart. */
         assert(qcom_camera_start(2u) == 0);
         qcom_camera_stop(2u);
+        assert(!gRails.clients_mask && gRails.active_mask == NUWA_MM_RAIL_DISPLAY_RETAINED);
 
         assert(qcom_camera_start(1u) == -6);
         qcom_camera_get_info(&info);
@@ -488,9 +514,11 @@ int main(int argc, char **argv)
         assert(qcom_camera_phase2_open(2u, &pr, &sr, &pe, &se) == 0);
         assert(sr == 0);
         qcom_camera_stop(2u);
+        assert(!gRails.clients_mask && gRails.active_mask == NUWA_MM_RAIL_DISPLAY_RETAINED);
 
         qcom_camera_idle();
         qcom_camera_shutdown();
+        assert(!gRails.clients_mask && gRails.on_count == gRails.off_count);
         assert(native_camera_stats[0] == 0);
         assert(gLockAllocs == gLockFrees);
         assert(gDmaAllocs == 4 && gDmaFrees == 4);
@@ -524,7 +552,7 @@ int main(int argc, char **argv)
     assert(*regWord(SM8550_CAM_PA_APPS_SMMU, 0x0800u + 4u * 101u) == 0x80000820u);
     assert(*regWord(SM8550_CAM_PA_APPS_SMMU, 0x0800u + 4u * 9u) == 0u);
     qcom_camera_get_info(&info);
-    assert(info.rear_streaming == 1u && info.sensors_awake == 1u && info.smmu_cb == 69u);
+    assert(info.rear_streaming == 1u && info.sensors_awake == 1u && info.smmu_cb == 0u);
 
     /* Copy before frame arrives fails with -2 */
     uint8_t nv12[64u * 48u * 3u / 2u]{};

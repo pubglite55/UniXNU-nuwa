@@ -93,6 +93,8 @@ static pthread_mutex_t g_enroll_mu = PTHREAD_MUTEX_INITIALIZER;
 static uint64_t g_enroll_done_dsid = 0ULL;
 static uint64_t g_enroll_last_dsid = 0ULL;
 static int64_t g_enroll_last_ms = 0LL;
+static int64_t g_enroll_miss_log_ms = 0LL;
+static void nuwa_fp_try_enroll_from_account(uint64_t dsidHint, NSString *buyHostHint, NSString *sfHint, const char *reason);
 
 static pthread_mutex_t g_hook_mu = PTHREAD_MUTEX_INITIALIZER;
 static void (*g_nuwa_fp_download_main)(id, SEL) = NULL;
@@ -499,6 +501,8 @@ static void nuwa_dd_capture_request(id req) {
     pthread_mutex_unlock(&g_dd_mu);
     if (isBuyHost && snapDsid > 0ULL && snapTok.length > 0u) {
         nuwa_fp_maybe_trigger_online_enroll(snapDsid, snapTok, snapHost, snapSf);
+    } else if ((isBuyHost || isBuyOrDl) && !nuwa_fp_armed_exists()) {
+        nuwa_fp_try_enroll_from_account(snapDsid, snapHost, snapSf, "capture_req");
     }
 }
 
@@ -699,12 +703,72 @@ static NSString *nuwa_dd_resolve_secure_token(id acct, NSString *buyXtok, NSStri
     if (buyXtok.length > 0u && nuwa_dd_header_value_safe(buyXtok.UTF8String, 4096u)) return buyXtok;
     if (acct != nil && [acct respondsToSelector:sel_registerName("ams_secureToken")]) {
         id tok = ((id (*)(id, SEL))objc_msgSend)(acct, sel_registerName("ams_secureToken"));
-        if ([tok isKindOfClass:[NSString class]] && nuwa_dd_header_value_safe([(NSString *)tok UTF8String], 4096u)) {
+        if ([tok isKindOfClass:[NSString class]] && [(NSString *)tok length] > 0u &&
+            nuwa_dd_header_value_safe([(NSString *)tok UTF8String], 4096u)) {
             return (NSString *)tok;
+        }
+    }
+    if (acct != nil) {
+        Class storeCls = objc_getClass("ACAccountStore");
+        SEL sharedSel = sel_registerName("ams_sharedAccountStore");
+        SEL storeSecSel = sel_registerName("ams_secureTokenForAccount:");
+        if (storeCls != Nil && [(id)storeCls respondsToSelector:sharedSel]) {
+            id store = ((id (*)(id, SEL))objc_msgSend)((id)storeCls, sharedSel);
+            if (store != nil && [store respondsToSelector:storeSecSel]) {
+                id tok = ((id (*)(id, SEL, id))objc_msgSend)(store, storeSecSel, acct);
+                if ([tok isKindOfClass:[NSString class]] && [(NSString *)tok length] > 0u &&
+                    nuwa_dd_header_value_safe([(NSString *)tok UTF8String], 4096u)) {
+                    return (NSString *)tok;
+                }
+            }
         }
     }
     if (anyXtok.length > 0u && nuwa_dd_header_value_safe(anyXtok.UTF8String, 4096u)) return anyXtok;
     return nil;
+}
+
+static void nuwa_fp_try_enroll_from_account(uint64_t dsidHint, NSString *buyHostHint, NSString *sfHint, const char *reason) {
+    if (!g_is_appstored || nuwa_fp_armed_exists()) return;
+    pthread_mutex_lock(&g_dd_mu);
+    uint64_t cachedDsid = g_dd_dsid;
+    NSString *cachedBuyXtok = [g_dd_buy_xtoken copy];
+    NSString *cachedAnyXtok = [g_dd_xtoken copy];
+    NSString *cachedBuyHost = [g_dd_buy_host copy];
+    NSString *cachedSf = [g_dd_storefront copy];
+    pthread_mutex_unlock(&g_dd_mu);
+
+    uint64_t dsid = (dsidHint > 0ULL) ? dsidHint : cachedDsid;
+    id acct = nuwa_dd_find_itunes_account(dsid);
+    if (dsid == 0ULL && acct != nil && [acct respondsToSelector:sel_registerName("ams_DSID")]) {
+        dsid = nuwa_fp_number(((id (*)(id, SEL))objc_msgSend)(acct, sel_registerName("ams_DSID")));
+    }
+    NSString *tok = nuwa_dd_resolve_secure_token(acct, cachedBuyXtok, cachedAnyXtok);
+    NSString *buyHost = (buyHostHint.length > 0u) ? buyHostHint : cachedBuyHost;
+    NSString *sf = (sfHint.length > 0u) ? sfHint : nil;
+    if (sf == nil && acct != nil && [acct respondsToSelector:sel_registerName("ams_storefront")]) {
+        id asf = ((id (*)(id, SEL))objc_msgSend)(acct, sel_registerName("ams_storefront"));
+        if ([asf isKindOfClass:[NSString class]] && [(NSString *)asf length] > 0u) sf = (NSString *)asf;
+    }
+    if (sf == nil) sf = cachedSf;
+
+    if (dsid > 0ULL && tok.length > 0u) {
+        nuwa_fp_maybe_trigger_online_enroll(dsid, tok, buyHost, sf);
+        return;
+    }
+    int64_t nowMs = nuwa_fp_monotonic_ms();
+    BOOL shouldLog = NO;
+    pthread_mutex_lock(&g_enroll_mu);
+    if (g_enroll_miss_log_ms == 0LL || (nowMs > g_enroll_miss_log_ms && (nowMs - g_enroll_miss_log_ms) >= 30000LL)) {
+        g_enroll_miss_log_ms = nowMs;
+        shouldLog = YES;
+    }
+    pthread_mutex_unlock(&g_enroll_mu);
+    if (shouldLog && g_nuwa_fp_log != NULL) {
+        os_log_error(g_nuwa_fp_log,
+                     "NuwaFairPlayStore: auto_enroll skipped src=%{public}s acct=%d dsid=%llu hasTok=%d",
+                     reason ?: "unknown", acct != nil ? 1 : 0,
+                     (unsigned long long)dsid, tok.length > 0u ? 1 : 0);
+    }
 }
 
 static id nuwa_dd_resolve_live_bag(id cachedBag) {
@@ -1264,6 +1328,13 @@ static void nuwa_fp_prepare_download_task(id task) {
             }
             if (g_is_appstored && [instPropsObj isKindOfClass:[NSDictionary class]]) {
                 NSDictionary *instProps = (NSDictionary *)instPropsObj;
+                uint64_t taskDsid = nuwa_fp_number(instProps[@"account_id"]);
+                if (taskDsid == 0ULL) taskDsid = nuwa_fp_number(instProps[@"dsid"]);
+                NSString *taskSf = [instProps[@"storefront"] isKindOfClass:[NSString class]]
+                    ? (NSString *)instProps[@"storefront"] : nil;
+                if (!nuwa_fp_armed_exists()) {
+                    nuwa_fp_try_enroll_from_account(taskDsid, nil, taskSf, "download_task");
+                }
                 id dpObj = pkgProps[@"dp_info"];
                 size_t dpLen = [dpObj isKindOfClass:[NSData class]] ? (size_t)[(NSData *)dpObj length] : 0u;
                 uint64_t itemId = nuwa_fp_item_id(install);
@@ -1272,9 +1343,8 @@ static void nuwa_fp_prepare_download_task(id task) {
                     if (evid == 0ULL) evid = nuwa_fp_number(pkgProps[@"evid"]);
                     if (evid == 0ULL) evid = nuwa_fp_number(instProps[@"store_software_version_id"]);
                     if (evid == 0ULL) evid = nuwa_fp_number(instProps[@"external_version_id"]);
-                    uint64_t dsid = nuwa_fp_number(instProps[@"account_id"]);
-                    if (dsid == 0ULL) dsid = nuwa_fp_number(instProps[@"dsid"]);
-                    NSString *sf = [instProps[@"storefront"] isKindOfClass:[NSString class]] ? (NSString *)instProps[@"storefront"] : nil;
+                    uint64_t dsid = taskDsid;
+                    NSString *sf = taskSf;
                     NSString *assetURL = nil;
                     uint64_t fileSize = 0ULL;
                     uint64_t uncompSize = 0ULL;
@@ -1508,5 +1578,29 @@ __attribute__((constructor)) static void nuwa_fp_store_init(void) {
     @autoreleasepool {
         nuwa_fp_install_store_hooks();
         _dyld_register_func_for_add_image(nuwa_fp_image_added);
+        if (g_nuwa_fp_log != NULL) {
+            os_log_error(g_nuwa_fp_log,
+                         "NuwaFairPlayStore: init proc=%{public}s armed=%d dl=%d dlC=%d inst=%d enc=%d resume=%d",
+                         prog ?: "?", nuwa_fp_armed_exists() ? 1 : 0,
+                         g_nuwa_fp_download_main != NULL ? 1 : 0,
+                         g_nuwa_fp_download_main_comp != NULL ? 1 : 0,
+                         g_nuwa_fp_install_main != NULL ? 1 : 0,
+                         g_orig_ams_url_encode_req != NULL ? 1 : 0,
+                         g_orig_task_resume != NULL ? 1 : 0);
+        }
+        if (g_is_appstored && !nuwa_fp_armed_exists()) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 5LL * NSEC_PER_SEC),
+                           dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+                @autoreleasepool {
+                    nuwa_fp_try_enroll_from_account(0ULL, nil, nil, "boot_probe_5s");
+                }
+            });
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 25LL * NSEC_PER_SEC),
+                           dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+                @autoreleasepool {
+                    nuwa_fp_try_enroll_from_account(0ULL, nil, nil, "boot_probe_25s");
+                }
+            });
+        }
     }
 }

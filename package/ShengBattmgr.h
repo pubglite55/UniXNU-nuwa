@@ -52,6 +52,15 @@ enum {
     BmAuthentic, BmSlaveAuthentic, BmInputSuspend, BmFields
 };
 
+#define SHENG_BATTMGR_STATUS_HEARTBEAT_MS 30000u
+
+/* Power-source changes that warrant an immediate broadcast, not instantaneous ADC readings. */
+typedef struct {
+    int present, percent, critical, external_known, external, status_known, charging, fully_charged;
+    uint32_t adapter_family;
+    int adapter_mv, rated_ma, rated_watts;
+} ShengBatteryStatusKey;
+
 typedef struct {
     int32_t value[BmFields];
     uint32_t valid;               /* bit per field in the latest refresh */
@@ -80,6 +89,9 @@ typedef struct {
     uint8_t keyboard_tries;
     uint32_t keyboard_sets;
     int32_t keyboard_result;
+    ShengBatteryStatusKey last_status;
+    uint64_t last_notify_ms;
+    uint8_t status_notified;
 } ShengBattmgr;
 
 /* What a power source shows. Temperatures are hundredths of a degree Celsius, as the firmware reports them. The charge comes from the
@@ -118,6 +130,8 @@ void sheng_battmgr_timeout(ShengBattmgr *b);
 int sheng_battmgr_receive(ShengBattmgr *b, const uint8_t *data, uint32_t length);
 /* The power source values from the fields read so far. */
 void sheng_battmgr_snapshot(const ShengBattmgr *b, ShengBatterySnapshot *s);
+/* Call once per publishable snapshot. Records the last broadcast, not the last sample. */
+int sheng_battmgr_should_notify_status(ShengBattmgr *b, const ShengBatterySnapshot *s, uint64_t now_ms);
 
 #ifdef __cplusplus
 }

@@ -10,9 +10,7 @@
 #include <IOKit/IOLocks.h>
 #include <IOKit/IOMessage.h>
 #include <IOKit/IOService.h>
-#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
 #include <IOKit/pwr_mgt/RootDomain.h>
-#endif
 #include <pexpert/pexpert.h>
 #include <sys/errno.h>
 #include <sys/kern_event.h>
@@ -485,19 +483,14 @@ int awdlKernelRequest(unsigned long cmd, void *rq, void *data, uint32_t length) 
   return dispatchAwdlRequest(cmd, static_cast<apple80211req_awdl *>(rq), data, length);
 }
 
-#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
 IOReturn awdlSleepInterest(void *, void *, natural_t message, IOService *, void *, vm_size_t) {
-  if (!gAwdlStarted || !gAwdlLock || !gAwdlState) return kIOReturnSuccess;
   if (message == kIOMessageSystemWillSleep) {
-    sheng_wifi_awdl_sleep_quiesce();
+    sheng_wifi_sleep_radio(1);
   } else if (message == kIOMessageSystemHasPoweredOn || message == kIOMessageSystemWillNotSleep) {
-    IOLockLock(gAwdlLock);
-    sheng_awdl_handle_wake(gAwdlState, &kAwdlOps);
-    IOLockUnlock(gAwdlLock);
+    sheng_wifi_sleep_radio(0);
   }
   return kIOReturnSuccess;
 }
-#endif
 
 }  // namespace
 
@@ -528,19 +521,24 @@ extern "C" void sheng_wifi_awdl_radio_power(int on) {
   }
 }
 
+// Panel sleep is not an explicit radio-off. Preserve the last user power
+// choice; in particular a panel wake must not undo SIOCSIFFLAGS down.
 extern "C" void sheng_wifi_awdl_panel_power(int on) {
-  sheng_wifi_awdl_radio_power(on);
+  if (!on) {
+    sheng_wifi_awdl_sleep_quiesce();
+    return;
+  }
+  if (!gAwdlStarted || !gAwdlLock || !gAwdlState) return;
+  IOLockLock(gAwdlLock);
+  if (gAwdlState->sleeping && gAwdlState->power_before_sleep)
+    sheng_awdl_handle_wake(gAwdlState, &kAwdlOps);
+  IOLockUnlock(gAwdlLock);
 }
 
 extern "C" void sheng_wifi_awdl_start(const uint8_t primary_mac[6]) {
-#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
+  // nuwa: AWDL stays off unless the boot arg is exactly awdl=1.
   unsigned enabled = 0;
   if (!PE_parse_boot_argn("awdl", &enabled, sizeof enabled) || enabled != 1) return;
-#else
-  // nuwa: AWDL stays off unless the boot arg is exactly awdl=1 (stable Wi-Fi path unchanged).
-  unsigned enabled = 0;
-  if (!PE_parse_boot_argn("awdl", &enabled, sizeof enabled) || enabled != 1) return;
-#endif
   if (gAwdlStarted || !primary_mac) return;
 
   gAwdlLock = IOLockAlloc();
@@ -586,13 +584,12 @@ extern "C" void sheng_wifi_awdl_start(const uint8_t primary_mac[6]) {
     return;
   }
   gAwdlStarted = true;
-#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
+  uint32_t avail = 1u;
+  postAwdlEvent(nullptr, SHENG_A80211_EV_DRIVER_AVAILABLE, &avail, sizeof avail);
+  sheng_wifi_display_start();
   if (IOService::getPMRootDomain()) {
     (void)registerSleepWakeInterest(awdlSleepInterest, nullptr, nullptr);
   }
-#endif
-  uint32_t avail = 1u;
-  postAwdlEvent(nullptr, SHENG_A80211_EV_DRIVER_AVAILABLE, &avail, sizeof avail);
   awdlLog(6, "wifi-awdl: started awdl0 mac=%02x:%02x:%02x:%02x:%02x:%02x",
           gAwdlState->mac[0], gAwdlState->mac[1], gAwdlState->mac[2],
           gAwdlState->mac[3], gAwdlState->mac[4], gAwdlState->mac[5]);
