@@ -93,10 +93,10 @@ def check_poster_mapping(compat, device, label):
     format_fn = compat[format_start:install_start]
     install_fn = compat[install_start:]
     require(re.search(
-        r'return\s+name\s*&&\s*strcmp\(name,\s*"AegirPoster"\)\s*==\s*0\s*&&\s*'
+        r'return\s+name\s*&&\s*strstr\(name,\s*"Poster"\)\s*!=\s*nullptr\s*&&\s*'
         r'\[NSProcessInfo processInfo\]\.operatingSystemVersion\.majorVersion\s*==\s*18\s*;',
         guard, re.S) is not None,
-        f'{label} fallback guard must require process AegirPoster and iOS major version 18')
+        f'{label} fallback guard must require a Poster process and iOS major version 18')
 
     cases = re.findall(r'^\s*case\s+([^:]+):', format_fn, re.M)
     expected_cases = [
@@ -113,8 +113,18 @@ def check_poster_mapping(compat, device, label):
     require(re.search(r'default\s*:\s*return\s+format\s*;', format_fn) is not None,
             f'{label} poster mapper must preserve every ordinary/unrecognized format')
     require(re.search(r'if\s*\(!nuwaIsIos18AegirPoster\(\)\)\s*return\s*;', install_fn) is not None and
-            'original(object, selector, nuwaIos18PosterFormat(format));' in install_fn,
-            f'{label} CAMetalLayer setter must be gated and call the shared poster mapper')
+            'original(object, selector, nuwaIos18PosterFormat(format));' in install_fn and
+            'original(object, mtkSel, nuwaIos18PosterFormat(format));' in install_fn,
+            f'{label} CAMetalLayer/MTKView setters must be gated and call the shared poster mapper')
+
+    require(re.search(
+        r'const\s+MTLPixelFormat\s+posterFmt\s*=\s*nuwaIos18PosterFormat\(desc\.pixelFormat\)\s*;\s*'
+        r'if\s*\(posterFmt\s*!=\s*desc\.pixelFormat\)\s*\{\s*'
+        r'MTLTextureDescriptor\s*\*compatDesc\s*=\s*\[desc\s+copy\]\s*;\s*'
+        r'compatDesc\.pixelFormat\s*=\s*posterFmt\s*;\s*'
+        r'return\s*\[self\s+newTextureWithDescriptor:compatDesc\]\s*;\s*\}',
+        device, re.S) is not None,
+        f'{label} newTextureWithDescriptor must map XR10 via nuwaIos18PosterFormat for iOS 18 Poster processes')
 
     require(re.search(
         r'MTLPixelFormat physical\s*=\s*nm_v2_xr10::usesFP16\(ca\.pixelFormat\)\s*'
@@ -137,21 +147,23 @@ def check_poster_mapping(compat, device, label):
     }
 
     def simulate(process_name, os_major, pixel_format):
-        if process_name != 'AegirPoster' or os_major != 18:
+        if 'Poster' not in process_name or os_major != 18:
             return pixel_format
         return format_map.get(pixel_format, pixel_format)
 
     simulations = (
         ('AegirPoster', 18, 550, 'MTLPixelFormatBGRA8Unorm'),
-        ('AegirPoster', 18, 'MTLPixelFormatBGRA10_XR', 'MTLPixelFormatBGRA8Unorm'),
-        ('AegirPoster', 18, 'MTLPixelFormatBGR10_XR', 'MTLPixelFormatBGRA8Unorm'),
-        ('AegirPoster', 18, 551, 'MTLPixelFormatBGRA8Unorm_sRGB'),
-        ('AegirPoster', 18, 'MTLPixelFormatBGRA10_XR_sRGB', 'MTLPixelFormatBGRA8Unorm_sRGB'),
-        ('AegirPoster', 18, 'MTLPixelFormatBGR10_XR_sRGB', 'MTLPixelFormatBGRA8Unorm_sRGB'),
+        ('WeatherPoster', 18, 'MTLPixelFormatBGRA10_XR', 'MTLPixelFormatBGRA8Unorm'),
+        ('MercuryPosterExtension', 18, 'MTLPixelFormatBGR10_XR', 'MTLPixelFormatBGRA8Unorm'),
+        ('Unity2025Poster', 18, 551, 'MTLPixelFormatBGRA8Unorm_sRGB'),
+        ('CollectionsPoster', 18, 'MTLPixelFormatBGRA10_XR_sRGB', 'MTLPixelFormatBGRA8Unorm_sRGB'),
+        ('PosterBoard', 18, 'MTLPixelFormatBGR10_XR_sRGB', 'MTLPixelFormatBGRA8Unorm_sRGB'),
         ('AegirPoster', 17, 550, 550),
-        ('AegirPoster', 19, 551, 551),
+        ('WeatherPoster', 19, 551, 551),
         ('SpringBoard', 18, 550, 550),
         ('backboardd', 18, 'MTLPixelFormatBGRA10_XR', 'MTLPixelFormatBGRA10_XR'),
+        ('Aweme', 18, 'MTLPixelFormatBGRA10_XR', 'MTLPixelFormatBGRA10_XR'),
+        ('MobileSlideShow', 18, 550, 550),
         ('AegirPoster', 18, 'MTLPixelFormatRGBA8Unorm', 'MTLPixelFormatRGBA8Unorm'),
     )
     for process_name, os_major, pixel_format, expected in simulations:
@@ -227,6 +239,7 @@ def main():
         'objc/NativeAdrenoMetalV2/NuwaIos18Compat.mm',
         'objc/NativeAdrenoMetalV2/shaders/scanout_convert.ll',
         'objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm',
+        'objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm',
     ]
     require([h['path'] for h in t2_hunks] == expected_hunk_paths,
             f'0002 hunk/file sequence mismatch: {[h["path"] for h in t2_hunks]!r}')
@@ -236,10 +249,10 @@ def main():
     require(t2_hunks[1]['header'] == f'@@ -0,0 +1,{sum(line.startswith("+") for line in t2_hunks[1]["body"])} @@' and
             t2_hunks[1]['body'][-1].startswith('+!32 = !{i32 3'),
             '0002 scanout_convert.ll hunk length or trailing metadata mismatch')
-    require(t2_hunks[2]['body'][-1].strip().startswith('nm_v2_oslog_err("newRenderPSO -> nil (unsupported color[%lu]'),
+    require(t2_hunks[3]['body'][-1].strip().startswith('nm_v2_oslog_err("newRenderPSO -> nil (unsupported color[%lu]'),
             '0002 NativeAdrenoMetalV2.mm final context line missing or truncated')
     compat_from_patch = '\n'.join(line[1:] for line in t2_hunks[0]['body'] if line.startswith('+'))
-    device_from_patch = materialize_hunk(t2_hunks[2])
+    device_from_patch = materialize_hunk(t2_hunks[2]) + '\n' + materialize_hunk(t2_hunks[3])
     check_poster_mapping(compat_from_patch, device_from_patch, '0002 patch')
     added_lines = [ln[1:] for ln in t2.splitlines() if ln.startswith('+') and not ln.startswith('+++')]
     added_code = '\n'.join(added_lines)
@@ -248,7 +261,7 @@ def main():
         require(forbidden not in added_no_comments, f'0002 NuwaIos18Compat.mm must not contain {forbidden} (release audit)')
     for needle in (
         '0xe6, 0x2e, 0x07, 0x9c',
-        'strcmp(name, "AegirPoster") == 0',
+        'strstr(name, "Poster") != nullptr',
         'operatingSystemVersion.majorVersion == 18',
         'nuwaInstallIos18PixelFormatCompat();',
         'case MTLPixelFormatBGRA10_XR:',
@@ -257,6 +270,8 @@ def main():
         'case MTLPixelFormatBGR10_XR_sRGB:',
         'nuwaIsIos18AegirPoster() ? MTLPixelFormatBGRA8Unorm : format;',
         'nuwaIsIos18AegirPoster() ? MTLPixelFormatBGRA8Unorm_sRGB : format;',
+        'setColorPixelFormat:',
+        'const MTLPixelFormat posterFmt = nuwaIos18PosterFormat(desc.pixelFormat);',
         'physical = nuwaIos18PosterFormat(physical);',
         '0x18476ea7c',
         '0x37000848',

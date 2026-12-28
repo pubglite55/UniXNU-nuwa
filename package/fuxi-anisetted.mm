@@ -1199,11 +1199,13 @@ struct AnisetteState {
                     os_log_error(g_log, "fuxi-anisetted: served Store AMD #%llu (amdLen=%zu amdMLen=%zu)",
                                  (unsigned long long)store_hits, otp.size(), mid.size());
                 }
+                /* Store AMD is ADI v1 (ProfileKind::store, 32-byte OTP); always advertise v1 routing info
+                 * (17106176 = 0x01050000), never the GSA v3 routing_info (50660608 = 0x03050000). */
                 NSDictionary *d = @{
                     @"ok": @YES,
                     @"X-Apple-AMD": safe_nsstr(otp.c_str(), @""),
                     @"X-Apple-AMD-M": safe_nsstr(mid.c_str(), @""),
-                    @"X-Apple-AMD-RINFO": safe_nsstr(routing_info.c_str(), @FUXI_ANI_DEFAULT_RINFO),
+                    @"X-Apple-AMD-RINFO": @FUXI_ANI_DEFAULT_RINFO,
                 };
                 NSData *json = [NSJSONSerialization dataWithJSONObject:d options:0 error:nil];
                 if (json.length) {

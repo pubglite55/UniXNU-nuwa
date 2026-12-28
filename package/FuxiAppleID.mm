@@ -352,7 +352,8 @@ static BOOL fuxi_proc_wants_icloud_align(void) {
            !strcmp(p, "ind") || !strcmp(p, "familycircled") || !strcmp(p, "cloudd") ||
            !strcmp(p, "cdpd") || !strcmp(p, "dataaccessd") || !strcmp(p, "bird") ||
            !strcmp(p, "cloudphotod") || !strcmp(p, "findmylocated") ||
-           !strcmp(p, "escrowsecurityalert");
+           !strcmp(p, "com.apple.sbd") || !strcmp(p, "EscrowSecurityAlert") ||
+           !strcmp(p, "ProtectedCloudKeySyncing") || !strcmp(p, "escrowsecurityalert");
 }
 
 static BOOL fuxi_host_is_icloud(NSString *host) {
@@ -892,7 +893,9 @@ static void fuxi_align_icloud_mreq(NSMutableURLRequest *mreq) {
     if (ani[@"X-Apple-I-MD-M"]) fuxi_set_ci_dict_value(hdrs, @"X-Apple-I-MD-M", ani[@"X-Apple-I-MD-M"]);
     if (ani[@"X-Apple-I-MD-RINFO"]) fuxi_set_ci_dict_value(hdrs, @"X-Apple-I-MD-RINFO", ani[@"X-Apple-I-MD-RINFO"]);
     NSString *urlStr = mreq.URL.absoluteString ?: @"";
-    if ([urlStr containsString:@"/setup/signin/v2/login"] || [urlStr containsString:@"/setup/iosbuddy/"]) {
+    if ([urlStr containsString:@"/setup/signin/v2/login"] ||
+        [urlStr containsString:@"/setup/prefpane/"] ||
+        [urlStr containsString:@"/setup/iosbuddy/"]) {
         if (ani[@"X-Apple-I-MD"] && ani[@"X-Apple-I-MD-M"]) {
             fuxi_set_ci_dict_value(hdrs, @"X-Apple-MD", ani[@"X-Apple-I-MD"]);
             fuxi_set_ci_dict_value(hdrs, @"X-Apple-MD-M", ani[@"X-Apple-I-MD-M"]);
@@ -1133,12 +1136,66 @@ static NSURLRequest *fuxi_apply_wire_headers(NSURLRequest *req) {
                     }
                 }
             }
+        } else if (isSetup && [urlStr containsString:@"/setup/prefpane/loginDelegates"] &&
+                   mreq.HTTPBody.length > 0 && mreq.HTTPBody.length < 65536) {
+            NSPropertyListFormat fmt = NSPropertyListXMLFormat_v1_0;
+            id plist = [NSPropertyListSerialization propertyListWithData:mreq.HTTPBody
+                                                                 options:NSPropertyListMutableContainersAndLeaves
+                                                                  format:&fmt
+                                                                   error:nil];
+            if ([plist isKindOfClass:NSMutableDictionary.class]) {
+                NSMutableDictionary *root = (NSMutableDictionary *)plist;
+                BOOL bodyChanged = NO;
+                if (devId.length > 0) {
+                    id cid = fuxi_get_ci_dict_value(root, @"client-id");
+                    if ([cid isKindOfClass:NSString.class] && ![(NSString *)cid isEqualToString:devId]) {
+                        fuxi_set_ci_dict_value(root, @"client-id", devId);
+                        bodyChanged = YES;
+                    }
+                    id udid = fuxi_get_ci_dict_value(root, @"udid");
+                    if ([udid isKindOfClass:NSString.class] && ![(NSString *)udid isEqualToString:devId]) {
+                        fuxi_set_ci_dict_value(root, @"udid", devId);
+                        bodyChanged = YES;
+                    }
+                }
+                NSArray *rks = [root.allKeys sortedArrayUsingSelector:@selector(compare:)];
+                cpdKeysStr = [rks componentsJoinedByString:@","];
+                if (bodyChanged) {
+                    NSData *newBody = [NSPropertyListSerialization dataWithPropertyList:root
+                                                                                 format:fmt
+                                                                                options:0
+                                                                                  error:nil];
+                    if (newBody.length > 0) {
+                        mreq.HTTPBody = newBody;
+                        cpdPatched = 1;
+                        for (NSString *k in (mreq.allHTTPHeaderFields ?: @{}).allKeys) {
+                            if ([k.lowercaseString isEqualToString:@"content-length"]) {
+                                [mreq setValue:[NSString stringWithFormat:@"%lu", (unsigned long)newBody.length]
+                                    forHTTPHeaderField:k];
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            if ((gRoles & kRoleAbsinthe) &&
+                fuxi_get_ci_dict_value(mreq.allHTTPHeaderFields ?: @{}, @"X-MMe-Nas-Qualify") == nil &&
+                fuxi_absinthe_relay_reachable()) {
+                NSData *nasSig = fuxi_relay_absinthe_sign(mreq.HTTPBody);
+                if (nasSig.length > 0) {
+                    NSString *nasB64 = [nasSig base64EncodedStringWithOptions:0];
+                    if (nasB64.length > 0) {
+                        [mreq setValue:nasB64 forHTTPHeaderField:@"X-MMe-Nas-Qualify"];
+                    }
+                }
+            }
         }
     }
 
     NSDictionary *hdrs = mreq.allHTTPHeaderFields ?: @{};
     NSString *sig = hdrs[@"X-Apple-ActionSignature"];
-    os_log_error(gLog, "FuxiAppleID: WireReq(%s) method=%{public}@ bodyLen=%lu cpd=%d mdLen=%lu mdmLen=%lu rinfo=%{public}@ dev=%{public}@ sigLen=%lu ci=%{public}@ url=%{public}@ cpdKeys=%{public}@",
+    NSString *nasQ = fuxi_get_ci_dict_value(hdrs, @"X-MMe-Nas-Qualify");
+    os_log_error(gLog, "FuxiAppleID: WireReq(%s) method=%{public}@ bodyLen=%lu cpd=%d mdLen=%lu mdmLen=%lu rinfo=%{public}@ dev=%{public}@ sigLen=%lu nasLen=%lu ci=%{public}@ url=%{public}@ cpdKeys=%{public}@",
            isGsa ? "gsa" : "setup",
            mreq.HTTPMethod ?: @"GET",
            (unsigned long)mreq.HTTPBody.length,
@@ -1148,6 +1205,7 @@ static NSURLRequest *fuxi_apply_wire_headers(NSURLRequest *req) {
            hdrs[@"X-Apple-I-MD-RINFO"] ?: @"",
            hdrs[@"X-Mme-Device-Id"] ?: @"",
            (unsigned long)sig.length,
+           (unsigned long)([nasQ isKindOfClass:NSString.class] ? nasQ.length : 0u),
            hdrs[@"X-MMe-Client-Info"] ?: @"",
            urlStr,
            cpdKeysStr);
@@ -1725,10 +1783,15 @@ static IMP gOrigAmsSessDataTask;
 static BOOL gHookedAmsSessDataTask;
 static IMP gOrigAmsAnisetteHdrs;
 static BOOL gHookedAmsAnisetteHdrs;
+static IMP gOrigAmsAnisetteSyncTask, gOrigAmsAnisetteProvTask;
+static BOOL gHookedAmsAnisetteSyncTask, gHookedAmsAnisetteProvTask;
+static IMP gOrigAmsAnisetteSyncCls, gOrigAmsAnisetteProvCls, gOrigAmsAnisetteEraseCls;
+static BOOL gHookedAmsAnisetteSyncCls, gHookedAmsAnisetteProvCls, gHookedAmsAnisetteEraseCls;
 static IMP gOrigNsSessDataTaskAuth;
 static BOOL gHookedNsSessDataTaskAuth;
 static IMP gOrigKbSyncAcct, gOrigKbSyncLegacy, gOrigKbSyncSwift;
 static BOOL gHookedKbSyncAcct, gHookedKbSyncLegacy, gHookedKbSyncSwift;
+static int64_t gStoreAmdReprovCooldownUntilMs = 0;
 static void fuxi_sapd_log(NSString *msg);
 static int64_t fuxi_monotonic_ms(void);
 
@@ -1750,27 +1813,9 @@ static id fuxi_ns_sess_data_task_auth(id self, SEL _cmd, NSURLRequest *req) {
 }
 
 static void fuxi_sapd_log(NSString *msg) {
-    if (!msg.length) return;
-    NSData *payload = [msg dataUsingEncoding:NSUTF8StringEncoding];
-    if (!payload.length) return;
-    int fd = socket(AF_INET, SOCK_STREAM, 0);
-    if (fd < 0) return;
-    struct timeval tv = {2, 0};
-    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
-    struct sockaddr_in addr = {};
-    addr.sin_family = AF_INET;
-    addr.sin_port = htons(8099);
-    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) == 0) {
-        char hdr[256];
-        int hl = snprintf(hdr, sizeof(hdr),
-                          "POST /log HTTP/1.1\r\nHost: 127.0.0.1:8099\r\nContent-Length: %lu\r\nConnection: close\r\n\r\n",
-                          (unsigned long)payload.length);
-        (void)send(fd, hdr, (size_t)hl, 0);
-        (void)send(fd, payload.bytes, payload.length, 0);
-    }
-    close(fd);
+    if (!msg.length || !gLog) return;
+    NSString *clipped = (msg.length > 900) ? [msg substringToIndex:900] : msg;
+    os_log_error(gLog, "FuxiAppleID: %{public}@", clipped);
 }
 
 static NSDictionary *fuxi_anisetted_get_json(NSString *path) {
@@ -1857,6 +1902,116 @@ static id fuxi_ams_anisette_ihdrs(id self, SEL _cmd, id req, id account, long ty
         }
     }
     return ((id (*)(id, SEL, id, id, long))gOrigAmsAnisetteHdrs)(self, _cmd, req, account, type);
+}
+
+static id fuxi_ams_binary_promise_success(void) {
+    Class bp = objc_getClass("AMSBinaryPromise");
+    if (bp && [bp respondsToSelector:sel_registerName("promiseWithSuccess")]) {
+        return ((id (*)(id, SEL))objc_msgSend)((id)bp, sel_registerName("promiseWithSuccess"));
+    }
+    Class pr = objc_getClass("AMSPromise");
+    if (pr && [pr respondsToSelector:sel_registerName("promiseWithResult:")]) {
+        return ((id (*)(id, SEL, id))objc_msgSend)((id)pr, sel_registerName("promiseWithResult:"), @YES);
+    }
+    return nil;
+}
+
+static BOOL fuxi_ams_run_store_action(const char *op, long type, id account) {
+    if (type == 2L) {
+        if (!strcmp(op, "erase")) {
+            (void)fuxi_anisetted_get_json(@"/store/erase");
+            __atomic_store_n(&gStoreAmdReprovCooldownUntilMs, 0LL, __ATOMIC_RELAXED);
+            os_log_error(gLog, "FuxiAppleID: AMSAnisette %s type=2 -> /store/erase OK", op);
+            return YES;
+        }
+        int64_t nowMs = fuxi_monotonic_ms();
+        int64_t untilMs = __atomic_load_n(&gStoreAmdReprovCooldownUntilMs, __ATOMIC_RELAXED);
+        BOOL reprov = NO;
+        if (nowMs >= untilMs) {
+            __atomic_store_n(&gStoreAmdReprovCooldownUntilMs, nowMs + 30000LL, __ATOMIC_RELAXED);
+            NSDictionary *d = fuxi_anisetted_get_json(@"/store?reprovision=1");
+            reprov = (d != nil);
+        }
+        os_log_error(gLog, "FuxiAppleID: AMSAnisette %s type=2 -> anisetted OK (reprov=%d)", op, reprov ? 1 : 0);
+        return YES;
+    }
+    if (type == 1L) {
+        uint64_t dsid = fuxi_extract_dsid(account);
+        if (dsid != 0ULL && dsid != UINT64_MAX && dsid != UINT64_MAX - 1ULL) {
+            NSString *path = !strcmp(op, "erase")
+                ? [NSString stringWithFormat:@"/md/erase?dsid=%llu", (unsigned long long)dsid]
+                : [NSString stringWithFormat:@"/md?dsid=%llu", (unsigned long long)dsid];
+            (void)fuxi_anisetted_get_json(path);
+        }
+        os_log_error(gLog, "FuxiAppleID: AMSAnisette %s type=1 dsid=%llu -> anisetted OK", op, (unsigned long long)dsid);
+        return YES;
+    }
+    return NO;
+}
+
+static id fuxi_ams_anisette_sync_task(id self, SEL _cmd) {
+    long type = 0L;
+    id account = nil;
+    if ([self respondsToSelector:sel_registerName("type")]) {
+        type = ((long (*)(id, SEL))objc_msgSend)(self, sel_registerName("type"));
+    }
+    if ([self respondsToSelector:sel_registerName("account")]) {
+        account = ((id (*)(id, SEL))objc_msgSend)(self, sel_registerName("account"));
+    }
+    if (fuxi_ams_run_store_action("syncTask", type, account)) {
+        id p = fuxi_ams_binary_promise_success();
+        if (p) return p;
+    }
+    return gOrigAmsAnisetteSyncTask ? ((id (*)(id, SEL))gOrigAmsAnisetteSyncTask)(self, _cmd) : nil;
+}
+
+static id fuxi_ams_anisette_prov_task(id self, SEL _cmd) {
+    long type = 0L;
+    id account = nil;
+    if ([self respondsToSelector:sel_registerName("type")]) {
+        type = ((long (*)(id, SEL))objc_msgSend)(self, sel_registerName("type"));
+    }
+    if ([self respondsToSelector:sel_registerName("account")]) {
+        account = ((id (*)(id, SEL))objc_msgSend)(self, sel_registerName("account"));
+    }
+    if (fuxi_ams_run_store_action("provTask", type, account)) {
+        id p = fuxi_ams_binary_promise_success();
+        if (p) return p;
+    }
+    return gOrigAmsAnisetteProvTask ? ((id (*)(id, SEL))gOrigAmsAnisetteProvTask)(self, _cmd) : nil;
+}
+
+static id fuxi_ams_anisette_sync_cls(id self, SEL _cmd, id data, long type, id account, id bag) {
+    if (fuxi_ams_run_store_action("syncCls", type, account)) {
+        id p = fuxi_ams_binary_promise_success();
+        if (p) return p;
+    }
+    return gOrigAmsAnisetteSyncCls ? ((id (*)(id, SEL, id, long, id, id))gOrigAmsAnisetteSyncCls)(self, _cmd, data, type, account, bag) : nil;
+}
+
+static id fuxi_ams_anisette_prov_cls(id self, SEL _cmd, id data, long type, id account, id bag) {
+    if (fuxi_ams_run_store_action("provCls", type, account)) {
+        id p = fuxi_ams_binary_promise_success();
+        if (p) return p;
+    }
+    return gOrigAmsAnisetteProvCls ? ((id (*)(id, SEL, id, long, id, id))gOrigAmsAnisetteProvCls)(self, _cmd, data, type, account, bag) : nil;
+}
+
+static id fuxi_ams_anisette_erase_cls(id self, SEL _cmd, long type, id account) {
+    if (fuxi_ams_run_store_action("erase", type, account)) {
+        id p = fuxi_ams_binary_promise_success();
+        if (p) return p;
+    }
+    return gOrigAmsAnisetteEraseCls ? ((id (*)(id, SEL, long, id))gOrigAmsAnisetteEraseCls)(self, _cmd, type, account) : nil;
+}
+
+static BOOL fuxi_method_returns_object(Class cls, const char *selName) {
+    if (!cls || !selName) return NO;
+    Method m = class_getInstanceMethod(cls, sel_registerName(selName));
+    if (!m) return NO;
+    char rt[8] = {0};
+    method_getReturnType(m, rt, sizeof(rt));
+    return rt[0] == '@';
 }
 
 static id fuxi_kb_sync_common(IMP orig, id self, SEL _cmd, id accountID, unsigned int txType, NSError **error) {
@@ -2861,6 +3016,23 @@ static void fuxi_install_hooks(void) {
         if (amsAni) {
             Class meta = object_getClass(amsAni);
             fuxi_swizzle(meta, "_headersForRequest:account:type:", (IMP)fuxi_ams_anisette_ihdrs, &gOrigAmsAnisetteHdrs, &gHookedAmsAnisetteHdrs, "+[AMSAnisette _headersForRequest:account:type:]");
+            if (fuxi_method_returns_object(meta, "_syncMachineWithActionData:type:account:bag:")) {
+                fuxi_swizzle(meta, "_syncMachineWithActionData:type:account:bag:", (IMP)fuxi_ams_anisette_sync_cls, &gOrigAmsAnisetteSyncCls, &gHookedAmsAnisetteSyncCls, "+[AMSAnisette _syncMachineWithActionData:type:account:bag:]");
+            }
+            if (fuxi_method_returns_object(meta, "_provisionMachineWithActionData:type:account:bag:")) {
+                fuxi_swizzle(meta, "_provisionMachineWithActionData:type:account:bag:", (IMP)fuxi_ams_anisette_prov_cls, &gOrigAmsAnisetteProvCls, &gHookedAmsAnisetteProvCls, "+[AMSAnisette _provisionMachineWithActionData:type:account:bag:]");
+            }
+            if (fuxi_method_returns_object(meta, "_eraseProvisioningInformationForType:account:")) {
+                fuxi_swizzle(meta, "_eraseProvisioningInformationForType:account:", (IMP)fuxi_ams_anisette_erase_cls, &gOrigAmsAnisetteEraseCls, &gHookedAmsAnisetteEraseCls, "+[AMSAnisette _eraseProvisioningInformationForType:account:]");
+            }
+        }
+        Class amsSyncTask = objc_getClass("AMSAnisetteSyncTask");
+        if (fuxi_method_returns_object(amsSyncTask, "performSync")) {
+            fuxi_swizzle(amsSyncTask, "performSync", (IMP)fuxi_ams_anisette_sync_task, &gOrigAmsAnisetteSyncTask, &gHookedAmsAnisetteSyncTask, "-[AMSAnisetteSyncTask performSync]");
+        }
+        Class amsProvTask = objc_getClass("AMSAnisetteProvisionTask");
+        if (fuxi_method_returns_object(amsProvTask, "performProvisioning")) {
+            fuxi_swizzle(amsProvTask, "performProvisioning", (IMP)fuxi_ams_anisette_prov_task, &gOrigAmsAnisetteProvTask, &gHookedAmsAnisetteProvTask, "-[AMSAnisetteProvisionTask performProvisioning]");
         }
         Class amsKb = objc_getClass("AMSKeybag");
         if (amsKb) {
@@ -3566,7 +3738,8 @@ __attribute__((constructor)) static void fuxi_appleid_init(void) {
     } else if (!strcmp(prog, "ind") || !strcmp(prog, "familycircled") || !strcmp(prog, "cloudd") ||
                !strcmp(prog, "cdpd") || !strcmp(prog, "dataaccessd") || !strcmp(prog, "bird") ||
                !strcmp(prog, "cloudphotod") || !strcmp(prog, "findmylocated") ||
-               !strcmp(prog, "escrowsecurityalert")) {
+               !strcmp(prog, "com.apple.sbd") || !strcmp(prog, "EscrowSecurityAlert") ||
+               !strcmp(prog, "ProtectedCloudKeySyncing") || !strcmp(prog, "escrowsecurityalert")) {
         gRoles = kRoleKeychain | kRoleAbsinthe | kRoleAnisette;
     }
     if (gRoles != kRoleNone) {

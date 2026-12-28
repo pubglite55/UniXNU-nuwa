@@ -3,7 +3,7 @@ new file mode 100644
 index 0000000..62c8bf7
 --- /dev/null
 +++ b/objc/NativeAdrenoMetalV2/NuwaIos18Compat.mm
-@@ -0,0 +1,1235 @@
+@@ -0,0 +1,1250 @@
 +// SPDX-License-Identifier: BSD-2-Clause-Patent
 +// Xiaomi 13 Pro (nuwa, SM8550) iOS 18.6.2 (22G100) / iOS 27 (24A446) backboardd
 +// display compatibility: QuartzCore BGRA/EDR/compression suppression (fb-bgra=1)
@@ -63,12 +63,12 @@ index 0000000..62c8bf7
 +    return at && (at[length] == 0 || at[length] == ' ');
 +}
 +
-+// ClockKitUI on 22G100 can select XR10 even when the device does not
-+// advertise it. Keep this fallback local to the astronomy wallpaper.
++// ClockKitUI / PosterKit extensions on 22G100 can select XR10 even when the device does not
++// advertise it. Keep this fallback scoped to iOS 18 Poster processes only.
 +static bool nuwaIsIos18AegirPoster(void) {
 +    static const bool enabled = [] {
 +        const char *name = getprogname();
-+        return name && strcmp(name, "AegirPoster") == 0 &&
++        return name && strstr(name, "Poster") != nullptr &&
 +               [NSProcessInfo processInfo].operatingSystemVersion.majorVersion == 18;
 +    }();
 +    return enabled;
@@ -93,22 +93,37 @@ index 0000000..62c8bf7
 +
 +static void nuwaInstallIos18PixelFormatCompat(void) {
 +    if (!nuwaIsIos18AegirPoster()) return;
-+    // Look up the class before consuming the once token: QuartzCore can load late.
-+    Class layer = objc_lookUpClass("CAMetalLayer");
-+    if (!layer) return;
-+    SEL selector = @selector(setPixelFormat:);
-+    Method method = class_getInstanceMethod(layer, selector);
-+    if (!method) return;
-+    static dispatch_once_t once;
-+    dispatch_once(&once, ^{
-+        using Setter = void (*)(id, SEL, MTLPixelFormat);
-+        auto original = reinterpret_cast<Setter>(method_getImplementation(method));
-+        if (!original) return;
-+        IMP replacement = imp_implementationWithBlock(^(id object, MTLPixelFormat format) {
-+            original(object, selector, nuwaIos18PosterFormat(format));
-+        });
-+        if (replacement) method_setImplementation(method, replacement);
-+    });
++    // Look up classes before consuming each once token: QuartzCore/MetalKit can load late.
++    if (Class layer = objc_lookUpClass("CAMetalLayer")) {
++        SEL selector = @selector(setPixelFormat:);
++        if (Method method = class_getInstanceMethod(layer, selector)) {
++            static dispatch_once_t once;
++            dispatch_once(&once, ^{
++                using Setter = void (*)(id, SEL, MTLPixelFormat);
++                auto original = reinterpret_cast<Setter>(method_getImplementation(method));
++                if (!original) return;
++                IMP replacement = imp_implementationWithBlock(^(id object, MTLPixelFormat format) {
++                    original(object, selector, nuwaIos18PosterFormat(format));
++                });
++                if (replacement) method_setImplementation(method, replacement);
++            });
++        }
++    }
++    if (Class mtkView = objc_lookUpClass("MTKView")) {
++        SEL mtkSel = sel_registerName("setColorPixelFormat:");
++        if (Method mtkMethod = class_getInstanceMethod(mtkView, mtkSel)) {
++            static dispatch_once_t mtkOnce;
++            dispatch_once(&mtkOnce, ^{
++                using Setter = void (*)(id, SEL, MTLPixelFormat);
++                auto original = reinterpret_cast<Setter>(method_getImplementation(mtkMethod));
++                if (!original) return;
++                IMP replacement = imp_implementationWithBlock(^(id object, MTLPixelFormat format) {
++                    original(object, mtkSel, nuwaIos18PosterFormat(format));
++                });
++                if (replacement) method_setImplementation(mtkMethod, replacement);
++            });
++        }
++    }
 +}
 +
 +#if defined(__arm64e__)
@@ -1514,7 +1529,25 @@ index 0000000..8de4c84
 diff --git a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
 --- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
 +++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
-@@ -46343,8 +46343,12 @@
+@@ -40766,6 +40766,17 @@
+         return texture;
+     }
+ 
++#if !TARGET_OS_OSX && !defined(NM_V2_HOST_TEST)
++    {
++        extern MTLPixelFormat nuwaIos18PosterFormat(MTLPixelFormat);
++        const MTLPixelFormat posterFmt = nuwaIos18PosterFormat(desc.pixelFormat);
++        if (posterFmt != desc.pixelFormat) {
++            MTLTextureDescriptor *compatDesc = [desc copy];
++            compatDesc.pixelFormat = posterFmt;
++            return [self newTextureWithDescriptor:compatDesc];
++        }
++    }
++#endif
+     if (nm_v2_is_pvrtc_mtl_format(desc.pixelFormat) && sampleCount == 1) {
+         MTLTextureDescriptor *backedDesc = [desc copy];
+         backedDesc.pixelFormat = nm_v2_pvrtc_is_srgb(desc.pixelFormat)
+@@ -46343,8 +46354,12 @@
          if (!ca || ca.pixelFormat == MTLPixelFormatInvalid) continue;
          // Match the storage used for both compositor scratch targets and
          // approved display surfaces when configuring GMEM and blending.
