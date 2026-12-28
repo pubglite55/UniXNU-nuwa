@@ -1,10 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// Publishes IOKit "AppleH16CamIn" for iOS 18.6.2 (22G100 / D64AP) and, on open,
-// drives SM8550 CAMSS through qcom_camera_probe / qcom_camera_phase2_open.
-// H16ISP.mediacapture (camera/NuwaIspCapture.m) IOServiceOpen's this class and
-// calls NUWA_LIVE_SEL_START_STREAM. A non-zero open (IMX989/OV32C have no init
-// table: pipeline -6, sensor_err CCI2_ERR_NO_TABLE) is recorded and is not
-// reported as streaming. The HAL then keeps its synthetic pattern.
+// One live UserClient owns the shared DMA pair. A successful grab represents
+// a completed, stable IRQ frame, not a user-space polling tick.
 #include <IOKit/IOService.h>
 #include <IOKit/IOUserClient.h>
 #include <IOKit/IOKitKeys.h>
@@ -30,10 +26,10 @@ int qcom_camera_probe(void);
 int qcom_camera_phase2_open(uint32_t idx, int32_t *out_probe, int32_t *out_start,
                             uint32_t *out_probe_err, uint32_t *out_sensor_err);
 void qcom_camera_stop(uint32_t idx);
-int qcom_camera_copy_raw(uint32_t idx, uint8_t *dst, uint32_t dst_cap,
+int qcom_camera_copy_raw_new(uint32_t idx, uint8_t *dst, uint32_t dst_cap,
                          uint32_t *out_width, uint32_t *out_height,
                          uint32_t *out_stride, uint32_t *out_bayer,
-                         uint32_t *out_bytes);
+                         uint32_t *out_bytes, uint64_t *seq);
 uint32_t qcom_cam_sensor_dma_bytes(void);
 int nuwa_flash_torch_set(uint32_t current_ma) __attribute__((weak_import));
 bool nuwa_flash_available(void) __attribute__((weak_import));
@@ -41,7 +37,8 @@ bool nuwa_flash_available(void) __attribute__((weak_import));
 
 namespace {
 
-constexpr int kStartErrSensor = -6; /* QCOM_CAM_START_ERR_SENSOR / missing table */
+/* The CAMSS backend is global, including across provider instances. */
+IOUserClient *captureOwner = nullptr;
 
 uint32_t halBayer(uint32_t qcomFmt)
 {
@@ -91,11 +88,7 @@ class AppleH16CamInUserClient : public IOUserClient {
     IOBufferMemoryDescriptor *ring = nullptr;
     void *ringVA = nullptr;
     uint32_t ringBytes = 0;
-    Slot slots[NUWA_LIVE_MAX_STREAMS] = {};
-    bool failCached[NUWA_LIVE_MAX_SENSORS] = {};
-    int32_t failRc[NUWA_LIVE_MAX_SENSORS] = {};
-    uint32_t failPe[NUWA_LIVE_MAX_SENSORS] = {};
-    uint32_t failSe[NUWA_LIVE_MAX_SENSORS] = {};
+    Slot stream = {};
 
     AppleH16CamIn *providerCam()
     {
@@ -124,11 +117,7 @@ class AppleH16CamInUserClient : public IOUserClient {
     }
     Slot *findSlot(uint32_t stream_id)
     {
-        if (stream_id == 0u) return nullptr;
-        for (uint32_t i = 0; i < NUWA_LIVE_MAX_STREAMS; i++) {
-            if (slots[i].active && slots[i].stream_id == stream_id) return &slots[i];
-        }
-        return nullptr;
+        return stream.active && stream.stream_id == stream_id ? &stream : nullptr;
     }
     void note(int open_rc, int probe_rc, int start_rc, uint32_t probe_err, uint32_t sensor_err)
     {
@@ -152,12 +141,11 @@ public:
     }
     void stopStreams()
     {
-        for (uint32_t i = 0; i < NUWA_LIVE_MAX_STREAMS; i++) {
-            if (!slots[i].active) continue;
-            qcom_camera_stop(slots[i].role);
-            if (slots[i].role < NUWA_LIVE_MAX_SENSORS) failCached[slots[i].role] = false;
-            slots[i].active = 0;
-        }
+        if (!stream.active) return;
+        qcom_camera_stop(stream.role);
+        if (AppleH16CamIn *cam = providerCam()) cam->setProperty("NuwaCameraStreaming", kOSBooleanFalse);
+        stream = {};
+        __atomic_store_n(&captureOwner, nullptr, __ATOMIC_RELEASE);
     }
     IOReturn clientClose() override
     {
@@ -167,6 +155,7 @@ public:
     }
     void free() override
     {
+        stopStreams();
         if (ring) {
             ring->release();
             ring = nullptr;
@@ -202,8 +191,8 @@ public:
             info.sensor_ids[i] = d->sensor_id;
         }
         info.max_width = 4096u;
-        info.max_height = 3072u;
-        info.max_fps = 30u;
+        info.max_height = 2304u;
+        info.max_fps = NUWA_LIVE_SENSOR_FPS;
         info.ring_bytes = ringBytes;
         if (!nuwa_live_info_valid(&info)) return kIOReturnIOError;
         memcpy(out, &info, sizeof info);
@@ -213,8 +202,7 @@ public:
     {
         if (role >= NUWA_LIVE_MAX_SENSORS) return kIOReturnBadArgument;
         if (on == 0u) {
-            qcom_camera_stop(role);
-            failCached[role] = false;
+            if (stream.active && stream.role == role) stopStreams();
             return kIOReturnSuccess;
         }
         const int pr = qcom_camera_probe();
@@ -234,11 +222,19 @@ public:
     {
         if (!in || !out || !nuwa_live_stream_req_valid(in)) return kIOReturnBadArgument;
         const uint32_t role = in->role;
-        if (role >= NUWA_LIVE_MAX_SENSORS) return kIOReturnBadArgument;
-        if (failCached[role]) {
-            note(failRc[role], 0, failRc[role], failPe[role], failSe[role]);
-            return kIOReturnIOError;
+        uint32_t w, h;
+        nuwa_live_sensor_dims(static_cast<int>(role), &w, &h);
+        if (in->width != w || in->height != h || in->fps != NUWA_LIVE_SENSOR_FPS || in->flags != 0u)
+            return kIOReturnBadArgument;
+        if (!ensureRing()) return kIOReturnNoMemory;
+        if (stream.active) {
+            if (!findSlot(in->stream_id) || stream.role != role) return kIOReturnBusy;
+            *out = *in;
+            return kIOReturnSuccess;
         }
+        IOUserClient *expected = nullptr;
+        if (!__atomic_compare_exchange_n(&captureOwner, &expected, static_cast<IOUserClient *>(this),
+                                         false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return kIOReturnBusy;
         int32_t pr = 0;
         int32_t sr = 0;
         uint32_t pe = 0u;
@@ -246,38 +242,16 @@ public:
         const int rc = qcom_camera_phase2_open(role, &pr, &sr, &pe, &se);
         note(rc, pr, sr, pe, se);
         if (rc != 0) {
-            if (rc == kStartErrSensor) {
-                failCached[role] = true;
-                failRc[role] = rc;
-                failPe[role] = pe;
-                failSe[role] = se;
-            }
+            __atomic_store_n(&captureOwner, nullptr, __ATOMIC_RELEASE);
             return kIOReturnIOError;
         }
-        Slot *slot = findSlot(in->stream_id);
-        if (!slot) {
-            for (uint32_t i = 0; i < NUWA_LIVE_MAX_STREAMS; i++) {
-                if (!slots[i].active) { slot = &slots[i]; break; }
-            }
-        }
-        if (!slot) {
-            qcom_camera_stop(role);
-            note(-1, pr, -1, pe, se);
-            return kIOReturnNoResources;
-        }
-        slot->active = 1;
-        slot->stream_id = in->stream_id;
-        slot->role = role;
-        memcpy(out, in, sizeof *out);
+        stream = {in->stream_id, role, 1, 0u};
+        *out = *in;
         return kIOReturnSuccess;
     }
     IOReturn stopStream(uint32_t stream_id)
     {
-        Slot *slot = findSlot(stream_id);
-        if (!slot) return kIOReturnSuccess;
-        qcom_camera_stop(slot->role);
-        if (slot->role < NUWA_LIVE_MAX_SENSORS) failCached[slot->role] = false;
-        slot->active = 0;
+        if (findSlot(stream_id)) stopStreams();
         return kIOReturnSuccess;
     }
     IOReturn grab(uint32_t stream_id, NuwaLiveFrameDesc *out)
@@ -285,8 +259,9 @@ public:
         Slot *slot = findSlot(stream_id);
         if (!slot || !ringVA || ringBytes == 0u || !out) return kIOReturnNotReady;
         uint32_t w = 0u, h = 0u, stride = 0u, bayer = 0u, nbytes = 0u;
-        const int rc = qcom_camera_copy_raw(slot->role, static_cast<uint8_t *>(ringVA), ringBytes,
-                                            &w, &h, &stride, &bayer, &nbytes);
+        uint64_t seq = slot->seq;
+        const int rc = qcom_camera_copy_raw_new(slot->role, static_cast<uint8_t *>(ringVA), ringBytes,
+                                            &w, &h, &stride, &bayer, &nbytes, &seq);
         if (rc != 0) return kIOReturnNotReady;
         const uint32_t phase = halBayer(bayer);
         const NuwaLiveSensorDesc *d = nuwa_live_sensor_for_role(static_cast<int>(slot->role));
@@ -303,12 +278,18 @@ public:
         desc.stride = stride;
         desc.dma_offset = 0;
         desc.size = nbytes;
-        slot->seq += 1u;
-        desc.seq = slot->seq;
+        desc.seq = seq;
         desc.pts_ns = 0;
         desc.pixel_format = NUWA_LIVE_FMT_RAW10;
         desc.bayer_phase = phase;
-        if (!nuwa_live_frame_fields_valid(&desc)) return kIOReturnIOError;
+        uint32_t expectedW, expectedH;
+        nuwa_live_sensor_dims(static_cast<int>(slot->role), &expectedW, &expectedH);
+        if (!nuwa_live_frame_desc_valid(&desc, ringBytes) || w != expectedW || h != expectedH ||
+            seq <= slot->seq) return kIOReturnIOError;
+        if (!slot->seq) {
+            if (AppleH16CamIn *cam = providerCam()) cam->setProperty("NuwaCameraStreaming", kOSBooleanTrue);
+        }
+        slot->seq = seq;
         memcpy(out, &desc, sizeof desc);
         return kIOReturnSuccess;
     }
@@ -376,7 +357,7 @@ OSDefineMetaClassAndStructors(AppleH16CamInUserClient, IOUserClient)
 
 bool AppleH16CamIn::startCamera()
 {
-    setProperty("NativeSandboxGrantProcess", "*");
+    setProperty("NativeSandboxGrantProcess", "cameracaptured,mediaserverd");
     setProperty("NuwaCameraPhase", "2-qcom-camss");
     setProperty("IOUserClientClass", "AppleH16CamInUserClient");
     setProperty("NuwaCameraStreaming", kOSBooleanFalse);
@@ -385,7 +366,7 @@ bool AppleH16CamIn::startCamera()
     const int pr = qcom_camera_probe();
     setProperty("NuwaCameraProbeRc", static_cast<unsigned long long>(static_cast<uint32_t>(pr)), 32);
     if (pr != 0) native_camera_service[1] = pr;
-    printf("[nuwa-camera] phase2 CAMSS probe=%d wide_probe_err=0x%x front_probe_err=0x%x (IMX989/OV32C start waits for UserClient; missing init table returns -6)\n",
+    printf("[nuwa-camera] phase2 CAMSS probe=%d wide_probe_err=0x%x front_probe_err=0x%x (awaiting UserClient start and first frame)\n",
            pr, static_cast<unsigned>(native_camera_stats[4]), static_cast<unsigned>(native_camera_stats[7]));
     IOLog("[nuwa-camera] phase2 CAMSS probe=%d wide_probe_err=0x%x front_probe_err=0x%x\n",
           pr, static_cast<unsigned>(native_camera_stats[4]), static_cast<unsigned>(native_camera_stats[7]));
@@ -410,7 +391,7 @@ void AppleH16CamIn::noteOpen(int open_rc, int probe_rc, int start_rc, uint32_t p
     setProperty("NuwaCameraStartRc", static_cast<unsigned long long>(static_cast<uint32_t>(start_rc)), 32);
     setProperty("NuwaCameraProbeErr", static_cast<unsigned long long>(probe_err), 32);
     setProperty("NuwaCameraSensorErr", static_cast<unsigned long long>(sensor_err), 32);
-    setProperty("NuwaCameraStreaming", (open_rc == 0) ? kOSBooleanTrue : kOSBooleanFalse);
+    /* Only the first validated GRAB establishes streaming. START is not a frame. */
     (void)probe_rc;
 }
 

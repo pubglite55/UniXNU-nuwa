@@ -4,9 +4,8 @@
 //
 // Phase 2B kernel side is AppleH16CamInUserClient in package/NuwaCameraService.cpp.
 // It probes SM8550 CAMSS and calls qcom_camera_phase2_open() on START_STREAM.
-// If the service, connection, info handshake or frame conversion is unavailable,
-// or start returns an error (IMX989/OV32C have no init table), the caller keeps
-// rendering the procedural pattern from NuwaCameraPattern.h.
+// Failed or stale grabs do not produce an image. All outputs for a single
+// capture tick must finish reading the mapped RAW frame before RELEASE.
 //
 // This header also holds the 4-sensor D64 mapping (Wide/Front/Tele/Ultra),
 // RAW10 packed Bayer -> NV12/YUY2/10-bit/BGRA conversion, and flash-mode /
@@ -22,12 +21,14 @@
 #include "NuwaCameraFill.h"
 #include "NuwaCameraPattern.h"
 
-#define NUWA_LIVE_ABI_VERSION   1u
+/* v2: seq counts completed IRQs, not GRAB calls. Reject a v1 producer. */
+#define NUWA_LIVE_ABI_VERSION   2u
 #define NUWA_LIVE_FRAME_MAGIC   0x4e4c5646u /* 'NLVF' */
 #define NUWA_LIVE_MAX_SENSORS   4u
 #define NUWA_LIVE_MAX_STREAMS   4u
 #define NUWA_LIVE_MIN_DIM       16u
 #define NUWA_LIVE_MAX_DIM       8192u
+#define NUWA_LIVE_SENSOR_FPS    30u /* Mode 2; the output clock can be slower. */
 
 /* kCVPixelFormatType_422YpCbCr8_yuvs ('yuvs'), packed YUY2 (4:2:2). */
 #define NUWA_LIVE_PIXFMT_YUY2   0x79757673u
@@ -131,7 +132,7 @@ typedef struct {
 typedef struct {
     uint32_t role;
     uint32_t sensor_id;
-    uint32_t stream_id;     /* in: 0 = auto-assign; out: assigned nonzero id */
+    uint32_t stream_id;     /* nonzero client ID, echoed by START_STREAM */
     uint32_t width;         /* RAW sensor width (even, 32..8192) */
     uint32_t height;        /* RAW sensor height (even, 32..8192) */
     uint32_t pixel_format;  /* NUWA_LIVE_FMT_RAW10 */
@@ -395,6 +396,7 @@ static inline int nuwa_live_convert_validate(const NuwaLiveFrameDesc *desc, cons
         case NUWA_PIXFMT_XF20:
         case NUWA_PIXFMT_X422:
             if (!plane1 || stride0 < (size_t)dst_w * 2u || stride1 < uv_w * 2u) return 0;
+            if (((uintptr_t)plane0 | (uintptr_t)plane1 | stride0 | stride1) & 1u) return 0;
             return 1;
         case NUWA_LIVE_PIXFMT_YUY2:
             if (stride0 < uv_w * 2u) return 0;
@@ -625,13 +627,20 @@ static inline int nuwa_live_map_result_needs_unmap(int kr, uint64_t addr,
 }
 
 static inline void nuwa_live_sensor_dims(int role, uint32_t *width, uint32_t *height) {
-    if (width) *width = (role == NUWA_LENS_FRONT) ? 4032u : 4224u;
-    if (height) *height = 3024u;
+    uint32_t w = 0, h = 0;
+    switch (role) {
+    case NUWA_LENS_BACK_WIDE: w = 4096; h = 2304; break;
+    case NUWA_LENS_FRONT: w = 3264; h = 1836; break;
+    case NUWA_LENS_BACK_TELE:
+    case NUWA_LENS_BACK_ULTRA: w = 4080; h = 2296; break;
+    }
+    if (width) *width = w;
+    if (height) *height = h;
 }
 
 /* Bounded backoff for lazy live UserClient re-probing in NuwaIspCapture.m:
  * retry while the kernel service/UserClient may still be registering, then
- * stay on the synthetic pattern once exhausted. */
+ * drop frames until the next stream start once exhausted. */
 #define NUWA_LIVE_PROBE_MAX_ATTEMPTS 16u
 static inline uint64_t nuwa_live_reprobe_delay_ms(uint32_t failures) {
     if (failures == 0u) return 250u;
@@ -663,6 +672,8 @@ typedef struct {
     int role;
     uint32_t stream_id;
     uint32_t sensor_id;
+    uint32_t width, height, fps, flags;
+    uint64_t last_seq;
 } NuwaLiveStreamSlot;
 
 typedef struct {
@@ -680,7 +691,7 @@ static inline void nuwa_live_client_reset(NuwaLiveClientState *st) {
 
 /* Probe the kernel UserClient handshake once. Returns 1 only when get_info()
  * succeeds and reports a compatible ABI; on any failure available stays 0 and
- * callers keep the synthetic procedural pattern fallback. */
+ * callers must not submit any image. */
 static inline int nuwa_live_client_init(NuwaLiveClientState *st, const NuwaLiveClientOps *ops) {
     if (!st) return 0;
     memset(st, 0, sizeof(*st));
@@ -707,8 +718,9 @@ static inline NuwaLiveStreamSlot *nuwa_live_client_find_slot(NuwaLiveClientState
 static inline int nuwa_live_client_start(NuwaLiveClientState *st, int role, uint32_t width,
                                          uint32_t height, uint32_t fps, uint32_t flags,
                                          uint32_t *stream_id_out) {
-    if (!st || !st->available || !st->ops || !stream_id_out) return 0;
+    if (!stream_id_out) return 0;
     *stream_id_out = 0u;
+    if (!st || !st->available || !st->ops) return 0;
     const NuwaLiveSensorDesc *d = nuwa_live_sensor_for_role(role);
     if (!d) return 0;
 
@@ -716,6 +728,8 @@ static inline int nuwa_live_client_start(NuwaLiveClientState *st, int role, uint
     for (uint32_t i = 0; i < NUWA_LIVE_MAX_STREAMS; ++i) {
         NuwaLiveStreamSlot *slot = &st->streams[i];
         if (slot->active && slot->role == role) {
+            if (width != slot->width || height != slot->height || fps != slot->fps ||
+                flags != slot->flags) return 0;
             *stream_id_out = slot->stream_id;
             return 1;
         }
@@ -741,7 +755,9 @@ static inline int nuwa_live_client_start(NuwaLiveClientState *st, int role, uint
     }
     const uint32_t expected_stream_id = req.stream_id;
     if (st->ops->start_stream(st->ops->ctx, &req) != 0 ||
-        req.stream_id != expected_stream_id ||
+        req.stream_id != expected_stream_id || req.role != (uint32_t)role ||
+        req.sensor_id != d->sensor_id || req.width != width || req.height != height ||
+        req.fps != fps || req.flags != flags ||
         !nuwa_live_stream_req_valid(&req)) {
         if (st->ops->set_power) st->ops->set_power(st->ops->ctx, (uint32_t)role, 0);
         return 0;
@@ -751,6 +767,10 @@ static inline int nuwa_live_client_start(NuwaLiveClientState *st, int role, uint
     free_slot->role = role;
     free_slot->stream_id = req.stream_id;
     free_slot->sensor_id = req.sensor_id;
+    free_slot->width = width;
+    free_slot->height = height;
+    free_slot->fps = fps;
+    free_slot->flags = flags;
     *stream_id_out = req.stream_id;
     return 1;
 }
@@ -784,12 +804,19 @@ static inline int nuwa_live_client_set_torch(NuwaLiveClientState *st, uint32_t l
     return (rc == 0) ? 1 : 0;
 }
 
-static inline int nuwa_live_client_grab_convert(NuwaLiveClientState *st, uint32_t stream_id,
-                                                uint32_t dst_fmt, uint32_t dst_w, uint32_t dst_h,
-                                                uint8_t *plane0, size_t stride0,
-                                                uint8_t *plane1, size_t stride1) {
+/* Borrow one mapped RAW frame until release. Serialize grab/stop externally;
+ * use one acquisition for every output of the same capture tick. */
+typedef struct {
+    NuwaLiveFrameDesc desc;
+    const uint8_t *data;
+} NuwaLiveFrame;
+
+static inline int nuwa_live_client_acquire(NuwaLiveClientState *st, uint32_t stream_id,
+                                           NuwaLiveFrame *frame) {
+    if (!frame) return 0;
+    memset(frame, 0, sizeof(*frame));
     if (!st || !st->available || !st->ops || !st->ops->grab_frame) return 0;
-    const NuwaLiveStreamSlot *slot = nuwa_live_client_find_slot(st, stream_id);
+    NuwaLiveStreamSlot *slot = nuwa_live_client_find_slot(st, stream_id);
     if (!slot) return 0;
 
     NuwaLiveFrameDesc desc;
@@ -798,16 +825,172 @@ static inline int nuwa_live_client_grab_convert(NuwaLiveClientState *st, uint32_
     size_t bytes = 0;
     if (st->ops->grab_frame(st->ops->ctx, stream_id, &desc, &data, &bytes) != 0) return 0;
 
-    int ok = 0;
     if (data && desc.stream_id == stream_id && (int)desc.role == slot->role &&
+        desc.sensor_id == slot->sensor_id && desc.seq > slot->last_seq &&
+        desc.width == slot->width && desc.height == slot->height &&
         nuwa_live_frame_desc_valid(&desc, (size_t)st->info.ring_bytes) &&
         bytes >= (size_t)desc.size &&
         nuwa_live_frame_payload_valid(&desc, bytes)) {
-        ok = nuwa_live_convert_raw10(&desc, data, bytes, dst_fmt, dst_w, dst_h,
-                                     plane0, stride0, plane1, stride1);
+        slot->last_seq = desc.seq;
+        frame->desc = desc;
+        frame->data = data;
+        return 1;
     }
     if (st->ops->release_frame) st->ops->release_frame(st->ops->ctx, stream_id, desc.seq);
+    return 0;
+}
+
+static inline void nuwa_live_client_release(NuwaLiveClientState *st, NuwaLiveFrame *frame) {
+    if (!frame || !frame->data) return;
+    if (st && st->ops && st->ops->release_frame)
+        st->ops->release_frame(st->ops->ctx, frame->desc.stream_id, frame->desc.seq);
+    frame->data = NULL;
+}
+
+static inline int nuwa_live_client_grab_convert(NuwaLiveClientState *st, uint32_t stream_id,
+                                                uint32_t dst_fmt, uint32_t dst_w, uint32_t dst_h,
+                                                uint8_t *plane0, size_t stride0,
+                                                uint8_t *plane1, size_t stride1) {
+    NuwaLiveFrame frame;
+    if (!nuwa_live_client_acquire(st, stream_id, &frame)) return 0;
+    int ok = nuwa_live_convert_raw10(&frame.desc, frame.data, frame.desc.size, dst_fmt,
+                                     dst_w, dst_h, plane0, stride0, plane1, stride1);
+    nuwa_live_client_release(st, &frame);
     return ok;
+}
+
+/* One physical source and one copy-out ring per HAL, even for two instances
+ * of the same lens. Serialize transitions under the live lock, not the pixel
+ * conversions. Stop during conversion detaches the owner immediately; the
+ * last reader releases the frame before the underlying stream can be reused. */
+typedef struct {
+    const void *owner;
+    uint32_t stream_id;
+    NuwaLiveFrame *loan;
+} NuwaLiveSource;
+
+static inline int nuwa_live_source_open(NuwaLiveSource *src, NuwaLiveClientState *client,
+                                        const void *owner, int role) {
+    const NuwaLiveSensorDesc *sensor = nuwa_live_sensor_for_role(role);
+    if (!src || !client || !client->available || !owner || !sensor) return 0;
+    if (src->stream_id) {
+        const NuwaLiveStreamSlot *slot = nuwa_live_client_find_slot(client, src->stream_id);
+        return src->owner == owner && slot && slot->role == role;
+    }
+    uint32_t w, h;
+    nuwa_live_sensor_dims(role, &w, &h);
+    if ((uint32_t)role >= client->info.sensor_count || client->info.sensor_ids[role] != sensor->sensor_id ||
+        client->info.max_width < w || client->info.max_height < h ||
+        client->info.max_fps < NUWA_LIVE_SENSOR_FPS ||
+        client->info.ring_bytes < (uint64_t)nuwa_live_raw10_row_bytes(w) * h) return 0;
+    if (!nuwa_live_client_start(client, role, w, h, NUWA_LIVE_SENSOR_FPS, 0u, &src->stream_id)) return 0;
+    src->owner = owner;
+    return 1;
+}
+
+static inline int nuwa_live_source_begin(NuwaLiveSource *src, NuwaLiveClientState *client,
+                                         const void *owner, NuwaLiveFrame *frame) {
+    if (!src || !owner || src->owner != owner || src->loan ||
+        !nuwa_live_client_acquire(client, src->stream_id, frame)) return 0;
+    src->loan = frame;
+    return 1;
+}
+
+static inline void nuwa_live_source_stop_if_idle(NuwaLiveSource *src, NuwaLiveClientState *client) {
+    if (!src->loan && !src->owner && src->stream_id) {
+        (void)nuwa_live_client_stop(client, src->stream_id);
+        src->stream_id = 0u;
+    }
+}
+
+static inline void nuwa_live_source_close(NuwaLiveSource *src, NuwaLiveClientState *client,
+                                          const void *owner) {
+    if (!src || !owner || src->owner != owner) return;
+    src->owner = NULL;
+    nuwa_live_source_stop_if_idle(src, client);
+}
+
+static inline void nuwa_live_source_end(NuwaLiveSource *src, NuwaLiveClientState *client,
+                                        NuwaLiveFrame *frame) {
+    if (!src || !frame || src->loan != frame) return;
+    nuwa_live_client_release(client, frame);
+    src->loan = NULL;
+    nuwa_live_source_stop_if_idle(src, client);
+}
+
+/* Stream lock protects this FIFO. Two shots can use the very same immutable
+ * settings dictionary, so identify a request by (stream generation, ticket).
+ * Removal transfers one retained settings reference to the caller. */
+#define NUWA_LIVE_STILL_LIMIT 8u
+#define NUWA_LIVE_STILL_TIMEOUT_NS 5000000000ULL
+
+typedef struct {
+    const void *settings;
+    uint64_t queued_ns;
+    uint64_t ticket;
+} NuwaLiveStill;
+
+typedef struct {
+    NuwaLiveStill items[NUWA_LIVE_STILL_LIMIT];
+    unsigned count;
+    uint64_t issued;
+    int sending;
+} NuwaLiveStills;
+
+static inline uint64_t nuwa_live_still_push(NuwaLiveStills *q, const void *settings, uint64_t now_ns) {
+    if (!settings || !now_ns || q->count >= NUWA_LIVE_STILL_LIMIT) return 0;
+    if (++q->issued == 0) ++q->issued; /* zero denotes no request */
+    NuwaLiveStill *item = &q->items[q->count++];
+    item->settings = settings;
+    item->queued_ns = now_ns;
+    item->ticket = q->issued;
+    return item->ticket;
+}
+
+static inline const void *nuwa_live_still_front(const NuwaLiveStills *q) {
+    return q->count ? q->items[0].settings : NULL;
+}
+
+static inline const void *nuwa_live_still_pop(NuwaLiveStills *q) {
+    const void *item = nuwa_live_still_front(q);
+    if (item) {
+        --q->count;
+        memmove(q->items, q->items + 1, q->count * sizeof(q->items[0]));
+        memset(&q->items[q->count], 0, sizeof(q->items[0]));
+        q->sending = 0;
+    }
+    return item;
+}
+
+/* Compare elapsed time, not an absolute deadline that could overflow. A
+ * failed or regressed monotonic clock cannot establish freshness either. */
+static inline int nuwa_live_still_due(const NuwaLiveStills *q, uint64_t now_ns) {
+    if (!q->count) return 0;
+    const uint64_t start = q->items[0].queued_ns;
+    return now_ns < start || now_ns - start >= NUWA_LIVE_STILL_TIMEOUT_NS;
+}
+
+/* Reap before admission and on every delivery tick, even without an IRQ or
+ * a sink. A graph callback may synchronously request another photo: do not
+ * expire the head between handing it to the graph and receiving its result. */
+static inline unsigned nuwa_live_still_expire(NuwaLiveStills *q, uint64_t now_ns,
+                                              const void *expired[NUWA_LIVE_STILL_LIMIT]) {
+    unsigned n = 0;
+    while (!q->sending && nuwa_live_still_due(q, now_ns)) expired[n++] = nuwa_live_still_pop(q);
+    return n;
+}
+
+static inline int nuwa_live_still_begin(NuwaLiveStills *q, uint64_t ticket, uint64_t now_ns) {
+    if (!q->count || q->sending || q->items[0].ticket != ticket || nuwa_live_still_due(q, now_ns)) return 0;
+    q->sending = 1;
+    return 1;
+}
+
+static inline const void *nuwa_live_still_complete(NuwaLiveStills *q, uint64_t ticket,
+                                                    uint64_t session, uint64_t tick, int delivered) {
+    if (session != tick || !q->sending || !q->count || q->items[0].ticket != ticket) return NULL;
+    q->sending = 0;
+    return delivered ? nuwa_live_still_pop(q) : NULL;
 }
 
 #endif /* NUWA_CAMERA_LIVE_H */

@@ -631,20 +631,22 @@ extern "C" int qcom_camera_copy_yuy2(uint32_t idx, uint8_t *yuy2_dst, uint32_t d
     return rc;
 }
 
-extern "C" int qcom_camera_copy_raw(uint32_t idx, uint8_t *dst, uint32_t dst_cap,
+extern "C" int qcom_camera_copy_raw_new(uint32_t idx, uint8_t *dst, uint32_t dst_cap,
                                    uint32_t *out_width, uint32_t *out_height,
                                    uint32_t *out_stride, uint32_t *out_bayer,
-                                   uint32_t *out_bytes)
+                                   uint32_t *out_bytes, uint64_t *seq)
 {
     if (!gCam.initialized || idx >= gCam.pipe.active_streams || !dst) return -1;
     IOLockLock(gCam.lock);
-    uint32_t bufIdx = 0u;
-    const int snap = qcom_cam_pipeline_ready_buf(&gCam.pipe, idx, &bufIdx);
-    if (snap != 0) {
-        IOLockUnlock(gCam.lock);
-        return snap;
-    }
     const QcomCamStreamState &s = gCam.pipe.streams[idx];
+    const uint64_t stamp = __atomic_load_n(&s.ready_token, __ATOMIC_ACQUIRE);
+    const uint32_t bufIdx = static_cast<uint32_t>(stamp & 1ULL);
+    if (!stamp || (seq && *seq >= (stamp >> 1)) ||
+        !__atomic_load_n(&s.streaming, __ATOMIC_ACQUIRE) ||
+        !__atomic_load_n(&s.capture_armed, __ATOMIC_ACQUIRE)) {
+        IOLockUnlock(gCam.lock);
+        return -2;
+    }
     const QcomCamSensorDesc *d = qcom_cam_sensor_desc(s.sensor_id);
     uint8_t *const src = s.dma_va[bufIdx & 1u];
     if (!d || !src || s.dma_bytes < d->raw_bytes || dst_cap < d->raw_bytes) {
@@ -653,6 +655,13 @@ extern "C" int qcom_camera_copy_raw(uint32_t idx, uint8_t *dst, uint32_t dst_cap
     }
     dcacheInval(src, d->raw_bytes);
     memcpy(dst, src, d->raw_bytes);
+    /* The ISR does not take gCam.lock. Never publish a copy that raced a flip. */
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    if (stamp != __atomic_load_n(&s.ready_token, __ATOMIC_ACQUIRE)) {
+        IOLockUnlock(gCam.lock);
+        return -2;
+    }
+    if (seq) *seq = stamp >> 1;
     if (out_width) *out_width = d->raw_width;
     if (out_height) *out_height = d->raw_height;
     if (out_stride) *out_stride = d->raw_stride;
@@ -660,6 +669,15 @@ extern "C" int qcom_camera_copy_raw(uint32_t idx, uint8_t *dst, uint32_t dst_cap
     if (out_bytes) *out_bytes = d->raw_bytes;
     IOLockUnlock(gCam.lock);
     return 0;
+}
+
+extern "C" int qcom_camera_copy_raw(uint32_t idx, uint8_t *dst, uint32_t dst_cap,
+                                   uint32_t *out_width, uint32_t *out_height,
+                                   uint32_t *out_stride, uint32_t *out_bayer,
+                                   uint32_t *out_bytes)
+{
+    return qcom_camera_copy_raw_new(idx, dst, dst_cap, out_width, out_height, out_stride,
+                                    out_bayer, out_bytes, nullptr);
 }
 
 extern "C" int qcom_camera_grab_yuy2(uint32_t idx, uint8_t *yuy2_dst, uint32_t dst_w, uint32_t dst_h,

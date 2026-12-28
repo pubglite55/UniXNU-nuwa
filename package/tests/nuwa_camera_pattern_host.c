@@ -822,9 +822,13 @@ static void test_live_sensor_mapping(void) {
     CHECK(nuwa_live_role_for_stream(0) == NUWA_LENS_BACK_WIDE);
     uint32_t sw = 0, sh = 0;
     nuwa_live_sensor_dims(NUWA_LENS_FRONT, &sw, &sh);
-    CHECK(sw == 4032u && sh == 3024u);
+    CHECK(sw == 3264u && sh == 1836u);
     nuwa_live_sensor_dims(NUWA_LENS_BACK_WIDE, &sw, &sh);
-    CHECK(sw == 4224u && sh == 3024u);
+    CHECK(sw == 4096u && sh == 2304u);
+    nuwa_live_sensor_dims(NUWA_LENS_BACK_TELE, &sw, &sh);
+    CHECK(sw == 4080u && sh == 2296u);
+    nuwa_live_sensor_dims(NUWA_LENS_BACK_ULTRA, &sw, &sh);
+    CHECK(sw == 4080u && sh == 2296u);
 }
 
 static void test_live_validation_and_flash(void) {
@@ -838,9 +842,12 @@ static void test_live_validation_and_flash(void) {
     info.max_fps = 120u;
     info.ring_bytes = 65536u;
     CHECK(nuwa_live_info_valid(&info));
-    info.abi_version = 2u;
-    CHECK(!nuwa_live_info_valid(&info));
     info.abi_version = 1u;
+    CHECK(!nuwa_live_info_valid(&info));
+    info.abi_version = NUWA_LIVE_ABI_VERSION + 1u;
+    CHECK(!nuwa_live_info_valid(&info));
+    info.abi_version = NUWA_LIVE_ABI_VERSION;
+    CHECK(nuwa_live_info_valid(&info));
     info.sensor_count = 0u;
     CHECK(!nuwa_live_info_valid(&info));
     info.sensor_count = 5u;
@@ -858,6 +865,7 @@ static void test_live_validation_and_flash(void) {
     info.max_fps = 0u; CHECK(!nuwa_live_info_valid(&info)); info.max_fps = 241u;
     CHECK(!nuwa_live_info_valid(&info)); info.max_fps = 120u;
     info.ring_bytes = 512u; CHECK(!nuwa_live_info_valid(&info)); info.ring_bytes = 65536u;
+    CHECK(nuwa_live_info_valid(&info));
     CHECK(!nuwa_live_info_valid(NULL));
 
     NuwaLiveStreamReq req;
@@ -1219,6 +1227,9 @@ typedef struct {
     int power_state[4];
     uint32_t torch_last;
     uint8_t dma[4096];
+    uint8_t *large;
+    NuwaLiveStreamReq last_start;
+    uint64_t released_seq;
     NuwaLiveFrameDesc frame_desc;
 } FakeLiveCtx;
 
@@ -1241,6 +1252,7 @@ static int fake_start_stream(void *ctx, NuwaLiveStreamReq *req) {
     FakeLiveCtx *c = (FakeLiveCtx *)ctx;
     if (!c || !req) return -1;
     c->start_calls++;
+    c->last_start = *req;
     if (c->fail_start) return -1;
     if (c->bad_start_reply) req->stream_id = 0xdead0001u;
     else if (req->stream_id == 0u) req->stream_id = nuwa_live_stream_id(req->role, 0u);
@@ -1262,8 +1274,8 @@ static int fake_grab_frame(void *ctx, uint32_t stream_id, NuwaLiveFrameDesc *des
     c->grab_calls++;
     if (c->fail_grab) return -1;
     *desc_out = c->frame_desc;
-    *data_out = c->dma;
-    *bytes_out = sizeof(c->dma);
+    *data_out = c->large ? c->large : c->dma;
+    *bytes_out = c->large ? c->info.ring_bytes : sizeof(c->dma);
     return 0;
 }
 
@@ -1271,7 +1283,7 @@ static int fake_release_frame(void *ctx, uint32_t stream_id, uint64_t seq) {
     FakeLiveCtx *c = (FakeLiveCtx *)ctx;
     if (!c) return -1;
     (void)stream_id;
-    (void)seq;
+    c->released_seq = seq;
     c->release_calls++;
     return 0;
 }
@@ -1332,20 +1344,22 @@ static void test_live_client_fake_ops(void) {
     c.bad_start_reply = 0;
     c.start_calls = 0;
 
-    /* Optional Tele + Ultra concurrent streams. */
+    /* Generic adapter slots with fake ops; the actual source is exclusive. */
     uint32_t sid_t = 0u, sid_u = 0u;
-    CHECK(nuwa_live_client_start(&st, NUWA_LENS_BACK_TELE, 64u, 64u, 60u, 0u, &sid_t));
-    CHECK(nuwa_live_client_start(&st, NUWA_LENS_BACK_ULTRA, 64u, 64u, 60u, 0u, &sid_u));
+    CHECK(nuwa_live_client_start(&st, NUWA_LENS_BACK_TELE, 32u, 32u, 60u, 0u, &sid_t));
+    CHECK(nuwa_live_client_start(&st, NUWA_LENS_BACK_ULTRA, 32u, 32u, 60u, 0u, &sid_u));
     CHECK(sid_t != 0u && sid_u != 0u && sid_t != sid_u);
     CHECK(c.start_calls == 2);
     CHECK(c.power_state[NUWA_LENS_BACK_TELE] == 1);
     CHECK(c.power_state[NUWA_LENS_BACK_ULTRA] == 1);
     uint32_t again = 0u;
-    CHECK(nuwa_live_client_start(&st, NUWA_LENS_BACK_TELE, 64u, 64u, 60u, 0u, &again));
+    CHECK(nuwa_live_client_start(&st, NUWA_LENS_BACK_TELE, 32u, 32u, 60u, 0u, &again));
     CHECK(again == sid_t && c.start_calls == 2);
+    CHECK(!nuwa_live_client_start(&st, NUWA_LENS_BACK_TELE, 32u, 32u, 30u, 0u, &again));
+    CHECK(!again && c.start_calls == 2);
 
-    const uint32_t w = 16u, h = 16u;
-    const size_t stride = 24u;
+    const uint32_t w = 32u, h = 32u;
+    const size_t stride = 40u;
     const uint32_t raw_size = (uint32_t)(stride * h);
     memset(&c.frame_desc, 0, sizeof(c.frame_desc));
     c.frame_desc.magic = NUWA_LIVE_FRAME_MAGIC;
@@ -1371,13 +1385,14 @@ static void test_live_client_fake_ops(void) {
     CHECK(c.grab_calls == 1 && c.release_calls == 1);
     CHECK(y[0] == 255u && uv[0] == 128u && uv[1] == 128u);
 
-    /* Mismatched stream_id falls back and releases the frame. */
+    /* A new sequence cannot rescue a mismatched stream_id. */
+    c.frame_desc.seq = 8u;
     c.frame_desc.stream_id = sid_u;
     CHECK(!nuwa_live_client_grab_convert(&st, sid_t, NUWA_PIXFMT_420F, 8u, 8u, y, 8u, uv, 8u));
     CHECK(c.release_calls == 2);
     c.frame_desc.stream_id = sid_t;
 
-    /* Corrupt descriptor / grab failure keep synthetic fallback. */
+    /* Corrupt descriptor / grab failure drop the frame. */
     c.frame_desc.magic = 0u;
     CHECK(!nuwa_live_client_grab_convert(&st, sid_t, NUWA_PIXFMT_420F, 8u, 8u, y, 8u, uv, 8u));
     CHECK(c.release_calls == 3);
@@ -1418,6 +1433,156 @@ static void test_live_client_fake_ops(void) {
     CHECK(st.active_torch_milli == 0u);
 }
 
+static void test_live_fanout(void) {
+    FakeLiveCtx c = {0};
+    c.info.abi_version = NUWA_LIVE_ABI_VERSION;
+    c.info.sensor_count = 4;
+    for (int r = 0; r < 4; ++r) c.info.sensor_ids[r] = nuwa_lens_sensor_id(r);
+    c.info.max_width = 4096;
+    c.info.max_height = 2304;
+    c.info.max_fps = 30;
+    c.info.ring_bytes = 5120u * 2304u;
+    c.large = malloc(c.info.ring_bytes);
+    CHECK(c.large != NULL);
+    memset(c.large, 0xff, c.info.ring_bytes);
+    NuwaLiveClientOps ops = kFakeLiveOps;
+    ops.ctx = &c;
+    NuwaLiveClientState client;
+    NuwaLiveSource src = {0};
+    NuwaLiveStills q = {0};
+    NuwaLiveFrame frame, competing;
+    int a = 1, b = 2;
+    CHECK(nuwa_live_client_init(&client, &ops));
+    --client.info.ring_bytes;
+    CHECK(!nuwa_live_source_open(&src, &client, &a, 0) && c.start_calls == 0);
+    ++client.info.ring_bytes;
+    c.fail_start = 1;
+    CHECK(!nuwa_live_source_open(&src, &client, &a, 0));
+    CHECK(!src.owner && !src.stream_id && !c.power_state[0]);
+    c.fail_start = 0;
+    CHECK(nuwa_live_source_open(&src, &client, &a, 0));
+    CHECK(c.last_start.width == 4096 && c.last_start.height == 2304 && c.last_start.fps == 30);
+    CHECK(!nuwa_live_source_open(&src, &client, &b, 0));
+    CHECK(!nuwa_live_source_open(&src, &client, &a, 1));
+    const uint64_t firstTicket = nuwa_live_still_push(&q, &a, 100);
+    const uint64_t secondTicket = nuwa_live_still_push(&q, &b, 101);
+    CHECK(firstTicket && secondTicket && firstTicket != secondTicket);
+    c.frame_desc = (NuwaLiveFrameDesc){ .magic = NUWA_LIVE_FRAME_MAGIC, .abi_version = NUWA_LIVE_ABI_VERSION,
+        .role = 0, .sensor_id = 0x0703, .stream_id = src.stream_id, .width = 4096, .height = 2304,
+        .stride = 5120, .size = c.info.ring_bytes, .pixel_format = NUWA_LIVE_FMT_RAW10, .bayer_phase = NUWA_BAYER_BGGR };
+    CHECK(!nuwa_live_source_begin(&src, &client, &a, &frame)); /* no IRQ */
+    CHECK(nuwa_live_still_front(&q) == &a && c.release_calls == 1);
+    c.frame_desc.seq = 9;
+    c.frame_desc.width = 4080;
+    CHECK(!nuwa_live_source_begin(&src, &client, &a, &frame)); /* valid but wrong mode */
+    c.frame_desc.width = 4096;
+    CHECK(nuwa_live_source_begin(&src, &client, &a, &frame));
+    CHECK(!nuwa_live_source_begin(&src, &client, &a, &competing));
+    CHECK(!nuwa_live_source_begin(&src, &client, &b, &competing));
+    uint8_t y[64], uv[32], bgra[64];
+    CHECK(nuwa_live_convert_raw10(&frame.desc, frame.data, frame.desc.size, NUWA_PIXFMT_420F, 8, 8, y, 8, uv, 8));
+    CHECK(!nuwa_live_convert_raw10(&frame.desc, frame.data, frame.desc.size, NUWA_PIXFMT_BGRA, 4, 4, bgra, 1, NULL, 0));
+    CHECK(nuwa_live_convert_raw10(&frame.desc, frame.data, frame.desc.size, NUWA_PIXFMT_BGRA, 4, 4, bgra, 16, NULL, 0));
+    CHECK(y[0] == 255 && uv[0] == 128 && bgra[0] == 255 && frame.desc.seq == 9);
+    CHECK(c.grab_calls == 3 && c.release_calls == 2);
+    nuwa_live_source_end(&src, &client, &competing);
+    CHECK(src.loan == &frame && c.release_calls == 2);
+    nuwa_live_source_end(&src, &client, &frame);
+    nuwa_live_source_end(&src, &client, &frame);
+    CHECK(c.release_calls == 3 && c.released_seq == 9 && !frame.data);
+    CHECK(!nuwa_live_still_complete(&q, firstTicket, 1, 1, 0)); /* preview alone */
+    CHECK(!nuwa_live_still_begin(&q, secondTicket, 102)); /* not the FIFO head */
+    CHECK(nuwa_live_still_begin(&q, firstTicket, 102));
+    CHECK(!nuwa_live_still_complete(&q, secondTicket, 1, 1, 1));
+    CHECK(nuwa_live_still_complete(&q, firstTicket, 1, 1, 1) == &a);
+    CHECK(!nuwa_live_source_begin(&src, &client, &a, &frame)); /* duplicate */
+    c.frame_desc.seq = 8;
+    CHECK(!nuwa_live_source_begin(&src, &client, &a, &frame)); /* backwards */
+    CHECK(nuwa_live_still_front(&q) == &b);
+    c.frame_desc.seq = 12;
+    CHECK(nuwa_live_source_begin(&src, &client, &a, &frame));
+    nuwa_live_source_close(&src, &client, &b);
+    CHECK(src.owner == &a);
+    nuwa_live_source_close(&src, &client, &a);
+    CHECK(!src.owner && c.stop_calls == 0 && !nuwa_live_source_open(&src, &client, &b, 1));
+    nuwa_live_source_end(&src, &client, &frame);
+    CHECK(c.stop_calls == 1 && c.release_calls == 6 && !src.stream_id);
+    CHECK(nuwa_live_still_pop(&q) == &b && !nuwa_live_still_pop(&q));
+    CHECK(nuwa_live_source_open(&src, &client, &a, 0));
+    memset(&q, 0, sizeof(q)); /* restart can issue the same ticket again */
+    CHECK(nuwa_live_still_push(&q, &b, 104) == firstTicket);
+    CHECK(nuwa_live_still_begin(&q, firstTicket, 105));
+    CHECK(!nuwa_live_still_complete(&q, firstTicket, 2, 1, 1)); /* late callback */
+    CHECK(q.sending && nuwa_live_still_front(&q) == &b);
+    c.frame_desc.seq = 1;
+    CHECK(nuwa_live_source_begin(&src, &client, &a, &frame));
+    nuwa_live_source_end(&src, &client, &frame);
+    CHECK(nuwa_live_still_complete(&q, firstTicket, 2, 2, 1) == &b);
+    nuwa_live_source_close(&src, &client, &a);
+    CHECK(!nuwa_live_source_begin(&src, &client, &a, &frame));
+    for (unsigned i = 0; i < NUWA_LIVE_STILL_LIMIT; ++i) CHECK(nuwa_live_still_push(&q, &a, 110));
+    CHECK(!nuwa_live_still_push(&q, &b, 111));
+    while (q.count) CHECK(nuwa_live_still_pop(&q) == &a);
+    free(c.large);
+}
+
+static void test_live_still_deadlines(void) {
+    NuwaLiveStills q = {0};
+    const void *expired[NUWA_LIVE_STILL_LIMIT];
+    int a = 1, b = 2;
+    const uint64_t t0 = 1000, end = t0 + NUWA_LIVE_STILL_TIMEOUT_NS;
+    CHECK(!nuwa_live_still_push(&q, NULL, t0) && !nuwa_live_still_push(&q, &a, 0));
+    CHECK(!q.count && !nuwa_live_still_expire(&q, end, expired));
+
+    /* No IRQ / no still sink: each request ages from its own enqueue time.
+     * Even identical settings must not let an old conversion claim its successor. */
+    const uint64_t old = nuwa_live_still_push(&q, &a, t0);
+    const uint64_t fresh = nuwa_live_still_push(&q, &a, t0 + 100);
+    CHECK(old && fresh && old != fresh);
+    CHECK(!nuwa_live_still_expire(&q, end - 1, expired));
+    CHECK(!nuwa_live_still_begin(&q, old, end)); /* expired during conversion */
+    CHECK(nuwa_live_still_expire(&q, end, expired) == 1 && expired[0] == &a);
+    CHECK(q.count == 1 && q.items[0].ticket == fresh && !q.items[1].settings);
+    CHECK(!nuwa_live_still_begin(&q, old, end));
+    CHECK(nuwa_live_still_begin(&q, fresh, end));
+    CHECK(!nuwa_live_still_complete(&q, old, 1, 1, 1) && q.sending);
+    CHECK(!nuwa_live_still_complete(&q, fresh, 1, 1, 0)); /* full photo buffer queue */
+    CHECK(!q.sending && q.count == 1 && q.items[0].queued_ns == t0 + 100);
+    CHECK(nuwa_live_still_begin(&q, fresh, end + 99));
+    CHECK(!nuwa_live_still_begin(&q, fresh, end + 99));
+
+    /* A reentrant shutter after the deadline must not cancel a send that
+     * already started. A failed send subsequently expires without a retry. */
+    CHECK(!nuwa_live_still_expire(&q, end + 100, expired));
+    const uint64_t next = nuwa_live_still_push(&q, &b, end + 100);
+    CHECK(next && q.count == 2);
+    CHECK(!nuwa_live_still_complete(&q, fresh, 1, 1, 0));
+    CHECK(nuwa_live_still_expire(&q, end + 101, expired) == 1 && expired[0] == &a);
+    CHECK(nuwa_live_still_begin(&q, next, end + 102));
+    CHECK(nuwa_live_still_complete(&q, next, 1, 1, 1) == &b);
+    CHECK(!nuwa_live_still_complete(&q, next, 1, 1, 1) && !q.count);
+
+    int burst[NUWA_LIVE_STILL_LIMIT] = {0};
+    for (unsigned i = 0; i < NUWA_LIVE_STILL_LIMIT; ++i) CHECK(nuwa_live_still_push(&q, &burst[i], t0));
+    CHECK(nuwa_live_still_expire(&q, end, expired) == NUWA_LIVE_STILL_LIMIT);
+    for (unsigned i = 0; i < NUWA_LIVE_STILL_LIMIT; ++i) CHECK(expired[i] == &burst[i]);
+    CHECK(!q.count && !nuwa_live_still_expire(&q, end, expired));
+    CHECK(nuwa_live_still_push(&q, &a, end)); /* capacity immediately available */
+    CHECK(nuwa_live_still_expire(&q, 0, expired) == 1 && expired[0] == &a);
+    q.issued = UINT64_MAX;
+    CHECK(nuwa_live_still_push(&q, &b, UINT64_MAX - 20) == 1);
+    CHECK(!nuwa_live_still_expire(&q, UINT64_MAX, expired));
+    CHECK(nuwa_live_still_expire(&q, 10, expired) == 1 && expired[0] == &b);
+
+    /* STOP detaches the queue even if the callback has not returned. */
+    const uint64_t sending = nuwa_live_still_push(&q, &a, 20);
+    CHECK(nuwa_live_still_begin(&q, sending, 21));
+    NuwaLiveStills cancelled = q;
+    memset(&q, 0, sizeof(q));
+    CHECK(nuwa_live_still_pop(&cancelled) == &a && !nuwa_live_still_pop(&cancelled));
+    CHECK(!nuwa_live_still_complete(&q, sending, 1, 1, 1));
+}
+
 int main(void) {
     test_pattern_eval_and_bars();
     test_bgra_pattern_render();
@@ -1433,6 +1598,8 @@ int main(void) {
     test_live_torch_state_and_unmap();
     test_live_raw10_convert();
     test_live_client_fake_ops();
+    test_live_fanout();
+    test_live_still_deadlines();
     printf("nuwa_camera_pattern_host: PASS (%d checks)\n", g_checks);
     return 0;
 }

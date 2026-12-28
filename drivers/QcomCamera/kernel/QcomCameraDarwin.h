@@ -92,6 +92,10 @@ int  qcom_camera_copy_raw(uint32_t idx, uint8_t *dst, uint32_t dst_cap,
                          uint32_t *out_width, uint32_t *out_height,
                          uint32_t *out_stride, uint32_t *out_bayer,
                          uint32_t *out_bytes);
+/* seq is the last delivered hardware frame (zero at start); -2 if not fresh/stable. */
+int  qcom_camera_copy_raw_new(uint32_t idx, uint8_t *dst, uint32_t dst_cap,
+                              uint32_t *out_width, uint32_t *out_height, uint32_t *out_stride,
+                              uint32_t *out_bayer, uint32_t *out_bytes, uint64_t *seq);
 void qcom_camera_idle(void);
 int  qcom_camera_copy_nv12(uint32_t idx, uint8_t *nv12_dst, uint32_t dst_w, uint32_t dst_h);
 int  qcom_camera_copy_yuy2(uint32_t idx, uint8_t *yuy2_dst, uint32_t dst_w, uint32_t dst_h);

@@ -2,7 +2,7 @@
 /*
  * QcomCamCsiphy.c - SM8550 CSIPHY 3PH Gen2 (1.0) sequence and 100-entry lane register table.
  *
- * Aligns 1:1 with Linux drivers/media/platform/qcom/camss/camss-csiphy-3ph-1-0.c.
+ * The legacy sheng table follows mainline CAMSS. Nuwa uses kalama v2.1.2.
  */
 #include "QcomCamCsiphy.h"
 
@@ -104,4 +104,95 @@ void qcom_cam_csiphy_disable(const QcomCamOps *ops, uint32_t region)
     if (!ops) return;
     ops->wr32(ops->ctx, region, CSIPHY_SM8550_CMN_CTRL(5U), 0U);
     ops->wr32(ops->ctx, region, CSIPHY_SM8550_CMN_CTRL(6U), 0U);
+}
+
+/* SM8550 CSIPHY v2.1.2. Offsets below are relative to the trio, NOT
+ * CSIPHY_SM8550_CMN_OFF. Mode 2: 2015884800 pixels/s * 10 bits / 3 trios
+ * falls in the 3.0 Gsym/s bin (6384 < 6719.616 <= 6840 Mbit/s per trio).
+ * Reference: cam_csiphy_2_1_2_hwreg.h, datarate_212_3p0Gsps and
+ * csiphy_3ph_v2_1_2_reg. No skew/sweep requested by the mode. */
+typedef struct { uint16_t off; uint8_t val; } TrioReg;
+static const TrioReg kTrioRate[] QCOM_CAM_RO_DATA = {
+    {0x68, 0xf1}, {0x94, 0x01}, {0x88, 0x20}, {0x78, 0x17},
+    {0x6c, 0x3d}, {0x8c, 0x30}, {0x70, 0x01}, {0x74, 0x00},
+};
+static const TrioReg kTrioConfig[] QCOM_CAM_RO_DATA = {
+    {0x04, 0x00}, {0xe4, 0x00}, {0xe8, 0x7f}, {0xec, 0x7f},
+    {0x18, 0x3e}, {0x1c, 0x41}, {0x20, 0x41}, {0x24, 0x7f},
+    {0x28, 0x00}, {0x2c, 0x00}, {0x64, 0x01}, {0x44, 0xb2},
+    {0x110, 0x35}, {0xbc, 0xd0}, {0x54, 0x00}, {0x40, 0x00},
+    {0x60, 0xa8}, {0x84, 0x00}, {0x90, 0x02},
+};
+
+static void program_trios(const QcomCamOps *ops, uint32_t region, uint8_t settle)
+{
+    for (uint32_t base = 0x200U; base <= 0xa00U; base += 0x400U) {
+        for (uint32_t i = 0; i < sizeof(kTrioRate) / sizeof(kTrioRate[0]); ++i)
+            ops->wr32(ops->ctx, region, base + kTrioRate[i].off, kTrioRate[i].val);
+    }
+    ops->udelay(ops->ctx, 10U);
+    for (uint32_t base = 0x200U; base <= 0xa00U; base += 0x400U) {
+        ops->wr32(ops->ctx, region, base + 0x0cU, settle);
+        ops->wr32(ops->ctx, region, base + 0x08U, 0U);
+        ops->wr32(ops->ctx, region, base + 0x10U, 0U);
+        ops->wr32(ops->ctx, region, base + 0x14U, 0U);
+    }
+    for (uint32_t base = 0x200U; base <= 0xa00U; base += 0x400U) {
+        ops->wr32(ops->ctx, region, base + 0xf4U, 0U);
+        ops->wr32(ops->ctx, region, base + 0xf8U, 0U);
+        ops->wr32(ops->ctx, region, base + 0xfcU, 0U);
+        ops->wr32(ops->ctx, region, base + 0xf0U, 0xefU);
+        ops->udelay(ops->ctx, 3U);
+    }
+    for (uint32_t base = 0x200U; base <= 0xa00U; base += 0x400U) {
+        for (uint32_t i = 0; i < sizeof(kTrioConfig) / sizeof(kTrioConfig[0]); ++i)
+            ops->wr32(ops->ctx, region, base + kTrioConfig[i].off, kTrioConfig[i].val);
+    }
+}
+
+static void program_dphy_212(const QcomCamOps *ops, uint32_t region, uint8_t settle)
+{
+    /* v2.1.2 initializes the clock and lane 0 before calibration. The last
+     * 16 mainline entries are optional skew calibration, absent in mode 2. */
+    ops->wr32(ops->ctx, region, 0xe94U, 0U);
+    ops->wr32(ops->ctx, region, 0xea0U, 0U);
+    for (uint32_t i = 0; i < 84U; ++i) {
+        if (i == 3U) ops->wr32(ops->ctx, region, 0x094U, 0U);
+        const QcomCamCsiphyReg *r = &kCsiphySm8550Regs[i];
+        ops->wr32(ops->ctx, region, r->addr,
+                  r->type == CSIPHY_PARAM_SETTLE_CNT_LOWER ? settle : r->val);
+        if (r->delay_us) ops->udelay(ops->ctx, r->delay_us);
+    }
+}
+
+int qcom_cam_csiphy_enable_nuwa(const QcomCamOps *ops, uint32_t region,
+                                uint8_t lanes, const uint8_t *positions,
+                                uint8_t cphy, uint64_t rate_hz, uint8_t settle)
+{
+    if (!ops || !ops->wr32 || !ops->udelay || !positions || !settle || cphy > 1U) return -1;
+    if (cphy) {
+        if (region != QCOM_CAM_REG_CSIPHY2 || lanes != 3U ||
+            rate_hz <= 2800000000ULL || rate_hz > 3000000000ULL) return -1;
+    } else if (lanes != 4U || (region != QCOM_CAM_REG_CSIPHY3 &&
+               region != QCOM_CAM_REG_CSIPHY4 && region != QCOM_CAM_REG_CSIPHY5)) return -1;
+    for (uint32_t i = 0; i < lanes; ++i) if (positions[i] != i) return -1;
+
+    ops->wr32(ops->ctx, region, 0x1000U, 1U);
+    ops->udelay(ops->ctx, 1U);
+    /* D-PHY clock is bit 7. C-PHY has embedded clocks, bits 1/3/5 only. */
+    ops->wr32(ops->ctx, region, 0x1014U, cphy ? 0x2aU : 0xd5U);
+    ops->wr32(ops->ctx, region, 0x1084U, 0U);
+    ops->wr32(ops->ctx, region, 0x108cU, 0U);
+    ops->udelay(ops->ctx, 1U);
+    ops->wr32(ops->ctx, region, 0x101cU, 0x7aU);
+    ops->wr32(ops->ctx, region, 0x1018U, 1U);
+    if (cphy) program_trios(ops, region, settle);
+    else program_dphy_212(ops, region, settle);
+    /* Only CSID has an interrupt handler here. Keep local PHY IRQs masked. */
+    for (uint32_t i = 11U; i < 22U; ++i)
+        ops->wr32(ops->ctx, region, CSIPHY_SM8550_CMN_CTRL(i), 0U);
+    ops->udelay(ops->ctx, 100U);
+    ops->wr32(ops->ctx, region, 0x1000U, cphy ? 0x0eU : 0x02U);
+    if (cphy) ops->udelay(ops->ctx, 0xbe8U);
+    return 0;
 }

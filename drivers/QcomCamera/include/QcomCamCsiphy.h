@@ -42,6 +42,11 @@ void qcom_cam_csiphy_enable(const QcomCamOps *ops, uint32_t region,
                             uint8_t lane_cnt, const uint8_t *lane_pos,
                             uint64_t link_freq_hz, uint64_t timer_clk_hz);
 void qcom_cam_csiphy_disable(const QcomCamOps *ops, uint32_t region);
+/* Only the verified nuwa mode-2 lane layouts are supported. Reject an
+ * unsupported layout/rate before the first MMIO write. */
+int qcom_cam_csiphy_enable_nuwa(const QcomCamOps *ops, uint32_t region,
+                                uint8_t lanes, const uint8_t *positions,
+                                uint8_t cphy, uint64_t rate_hz, uint8_t settle);
 
 /* Expose table for verification tests */
 const QcomCamCsiphyReg *qcom_cam_csiphy_sm8550_regs(uint32_t *out_count);

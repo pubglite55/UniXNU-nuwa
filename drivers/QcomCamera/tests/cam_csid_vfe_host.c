@@ -139,7 +139,10 @@ int main(void)
     assert(qcom_cam_csid_reset(&ops, QCOM_CAM_REG_CSID_LITE0, 0U, NULL, &ver) == 0);
     assert(ver == 0x07080000U);
 
-    const QcomCamCsidConfig ccfg = { 3U, 4U, 0x3210U, 0U, 0U, CSID780_DT_RAW10 };
+    const QcomCamCsidConfig trio = { 2U, 3U, 0x0210U, 0U, 0U, CSID780_DT_RAW10, 1U };
+    qcom_cam_csid_configure_stream(&ops, QCOM_CAM_REG_CSID_LITE0, &trio, 1);
+    assert(f.csid_rx_cfg0 == (2U | (0x0210U << 4) | (3U << 20) | (1U << 24)));
+    const QcomCamCsidConfig ccfg = { 3U, 4U, 0x3210U, 0U, 0U, CSID780_DT_RAW10, 0U };
     qcom_cam_csid_configure_stream(&ops, QCOM_CAM_REG_CSID_LITE0, &ccfg, 1);
     assert(f.csid_rx_cfg0 == (3U | (0x3210U << 4) | (4U << 20)));
     assert((f.csid_rdi_cfg0 & CSID780_RDI_CFG0_EN) != 0U);

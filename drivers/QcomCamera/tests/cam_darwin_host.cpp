@@ -446,6 +446,14 @@ int main(int argc, char **argv)
         assert(rawStride == S5KJN1_RAW_STRIDE && rawBytes == S5KJN1_RAW_BYTES);
         assert(rawBayer == static_cast<uint32_t>(QCOM_CAM_BAYER_GRBG));
         assert(raw[0] == 0u);
+        uint64_t delivered = 0;
+        const auto takeRaw = [&]() {
+            return qcom_camera_copy_raw_new(2u, raw, static_cast<uint32_t>(gLastDmaCapacity),
+                                            &rawW, &rawH, &rawStride, &rawBayer, &rawBytes, &delivered);
+        };
+        assert(takeRaw() == 0 && delivered == 1u);
+        raw[0] = 0xabu;
+        assert(takeRaw() == -2 && delivered == 1u && raw[0] == 0xabu);
         free(raw);
         uint8_t yuy2[64u * 48u * 2u]{};
         uint32_t lastSeq = 0u;
@@ -476,7 +484,9 @@ int main(int argc, char **argv)
         assert(info.ultra_frames == 1u && info.ultra_isr_count == 1u);
         qcom_camera_stop(3u);
 
-        /* Wide IMX989 (idx=0) and Front OV32C (idx=1) lack tables -> -6 + cleanup */
+        /* Wrong IDs abort both cold starts and return the shared DMA pool. */
+        *regWord(SM8550_CAM_PA_CCI0, CCI2_READ_DATA(1u)) = 0u;
+        *regWord(SM8550_CAM_PA_CCI1, CCI2_READ_DATA(1u)) = 0u;
         assert(qcom_camera_start(0u) == -6);
         assert(!gRails.clients_mask && gRails.on_count == gRails.off_count);
         qcom_camera_get_info(&info);
@@ -496,21 +506,21 @@ int main(int argc, char **argv)
         assert(*regWord(SM8550_CAM_PA_TLMM, NUWA_CAM_GPIO_RST_FRONT * 0x1000u + 4u) == 0u);
         assert((*regWord(SM8550_CAM_PA_CAMCC, CAMCC_MCLK4_CBCR) & 1u) == 0u);
 
-        /* Phase-2 open: wide IMX989 has no init table, so this is -6 / CCI2_ERR_NO_TABLE
-         * and not a streaming success. Tele (table present) can still return 0. */
-        int32_t pr = 99;
-        int32_t sr = 99;
-        uint32_t pe = 0u;
-        uint32_t se = 0u;
+        int32_t pr = 99, sr = 99;
+        uint32_t pe = 0u, se = 0u;
         assert(qcom_camera_phase2_open(0u, &pr, &sr, &pe, &se) == -6);
-        assert(pr == 0 && sr == -6);
-        assert(se == CCI2_ERR_NO_TABLE);
-        qcom_camera_get_info(&info);
-        assert(info.rear_streaming == 0u);
-        uint8_t scratch[64]{};
-        uint32_t dummy = 0u;
-        assert(qcom_camera_copy_raw(0u, scratch, sizeof scratch, &dummy, &dummy, &dummy, &dummy, &dummy) != 0);
-        assert(qcom_camera_phase2_open(1u, nullptr, nullptr, nullptr, nullptr) == -6);
+        assert(pr == 0 && sr == -6 && pe == 0xDEAD1000U && se == pe);
+        *regWord(SM8550_CAM_PA_CCI0, CCI2_READ_DATA(1u)) = 0x00890900u;
+        *regWord(SM8550_CAM_PA_CCI1, CCI2_READ_DATA(1u)) = 0x43325600u;
+        for (uint32_t lens = 0; lens < 2u; ++lens) {
+            assert(qcom_camera_phase2_open(lens, &pr, &sr, &pe, &se) == 0);
+            assert(!pr && !sr && !pe && !se);
+            uint8_t scratch[64]{};
+            uint32_t dummy = 0u;
+            assert(qcom_camera_copy_raw(lens, scratch, sizeof scratch, &dummy, &dummy, &dummy, &dummy, &dummy) == -2);
+            qcom_camera_stop(lens);
+            assert(!gRails.clients_mask);
+        }
         assert(qcom_camera_phase2_open(2u, &pr, &sr, &pe, &se) == 0);
         assert(sr == 0);
         qcom_camera_stop(2u);

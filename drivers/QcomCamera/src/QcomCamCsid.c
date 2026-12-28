@@ -74,7 +74,8 @@ void qcom_cam_csid_configure_stream(const QcomCamOps *ops, uint32_t region,
     /* 2. Configure CSI2 RX (camss-csid-gen3.c::__csid_configure_rx) */
     const uint32_t rx_cfg0 = (uint32_t)(lanes - 1U) |
                              ((uint32_t)cfg->lane_assign << 4) |
-                             ((uint32_t)(cfg->csiphy_id + CSID780_PHY_SEL_BASE_IDX) << 20);
+                             ((uint32_t)(cfg->csiphy_id + CSID780_PHY_SEL_BASE_IDX) << 20) |
+                             ((uint32_t)(cfg->phy_type & 3U) << 24);
     ops->wr32(ops->ctx, region, CSID780_RX_CFG0, rx_cfg0);
     uint32_t rx_cfg1 = CSID780_RX_CFG1_ECC_EN;
     if (cfg->vc > 3U) rx_cfg1 |= CSID780_RX_CFG1_VC_MODE;

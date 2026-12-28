@@ -63,6 +63,35 @@ int main(void)
     qcom_cam_csiphy_disable(&ops, QCOM_CAM_REG_CSIPHY3);
     assert(fp.val[fp.count - 2U] == 0U && fp.val[fp.count - 1U] == 0U);
 
+    /* Verify v2.1.2 relative offsets, rate, ordering and rejection before writes. */
+    memset(&fp, 0, sizeof(fp));
+    const uint8_t bad_trio[3] = { 0, 1, 1 };
+    assert(qcom_cam_csiphy_enable_nuwa(&ops, QCOM_CAM_REG_CSIPHY2, 3, bad_trio, 1, 2947200000ULL, 30) < 0);
+    assert(qcom_cam_csiphy_enable_nuwa(&ops, QCOM_CAM_REG_CSIPHY2, 3, four_lanes, 1, 2500000000ULL, 30) < 0);
+    assert(fp.count == 0U);
+    assert(!qcom_cam_csiphy_enable_nuwa(&ops, QCOM_CAM_REG_CSIPHY2, 3, four_lanes, 1, 2947200000ULL, 30));
+    assert(fp.count == 123U && fp.delays == 3169U);
+    assert(fp.addr[0] == 0x1000U && fp.val[0] == 1U);
+    assert(fp.addr[1] == 0x1014U && fp.val[1] == 0x2aU);
+    for (uint32_t i = 0; i < 3U; ++i) {
+        assert(fp.addr[6U + 8U*i] == 0x268U + 0x400U*i && fp.val[6U + 8U*i] == 0xf1U);
+        assert(fp.addr[30U + 4U*i] == 0x20cU + 0x400U*i && fp.val[30U + 4U*i] == 30U);
+        assert(fp.addr[54U + 19U*i] == 0x204U + 0x400U*i);
+    }
+    for (uint32_t i = 0; i < fp.count; ++i) assert(fp.addr[i] <= 0x108cU);
+    assert(fp.addr[122] == 0x1000U && fp.val[122] == 0xeU);
+    memset(&fp, 0, sizeof(fp));
+    assert(!qcom_cam_csiphy_enable_nuwa(&ops, QCOM_CAM_REG_CSIPHY4, 4, four_lanes, 0, 843200000ULL, 28));
+    assert(fp.count == 105U && fp.val[1] == 0xd5U && fp.val[104] == 2U);
+    settle_hits = 0;
+    for (uint32_t i = 0; i < fp.count; ++i) {
+        if ((fp.addr[i] & 0x1ffU) == 8U) {
+            assert(fp.val[i] == 28U);
+            ++settle_hits;
+        }
+    }
+    assert(settle_hits == 5U);
+
     printf("PASS cam_csiphy_host\n");
     return 0;
 }

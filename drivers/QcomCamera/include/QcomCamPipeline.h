@@ -34,12 +34,14 @@ typedef struct QcomCamStreamState {
     uint32_t         dma_shared;
 
     volatile int32_t streaming;
+    volatile int32_t capture_armed; /* reset IRQs can precede the sensor program */
     volatile int32_t rst_done;
     /* ISR-shared state: written by qcom_cam_pipeline_isr() (interrupt context) and
      * read by copy/stats paths using __atomic_{load,store}_n(..., ACQUIRE/RELEASE). */
     volatile uint32_t active_buf;
     volatile uint32_t ready_buf;
     volatile uint32_t hw_frames;
+    volatile uint64_t ready_token; /* (IRQ sequence << 1) | index; zero while DMA flips */
     volatile uint32_t isr_count;
     volatile uint32_t rx_irq_last;
     volatile uint32_t rdi_irq_last;
@@ -76,6 +78,7 @@ typedef struct QcomCamPipeline {
 #define QCOM_CAM_START_ERR_SMMU       (-4) /* APPS SMMU bypass range setup failed */
 #define QCOM_CAM_START_ERR_VFE        (-5) /* VFE_LITE WM start failed */
 #define QCOM_CAM_START_ERR_SENSOR     (-6) /* sensor power, CCI reset, CCI write/timeout, or missing table */
+#define QCOM_CAM_START_ERR_PHY        (-8) /* unsupported receiver configuration */
 #define QCOM_CAM_START_ERR_CSID_RESET (-7) /* CSID_LITE reset ack timeout */
 
 void qcom_cam_pipeline_init(QcomCamPipeline *p, const QcomCamOps *ops);

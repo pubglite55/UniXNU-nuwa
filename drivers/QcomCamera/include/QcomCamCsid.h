@@ -71,6 +71,7 @@ typedef struct QcomCamCsidConfig {
     uint8_t  rdi;         /* default 0 */
     uint8_t  vc;          /* virtual channel 0..31 */
     uint8_t  data_type;   /* e.g. CSID780_DT_RAW10 (0x2B) */
+    uint8_t  phy_type;    /* 0 D-PHY; 1 C-PHY (RX_CFG0[25:24]) */
 } QcomCamCsidConfig;
 
 typedef struct QcomCamCsidIrqEvent {

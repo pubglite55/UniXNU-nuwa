@@ -10,11 +10,12 @@ Board profiles are selected at runtime (`QcomCamBoard.h`): **Xiaomi 13 Pro (`nuw
 
 | Stream | Sensor | Bus | PHY / Pipeline | Mode (RAW10) | Bayer | Hardware chip ID probe | Status |
 | ---: | --- | --- | --- | --- | --- | --- | --- |
-| 0 Wide | Sony IMX989 | CCI0 M1 `@ 0x1A` | CSIPHY2 (4-lane) -> CSID_LITE0 -> VFE_LITE0 | 4096x2304 (prov.) | RGGB | `0x0989` `@ 0x0016` (prov.) | `TABLE_MISSING | ID_UNVERIFIED | LANES_ASSUMED | MODE_ASSUMED` |
-| 1 Front | OmniVision OV32C | CCI1 M1 `@ 0x10` | CSIPHY4 (4-lane) -> CSID_LITE1 -> VFE_LITE1 | 3264x1836 (prov.) | BGGR | `0x563243` `@ 0x300A` (prov.) | `TABLE_MISSING | ID_UNVERIFIED | LANES_ASSUMED | MODE_ASSUMED` |
-| 2 Tele | Samsung S5KJN1 | CCI0 M0 `@ 0x10` | CSIPHY3 (4-lane) -> CSID_LITE0 -> VFE_LITE0 | 4080x2296 | GRBG | `0x38E1` `@ 0x0000` | upstream S5KJN1 tables; `ID_UNVERIFIED` |
-| 3 Ultra | Samsung S5KJN1 | CCI1 M0 `@ 0x10` | CSIPHY5 (4-lane) -> CSID_LITE1 -> VFE_LITE1 | 4080x2296 | GRBG | `0x38E1` `@ 0x0000` | upstream S5KJN1 tables; `ID_UNVERIFIED` |
+| 0 Wide | Sony IMX989 | CCI0 M1 `@ 0x10` | CSIPHY2 (3 C-PHY trios) -> CSID_LITE0 -> VFE_LITE0 | 4096x2304 | RGGB | `0x0989` `@ 0x0016` | ID unverified |
+| 1 Front | OmniVision OV32C | CCI1 M1 `0x18 -> 0x10` | CSIPHY4 (4-lane D-PHY) -> CSID_LITE1 -> VFE_LITE1 | 3264x1836 | BGGR | `0x563243` `@ 0x300A` | Candidate ID only |
+| 2 Tele | Samsung S5KJN1 | CCI0 M0 `@ 0x2D` | CSIPHY3 (4-lane D-PHY) -> CSID_LITE0 -> VFE_LITE0 | 4080x2296 | GRBG | `0x38E1` `@ 0x0000` | ID unverified |
+| 3 Ultra | Samsung S5KJN1 | CCI1 M0 `@ 0x3D` | CSIPHY5 (4-lane D-PHY) -> CSID_LITE1 -> VFE_LITE1 | 4080x2296 | GRBG | `0x38E1` `@ 0x0000` | ID unverified |
 
+These are 7-bit bus addresses. Enumeration does not imply four concurrent captures or a successful probe.
 CoreMedia stream port IDs `0x0703` (wide), `0x0514` (front), `0x0713` (tele), `0x0772` (ultra) are D64 logical IDs, not hardware chip IDs.
 On nuwa there is no depth sensor (`QCOM_CAM_REAR_DEPTH` resolves to `NULL`).
 
@@ -62,29 +63,40 @@ nuwa DTBO / LineageOS camera DTSI (see `.tmp/camera-evidence/nuwa-camera-evidenc
   (`QCOM_CAM_START_ERR_SENSOR`) for any sensor/CCI reset/write/timeout/missing-table error and `-7`
   (`QCOM_CAM_START_ERR_CSID_RESET`) for a CSID_LITE reset ack timeout, both with full cleanup before returning.
   `qcom_camera_start()` on an already-streaming stream is idempotent (`0`) and does not re-attach or zero live DMA buffers.
-- Probe mismatch semantics: `qcom_cam_sensor_probe()` returns `0xDEAD1000` with the raw big-endian readback in `*out_id`
-  (never coerced for `ID_UNVERIFIED`), and pipeline bringup records `probed=0` plus `probe_err`/`chip_id` without blocking
-  `qcom_cam_pipeline_start()`.
+- Nuwa checks the physical ID again after reset. A mismatch records the actual `chip_id` and `probe_err=0xDEAD1000`,
+  then aborts start with `-6` before programming the mode. Front first selects the gateway at 0x18. Its zero proxy ID
+  is not an imager ID. Unsupported receiver configurations return `-8`.
 - Kernel bridge DMA pool: `ensureSharedDma()` allocates only missing slots and rolls back both on failure (no leak);
   probe records stage `3` if pre-allocation fails and `qcom_camera_start()` retries lazily (`-2` on repeated failure).
-- ISR/copy synchronization: `QcomCamPipeline.isr()` never takes the sleeping `IOLock`; it publishes `active_buf`/`ready_buf`/
-  `hw_frames`/counters with acquire/release atomics and copy paths snapshot `hw_frames` + `ready_buf` atomically.
+- `qcom_cam_pipeline_isr()` only publishes completed buffers when capture is armed. It invalidates the ready token
+  before switching DMA and then publishes the sequence and buffer index together. `qcom_camera_copy_raw_new()`
+  compares the token before and after copying. A missing, stale or changed token returns `-2`; discard the copy.
+  This check does not protect the older direct NV12/YUY2 conversion paths against DMA reuse during long reads.
+
+## iOS live capture (ABI v2)
+
+- The HAL requests mode 2 at 30 fps; the D64 graph may deliver more slowly. Each tick borrows one mapped RAW10
+  frame for all eligible outputs of the active lens. Conversion finishes before RELEASE, and the HAL releases the
+  frame before calling the graph. Each output carries its own mutable metadata with the same IRQ sequence and PTS.
+  If the producer timestamp is zero, the HAL reads the host clock once, not the sensor exposure time.
+- A FIFO holds up to eight shutter settings, not images. Each request carries its own ticket and enqueue time; only
+  a primary StillImage callback or a successful still queue enqueue consumes it. Preview alone does not, and two
+  shots sharing one immutable settings dictionary stay distinct. Stop cancels queued settings; a loan still in use
+  delays hardware teardown until release. Failed grabs do not produce test patterns or replay cached pixels.
+  A request expires after `NUWA_LIVE_STILL_TIMEOUT_NS` (5 s) on admission and on every delivery tick, even with
+  no valid frame or primary still sink; a request that goes stale during RAW conversion is not delivered.
+- `NuwaCameraStreaming` turns true on the first validated GRAB, not on START. Confirm an increasing IRQ sequence,
+  changing scene content, primary still delivery and clean lens switches separately on device.
 
 ## Known Gaps / Vendor Dependencies
 
-- **IMX989 wide and OV32C front tables are missing.** Upstream nuwa vendor sensor `.so` files are stripped wrappers exporting only
-  `GetSensorLibraryAPIs`; no readable init/mode register tables were extracted. Both descriptors carry provisional geometry/ID/LDO
-  fields and `QCOM_CAM_SENSOR_FLAG_TABLE_MISSING`; `qcom_cam_sensor_start_stream()` returns `CCI2_ERR_NO_TABLE` (`0xDEAD0005`) and
-  `qcom_cam_pipeline_start()` returns `-6` after powering down. Streaming them requires clean tables extracted/verified on device.
-  Their `link_freq_hz` is still `0`, which makes `qcom_cam_csiphy_settle_cnt()` return `0` (CSIPHY settle count 0) during the
-  setup that precedes the `-6` abort/cleanup; a verified link frequency must be filled in together with clean tables.
-- **S5KJN1 tele/ultra** reuse the upstream S5KJN1 tables (4080x2296 RAW10 GRBG), but nuwa hardware chip-ID values are unverified:
-  an early stage-1 probe logged raw values `0x5b38` (tele) / `0x3d7b38` (ultra) instead of sheng's `0x38E1`; descriptor flag
-  `QCOM_CAM_SENSOR_FLAG_ID_UNVERIFIED` records this until device readback confirms the register/value. Host tests cover these raw
-  mismatch values: probe returns `0xDEAD1000` and records the actual `chip_id`/`probe_err` in stats while start remains allowed.
-- **ISR vs copy double-buffer limitation**: state publication is lock-free/atomic, but with only two ping-pong DMA buffers a new
-  frame completing during a long debayer copy can retarget VFE DMA into the buffer being read (torn frame, not memory corruption).
-  Eliminating it needs a third DMA buffer or a consumer-busy handshake that makes the ISR drop frames (VFE FRAMEDROP); deferred.
+- `src/QcomCamNuwaModes.h` contains ordered register writes and delays from four pinned QTI 3.5 modules. Compare
+  with local originals from the repository root using `python drivers/QcomCamera/tools/nuwa-modes.py <odm-camera-dir> --check`.
+  The wide 3.0 Gsym/s PHY bin is inferred from PLL settings. Confirm sensor IDs (especially OV32C), PHY timing and
+  Bayer phases on device. Do not substitute earlier mismatches (tele 0x5b38, ultra 0x7b38) for expected IDs.
+- There is no calibrated 3A readback, StillImageRaw delivery, or graph-level capture-failure notification. A
+  shutter request lacking a valid frame or primary still sink expires in the HAL after `NUWA_LIVE_STILL_TIMEOUT_NS`
+  (5 s) and is released without emitting a buffer; verify how the graph times out the pending capture on device.
 - **CSIPHY timer 400 MHz** sourcing for CSI2/CSI5 (and CSI3) follows mainline `camcc-sm8550.c` freq tables; the downstream
   `camcc-kalama.c` snapshot only lists 19.2 MHz for some timers while the base DTB requests 400/480 MHz. Verify clock rates on device.
 - **Companion hardware not yet in the kernel driver**: EEPROM0..3, actuator0/2/3, OIS0/3 (CCI I2C devices), and PM8550
@@ -132,8 +144,7 @@ iOS ARM64 recipe flags (`-Oz -Wall -Wextra -Werror -mgeneral-regs-only`) and pri
   append all objects to `video_objects` and sources to `video_sources`.
 - `.github/workflows/package.yml`: run `python3 scripts/check-qcomcamera.py` alongside the camera HAL host tests (or rely on the
   existing pre-push/CI host test step).
-- `porting.toml`: add `drivers/QcomCamera/**`, `scripts/build-qcom-camera.py`, `scripts/check-qcomcamera.py` to camera paths with a
-  finding covering nuwa 4-sensor profile, 19.2 MHz MCLK, rail/GPIO map, and missing IMX989/OV32C tables.
+- `porting.toml` tracks this driver, the HAL and the camera build and host checks in the packaging area.
 - No boot argument changes are required (`kernel_args` budget unchanged, below 1000 B).
 
 ## License

@@ -9,6 +9,7 @@
  */
 #include "QcomCamSensor.h"
 #include "QcomCamSensorTables.h"
+#include "QcomCamNuwaProgram.h"
 
 static const QcomCamSensorDesc kShengSensors[QCOM_CAM_SENSOR_COUNT] = {
     [QCOM_CAM_REAR_MAIN] = {
@@ -163,6 +164,12 @@ const QcomCamSensorReg *qcom_cam_sensor_table(QcomCamSensorId id, int mode, uint
         if (out_count) *out_count = 0U;
         return NULL;
     }
+    if (d->table_kind == QCOM_CAM_TABLE_NUWA) {
+        const NuwaProgram *p = &kNuwaPrograms[id];
+        const NuwaSequence *seq = mode ? &p->mode : &p->init;
+        if (out_count) *out_count = seq->count;
+        return seq->regs;
+    }
     if (d->table_kind == QCOM_CAM_TABLE_S5KJN1) {
         return mode ? qcom_cam_s5kjn1_mode_regs(out_count) : qcom_cam_s5kjn1_init_regs(out_count);
     }
@@ -209,14 +216,19 @@ int qcom_cam_sensor_validate_id(QcomCamSensorId id, const uint8_t *raw_id, uint8
  *     sensors such as nuwa tele/ultra S5KJN1 with wh1stl3 raw logs 0x5b38 /
  *     0x3d7b38 vs sheng 0x38E1).
  *   - CCI read/transfer failure -> return the CCI error code, *out_id = 0.
- * Pipeline bringup records probed=0 / probe_err / actual chip_id for mismatch
- * and does not gate qcom_cam_pipeline_start() on probe success. */
+ * A nuwa stream must pass a fresh ID check before its program is sent. */
 uint32_t qcom_cam_sensor_probe(const QcomCamOps *ops, QcomCamSensorId id, uint32_t *out_id)
 {
     if (out_id) *out_id = 0U;
     const QcomCamSensorDesc *d = qcom_cam_sensor_desc(id);
     if (!ops || !d) return CCI2_ERR_BAD_ARG;
 
+    /* The front module's 0x30/0x300b proxy ID is zero in the ODM.
+     * Never accept zero as an imager ID. Switch to the 0x20 RAW10 slave. */
+    if (d->table_kind == QCOM_CAM_TABLE_NUWA && id == QCOM_CAM_FRONT) {
+        const uint32_t rc = nuwa_write_sequence(ops, d, 0x18U, &kFrontGateway, NULL);
+        if (rc) return rc;
+    }
     uint8_t idbuf[4] = {0};
     const uint32_t err = qcom_cam_cci_read_reg(ops, d->cci_region, d->cci_master, d->i2c_addr7,
                                                d->chip_id_reg, d->chip_id_reg_bytes,
@@ -249,18 +261,32 @@ uint32_t qcom_cam_sensor_write_table(const QcomCamOps *ops, const QcomCamSensorD
     return first_err;
 }
 
+/* Sony and both Samsung modules use a big-endian pair at 0x0202/4.
+ * OV32C uses three integration bytes and two analogue gain bytes. */
+static int uses_ov_controls(const QcomCamSensorDesc *d)
+{
+    return d->table_kind == QCOM_CAM_TABLE_OV32D40 ||
+           (d->table_kind == QCOM_CAM_TABLE_NUWA && d->id == QCOM_CAM_FRONT);
+}
+
+static int uses_word_controls(const QcomCamSensorDesc *d)
+{
+    return d->table_kind == QCOM_CAM_TABLE_S5KJN1 ||
+           (d->table_kind == QCOM_CAM_TABLE_NUWA && d->id != QCOM_CAM_FRONT);
+}
+
 uint32_t qcom_cam_sensor_set_exposure(const QcomCamOps *ops, QcomCamSensorId id, uint32_t lines)
 {
     const QcomCamSensorDesc *d = qcom_cam_sensor_desc(id);
     if (!ops || !d) return CCI2_ERR_BAD_ARG;
 
-    if (d->table_kind == QCOM_CAM_TABLE_S5KJN1) {
+    if (uses_word_controls(d)) {
         const uint16_t clamped = (lines > 0xFFFFU) ? 0xFFFFU : (uint16_t)lines;
         return qcom_cam_cci_write_reg(ops, d->cci_region, d->cci_master, d->i2c_addr7,
                                       0x0202U, clamped, 2U);
     }
-    if (d->table_kind == QCOM_CAM_TABLE_OV32D40) {
-        /* OV32D40 24-bit coarse integration time in 0x3500..0x3502 */
+    if (uses_ov_controls(d)) {
+        /* OmniVision 24-bit coarse integration time in 0x3500..0x3502 */
         const uint32_t clamped = (lines > 0xFFFFFFU) ? 0xFFFFFFU : lines;
         uint32_t err = qcom_cam_cci_write_reg(ops, d->cci_region, d->cci_master, d->i2c_addr7,
                                               0x3500U, (uint16_t)((clamped >> 16) & 0xFFU), 1U);
@@ -279,11 +305,11 @@ uint32_t qcom_cam_sensor_set_gain(const QcomCamOps *ops, QcomCamSensorId id, uin
     const QcomCamSensorDesc *d = qcom_cam_sensor_desc(id);
     if (!ops || !d) return CCI2_ERR_BAD_ARG;
 
-    if (d->table_kind == QCOM_CAM_TABLE_S5KJN1) {
+    if (uses_word_controls(d)) {
         return qcom_cam_cci_write_reg(ops, d->cci_region, d->cci_master, d->i2c_addr7,
                                       0x0204U, gain_reg, 2U);
     }
-    if (d->table_kind == QCOM_CAM_TABLE_OV32D40) {
+    if (uses_ov_controls(d)) {
         const uint32_t err = qcom_cam_cci_write_reg(ops, d->cci_region, d->cci_master, d->i2c_addr7,
                                                     0x3508U, (uint16_t)((gain_reg >> 8) & 0xFFU), 1U);
         if (err) return err;
@@ -311,6 +337,11 @@ uint32_t qcom_cam_sensor_start_stream(const QcomCamOps *ops, QcomCamSensorId id,
     if (!ops || !d) return CCI2_ERR_BAD_ARG;
     if (out_ok) *out_ok = 0U;
     if (out_first_err) *out_first_err = 0U;
+    if (d->table_kind == QCOM_CAM_TABLE_NUWA) {
+        const uint32_t err = nuwa_program_sensor(ops, d, out_ok);
+        if (out_first_err) *out_first_err = err;
+        return err;
+    }
     if (d->table_kind == QCOM_CAM_TABLE_NONE) {
         const uint32_t no_tbl_err = (d->flags & QCOM_CAM_SENSOR_FLAG_TABLE_MISSING)
                                         ? CCI2_ERR_NO_TABLE : CCI2_ERR_BAD_ARG;
@@ -366,7 +397,9 @@ void qcom_cam_sensor_stop_stream(const QcomCamOps *ops, QcomCamSensorId id)
     const QcomCamSensorDesc *d = qcom_cam_sensor_desc(id);
     if (!ops || !d) return;
 
-    if (d->table_kind == QCOM_CAM_TABLE_S5KJN1) {
+    if (d->table_kind == QCOM_CAM_TABLE_NUWA) {
+        (void)nuwa_write_sequence(ops, d, d->i2c_addr7, &kNuwaPrograms[id].off, NULL);
+    } else if (d->table_kind == QCOM_CAM_TABLE_S5KJN1) {
         (void)qcom_cam_cci_write_reg(ops, d->cci_region, d->cci_master, d->i2c_addr7, 0x0100U, 0x0000U, 1U);
     } else if (d->table_kind == QCOM_CAM_TABLE_OV32D40) {
         (void)qcom_cam_cci_write_reg(ops, d->cci_region, d->cci_master, d->i2c_addr7, 0x3716U, 0x0008U, 1U);

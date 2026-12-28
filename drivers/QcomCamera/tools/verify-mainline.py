@@ -213,14 +213,13 @@ def main():
             print(f"FAIL [QcomCamHw.c]: kNuwaRails mismatch: got {nuwa_rails}, expected {expected_rails}")
             errs += 1
 
-    # nuwa sensor descriptors: 4 entries (wide/front/tele/ultra), depth absent, provisional flags
+    # Four nuwa mode-2 profiles; physical IDs are not D64 logical port IDs.
     nuwa_c = read_text(os.path.join(ROOT, "src/QcomCamNuwa.c"))
     for needle in [
         "kNuwaSensors[QCOM_CAM_SENSOR_COUNT]",
         "[QCOM_CAM_REAR_MAIN]", "[QCOM_CAM_FRONT]", "[QCOM_CAM_REAR_TELE]", "[QCOM_CAM_REAR_ULTRA]",
         "NUWA_PORT_BACK_WIDE", "NUWA_PORT_FRONT", "NUWA_PORT_BACK_TELE", "NUWA_PORT_BACK_ULTRA",
-        "QCOM_CAM_SENSOR_FLAG_TABLE_MISSING", "QCOM_CAM_SENSOR_FLAG_ID_UNVERIFIED",
-        "QCOM_CAM_SENSOR_FLAG_LANES_ASSUMED", "QCOM_CAM_SENSOR_FLAG_MODE_ASSUMED",
+        "QCOM_CAM_TABLE_NUWA", "QCOM_CAM_SENSOR_FLAG_ID_UNVERIFIED",
         "NUWA_CAM_GPIO_RST_WIDE", "NUWA_CAM_GPIO_RST_TELE", "NUWA_CAM_GPIO_RST_ULTRA", "NUWA_CAM_GPIO_RST_FRONT",
         "NUWA_CAM_GPIO_AVDD_WIDE1", "NUWA_CAM_GPIO_AVDD_WIDE2", "NUWA_CAM_GPIO_VAF_WIDE",
         "NUWA_CAM_GPIO_AVDD_TELE", "NUWA_CAM_GPIO_AVDD_ULTRA",
@@ -240,6 +239,12 @@ def main():
         "kOv32d40InitRegs": 811,
         "kOv32d40Mode3264x1836Regs": 54,
     }
+    tbl_h += read_text(os.path.join(ROOT, 'src/QcomCamNuwaModes.h'))
+    for lens, lengths in {'Wide': (297, 160, 1), 'Front': (1614, 71, 1),
+                          'Tele': (39, 279, 2), 'Ultra': (39, 277, 3)}.items():
+        for phase, count in zip(('Init', 'Mode', 'On', 'Off'), (*lengths, 1)):
+            expected_tables['kNuwa' + lens + phase] = count
+    expected_tables['kNuwaFrontPre'] = 2
     for name, count in expected_tables.items():
         m = re.search(rf"{name}\[\d*\]\s+QCOM_CAM_RO_DATA\s*=\s*\{{(.*?)\}};", tbl_h, re.S)
         if not m:

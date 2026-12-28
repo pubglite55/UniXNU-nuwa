@@ -8,10 +8,10 @@
  *   - Rear Depth 2MP : OmniVision OV02B1B (CCI1 M0 @ 0x3C, CSIPHY1 1-lane, RST GPIO 117, ID 0x002B)
  *
  * nuwa primary (Xiaomi 13 Pro, descriptors in QcomCamNuwa.c):
- *   - Wide 50MP  : Sony IMX989     (CCI0 M1 @ 0x1A prov., CSIPHY2, MCLK2, RST 118, table missing)
- *   - Front 32MP : OmniVision OV32C (CCI1 M1 @ 0x10, CSIPHY4, MCLK4, RST 120, table missing)
- *   - Tele 50MP  : Samsung S5KJN1  (CCI0 M0 @ 0x10, CSIPHY3, MCLK3, RST 119)
- *   - Ultra 50MP : Samsung S5KJN1  (CCI1 M0 @ 0x10, CSIPHY5, MCLK1, RST 117)
+ *   - Wide 50MP  : Sony IMX989     (CCI0 M1 @ 0x10, CSIPHY2 C-PHY, MCLK2, RST 118)
+ *   - Front 32MP : OmniVision OV32C (CCI1 M1 @ 0x18 -> 0x10, CSIPHY4, MCLK4, RST 120)
+ *   - Tele 50MP  : Samsung S5KJN1  (CCI0 M0 @ 0x2D, CSIPHY3, MCLK3, RST 119)
+ *   - Ultra 50MP : Samsung S5KJN1  (CCI1 M0 @ 0x3D, CSIPHY5, MCLK1, RST 117)
  */
 #ifndef QCOM_CAM_SENSOR_H
 #define QCOM_CAM_SENSOR_H
@@ -34,7 +34,8 @@ typedef enum QcomCamSensorId {
 typedef enum QcomCamSensorTableKind {
     QCOM_CAM_TABLE_NONE = 0,
     QCOM_CAM_TABLE_S5KJN1 = 1,
-    QCOM_CAM_TABLE_OV32D40 = 2
+    QCOM_CAM_TABLE_OV32D40 = 2,
+    QCOM_CAM_TABLE_NUWA = 3
 } QcomCamSensorTableKind;
 
 #define QCOM_CAM_SENSOR_FLAG_TABLE_MISSING  (1U << 0)
@@ -72,7 +73,7 @@ typedef struct QcomCamSensorDesc {
     uint16_t        lane_assign;       /* default 0x3210 */
     uint16_t        reset_gpio;
     uint32_t        mclk_hz;
-    uint64_t        link_freq_hz;      /* D-PHY lane rate; 0 = unverified (CSIPHY settle count 0) */
+    uint64_t        link_freq_hz;      /* D-PHY link clock or C-PHY symbol rate */
     uint32_t        raw_width;
     uint32_t        raw_height;
     uint32_t        raw_stride;
@@ -93,6 +94,8 @@ typedef struct QcomCamSensorDesc {
     uint8_t         ldo_gpio_count;
     uint8_t         ldo_gpios[4];        /* active-high fixed GPIO LDO enables (nuwa W/T/U) */
     uint8_t         table_kind;          /* QcomCamSensorTableKind */
+    uint8_t         cphy;                /* IMX989 three-trio mode */
+    uint8_t         settle_count;        /* nuwa PHY timer units */
     uint32_t        flags;               /* QCOM_CAM_SENSOR_FLAG_* */
 } QcomCamSensorDesc;
 
@@ -111,13 +114,7 @@ typedef struct QcomCamSensorDesc {
 #define OV02B1B_RAW_STRIDE   2000U /* ALIGN(1600 * 10 / 8 = 2000, 16) */
 #define OV02B1B_RAW_BYTES    (OV02B1B_RAW_STRIDE * OV02B1B_RAW_HEIGHT)
 
-/* nuwa provisional geometries (UNVERIFIED: upstream vendor sensor .so wrappers
- * are stripped and contain no readable mode/ID tables; device probe required).
- * S5KJN1 tele/ultra reuse the upstream S5KJN1 tables; hardware chip-ID values
- * remain flagged QCOM_CAM_SENSOR_FLAG_ID_UNVERIFIED until device verification.
- * IMX989/OV32C also have link_freq_hz=0 (CSIPHY settle=0): they return -6
- * (TABLE_MISSING) before streaming, so a verified link frequency is required
- * together with clean register tables before they can be enabled. */
+/* nuwa ODM mode 2, RAW10. Probe the physical sensor after every reset. */
 #define IMX989_RAW_WIDTH      4096U
 #define IMX989_RAW_HEIGHT     2304U
 #define IMX989_RAW_STRIDE     5120U /* ALIGN(4096 * 10 / 8 = 5120, 16) */
@@ -143,7 +140,7 @@ int      qcom_cam_sensor_validate_id(QcomCamSensorId id, const uint8_t *raw_id, 
  * *out_id set to the raw big-endian readback (never coerced to a fake match,
  * including QCOM_CAM_SENSOR_FLAG_ID_UNVERIFIED sensors); or the CCI error code on
  * transfer failure (*out_id = 0). Pipeline bringup records probed=0/probe_err/
- * chip_id on mismatch and does not block qcom_cam_pipeline_start(). */
+ * chip_id on mismatch. Nuwa re-probes after reset and blocks mismatched writes. */
 uint32_t qcom_cam_sensor_probe(const QcomCamOps *ops, QcomCamSensorId id, uint32_t *out_id);
 uint32_t qcom_cam_sensor_write_table(const QcomCamOps *ops, const QcomCamSensorDesc *d,
                                      const QcomCamSensorReg *tbl, uint32_t count, uint32_t *out_ok);
@@ -160,8 +157,7 @@ const QcomCamSensorReg *qcom_cam_ov32d40_init_regs(uint32_t *out_count);
 const QcomCamSensorReg *qcom_cam_ov32d40_mode_regs(uint32_t *out_count);
 
 /* Generic board-aware table lookup: mode=0 init table, mode=1 mode table.
- * Returns NULL and *out_count=0 when the sensor lacks a license-clean table
- * (nuwa IMX989/OV32C: vendor sensor .so not present in this repository). */
+ * Returns NULL and *out_count=0 if the sensor has no register table. */
 const QcomCamSensorReg *qcom_cam_sensor_table(QcomCamSensorId id, int mode, uint32_t *out_count);
 uint32_t qcom_cam_sensor_dma_bytes(void);
 
