@@ -250,6 +250,30 @@ def check_fuxi_appleid():
         'AALoginAccountRequest',
     ):
         need(needle in text, f'FuxiAppleID.mm missing {needle}')
+    for needle in (
+        'requestWithURL:data:clientInfo:proxiedClientInfo:companionClientInfo:appleITeamId:appleIClientId:additionalHeaders:',
+        'deviceProvisioningInfo',
+        'AKAnisetteProvisioningService',
+        'fetchAnisetteDataForContext:provisionIfNecessary:withCompletion:',
+        'ak_addAnisetteHeaders',
+        'ak_addAttestationDataHeaders',
+        'ak_addClientInfoHeader',
+        'ak_addDeviceUDIDHeader',
+        'ak_addProvisioningUDIDHeader',
+        'encodeWithCoder:',
+        '_shouldExcludeBAAForProcessName:requestHostName:completion:',
+        'signInTimeout',
+        'signInUsername:withProvidedCredential:onService:waitUntilRegistered:completion:',
+        'signInUsername:onService:waitUntilRegistered:withCompletion:',
+        'AAUIAccountConversionSignOutFlowControllerDelegate',
+        'initWithHTTPResponse:data:mediaType:',
+        '/setup/iosbuddy/loginDelegates',
+        'photolibraryd',
+        'calaccessd',
+        'syncdefaultsd',
+        'gamed',
+    ):
+        need(needle in text, f'FuxiAppleID.mm missing {needle}')
     ani_text = read_text(DEVICE / 'package/fuxi-anisetted.mm')
     need('@"X-Apple-AMD-RINFO": @FUXI_ANI_DEFAULT_RINFO' in ani_text,
          'fuxi-anisetted.mm must advertise v1 FUXI_ANI_DEFAULT_RINFO (17106176) for Store AMD')
@@ -259,7 +283,8 @@ def check_xnu_patch():
     text = read_text(XNU_PATCH)
     need('/System/Library/PrivateFrameworks/ApplePushService.framework/apsd' in text,
          'xnu patch missing /System/Library/PrivateFrameworks/ApplePushService.framework/apsd')
-    for suffix in ('"/com.apple.sbd"', '"/EscrowSecurityAlert"', '"/ProtectedCloudKeySyncing"'):
+    for suffix in ('"/com.apple.sbd"', '"/EscrowSecurityAlert"', '"/ProtectedCloudKeySyncing"',
+                   '"/photolibraryd"', '"/calaccessd"', '"/syncdefaultsd"', '"/gamed"'):
         need(suffix in text, f'xnu patch missing {suffix}')
 
 
