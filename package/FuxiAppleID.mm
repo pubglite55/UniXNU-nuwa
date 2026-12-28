@@ -767,6 +767,37 @@ static id fuxi_aa_response_init_media(id self, SEL _cmd, NSHTTPURLResponse *http
     return r;
 }
 
+static IMP gOrigAaLoginDelRespDsid;
+static BOOL gHookedAaLoginDelRespDsid;
+
+static id fuxi_aa_login_del_resp_dsid(id self, SEL _cmd) {
+    id dsid = gOrigAaLoginDelRespDsid ? ((id (*)(id, SEL))gOrigAaLoginDelRespDsid)(self, _cmd) : nil;
+    if (dsid != nil && dsid != NSNull.null) return dsid;
+    if ([self respondsToSelector:sel_registerName("responseDictionary")]) {
+        id respDict = ((id (*)(id, SEL))objc_msgSend)(self, sel_registerName("responseDictionary"));
+        if ([respDict isKindOfClass:NSDictionary.class]) {
+            NSDictionary *rd = (NSDictionary *)respDict;
+            id alt = rd[@"aDsID"] ?: rd[@"DSID"] ?: rd[@"dsId"];
+            if (alt != nil && alt != NSNull.null) return alt;
+        }
+    }
+    if ([self respondsToSelector:sel_registerName("responseParameters")]) {
+        id params = ((id (*)(id, SEL))objc_msgSend)(self, sel_registerName("responseParameters"));
+        if ([params isKindOfClass:NSDictionary.class]) {
+            id mm = ((NSDictionary *)params)[@"com.apple.mobileme"];
+            id sd = [mm isKindOfClass:NSDictionary.class] ? ((NSDictionary *)mm)[@"service-data"] : nil;
+            id acct = [sd isKindOfClass:NSDictionary.class] ? ((NSDictionary *)sd)[@"appleAccountInfo"] : nil;
+            id adsid = [acct isKindOfClass:NSDictionary.class] ? ((NSDictionary *)acct)[@"aDsID"] : nil;
+            if (adsid != nil && adsid != NSNull.null) return adsid;
+        }
+    }
+    static uint32_t sLogCnt = 0;
+    if (__atomic_fetch_add(&sLogCnt, 1u, __ATOMIC_RELAXED) < 4u) {
+        os_log_error(gLog, "FuxiAppleID: AALoginDelegatesResponse.dsid nil; returning empty string to prevent NSInvalidArgumentException");
+    }
+    return @"";
+}
+
 // ============================================================================
 // System-wide AuthKit Anisette (AKAnisetteProvisioningController + AKAppleIDSession)
 // ============================================================================
@@ -4099,6 +4130,7 @@ static void fuxi_install_hooks(void) {
         Class aaResp = objc_getClass("AAResponse");
         fuxi_swizzle(aaResp, "initWithHTTPResponse:data:bodyIsPlist:", (IMP)fuxi_aa_response_init, &gOrigAaResponseInit, &gHookedAaResponse, "-[AAResponse initWithHTTPResponse:data:bodyIsPlist:]");
         fuxi_swizzle(aaResp, "initWithHTTPResponse:data:mediaType:", (IMP)fuxi_aa_response_init_media, &gOrigAaResponseInitMedia, &gHookedAaResponseInitMedia, "-[AAResponse initWithHTTPResponse:data:mediaType:]");
+        fuxi_swizzle(objc_getClass("AALoginDelegatesResponse"), "dsid", (IMP)fuxi_aa_login_del_resp_dsid, &gOrigAaLoginDelRespDsid, &gHookedAaLoginDelRespDsid, "-[AALoginDelegatesResponse dsid]");
         Class aaReq = objc_getClass("AARequest");
         fuxi_swizzle(aaReq, "urlRequest", (IMP)fuxi_aa_url_request, &gOrigAaUrlRequest, &gHookedAaUrlRequest, "-[AARequest urlRequest]");
         fuxi_swizzle(objc_getClass("AALoginDelegatesRequest"), "urlRequest", (IMP)fuxi_aa_login_delegates_url_req, &gOrigAaLoginDelUrlReq, &gHookedAaLoginDelUrlReq, "-[AALoginDelegatesRequest urlRequest]");
