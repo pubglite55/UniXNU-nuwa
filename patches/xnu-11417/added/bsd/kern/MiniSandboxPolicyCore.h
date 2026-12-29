@@ -102,29 +102,118 @@ nm_path_is_direct_child(const char *path, const char *dir)
 }
 
 static inline bool
+nm_is_jb_leaf_name(const char *leaf)
+{
+	if (leaf == NULL || leaf[0] == '\0') {
+		return false;
+	}
+	if (nm_path_eq_or_under(leaf, "org.unixnu.metal") ||
+	    nm_path_eq_or_under(leaf, "org.unixnu.adreno") ||
+	    nm_path_eq_or_under(leaf, "NativeMetal")) {
+		return false;
+	}
+	return strncmp(leaf, "org.coolstar.", 13u) == 0 ||
+	    strncmp(leaf, "com.opa334.", 11u) == 0 ||
+	    strncmp(leaf, "com.saurik.", 11u) == 0 ||
+	    strncmp(leaf, "xyz.willy.", 10u) == 0 ||
+	    strncmp(leaf, "com.tigisoftware.", 17u) == 0 ||
+	    strncmp(leaf, "ws.hbang.", 9u) == 0 ||
+	    strncmp(leaf, "com.ellekit.", 12u) == 0 ||
+	    strncmp(leaf, "org.ellekit.", 12u) == 0 ||
+	    strncmp(leaf, "com.ex.substitute", 17u) == 0 ||
+	    strncmp(leaf, "com.roothide.", 13u) == 0 ||
+	    strncmp(leaf, "com.palera1n.", 13u) == 0 ||
+	    strncmp(leaf, "science.xnu.undecimus", 21u) == 0 ||
+	    strncmp(leaf, "com.electrateam.", 16u) == 0 ||
+	    strncmp(leaf, "org.taurine.", 12u) == 0 ||
+	    strncmp(leaf, "com.rileytestut.", 16u) == 0 ||
+	    strncmp(leaf, "com.SideStore.", 14u) == 0 ||
+	    strncmp(leaf, "Sileo", 5u) == 0 ||
+	    strncmp(leaf, "Cydia", 5u) == 0 ||
+	    strncmp(leaf, "Zebra", 5u) == 0 ||
+	    strncmp(leaf, "Filza", 5u) == 0 ||
+	    strncmp(leaf, "Dopamine", 8u) == 0 ||
+	    strncmp(leaf, "TrollStore", 10u) == 0 ||
+	    strncmp(leaf, "RootHide", 8u) == 0 ||
+	    strncmp(leaf, "Serotonin", 9u) == 0;
+}
+
+static inline bool
+nm_is_jb_mobile_library_path(const char *path)
+{
+	const char *sub = NULL;
+	const char *leaf = NULL;
+	if (strncmp(path, "/private/var/mobile/Library/", 28u) == 0) {
+		sub = path + 28u;
+	} else if (strncmp(path, "/var/mobile/Library/", 20u) == 0) {
+		sub = path + 20u;
+	} else {
+		return false;
+	}
+	while (*sub == '/') {
+		sub++;
+	}
+	if (strncmp(sub, "HTTPStorages/", 13u) == 0) {
+		leaf = sub + 13u;
+	} else if (strncmp(sub, "Caches/", 7u) == 0) {
+		leaf = sub + 7u;
+	} else if (strncmp(sub, "Preferences/", 12u) == 0) {
+		leaf = sub + 12u;
+	} else if (strncmp(sub, "Saved Application State/", 24u) == 0) {
+		leaf = sub + 24u;
+	} else if (strncmp(sub, "SplashBoard/Snapshots/", 22u) == 0) {
+		leaf = sub + 22u;
+	} else if (strncmp(sub, "Application Support/", 20u) == 0) {
+		leaf = sub + 20u;
+	} else if (strncmp(sub, "Cookies/", 8u) == 0) {
+		leaf = sub + 8u;
+	} else if (strncmp(sub, "WebKit/", 7u) == 0) {
+		leaf = sub + 7u;
+	} else {
+		return false;
+	}
+	while (*leaf == '/') {
+		leaf++;
+	}
+	return nm_is_jb_leaf_name(leaf);
+}
+
+static inline bool
 nm_is_hidden_path(const char *path)
 {
 	static const char *const exact_or_tree[] = {
 	    "/private/var/jb", "/private/var/ngpu", "/etc/inject.conf",
-	    "/private/etc/inject.conf", "/private/var/root", "/var/root", "/private/var/tmp",
+	    "/private/etc/inject.conf", "/etc/master.passwd", "/private/etc/master.passwd",
+	    "/private/var/root", "/var/root", "/private/var/tmp",
 	    "/Library/LaunchDaemons", "/Library/MobileSubstrate",
 	    "/Applications/Sileo.app", "/Applications/Cydia.app",
 	    "/Applications/Zebra.app", "/Applications/Filza.app",
-	    "/Applications/NewTerm.app", "/bin/bash", "/bin/sh", "/usr/bin/ssh",
-	    "/usr/sbin/sshd", "/private/var/mobile/Library/Preferences/com.saurik.Cydia.plist",
+	    "/Applications/NewTerm.app", "/bin/bash", "/bin/sh",
+	    "/bin/chmod", "/bin/cp", "/bin/mv", "/bin/rm", "/bin/mkdir", "/bin/ps", "/bin/df",
+	    "/sbin/launchd.ios", "/sbin/mount", "/sbin/ifconfig", "/sbin/route",
+	    "/sbin/umount", "/sbin/fsck",
+	    "/usr/bin/ssh", "/usr/sbin/sshd",
+	    "/private/var/mobile/Library/Preferences/com.saurik.Cydia.plist",
 	    "/private/var/hakios", "/private/var/hakios_sapd", "/private/var/hakios_clash",
 	    "/private/var/hakios-fonts", "/private/var/unixnu",
-	    "/.procursus_strapped", "/jb",
+	    "/.procursus_strapped", "/.bootstrapped_electra", "/.installed_unc0ver",
+	    "/.cydia_no_stash", "/.b", "/jb",
 	    "/private/var/db/fuxi-redwood-adi", "/var/db/fuxi-redwood-adi",
+	    "/private/var/db/fuxi-absinthe-relay.txt", "/var/db/fuxi-absinthe-relay.txt",
+	    "/private/var/mobile/Media/fuxi-absinthe-relay.txt",
 	    "/private/var/lib/apt", "/private/var/lib/cydia",
 	    "/var/lib/apt", "/var/lib/cydia",
 	    "/etc/apt", "/private/etc/apt",
 	    "/usr/lib/TweakInject", "/usr/lib/libhooker.dylib",
-	    "/usr/lib/libsubstitute.dylib", "/usr/libexec/cydia"
+	    "/usr/lib/libsubstitute.dylib", "/usr/lib/UniXNUAppSync.dylib",
+	    "/usr/libexec/cydia"
 	};
 	size_t i;
 	if (path == NULL || path[0] != '/') {
 		return false;
+	}
+	if (nm_is_jb_mobile_library_path(path)) {
+		return true;
 	}
 	for (i = 0u; i < sizeof(exact_or_tree) / sizeof(exact_or_tree[0]); i++) {
 		if (nm_path_eq_or_under(path, exact_or_tree[i])) {
@@ -172,6 +261,10 @@ nm_should_hide_mount(uint32_t category, bool enabled, const char *mnton,
 {
 	if (!enabled || category != NM_VALCAT_APP_STORE) {
 		return false;
+	}
+	if (fstype != NULL && strcmp(fstype, "bindfs") == 0 &&
+	    (mnton == NULL || strcmp(mnton, "/") != 0)) {
+		return true;
 	}
 	return nm_is_hidden_path(mnton) || nm_is_hidden_path(mntfrom) ||
 	    (nm_prefix(mnton, "/var/jb") && fstype != NULL &&
@@ -254,11 +347,16 @@ static inline bool
 nm_is_app_readdir_denied_dir(const char *path)
 {
 	static const char *const exact[] = {
-	    "/", "/private/var/tmp", "/var/tmp",
+	    "/", "/Applications", "/bin", "/sbin",
+	    "/private/var", "/var",
+	    "/private/var/tmp", "/var/tmp",
+	    "/private/var/mobile", "/var/mobile",
 	    "/private/var/mobile/Library/HTTPStorages", "/var/mobile/Library/HTTPStorages",
 	    "/private/var/mobile/Library/Saved Application State",
 	    "/var/mobile/Library/Saved Application State",
 	    "/private/var/mobile/Library/SplashBoard", "/var/mobile/Library/SplashBoard",
+	    "/private/var/mobile/Library/Preferences", "/var/mobile/Library/Preferences",
+	    "/private/var/mobile/Library/Caches", "/var/mobile/Library/Caches",
 	    "/private/var/hakios", "/private/var/hakios_sapd", "/private/var/hakios_clash"
 	};
 	size_t i;
@@ -274,6 +372,7 @@ nm_is_app_readdir_denied_dir(const char *path)
 	return nm_is_hidden_path(path) ||
 	    nm_path_eq_or_under(path, "/var/jb") ||
 	    nm_path_eq_or_under(path, "/private/var/jb") ||
+	    nm_path_eq_or_under(path, "/var/ngpu") ||
 	    nm_path_eq_or_under(path, "/private/var/ngpu");
 }
 
@@ -355,7 +454,7 @@ nm_should_deny_dir_open(uint32_t category, bool enabled, const char *path)
 static inline bool
 nm_is_loopback_ipv4(uint32_t ipv4_host)
 {
-	return (ipv4_host >> 24) == 127u;
+	return ((ipv4_host >> 24) == 127u) || (ipv4_host == 0u);
 }
 
 static inline bool
@@ -365,21 +464,27 @@ nm_is_loopback_ipv6(const uint8_t *ipv6_bytes)
 	if (ipv6_bytes == NULL) {
 		return false;
 	}
-	for (i = 0u; i < 15u; i++) {
-		if (ipv6_bytes[i] != 0u) {
-			break;
-		}
-	}
-	if (i == 15u && ipv6_bytes[15] == 1u) {
-		return true;
-	}
 	for (i = 0u; i < 10u; i++) {
 		if (ipv6_bytes[i] != 0u) {
 			return false;
 		}
 	}
-	return ipv6_bytes[10] == 0xffu && ipv6_bytes[11] == 0xffu &&
-	    ipv6_bytes[12] == 127u;
+	if (ipv6_bytes[10] == 0u && ipv6_bytes[11] == 0u &&
+	    ipv6_bytes[12] == 0u && ipv6_bytes[13] == 0u &&
+	    ipv6_bytes[14] == 0u &&
+	    (ipv6_bytes[15] == 1u || ipv6_bytes[15] == 0u)) {
+		return true;
+	}
+	if (ipv6_bytes[10] == 0xffu && ipv6_bytes[11] == 0xffu) {
+		if (ipv6_bytes[12] == 127u) {
+			return true;
+		}
+		if (ipv6_bytes[12] == 0u && ipv6_bytes[13] == 0u &&
+		    ipv6_bytes[14] == 0u && ipv6_bytes[15] == 0u) {
+			return true;
+		}
+	}
+	return false;
 }
 
 static inline bool

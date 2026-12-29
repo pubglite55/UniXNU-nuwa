@@ -465,7 +465,22 @@ static void test_hide_paths(void)
 		"/System/Library/LaunchDaemons/org.unixnu.redwood.fpd.plist",
 		"/usr/lib/libFuxiAppleID.dylib",
 		"/usr/lib/libNuwaFairPlayStore.dylib",
+		"/usr/lib/UniXNUAppSync.dylib",
 		"/Library/MobileSubstrate/MobileSubstrate.dylib",
+		"/private/etc/master.passwd",
+		"/etc/master.passwd",
+		"/bin/chmod",
+		"/sbin/mount",
+		"/.bootstrapped_electra",
+		"/private/var/db/fuxi-absinthe-relay.txt",
+		"/private/var/mobile/Library/Preferences/org.coolstar.SileoStore.plist",
+		"/var/mobile/Library/Caches/com.opa334.Dopamine",
+		"/private/var/mobile/Library/HTTPStorages/com.tigisoftware.Filza",
+		"/private/var/mobile/Library/Saved Application State/com.rileytestut.AltStore.savedState",
+		"/private/var/mobile/Library/SplashBoard/Snapshots/TrollStore",
+		"/private/var/mobile/Library/Application Support/Sileo",
+		"/private/var/mobile/Library/Cookies/Cydia.binarycookies",
+		"/private/var/mobile/Library/WebKit/Zebra",
 		NULL
 	};
 	static const char *visible[] = {
@@ -485,6 +500,10 @@ static void test_hide_paths(void)
 		"/var/containers/Bundle/Application/UUID/Foo.app/Foo",
 		"/private/var",
 		"/private/var/mobile",
+		"/private/var/mobile/Library/Caches/org.unixnu.metal",
+		"/private/var/mobile/Library/Caches/org.unixnu.adreno",
+		"/private/var/mobile/Library/Caches/NativeMetal",
+		"/private/var/mobile/Library/Preferences/com.apple.springboard.plist",
 		"/private/var/containers/Bundle/Application/UUID/Foo.app",
 		"/private/var/ngpu2",
 		"/private/var/NGPU",
@@ -533,6 +552,14 @@ static void test_mounts(void)
 	    "apfs prefix lookalike");
 	expect_eq_int(nm_should_hide_mount(k_app, true, "/", "/dev/disk0s1s1", "bindfs"), 0,
 	    "bindfs root stays");
+	expect_eq_int(nm_should_hide_mount(k_app, true, "/usr/lib", "/private/var/ngpu/lib", "bindfs"), 1,
+	    "bindfs /usr/lib hidden");
+	expect_eq_int(nm_should_hide_mount(k_app, true, "/usr/libexec", "/private/var/ngpu/libexec", "bindfs"), 1,
+	    "bindfs /usr/libexec hidden");
+	expect_eq_int(nm_should_hide_mount(k_app, true, "/System/Library/LaunchDaemons", "/private/var/ngpu/daemons", "bindfs"), 1,
+	    "bindfs LaunchDaemons hidden");
+	expect_eq_int(nm_should_hide_mount(NM_VALCAT_PLATFORM, true, "/usr/lib", "/private/var/ngpu/lib", "bindfs"), 0,
+	    "platform bindfs stays visible");
 	expect_eq_int(nm_should_hide_mount(k_app, true, "/", "/dev/disk0s1s1", "fusefs"), 0,
 	    "fusefs root stays");
 	expect_eq_int(nm_should_hide_mount(k_app, true, "/", "/dev/disk0s1s1", "apfs"), 0,
@@ -598,10 +625,19 @@ static void test_fork_write_readdir(void)
 	};
 	static const char *readdir_deny[] = {
 		"/",
+		"/Applications",
+		"/bin",
+		"/sbin",
+		"/private/var",
+		"/var",
 		"/private/var/tmp", "/var/tmp",
+		"/private/var/mobile",
+		"/var/mobile",
 		"/private/var/mobile/Library/HTTPStorages",
 		"/private/var/mobile/Library/Saved Application State",
 		"/private/var/mobile/Library/SplashBoard",
+		"/private/var/mobile/Library/Preferences",
+		"/private/var/mobile/Library/Caches",
 		"/var/jb",
 		"/var/jb/usr",
 		"/private/var/jb/x",
@@ -613,14 +649,7 @@ static void test_fork_write_readdir(void)
 		NULL
 	};
 	static const char *readdir_allow[] = {
-		"/Applications",
-		"/bin",
-		"/sbin",
-		"/private/var",
-		"/var",
 		"/bin/ls",
-		"/var",
-		"/private/var/mobile",
 		"/private/var/mobile/Containers",
 		"/System/Library",
 		"/usr/lib",
@@ -940,7 +969,9 @@ static void test_header_file(const char *root)
 static void test_dir_open_connect_priv(void)
 {
 	static const uint8_t lo6[16] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 };
+	static const uint8_t any6[16] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
 	static const uint8_t lo4mapped[16] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 127, 0, 0, 1 };
+	static const uint8_t any4mapped[16] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 0, 0, 0, 0 };
 	static const uint8_t pub6[16] = { 0x20, 0x01, 0x48, 0x60, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x88, 0x88 };
 	static const uint16_t probe_ports[] = { 22u, 44u, 2222u, 2223u, 6969u, 8099u, 19836u, 19837u, 27042u };
 	size_t i;
@@ -958,10 +989,16 @@ static void test_dir_open_connect_priv(void)
 	for (i = 0u; i < sizeof(probe_ports) / sizeof(probe_ports[0]); i++) {
 		expect_eq_int(nm_should_deny_connect(k_app, true, NM_AF_INET, probe_ports[i], 0x7f000001u, NULL),
 		    1, "ipv4 loopback probe port");
+		expect_eq_int(nm_should_deny_connect(k_app, true, NM_AF_INET, probe_ports[i], 0u, NULL),
+		    1, "ipv4 0.0.0.0 probe port");
 		expect_eq_int(nm_should_deny_connect(k_app, true, NM_AF_INET6, probe_ports[i], 0u, lo6),
 		    1, "ipv6 loopback probe port");
+		expect_eq_int(nm_should_deny_connect(k_app, true, NM_AF_INET6, probe_ports[i], 0u, any6),
+		    1, "ipv6 :: probe port");
 		expect_eq_int(nm_should_deny_connect(k_app, true, NM_AF_INET6, probe_ports[i], 0u, lo4mapped),
 		    1, "ipv4-mapped ipv6 loopback probe port");
+		expect_eq_int(nm_should_deny_connect(k_app, true, NM_AF_INET6, probe_ports[i], 0u, any4mapped),
+		    1, "ipv4-mapped ipv6 0.0.0.0 probe port");
 		expect_eq_int(nm_should_deny_connect(NM_VALCAT_PLATFORM, true, NM_AF_INET, probe_ports[i], 0x7f000001u, NULL),
 		    0, "platform loopback probe allow");
 	}

@@ -22,6 +22,7 @@
 #define NUWA_FP_ANI_PORT 6969u
 #define NUWA_FP_SAPD_PORT 8099u
 #define NUWA_FP_HTTP_TIMEOUT_MS 5000u
+#define NUWA_FP_DECRYPT_TIMEOUT_MS 45000u
 #define NUWA_FP_SINF_MAX_BYTES (1024u * 1024u)
 #define NUWA_FP_SINF_LRU_CAPACITY 8u
 #define NUWA_FP_MARKER_WAIT_STEP_MS 50u
@@ -152,6 +153,11 @@ static inline int nuwa_fp_parse_sinf_path(const char *path, uint64_t *item_id_ou
     return 1;
 }
 
+static inline int nuwa_fp_has_app_suffix(const char *name, size_t len) {
+    if (name == NULL || len <= 4u || name[0] == '.') return 0;
+    return strcmp(name + len - 4u, ".app") == 0;
+}
+
 static inline int nuwa_fp_path_is_safe_bundle(const char *path) {
     static const char prefix[] = NUWA_FP_MARKER_DIR "/";
     size_t n;
@@ -160,6 +166,32 @@ static inline int nuwa_fp_path_is_safe_bundle(const char *path) {
     n = strlen(path);
     if (n <= prefix_len + 4u || n >= 1024u || strcmp(path + n - 4u, ".app") != 0) return 0;
     if (strstr(path, "..") != NULL || strchr(path, '\n') != NULL || strchr(path, '\r') != NULL || strchr(path, '\t') != NULL) return 0;
+    return 1;
+}
+
+static inline int nuwa_fp_normalize_bundle_path(const char *raw, char *out, size_t cap) {
+    static const char alias_prefix[] = "/var/containers/Bundle/Application/";
+    size_t len;
+    if (out != NULL && cap > 0u) out[0] = '\0';
+    if (raw == NULL || out == NULL || cap < 32u) return 0;
+    len = strlen(raw);
+    while (len > 1u && raw[len - 1u] == '/') --len;
+    if (len == 0u || len >= 1024u) return 0;
+    if (len >= sizeof(alias_prefix) - 1u &&
+        strncmp(raw, alias_prefix, sizeof(alias_prefix) - 1u) == 0) {
+        if (8u + len + 1u > cap) return 0;
+        memcpy(out, "/private", 8u);
+        memcpy(out + 8u, raw, len);
+        out[8u + len] = '\0';
+    } else {
+        if (len + 1u > cap) return 0;
+        memcpy(out, raw, len);
+        out[len] = '\0';
+    }
+    if (!nuwa_fp_path_is_safe_bundle(out)) {
+        out[0] = '\0';
+        return 0;
+    }
     return 1;
 }
 

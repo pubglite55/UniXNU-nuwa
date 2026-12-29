@@ -128,6 +128,87 @@ int main(void) {
     const uint8_t dns_trunc[] = {5, 'a', 'b'};
     assert(!fuxi_ani_skip_dns_name(dns_trunc, sizeof(dns_trunc), 0u, &next_off));
 
+    // 9. Native iOS ADI platform selection, 22G100 client-info & synthetic serial validation
+    assert(fuxi_ani_parse_platform_flag(NULL, 0u) == FUXI_ANI_PLAT_IPHONE);
+    assert(fuxi_ani_parse_platform_flag("", 0u) == FUXI_ANI_PLAT_IPHONE);
+    assert(fuxi_ani_parse_platform_flag("# comment\n", 10u) == FUXI_ANI_PLAT_IPHONE);
+    assert(fuxi_ani_parse_platform_flag("iphone\n", 7u) == FUXI_ANI_PLAT_IPHONE);
+    assert(fuxi_ani_parse_platform_flag("  iOS \n", 7u) == FUXI_ANI_PLAT_IPHONE);
+    assert(fuxi_ani_parse_platform_flag("mac\n", 4u) == FUXI_ANI_PLAT_MAC);
+    assert(fuxi_ani_parse_platform_flag("  macOS\r\n", 9u) == FUXI_ANI_PLAT_MAC);
+    assert(strcmp(fuxi_ani_platform_name(FUXI_ANI_PLAT_IPHONE), "iphone") == 0);
+    assert(strcmp(fuxi_ani_platform_name(FUXI_ANI_PLAT_MAC), "mac") == 0);
+    const char *ios_ci = fuxi_ani_client_info_for_platform(FUXI_ANI_PLAT_IPHONE);
+    assert(strstr(ios_ci, "<iPhone14,3>") != NULL);
+    assert(strstr(ios_ci, "18.6.2;22G100") != NULL);
+    assert(strstr(ios_ci, "23G90") == NULL);
+    assert(fuxi_ani_serial_is_valid("C02ABCD123", 10u));
+    assert(!fuxi_ani_serial_is_valid("0", 1u));
+    assert(!fuxi_ani_serial_is_valid("BAD SERIAL!", 11u));
+    assert(!fuxi_ani_serial_is_valid(NULL, 10u));
+
+    // 10. Clean-room ADIGenerateOTPCode SHA-1(otp16 || mid60) % 1000000 golden vectors
+    {
+        static const uint8_t mid60[60] = {
+            0xa9,0xc3,0x06,0x15,0x12,0x1f,0xfe,0xb6,0xa0,0x76,0xb9,0xd4,0x09,0x1e,0xdc,0x1c,
+            0x0d,0xff,0xe2,0x10,0xc0,0xcc,0xf8,0x2f,0xa5,0x8c,0xfd,0x0c,0x75,0x1d,0xc3,0x4d,
+            0xed,0x49,0x7f,0x5a,0x35,0x02,0x4e,0xf0,0x77,0xe1,0x13,0x0c,0x14,0x53,0xf9,0x44,
+            0x75,0x55,0x83,0x0b,0x7b,0x01,0x78,0xbf,0x02,0x67,0x6d,0x27
+        };
+        static const struct { uint8_t otp[16]; uint32_t expected; } vecs[4] = {
+            { {0xc3,0x69,0xb8,0x22,0x82,0x71,0xbb,0x28,0x39,0x5a,0x8b,0x7c,0xca,0x72,0xa7,0xad}, 948117u },
+            { {0x38,0x8f,0xcd,0xba,0x7d,0x98,0x49,0xcf,0x5b,0xd5,0x8d,0xe9,0x41,0x80,0x20,0xb6}, 263118u },
+            { {0x10,0x67,0x4f,0x93,0x4e,0x06,0xba,0xe6,0x16,0x1f,0x41,0x14,0xfe,0x95,0xdc,0xa7}, 684822u },
+            { {0x94,0xd0,0xf6,0x56,0x75,0x7f,0x1d,0xc4,0x5e,0x9a,0x0f,0xee,0x60,0x85,0x2c,0xe6}, 857401u },
+        };
+        for (size_t i = 0u; i < 4u; i++) {
+            uint32_t got = 0xffffffffu;
+            assert(fuxi_ani_derive_login_code(vecs[i].otp, mid60, &got));
+            assert(got == vecs[i].expected);
+        }
+        uint32_t dummy_code = 0u;
+        assert(!fuxi_ani_derive_login_code(NULL, mid60, &dummy_code));
+        assert(!fuxi_ani_derive_login_code(vecs[0].otp, NULL, &dummy_code));
+        assert(!fuxi_ani_derive_login_code(vecs[0].otp, mid60, NULL));
+        assert(fuxi_ani_login_code_ttl_sec(0LL) == 30u);
+        assert(fuxi_ani_login_code_ttl_sec(29LL) == 1u);
+        assert(fuxi_ani_login_code_ttl_sec(30LL) == 30u);
+        assert(fuxi_ani_login_code_ttl_sec(1766900000LL) == 10u);
+        assert(fuxi_ani_login_code_ttl_sec(-5LL) == 30u);
+        assert(fuxi_ak_login_code_validate(0LL, &dummy_code) && dummy_code == 0u);
+        assert(fuxi_ak_login_code_validate(4217LL, &dummy_code) && dummy_code == 4217u);
+        assert(fuxi_ak_login_code_validate(999999LL, &dummy_code) && dummy_code == 999999u);
+        assert(!fuxi_ak_login_code_validate(-1LL, &dummy_code) && dummy_code == 0u);
+        assert(!fuxi_ak_login_code_validate(1000000LL, &dummy_code) && dummy_code == 0u);
+        assert(!fuxi_ak_push_should_suppress_cmd(true, 100ULL));
+        assert(fuxi_ak_push_should_suppress_cmd(false, 100ULL));
+        assert(!fuxi_ak_push_should_suppress_cmd(false, 300ULL));
+    }
+
+    // 11. CoreDAV userinfo@*.icloud.com alignment & zero-PII URL stripping
+    {
+        assert(fuxi_proc_is_dav_daemon("dataaccessd"));
+        assert(fuxi_proc_is_dav_daemon("calaccessd"));
+        assert(!fuxi_proc_is_dav_daemon("accountsd"));
+        assert(fuxi_url_is_icloud_dav_host("https://user%40example.com@p158-contacts.icloud.com:443/12345678/carddavhome/card/"));
+        assert(fuxi_url_is_icloud_dav_host("https://user@p158-contacts.icloud.com.cn/.well-known/carddav"));
+        assert(fuxi_url_is_icloud_dav_host("https://p158-contacts.icloud.com:443/12345678/principal/"));
+        assert(!fuxi_url_is_icloud_dav_host("https://setup.icloud.com@evil.com/x"));
+        assert(!fuxi_url_is_icloud_dav_host("https://user:secret@p158-contacts.icloud.com/x"));
+        assert(!fuxi_url_is_icloud_dav_host("https://a@b@p158-contacts.icloud.com/x"));
+        assert(!fuxi_url_is_icloud_dav_host("https://@p158-contacts.icloud.com/x"));
+        assert(!fuxi_url_is_icloud_dav_host("http://user@p158-contacts.icloud.com/x"));
+        assert(!fuxi_url_is_icloud_dav_host("https://user@p158-contacts.icloud.com:8443/x"));
+        assert(fuxi_url_is_icloud_host_for_proc("dataaccessd", "https://user%40example.com@p158-contacts.icloud.com:443/12345678/carddavhome/"));
+        assert(fuxi_url_is_icloud_host_for_proc("calaccessd", "https://user%40example.com@p158-caldav.icloud.com:443/12345678/principal/"));
+        assert(!fuxi_url_is_icloud_host_for_proc("accountsd", "https://user%40example.com@p158-contacts.icloud.com:443/12345678/carddavhome/"));
+        char safe_url[160];
+        fuxi_strip_url_userinfo("https://secretuser%40example.com@p158-contacts.icloud.com:443/card/", safe_url, sizeof(safe_url));
+        assert(strstr(safe_url, "secretuser") == NULL);
+        assert(strchr(safe_url, '@') == NULL);
+        assert(strcmp(safe_url, "https://p158-contacts.icloud.com:443/card/") == 0);
+    }
+
     puts("PASS: anisetted_http_host");
     return 0;
 }

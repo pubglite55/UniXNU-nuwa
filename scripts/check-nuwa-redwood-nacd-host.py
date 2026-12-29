@@ -272,11 +272,33 @@ def check_fuxi_appleid():
         'calaccessd',
         'syncdefaultsd',
         'gamed',
+        'icloudmailagent',
+        'mstreamd',
+        'CDPDFollowUpController',
+        'postFollowUpItemForContext:error:',
+        'AAFollowUpController',
+        'postFollowUpWithIdentifier:forAccount:userInfo:completion:',
+        'ACDAccountStore',
+        'renewCredentialsForAccount:options:completion:',
+        'AKAppleIDCodeGenerator',
+        'generateLoginCode:',
+        'FuxiC2CopyDecorateFn',
+        'fuxi_url_is_icloud_for_proc',
+        'X-Apple-Client-Info',
     ):
         need(needle in text, f'FuxiAppleID.mm missing {needle}')
     ani_text = read_text(DEVICE / 'package/fuxi-anisetted.mm')
     need('@"X-Apple-AMD-RINFO": @FUXI_ANI_DEFAULT_RINFO' in ani_text,
          'fuxi-anisetted.mm must advertise v1 FUXI_ANI_DEFAULT_RINFO (17106176) for Store AMD')
+    for needle in (
+        'apple_auth::ProfilePlatform::iphone',
+        'X-Redwood-ADI-Platform',
+        'X-Apple-I-Locale',
+        'build_login_code_json',
+        '"/login_code"',
+        r'\"login_code\":true',
+    ):
+        need(needle in ani_text, f'fuxi-anisetted.mm missing {needle}')
 
 
 def check_xnu_patch():
@@ -284,7 +306,8 @@ def check_xnu_patch():
     need('/System/Library/PrivateFrameworks/ApplePushService.framework/apsd' in text,
          'xnu patch missing /System/Library/PrivateFrameworks/ApplePushService.framework/apsd')
     for suffix in ('"/com.apple.sbd"', '"/EscrowSecurityAlert"', '"/ProtectedCloudKeySyncing"',
-                   '"/photolibraryd"', '"/calaccessd"', '"/syncdefaultsd"', '"/gamed"'):
+                   '"/photolibraryd"', '"/calaccessd"', '"/syncdefaultsd"', '"/gamed"',
+                   '"/icloudmailagent"', '"/mstreamd"'):
         need(suffix in text, f'xnu patch missing {suffix}')
 
 

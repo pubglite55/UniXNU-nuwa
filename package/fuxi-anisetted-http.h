@@ -19,6 +19,18 @@ extern "C" {
 #define FUXI_ANI_MAX_PROV_SESSIONS   16u
 #define FUXI_ANI_PROV_SESSION_TTL_S  120LL
 #define FUXI_ANI_MAX_MD_CACHE        16u
+#define FUXI_ANI_PLATFORM_MAX_BYTES  64LL
+
+#define FUXI_ANI_PROV_CLIENT_INFO_MAC "<MacBookPro13,3> <Mac OS X;26.6;25F84> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
+#define FUXI_ANI_PROV_CLIENT_INFO_IOS "<iPhone14,3> <iPhone OS;18.6.2;22G100> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
+#define FUXI_ANI_PROV_CLIENT_INFO     FUXI_ANI_PROV_CLIENT_INFO_MAC
+
+#define FUXI_AK_PUSH_CMD_LOGIN_CODE   100ULL
+
+typedef enum {
+    FUXI_ANI_PLAT_MAC    = 1,
+    FUXI_ANI_PLAT_IPHONE = 3,
+} fuxi_ani_platform_t;
 
 static inline int
 fuxi_ani_ascii_tolower(int c)
@@ -376,6 +388,290 @@ fuxi_ani_skip_dns_name(const uint8_t *pkt, size_t pkt_len, size_t off, size_t *n
         off += adv;
     }
     return false;
+}
+
+static inline bool
+fuxi_ani_eq_ci(const char *s, size_t slen, const char *lit)
+{
+    if (s == NULL || lit == NULL) return false;
+    size_t llen = strlen(lit);
+    if (slen != llen) return false;
+    for (size_t i = 0u; i < llen; i++) {
+        if (fuxi_ani_ascii_tolower((unsigned char)s[i]) !=
+            fuxi_ani_ascii_tolower((unsigned char)lit[i])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static inline fuxi_ani_platform_t
+fuxi_ani_parse_platform_flag(const char *raw, size_t len)
+{
+    if (raw == NULL || len == 0u) return FUXI_ANI_PLAT_IPHONE;
+    size_t s = 0u;
+    while (s < len && (raw[s] == ' ' || raw[s] == '\t' || raw[s] == '\r' || raw[s] == '\n')) {
+        s++;
+    }
+    if (s >= len || raw[s] == '#') return FUXI_ANI_PLAT_IPHONE;
+    size_t e = s;
+    while (e < len && raw[e] != '\r' && raw[e] != '\n' && raw[e] != ' ' && raw[e] != '\t') {
+        e++;
+    }
+    size_t tlen = e - s;
+    if (fuxi_ani_eq_ci(raw + s, tlen, "mac") || fuxi_ani_eq_ci(raw + s, tlen, "macos")) {
+        return FUXI_ANI_PLAT_MAC;
+    }
+    if (fuxi_ani_eq_ci(raw + s, tlen, "iphone") || fuxi_ani_eq_ci(raw + s, tlen, "ios")) {
+        return FUXI_ANI_PLAT_IPHONE;
+    }
+    return FUXI_ANI_PLAT_IPHONE;
+}
+
+static inline const char *
+fuxi_ani_client_info_for_platform(fuxi_ani_platform_t plat)
+{
+    return (plat == FUXI_ANI_PLAT_IPHONE) ? FUXI_ANI_PROV_CLIENT_INFO_IOS : FUXI_ANI_PROV_CLIENT_INFO_MAC;
+}
+
+static inline const char *
+fuxi_ani_platform_name(fuxi_ani_platform_t plat)
+{
+    return (plat == FUXI_ANI_PLAT_IPHONE) ? "iphone" : "mac";
+}
+
+static inline bool
+fuxi_ani_serial_is_valid(const char *s, size_t len)
+{
+    if (s == NULL || len < 8u || len > 32u) return false;
+    for (size_t i = 0u; i < len; i++) {
+        unsigned char c = (unsigned char)s[i];
+        bool ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                  (c >= '0' && c <= '9') || c == '-';
+        if (!ok) return false;
+    }
+    return true;
+}
+
+static inline uint32_t
+fuxi_ani_rotl32(uint32_t x, unsigned n)
+{
+    return (x << n) | (x >> (32u - n));
+}
+
+static inline void
+fuxi_ani_sha1_compress(uint32_t h[5], const uint8_t block[64])
+{
+    uint32_t w[80];
+    for (size_t i = 0u; i < 16u; i++) {
+        w[i] = ((uint32_t)block[i * 4u] << 24) |
+               ((uint32_t)block[i * 4u + 1u] << 16) |
+               ((uint32_t)block[i * 4u + 2u] << 8) |
+               ((uint32_t)block[i * 4u + 3u]);
+    }
+    for (size_t i = 16u; i < 80u; i++) {
+        w[i] = fuxi_ani_rotl32(w[i - 3u] ^ w[i - 8u] ^ w[i - 14u] ^ w[i - 16u], 1u);
+    }
+    uint32_t a = h[0], b = h[1], c = h[2], d = h[3], e = h[4];
+    for (size_t i = 0u; i < 80u; i++) {
+        uint32_t f, k;
+        if (i < 20u) {
+            f = (b & c) | ((~b) & d);
+            k = 0x5A827999u;
+        } else if (i < 40u) {
+            f = b ^ c ^ d;
+            k = 0x6ED9EBA1u;
+        } else if (i < 60u) {
+            f = (b & c) | (b & d) | (c & d);
+            k = 0x8F1BBCDCu;
+        } else {
+            f = b ^ c ^ d;
+            k = 0xCA62C1D6u;
+        }
+        uint32_t tmp = fuxi_ani_rotl32(a, 5u) + f + e + k + w[i];
+        e = d;
+        d = c;
+        c = fuxi_ani_rotl32(b, 30u);
+        b = a;
+        a = tmp;
+    }
+    h[0] += a;
+    h[1] += b;
+    h[2] += c;
+    h[3] += d;
+    h[4] += e;
+    volatile uint32_t *vw = w;
+    for (size_t i = 0u; i < 80u; i++) vw[i] = 0u;
+}
+
+/*
+ * Clean-room Apple ADIGenerateOTPCode derivation:
+ *   digest = SHA-1(otp16 || mid60)
+ *   code   = be64(digest[0..7]) % 1000000
+ */
+static inline bool
+fuxi_ani_derive_login_code(const uint8_t otp16[16], const uint8_t mid60[60], uint32_t *out_code)
+{
+    if (otp16 == NULL || mid60 == NULL || out_code == NULL) return false;
+    uint8_t blk0[64];
+    uint8_t blk1[64];
+    memcpy(blk0, otp16, 16u);
+    memcpy(blk0 + 16u, mid60, 48u);
+    memset(blk1, 0, sizeof(blk1));
+    memcpy(blk1, mid60 + 48u, 12u);
+    blk1[12] = 0x80u;
+    blk1[62] = 0x02u;
+    blk1[63] = 0x60u;
+
+    uint32_t h[5] = { 0x67452301u, 0xEFCDAB89u, 0x98BADCFEu, 0x10325476u, 0xC3D2E1F0u };
+    fuxi_ani_sha1_compress(h, blk0);
+    fuxi_ani_sha1_compress(h, blk1);
+
+    uint64_t v = ((uint64_t)h[0] << 32) | (uint64_t)h[1];
+    *out_code = (uint32_t)(v % 1000000ULL);
+
+    volatile uint8_t *v0 = blk0;
+    volatile uint8_t *v1 = blk1;
+    volatile uint32_t *vh = h;
+    for (size_t i = 0u; i < 64u; i++) { v0[i] = 0u; v1[i] = 0u; }
+    for (size_t i = 0u; i < 5u; i++) vh[i] = 0u;
+    return true;
+}
+
+static inline uint32_t
+fuxi_ani_login_code_ttl_sec(int64_t unix_sec)
+{
+    int64_t s = (unix_sec >= 0LL) ? unix_sec : 0LL;
+    return (uint32_t)(30LL - (s % 30LL));
+}
+
+static inline bool
+fuxi_ak_login_code_validate(int64_t raw_val, uint32_t *out_code)
+{
+    if (out_code != NULL) *out_code = 0u;
+    if (raw_val < 0LL || raw_val > 999999LL) return false;
+    if (out_code != NULL) *out_code = (uint32_t)raw_val;
+    return true;
+}
+
+static inline bool
+fuxi_ak_push_should_suppress_cmd(bool self_2fa_enabled, uint64_t cmd)
+{
+    return !self_2fa_enabled && cmd == FUXI_AK_PUSH_CMD_LOGIN_CODE;
+}
+
+static inline bool
+fuxi_proc_is_dav_daemon(const char *proc)
+{
+    if (proc == NULL || proc[0] == '\0') return false;
+    return strcmp(proc, "dataaccessd") == 0 || strcmp(proc, "calaccessd") == 0;
+}
+
+static inline bool
+fuxi_url_is_icloud_host_strict(const char *url)
+{
+    if (url == NULL || url[0] == '\0') return false;
+    if (!fuxi_ani_prefix_ci(url, strlen(url), "https://", 8u)) return false;
+    const char *p = url + 8u;
+    char host[256];
+    size_t hlen = 0u;
+    while (*p != '\0' && *p != '/' && *p != '?') {
+        unsigned char c = (unsigned char)*p;
+        if (c <= 0x20u || c >= 0x7fu || c == '@' || c == '\\' || c == '#') return false;
+        if (c == ':') {
+            p++;
+            if (strncmp(p, "443", 3u) != 0 || (p[3] != '\0' && p[3] != '/' && p[3] != '?')) {
+                return false;
+            }
+            break;
+        }
+        if (hlen + 1u >= sizeof(host)) return false;
+        if (c == '.' && hlen > 0u && host[hlen - 1u] == '.') return false;
+        host[hlen++] = (char)fuxi_ani_ascii_tolower(c);
+        p++;
+    }
+    if (hlen == 0u || host[0] == '.' || host[hlen - 1u] == '.') return false;
+    host[hlen] = '\0';
+    if (strcmp(host, "icloud.com") == 0 || strcmp(host, "icloud.com.cn") == 0) return true;
+    if (hlen > 11u && strcmp(host + (hlen - 11u), ".icloud.com") == 0) return true;
+    if (hlen > 14u && strcmp(host + (hlen - 14u), ".icloud.com.cn") == 0) return true;
+    return false;
+}
+
+static inline bool
+fuxi_url_is_icloud_dav_host(const char *url)
+{
+    if (url == NULL || url[0] == '\0') return false;
+    if (!fuxi_ani_prefix_ci(url, strlen(url), "https://", 8u)) return false;
+    const char *p = url + 8u;
+    const char *at = NULL;
+    size_t auth_len = 0u;
+    while (p[auth_len] != '\0' && p[auth_len] != '/' && p[auth_len] != '?') {
+        unsigned char c = (unsigned char)p[auth_len];
+        if (auth_len >= 384u || c <= 0x20u || c >= 0x7fu || c == '\\' || c == '#') return false;
+        if (c == '@') {
+            if (at != NULL) return false;
+            at = p + auth_len;
+        }
+        auth_len++;
+    }
+    if (at == NULL) return fuxi_url_is_icloud_host_strict(url);
+    size_t ulen = (size_t)(at - p);
+    if (ulen == 0u || ulen > 256u) return false;
+    for (size_t i = 0u; i < ulen; i++) {
+        unsigned char c = (unsigned char)p[i];
+        bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                  (c >= '0' && c <= '9') || c == '.' || c == '-' ||
+                  c == '_' || c == '~' || c == '%' || c == '+' ||
+                  c == '!' || c == '$' || c == '&' || c == '\'' ||
+                  c == '(' || c == ')' || c == '*' || c == ',' ||
+                  c == ';' || c == '=';
+        if (!ok) return false;
+    }
+    const char *after = at + 1;
+    size_t after_len = strlen(after);
+    if (after_len == 0u || after_len > 2040u) return false;
+    char stripped[2064];
+    memcpy(stripped, "https://", 8u);
+    memcpy(stripped + 8u, after, after_len + 1u);
+    return fuxi_url_is_icloud_host_strict(stripped);
+}
+
+static inline bool
+fuxi_url_is_icloud_host_for_proc(const char *proc, const char *url)
+{
+    if (fuxi_proc_is_dav_daemon(proc)) {
+        return fuxi_url_is_icloud_dav_host(url);
+    }
+    return fuxi_url_is_icloud_host_strict(url);
+}
+
+static inline void
+fuxi_strip_url_userinfo(const char *url, char *out, size_t cap)
+{
+    if (out == NULL || cap == 0u) return;
+    out[0] = '\0';
+    if (url == NULL || url[0] == '\0') return;
+    const char *scheme = strstr(url, "://");
+    const char *auth = (scheme != NULL) ? (scheme + 3) : url;
+    const char *at = NULL;
+    for (const char *q = auth; *q != '\0' && *q != '/' && *q != '?' && *q != '#'; q++) {
+        if (*q == '@') at = q;
+    }
+    size_t pos = 0u;
+    if (at != NULL && scheme != NULL) {
+        size_t slen = (size_t)(auth - url);
+        if (slen >= cap) slen = cap - 1u;
+        memcpy(out, url, slen);
+        pos = slen;
+        url = at + 1;
+    } else if (at != NULL) {
+        url = at + 1;
+    }
+    size_t rlen = strlen(url);
+    if (rlen > cap - 1u - pos) rlen = cap - 1u - pos;
+    memcpy(out + pos, url, rlen);
+    out[pos + rlen] = '\0';
 }
 
 #ifdef __cplusplus

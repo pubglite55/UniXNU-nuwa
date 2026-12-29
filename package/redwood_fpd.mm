@@ -57,6 +57,10 @@ constexpr const char *kStoreUserAgent = "Configurator/2.21 (Macintosh; OS X 15.6
 constexpr const char *kProvClientInfo = "<MacBookPro18,2> <macOS;15.6;24G90> <com.apple.AuthKit/1 (com.apple.dt.Xcode/3594.4.19)>";
 
 static pthread_mutex_t g_enroll_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t g_scan_mu = PTHREAD_MUTEX_INITIALIZER;
+static int g_active_clients = 0;
+constexpr int kMaxConcurrentClients = 8;
+constexpr int64_t kScanDebounceMs = 1500LL;
 static std::vector<uint64_t> g_limit_reached_dsids;
 static int64_t g_enroll_backoff_until_ms = 0LL;
 
@@ -371,6 +375,13 @@ static int run_capture(const std::vector<std::string> &args, std::string &out, i
     return -1;
 }
 
+static int run_fpdec_serialized(const std::vector<std::string> &args, std::string &out, int timeout_ms = 120000) {
+    pthread_mutex_lock(&g_scan_mu);
+    int rc = run_capture(args, out, timeout_ms);
+    pthread_mutex_unlock(&g_scan_mu);
+    return rc;
+}
+
 static std::string kernel_status_json(void) {
     std::string out;
     int rc = run_capture({kFpdecBin, "--kernel-status", "--json"}, out, 8000);
@@ -662,10 +673,9 @@ static int handle_auto_enroll(NSDictionary *req, std::string &out_json) {
         NSDictionary *gsaAni = fetch_loopback_json(6969u, "/", 15);
         NSDictionary *storeAni = fetch_loopback_json(6969u, "/store", 15);
         NSString *dsidStr = [NSString stringWithFormat:@"%llu", static_cast<unsigned long long>(dsid)];
-        NSString *clientInfo = ([gsaAni[@"X-Redwood-GSA-Client-Info"] isKindOfClass:[NSString class]] &&
-                                [(NSString *)gsaAni[@"X-Redwood-GSA-Client-Info"] length] > 0)
-            ? (NSString *)gsaAni[@"X-Redwood-GSA-Client-Info"]
-            : [NSString stringWithUTF8String:kProvClientInfo];
+        /* /commerce/machine/authorize expects a macOS Configurator machine identity even
+         * when fuxi-anisetted is provisioned with native iOS ADI (platform=3). */
+        NSString *clientInfo = [NSString stringWithUTF8String:kProvClientInfo];
         NSMutableDictionary<NSString *, NSString *> *hdrs = [@{
             @"User-Agent": [NSString stringWithUTF8String:kStoreUserAgent],
             @"Content-Type": @"application/x-apple-plist",
@@ -802,7 +812,7 @@ static int handle_auto_enroll(NSDictionary *req, std::string &out_json) {
     pthread_mutex_unlock(&g_enroll_mu);
     if (written > 0u && online_mode) {
         std::string scan_out;
-        (void)run_capture({kFpdecBin, "--scan-installed", "--json"}, scan_out, 120000);
+        (void)run_fpdec_serialized({kFpdecBin, "--scan-installed", "--json"}, scan_out, 120000);
     }
     out_json = make_enroll_json(written > 0u ? "ok" : "error", written > 0u ? "" : "cred_write_failed", written, user_id, final_cnt);
     return written > 0u ? 200 : 500;
@@ -918,19 +928,19 @@ static void handle_client(int fd) {
                 send_json(fd, 400, "{\"status\":\"error\",\"error\":\"invalid_bundle_path\"}");
             } else {
                 std::string out;
-                int rc = run_capture({kFpdecBin, "--bundle", bundle, "--kernel-register", "--json"}, out, 120000);
+                int rc = run_fpdec_serialized({kFpdecBin, "--bundle", bundle, "--kernel-register", "--json"}, out, 120000);
                 send_json(fd, rc == 0 ? 200 : 500, out.empty() ? "{\"status\":\"error\",\"error\":\"redwood_fpdec_failed\"}" : out);
             }
         }
     } else if (method == "POST" && path == "/v1/fairplay/scan") {
         std::string out;
-        int rc = run_capture({kFpdecBin, "--scan-installed", "--json"}, out, 120000);
+        int rc = run_fpdec_serialized({kFpdecBin, "--scan-installed", "--json"}, out, 120000);
         send_json(fd, rc == 0 ? 200 : 500, out.empty() ? "{\"status\":\"error\",\"error\":\"redwood_fpdec_failed\"}" : out);
     } else if (method == "GET" && path == "/v1/fairplay/kernel_status") {
         send_json(fd, 200, kernel_status_json());
     } else if (method == "GET" && path == "/v1/fairplay/kernel_flush") {
         std::string out;
-        int rc = run_capture({kFpdecBin, "--kernel-flush", "--json"}, out, 8000);
+        int rc = run_fpdec_serialized({kFpdecBin, "--kernel-flush", "--json"}, out, 8000);
         send_json(fd, rc == 0 ? 200 : 500, out.empty() ? "{\"status\":\"error\",\"error\":\"kernel_dev_unavailable\"}" : out);
     } else {
         send_json(fd, 404, "{\"status\":\"error\",\"error\":\"not_found\"}");
@@ -938,49 +948,144 @@ static void handle_client(int fd) {
     close(fd);
 }
 
+static size_t process_pending_req_files(void) {
+    DIR *dir = opendir(kAppsRoot);
+    if (!dir) return 0u;
+    std::vector<std::string> requests;
+    struct dirent *de = nullptr;
+    const size_t prefix_len = strlen(kReqPrefix);
+    while ((de = readdir(dir)) != nullptr) {
+        if (strncmp(de->d_name, kReqPrefix, prefix_len) == 0) {
+            if (strstr(de->d_name, ".tmp.") != nullptr) continue;
+            requests.emplace_back(de->d_name);
+        }
+    }
+    closedir(dir);
+    for (const auto &name : requests) {
+        std::string path = std::string(kAppsRoot) + "/" + name;
+        std::vector<uint8_t> body;
+        std::string norm;
+        std::string out;
+        if (read_whole_file(path, body, 65536u)) {
+            std::string content(reinterpret_cast<const char *>(body.data()), body.size());
+            while (!content.empty() && (content.back() == '\n' || content.back() == '\r' || content.back() == ' ')) content.pop_back();
+            if (!content.empty() && normalize_bundle_path(content, norm)) {
+                (void)run_fpdec_serialized({kFpdecBin, "--bundle", norm, "--kernel-register", "--json"}, out, 120000);
+            } else if (count_cred_files() > 0u) {
+                (void)run_fpdec_serialized({kFpdecBin, "--scan-installed", "--json"}, out, 120000);
+            }
+        }
+        unlink(path.c_str());
+    }
+    return requests.size();
+}
+
+static int open_watch_dir(const char *path) {
+#ifdef O_EVTONLY
+    int fd = open(path, O_EVTONLY | O_CLOEXEC);
+    if (fd >= 0) return fd;
+#endif
+    return open(path, O_RDONLY | O_CLOEXEC | O_DIRECTORY);
+}
+
+static void *client_thread(void *arg) {
+    int cfd = static_cast<int>(reinterpret_cast<intptr_t>(arg));
+    @autoreleasepool {
+        handle_client(cfd);
+    }
+    (void)__atomic_sub_fetch(&g_active_clients, 1, __ATOMIC_ACQ_REL);
+    return nullptr;
+}
+
 static void *scan_thread(void *) {
-    std::string out;
-    (void)run_capture({kFpdecBin, "--scan-installed", "--json"}, out, 120000);
+    @autoreleasepool {
+        refresh_armed_marker();
+        (void)process_pending_req_files();
+        if (count_cred_files() > 0u) {
+            std::string out;
+            (void)run_fpdec_serialized({kFpdecBin, "--scan-installed", "--json"}, out, 120000);
+        }
+    }
     return nullptr;
 }
 
 static void *kqueue_thread(void *arg) {
     (void)arg;
-    int kq = kqueue();
-    if (kq < 0) return nullptr;
-    int dfd = open(kAppsRoot, O_RDONLY | O_CLOEXEC | O_DIRECTORY);
-    if (dfd < 0) { close(kq); return nullptr; }
-    struct kevent change;
-    EV_SET(&change, dfd, EVFILT_VNODE, EV_ADD | EV_CLEAR, NOTE_WRITE | NOTE_EXTEND | NOTE_ATTRIB, 0, nullptr);
-    if (kevent(kq, &change, 1, nullptr, 0, nullptr) != 0) { close(dfd); close(kq); return nullptr; }
-    for (;;) {
-        struct kevent event;
-        struct timespec ts = {1, 0};
-        int n = kevent(kq, nullptr, 0, &event, 1, &ts);
-        if (n < 0 && errno == EINTR) continue;
-        if (n <= 0) continue;
-        DIR *dir = opendir(kAppsRoot);
-        if (!dir) continue;
-        std::vector<std::string> requests;
-        struct dirent *de = nullptr;
-        while ((de = readdir(dir)) != nullptr) {
-            if (strncmp(de->d_name, kReqPrefix, strlen(kReqPrefix)) == 0) requests.emplace_back(de->d_name);
-        }
-        closedir(dir);
-        for (const auto &name : requests) {
-            std::string path = std::string(kAppsRoot) + "/" + name;
-            std::vector<uint8_t> body;
-            std::string out;
-            if (read_whole_file(path, body, 65536u)) {
-                std::string content(reinterpret_cast<const char *>(body.data()), body.size());
-                while (!content.empty() && (content.back() == '\n' || content.back() == '\r' || content.back() == ' ')) content.pop_back();
-                if (!content.empty() && normalize_bundle_path(content, out)) {
-                    (void)run_capture({kFpdecBin, "--bundle", out, "--kernel-register", "--json"}, out, 120000);
-                } else {
-                    (void)run_capture({kFpdecBin, "--scan-installed", "--json"}, out, 120000);
+    @autoreleasepool {
+        int kq = kqueue();
+        if (kq < 0) return nullptr;
+        int apps_fd = -1;
+        int state_fd = -1;
+        const unsigned int fflags = NOTE_WRITE | NOTE_RENAME | NOTE_EXTEND | NOTE_LINK | NOTE_DELETE | NOTE_REVOKE;
+        auto arm_watch = [&](int &fd, const char *dir_path, uintptr_t tag) {
+            if (fd >= 0) return;
+            fd = open_watch_dir(dir_path);
+            if (fd < 0) return;
+            struct kevent ch;
+            EV_SET(&ch, fd, EVFILT_VNODE, EV_ADD | EV_CLEAR, fflags, 0, reinterpret_cast<void *>(tag));
+            if (kevent(kq, &ch, 1, nullptr, 0, nullptr) != 0) {
+                close(fd);
+                fd = -1;
+            }
+        };
+
+        arm_watch(apps_fd, kAppsRoot, 1u);
+        arm_watch(state_fd, kStateDir, 2u);
+        (void)process_pending_req_files();
+
+        bool pending_scan = false;
+        int64_t pending_deadline_ms = 0LL;
+
+        for (;;) {
+            if (apps_fd < 0) arm_watch(apps_fd, kAppsRoot, 1u);
+            if (state_fd < 0) arm_watch(state_fd, kStateDir, 2u);
+
+            struct kevent events[4];
+            struct timespec ts = {1, 0};
+            if (pending_scan) {
+                int64_t now_ms = monotonic_ms();
+                int64_t rem = pending_deadline_ms - now_ms;
+                if (rem <= 0LL) {
+                    ts.tv_sec = 0;
+                    ts.tv_nsec = 0;
+                } else if (rem < 1000LL) {
+                    ts.tv_sec = 0;
+                    ts.tv_nsec = static_cast<long>(rem * 1000000LL);
                 }
             }
-            unlink(path.c_str());
+
+            int n = kevent(kq, nullptr, 0, events, 4, &ts);
+            if (n < 0 && errno == EINTR) continue;
+
+            for (int i = 0; i < n; ++i) {
+                uintptr_t tag = reinterpret_cast<uintptr_t>(events[i].udata);
+                bool revoked = (events[i].fflags & (NOTE_DELETE | NOTE_REVOKE)) != 0u;
+                if (tag == 1u) {
+                    if (revoked && apps_fd >= 0) { close(apps_fd); apps_fd = -1; }
+                    size_t handled = process_pending_req_files();
+                    if (handled == 0u && count_cred_files() > 0u) {
+                        pending_scan = true;
+                        pending_deadline_ms = monotonic_ms() + kScanDebounceMs;
+                    }
+                } else if (tag == 2u) {
+                    if (revoked && state_fd >= 0) { close(state_fd); state_fd = -1; }
+                    refresh_armed_marker();
+                    if (count_cred_files() > 0u) {
+                        pending_scan = true;
+                        pending_deadline_ms = monotonic_ms() + kScanDebounceMs;
+                    }
+                }
+            }
+
+            if (pending_scan && monotonic_ms() >= pending_deadline_ms) {
+                pending_scan = false;
+                refresh_armed_marker();
+                (void)process_pending_req_files();
+                if (count_cred_files() > 0u) {
+                    std::string out;
+                    (void)run_fpdec_serialized({kFpdecBin, "--scan-installed", "--json"}, out, 120000);
+                }
+            }
         }
     }
 }
@@ -1019,9 +1124,19 @@ int main(int argc, char **argv) {
                 if (errno == EINTR) continue;
                 break;
             }
-            struct timeval tv = {30, 0};
-            setsockopt(cfd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-            setsockopt(cfd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+            struct timeval rtv = {30, 0};
+            struct timeval stv = {150, 0};
+            setsockopt(cfd, SOL_SOCKET, SO_RCVTIMEO, &rtv, sizeof(rtv));
+            setsockopt(cfd, SOL_SOCKET, SO_SNDTIMEO, &stv, sizeof(stv));
+            int active = __atomic_add_fetch(&g_active_clients, 1, __ATOMIC_ACQ_REL);
+            if (active <= kMaxConcurrentClients) {
+                pthread_t ctid;
+                if (pthread_create(&ctid, nullptr, client_thread, reinterpret_cast<void *>(static_cast<intptr_t>(cfd))) == 0) {
+                    pthread_detach(ctid);
+                    continue;
+                }
+            }
+            (void)__atomic_sub_fetch(&g_active_clients, 1, __ATOMIC_ACQ_REL);
             handle_client(cfd);
         }
         close(s);

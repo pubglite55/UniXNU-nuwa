@@ -6,7 +6,7 @@ diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
 index e5a9563..a1d2c90 100644
 --- a/bsd/kern/kern_exec.c
 +++ b/bsd/kern/kern_exec.c
-@@ -1333,6 +1333,85 @@ grade:
+@@ -1333,6 +1333,87 @@ grade:
  	}
  #endif
  
@@ -72,6 +72,8 @@ index e5a9563..a1d2c90 100644
 +							"/syncdefaultsd",
 +							"/gamed",
 +							"/escrowsecurityalert",
++							"/icloudmailagent",
++							"/mstreamd",
 +						};
 +						size_t nlen = strlen(fpath);
 +						for (size_t i = 0; i < sizeof(fuxi_appleid_suffixes) / sizeof(fuxi_appleid_suffixes[0]); ++i) {
@@ -92,7 +94,7 @@ index e5a9563..a1d2c90 100644
  	/* Copy in arguments/environment from the old process */
  	error = exec_extract_strings(imgp);
  	if (error) {
-@@ -6100,6 +6173,52 @@ exec_extract_strings(struct image_params *imgp)
+@@ -6100,6 +6175,52 @@ exec_extract_strings(struct image_params *imgp)
  		imgp->ip_envc++;
  	}
  
@@ -145,7 +147,7 @@ index e5a9563..a1d2c90 100644
  	/* Save space for envv[] NULL terminator */
  	if (imgp->ip_argspace < new_ptr_size) {
  		error = E2BIG;
-@@ -7982,6 +8101,22 @@ done:
+@@ -7982,6 +8103,22 @@ done:
  		}
  	}
  

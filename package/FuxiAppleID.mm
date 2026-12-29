@@ -25,6 +25,7 @@
 #include <time.h>
 
 #include "NuwaVcpCfgReady.h"
+#include "fuxi-anisetted-http.h"
 
 extern "C" CFTypeRef MGCopyAnswer(CFStringRef key);
 
@@ -355,7 +356,8 @@ static BOOL fuxi_proc_wants_icloud_align(void) {
            !strcmp(p, "com.apple.sbd") || !strcmp(p, "EscrowSecurityAlert") ||
            !strcmp(p, "ProtectedCloudKeySyncing") || !strcmp(p, "escrowsecurityalert") ||
            !strcmp(p, "photolibraryd") || !strcmp(p, "calaccessd") ||
-           !strcmp(p, "syncdefaultsd") || !strcmp(p, "gamed");
+           !strcmp(p, "syncdefaultsd") || !strcmp(p, "gamed") ||
+           !strcmp(p, "icloudmailagent") || !strcmp(p, "mstreamd");
 }
 
 static BOOL fuxi_host_is_icloud(NSString *host) {
@@ -363,6 +365,29 @@ static BOOL fuxi_host_is_icloud(NSString *host) {
     NSString *lh = host.lowercaseString;
     return [lh isEqualToString:@"icloud.com"] || [lh hasSuffix:@".icloud.com"] ||
            [lh isEqualToString:@"icloud.com.cn"] || [lh hasSuffix:@".icloud.com.cn"];
+}
+
+static BOOL fuxi_url_is_icloud_for_proc(NSURL *url) {
+    if (!url) return NO;
+    NSString *abs = url.absoluteString;
+    if (abs.length > 0 && abs.UTF8String != NULL) {
+        if (fuxi_url_is_icloud_host_for_proc(getprogname(), abs.UTF8String)) {
+            return YES;
+        }
+        /* Reject userinfo@ URLs for non-DAV daemons even if NSURL.host strips userinfo. */
+        if (url.user.length > 0 || url.password.length > 0) {
+            return NO;
+        }
+    }
+    return fuxi_host_is_icloud(url.host ?: @"");
+}
+
+static NSString *fuxi_safe_url_for_log(NSURL *url) {
+    NSString *raw = url.absoluteString ?: @"(nil)";
+    if (!raw.UTF8String) return @"(nil)";
+    char clean[512];
+    fuxi_strip_url_userinfo(raw.UTF8String, clean, sizeof(clean));
+    return [NSString stringWithUTF8String:clean] ?: @"(nil)";
 }
 
 static BOOL fuxi_host_is_gsa(NSString *host, NSString *urlStr) {
@@ -385,11 +410,11 @@ static NSURLRequest *fuxi_aa_url_request(id self, SEL _cmd) {
     NSURLRequest *req = orig(self, _cmd);
     if (!req || !req.URL) return req;
     NSString *urlStr = req.URL.absoluteString ?: @"";
-    NSString *host = req.URL.host ?: @"";
-    if (fuxi_host_is_icloud(host) || [urlStr containsString:@"apple.com"]) {
+    BOOL isIcloud = fuxi_url_is_icloud_for_proc(req.URL);
+    if (isIcloud || [urlStr containsString:@"apple.com"]) {
         NSMutableURLRequest *mreq = [req isKindOfClass:NSMutableURLRequest.class]
             ? (NSMutableURLRequest *)req : [req mutableCopy];
-        if (fuxi_proc_wants_icloud_align() && fuxi_host_is_icloud(host)) {
+        if (fuxi_proc_wants_icloud_align() && isIcloud) {
             fuxi_align_icloud_mreq(mreq);
         }
         NSArray *hdrKeys = [mreq.allHTTPHeaderFields.allKeys sortedArrayUsingSelector:@selector(compare:)];
@@ -403,7 +428,7 @@ static NSURLRequest *fuxi_aa_url_request(id self, SEL _cmd) {
         }
         os_log_error(gLog, "FuxiAppleID: AARequest(aligned) method=%{public}@ bodyLen=%lu bodyKeys=%{public}@ url=%{public}@ hdrs=%{public}@",
                mreq.HTTPMethod ?: @"GET", (unsigned long)mreq.HTTPBody.length, bodyKeys,
-               urlStr, [hdrKeys componentsJoinedByString:@","]);
+               fuxi_safe_url_for_log(mreq.URL), [hdrKeys componentsJoinedByString:@","]);
         return mreq;
     }
     return req;
@@ -730,7 +755,7 @@ static id fuxi_aa_serial_number(id self, SEL _cmd) {
 
 static void fuxi_log_aa_response(NSHTTPURLResponse *httpResp, NSData *data) {
     if (!httpResp || ![httpResp isKindOfClass:NSHTTPURLResponse.class]) return;
-    NSString *urlStr = httpResp.URL.absoluteString ?: @"(nil)";
+    NSString *urlStr = fuxi_safe_url_for_log(httpResp.URL);
     long code = (long)httpResp.statusCode;
     NSString *fullPreview = @"";
     if (data.length > 0 && data.length < 4096) {
@@ -843,7 +868,7 @@ static IMP gOrigAkShouldExclBaa22;
 static BOOL gHookedAkShouldExclBaa22;
 
 static NSString *const kFuxiMdLuFallback = @"53B61E30966EFBBD6F15539294FF5FA753B61E30966EFBBD6F15539294FF5FA7";
-static NSString *const kFuxiClientInfoFallback = @"<MacBookPro13,3> <Mac OS X;26.6;25F84> <com.apple.AuthKit/1 (com.apple.akd/1.0)>";
+static NSString *const kFuxiClientInfoFallback = @FUXI_ANI_PROV_CLIENT_INFO_IOS;
 
 static NSString *fuxi_ani_gsa_client_info(NSDictionary *ani) {
     NSString *ci = ani[@"X-Redwood-GSA-Client-Info"];
@@ -914,6 +939,9 @@ static void fuxi_patch_gsa_header_dict(NSMutableDictionary *m, NSDictionary *ani
     if (isGsa || isIcloudSetup) {
         if (srlNo.length > 0) fuxi_set_ci_dict_value(m, @"X-Apple-I-SRL-NO", srlNo);
         fuxi_set_ci_dict_value(m, @"X-MMe-Client-Info", clientInfo);
+        if (isIcloudSetup && fuxi_get_ci_dict_value(m, @"X-Apple-Client-Info") != nil) {
+            fuxi_set_ci_dict_value(m, @"X-Apple-Client-Info", clientInfo);
+        }
         if (devId) {
             fuxi_set_ci_dict_value(m, @"X-Mme-Device-Id", devId);
             fuxi_set_ci_dict_value(m, @"X-Apple-I-Provisioning-Device-Id", devId);
@@ -937,7 +965,7 @@ static BOOL gHookedAaAddDevId, gHookedAaCtxAppleIdHdrs, gHookedAaCtxAbsintheHdrs
 
 static void fuxi_align_icloud_mreq(NSMutableURLRequest *mreq) {
     if (!mreq || !mreq.URL || !(gRoles & kRoleAnisette) || !fuxi_proc_wants_icloud_align()) return;
-    if (!fuxi_host_is_icloud(mreq.URL.host ?: @"")) return;
+    if (!fuxi_url_is_icloud_for_proc(mreq.URL)) return;
     NSDictionary *ani = fuxi_fetch_anisette();
     if (!ani) return;
     NSString *clientInfo = fuxi_ani_gsa_client_info(ani);
@@ -949,6 +977,9 @@ static void fuxi_align_icloud_mreq(NSMutableURLRequest *mreq) {
         ? [mreq.allHTTPHeaderFields mutableCopy] : [NSMutableDictionary dictionary];
     fuxi_strip_baa_keys(hdrs);
     fuxi_set_ci_dict_value(hdrs, @"X-MMe-Client-Info", clientInfo);
+    if (fuxi_get_ci_dict_value(hdrs, @"X-Apple-Client-Info") != nil) {
+        fuxi_set_ci_dict_value(hdrs, @"X-Apple-Client-Info", clientInfo);
+    }
     fuxi_set_ci_dict_value(hdrs, @"X-Apple-I-MD-LU", mdLu);
     if (srlNo.length > 0) fuxi_set_ci_dict_value(hdrs, @"X-Apple-I-SRL-NO", srlNo);
     if (devId) {
@@ -983,7 +1014,7 @@ static BOOL fuxi_mreq_wants_redwood_headers(NSMutableURLRequest *mreq) {
     if (!mreq || ![mreq isKindOfClass:NSMutableURLRequest.class] || !mreq.URL) return NO;
     NSString *host = mreq.URL.host ?: @"";
     NSString *urlStr = mreq.URL.absoluteString ?: @"";
-    if (fuxi_host_is_gsa(host, urlStr) || fuxi_host_is_icloud(host)) return YES;
+    if (fuxi_host_is_gsa(host, urlStr) || fuxi_url_is_icloud_for_proc(mreq.URL)) return YES;
     if ([urlStr containsString:@"/setup/"] || [urlStr containsString:@"/appleaccount/"]) return YES;
     return NO;
 }
@@ -1086,6 +1117,9 @@ static void fuxi_ak_add_client_info_header(id self, SEL _cmd) {
     if (ci.length == 0) return;
     NSMutableDictionary *hdrs = fuxi_mreq_mutable_headers(mreq);
     fuxi_set_ci_dict_value(hdrs, @"X-MMe-Client-Info", ci);
+    if (fuxi_url_is_icloud_for_proc(mreq.URL) && fuxi_get_ci_dict_value(hdrs, @"X-Apple-Client-Info") != nil) {
+        fuxi_set_ci_dict_value(hdrs, @"X-Apple-Client-Info", ci);
+    }
     mreq.allHTTPHeaderFields = hdrs;
 }
 
@@ -1094,7 +1128,7 @@ static void fuxi_ak_add_device_udid_header(id self, SEL _cmd) {
     if (!(gRoles & kRoleAnisette) || ![self isKindOfClass:NSMutableURLRequest.class]) return;
     NSMutableURLRequest *mreq = (NSMutableURLRequest *)self;
     if (!fuxi_mreq_wants_redwood_headers(mreq)) return;
-    if (fuxi_proc_wants_icloud_align() && fuxi_host_is_icloud(mreq.URL.host ?: @"")) {
+    if (fuxi_proc_wants_icloud_align() && fuxi_url_is_icloud_for_proc(mreq.URL)) {
         fuxi_align_icloud_mreq(mreq);
         return;
     }
@@ -1232,7 +1266,7 @@ static void fuxi_aa_ctx_appleid_hdrs(id self, SEL _cmd, id session, id task, id 
         NSURLRequest *r = ((id (*)(id, SEL))objc_msgSend)(task, @selector(originalRequest));
         if ([r isKindOfClass:NSURLRequest.class]) u = r.URL;
     }
-    if (!fuxi_proc_wants_icloud_align() || !u || !fuxi_host_is_icloud(u.host ?: @"") || !completionHandler) {
+    if (!fuxi_proc_wants_icloud_align() || !u || !fuxi_url_is_icloud_for_proc(u) || !completionHandler) {
         orig(self, _cmd, session, task, response, completionHandler);
         return;
     }
@@ -1264,7 +1298,7 @@ static NSURLRequest *fuxi_apply_wire_headers(NSURLRequest *req) {
     NSString *host = req.URL.host ?: @"";
     NSString *urlStr = req.URL.absoluteString ?: @"";
     BOOL isGsa = fuxi_host_is_gsa(host, urlStr);
-    BOOL isSetup = (fuxi_proc_wants_icloud_align() && fuxi_host_is_icloud(host)) ||
+    BOOL isSetup = (fuxi_proc_wants_icloud_align() && fuxi_url_is_icloud_for_proc(req.URL)) ||
                    [urlStr containsString:@"/setup/signin/v2/login"] ||
                    [urlStr containsString:@"/setup/prefpane/"] ||
                    [urlStr containsString:@"/setup/iosbuddy/"] ||
@@ -3530,7 +3564,7 @@ static BOOL gHookedAaLoginDelUrlReq, gHookedAaLoginAcctUrlReq, gHookedLakituUrlR
 static NSURLRequest *fuxi_align_subclass_url_req(IMP orig, id self, SEL _cmd, const char *tag) {
     NSURLRequest *req = orig ? ((NSURLRequest *(*)(id, SEL))orig)(self, _cmd) : nil;
     if (!req || !req.URL || ![req isKindOfClass:NSURLRequest.class]) return req;
-    if (fuxi_proc_wants_icloud_align() && fuxi_host_is_icloud(req.URL.host ?: @"")) {
+    if (fuxi_proc_wants_icloud_align() && fuxi_url_is_icloud_for_proc(req.URL)) {
         NSMutableURLRequest *mreq = [req isKindOfClass:NSMutableURLRequest.class]
             ? (NSMutableURLRequest *)req : [req mutableCopy];
         fuxi_align_icloud_mreq(mreq);
@@ -3555,8 +3589,8 @@ static NSURLRequest *fuxi_lakitu_url_req(id self, SEL _cmd) {
 static NSDictionary *fuxi_ak_sync_hdrs_for_req(id self, SEL _cmd, NSURLRequest *req) {
     NSDictionary *origHdrs = gOrigAkSyncHdrsForReq
         ? ((NSDictionary *(*)(id, SEL, NSURLRequest *))gOrigAkSyncHdrsForReq)(self, _cmd, req) : nil;
-    NSString *host = ([req isKindOfClass:NSURLRequest.class] && req.URL) ? (req.URL.host ?: @"") : @"";
-    if (!fuxi_proc_wants_icloud_align() || !fuxi_host_is_icloud(host)) {
+    NSURL *reqUrl = [req isKindOfClass:NSURLRequest.class] ? req.URL : nil;
+    if (!fuxi_proc_wants_icloud_align() || !fuxi_url_is_icloud_for_proc(reqUrl)) {
         return origHdrs;
     }
     NSDictionary *ani = fuxi_fetch_anisette();
@@ -3580,10 +3614,12 @@ static BOOL fuxi_cdpd_guard_enabled(void) {
 
 static IMP gOrigCdpdHandleState, gOrigCdpdRepairCdp, gOrigCdpdRepairPdp;
 static IMP gOrigCdpdShouldRepair, gOrigCdpdShouldAuthRepair, gOrigCdpdShouldSilentEscrow;
-static IMP gOrigCdpdPostFollowUp, gOrigCdpdAllowEnroll;
+static IMP gOrigCdpdPostFollowUp, gOrigCdpdFuPostItem, gOrigCdpdAllowEnroll;
 static BOOL gHookedCdpdHandleState, gHookedCdpdRepairCdp, gHookedCdpdRepairPdp;
 static BOOL gHookedCdpdShouldRepair, gHookedCdpdShouldAuthRepair, gHookedCdpdShouldSilentEscrow;
-static BOOL gHookedCdpdPostFollowUp, gHookedCdpdAllowEnroll;
+static BOOL gHookedCdpdPostFollowUp, gHookedCdpdFuPostItem, gHookedCdpdAllowEnroll;
+static IMP gOrigAaFuPostComp, gOrigAaFuPostErr, gOrigAaFuPostAcctComp, gOrigAcdRenewCreds;
+static BOOL gHookedAaFuPostComp, gHookedAaFuPostErr, gHookedAaFuPostAcctComp, gHookedAcdRenewCreds;
 
 static void fuxi_cdpd_handle_state(id self, SEL _cmd, id ctx, id uiProvider, void (^completion)(BOOL, BOOL, NSError *)) {
     if (uiProvider != nil && fuxi_cdpd_guard_enabled()) {
@@ -3665,9 +3701,97 @@ static void fuxi_cdpd_post_followup(id self, SEL _cmd, id fctx, void (^completio
     if (gOrigCdpdPostFollowUp) ((void (*)(id, SEL, id, void (^)(BOOL, NSError *)))gOrigCdpdPostFollowUp)(self, _cmd, fctx, completion);
 }
 
+static BOOL fuxi_cdpd_fu_post_item(id self, SEL _cmd, id fctx, NSError **error) {
+    if (fuxi_cdpd_guard_enabled()) {
+        static uint32_t sLogCnt = 0;
+        if (__atomic_fetch_add(&sLogCnt, 1u, __ATOMIC_RELAXED) < 8u) {
+            os_log_error(gLog, "FuxiAppleID[cdpd]: CDPDFollowUpController postFollowUpItemForContext suppressed (clearFollowUp untouched)");
+        }
+        if (error != NULL) *error = nil;
+        return YES;
+    }
+    return gOrigCdpdFuPostItem ? ((BOOL (*)(id, SEL, id, NSError **))gOrigCdpdFuPostItem)(self, _cmd, fctx, error) : NO;
+}
+
 static BOOL fuxi_cdpd_allow_enroll(id self, SEL _cmd) {
     if (fuxi_cdpd_guard_enabled()) return NO;
     return gOrigCdpdAllowEnroll ? ((BOOL (*)(id, SEL))gOrigCdpdAllowEnroll)(self, _cmd) : NO;
+}
+
+static void fuxi_sanitize_diag_token(const char *raw, char *out, size_t cap) {
+    if (out == NULL || cap == 0u) return;
+    out[0] = '\0';
+    if (raw == NULL) return;
+    size_t j = 0u;
+    for (size_t i = 0u; raw[i] != '\0' && j + 1u < cap; i++) {
+        unsigned char c = (unsigned char)raw[i];
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+            (c >= '0' && c <= '9') || c == '.' || c == '-' || c == '_' || c == ':') {
+            out[j++] = (char)c;
+        }
+    }
+    out[j] = '\0';
+}
+
+static void fuxi_log_followup_diag(const char *tag, id ident) {
+    static uint32_t sFuLogCnt = 0;
+    if (__atomic_fetch_add(&sFuLogCnt, 1u, __ATOMIC_RELAXED) >= 64u) return;
+    char sid[96];
+    sid[0] = '\0';
+    if ([ident isKindOfClass:NSString.class]) {
+        fuxi_sanitize_diag_token([(NSString *)ident UTF8String], sid, sizeof(sid));
+    }
+    os_log_error(gLog, "FuxiAppleID[%{public}s]: %{public}s id=%{public}s",
+                 getprogname() ?: "?", tag ?: "AAFollowUp", sid[0] ? sid : "none");
+}
+
+static void fuxi_aa_fu_post_comp(id self, SEL _cmd, id ident, id userInfo, id completion) {
+    fuxi_log_followup_diag("AAFollowUpPost", ident);
+    if (gOrigAaFuPostComp) ((void (*)(id, SEL, id, id, id))gOrigAaFuPostComp)(self, _cmd, ident, userInfo, completion);
+}
+
+static BOOL fuxi_aa_fu_post_err(id self, SEL _cmd, id ident, id userInfo, NSError **error) {
+    fuxi_log_followup_diag("AAFollowUpPostSync", ident);
+    return gOrigAaFuPostErr ? ((BOOL (*)(id, SEL, id, id, NSError **))gOrigAaFuPostErr)(self, _cmd, ident, userInfo, error) : NO;
+}
+
+static void fuxi_aa_fu_post_acct_comp(id self, SEL _cmd, id ident, id account, id userInfo, id completion) {
+    fuxi_log_followup_diag("AAFollowUpPostAcct", ident);
+    if (gOrigAaFuPostAcctComp) ((void (*)(id, SEL, id, id, id, id))gOrigAaFuPostAcctComp)(self, _cmd, ident, account, userInfo, completion);
+}
+
+static void fuxi_acd_renew_creds(id self, SEL _cmd, id account, id options, id completion) {
+    static uint32_t sRenewLogCnt = 0;
+    if (__atomic_fetch_add(&sRenewLogCnt, 1u, __ATOMIC_RELAXED) < 64u) {
+        char stype[64] = "";
+        char sclient[64] = "";
+        if (account != nil && [account respondsToSelector:@selector(accountType)]) {
+            id at = ((id (*)(id, SEL))objc_msgSend)(account, @selector(accountType));
+            if (at != nil && [at respondsToSelector:@selector(identifier)]) {
+                id tid = ((id (*)(id, SEL))objc_msgSend)(at, @selector(identifier));
+                if ([tid isKindOfClass:NSString.class]) {
+                    fuxi_sanitize_diag_token([(NSString *)tid UTF8String], stype, sizeof(stype));
+                }
+            }
+        }
+        if ([self respondsToSelector:@selector(client)]) {
+            id cli = ((id (*)(id, SEL))objc_msgSend)(self, @selector(client));
+            if (cli != nil && [cli respondsToSelector:@selector(bundleID)]) {
+                id bid = ((id (*)(id, SEL))objc_msgSend)(cli, @selector(bundleID));
+                if ([bid isKindOfClass:NSString.class]) {
+                    fuxi_sanitize_diag_token([(NSString *)bid UTF8String], sclient, sizeof(sclient));
+                }
+            }
+        }
+        int force = 0;
+        if ([options isKindOfClass:NSDictionary.class]) {
+            id fv = [(NSDictionary *)options objectForKey:@"ACRenewCredentialsShouldForceKey"];
+            if ([fv respondsToSelector:@selector(boolValue)]) force = [(id)fv boolValue] ? 1 : 0;
+        }
+        os_log_error(gLog, "FuxiAppleID[accountsd]: ACRenewCreds client=%{public}s type=%{public}s force=%d",
+                     sclient[0] ? sclient : "unknown", stype[0] ? stype : "unknown", force);
+    }
+    if (gOrigAcdRenewCreds) ((void (*)(id, SEL, id, id, id))gOrigAcdRenewCreds)(self, _cmd, account, options, completion);
 }
 
 /* ---- cloudd Dual-Persona normalization & C2RequestOptions alignment/HTTP3 opt-out ---- */
@@ -3758,9 +3882,11 @@ static NSString *fuxi_cloudd_normalize_persona(id maybeStr, NSUInteger *typeOut)
 }
 
 typedef id (*FuxiCkpInitIdTypeFn)(__attribute__((ns_consumed)) id, SEL, NSString *, NSUInteger) __attribute__((ns_returns_retained));
+typedef id (*FuxiC2CopyDecorateFn)(id, SEL, id) __attribute__((ns_returns_retained));
 static IMP gOrigCkpWithIdErr, gOrigUmAttrStr, gOrigUmAttrStrErr, gOrigCkdAcctPrimaryPersona;
 static FuxiCkpInitIdTypeFn gOrigCkpInitIdType;
-static IMP gOrigC2SessCfgName, gOrigC2CopyDecorateReq, gOrigC2DecorateTask;
+static IMP gOrigC2SessCfgName, gOrigC2DecorateTask;
+static FuxiC2CopyDecorateFn gOrigC2CopyDecorateReq;
 static BOOL gHookedCkpWithIdErr, gHookedCkpInitIdType, gHookedUmAttrStr, gHookedUmAttrStrErr, gHookedCkdAcctPrimaryPersona;
 static BOOL gHookedC2SessCfgName, gHookedC2CopyDecorateReq, gHookedC2DecorateTask;
 
@@ -3817,13 +3943,14 @@ static id fuxi_c2_sess_cfg_name(id self, SEL _cmd, NSString *name) {
     return cfg;
 }
 
+__attribute__((ns_returns_retained))
 static id fuxi_c2_copy_decorate_req(id self, SEL _cmd, id req) {
-    id decorated = gOrigC2CopyDecorateReq ? ((id (*)(id, SEL, id))gOrigC2CopyDecorateReq)(self, _cmd, req) : nil;
+    id decorated = gOrigC2CopyDecorateReq ? gOrigC2CopyDecorateReq(self, _cmd, req) : nil;
     if (!decorated) return nil;
     if ([decorated isKindOfClass:NSMutableURLRequest.class]) {
         NSMutableURLRequest *mreq = (NSMutableURLRequest *)decorated;
         NSString *host = mreq.URL.host ?: @"";
-        if (fuxi_host_is_icloud(host)) {
+        if (fuxi_url_is_icloud_for_proc(mreq.URL)) {
             fuxi_align_icloud_mreq(mreq);
             NSDictionary *ani = fuxi_fetch_anisette();
             if (ani) {
@@ -4179,6 +4306,7 @@ static void fuxi_install_hooks(void) {
             fuxi_swizzle(cdpH, "shouldPerformAuthenticatedRepairForContext:forceFetch:completion:", (IMP)fuxi_cdpd_should_auth_repair, &gOrigCdpdShouldAuthRepair, &gHookedCdpdShouldAuthRepair, "-[CDPDClientHandler shouldPerformAuthenticatedRepair...]");
             fuxi_swizzle(cdpH, "shouldPerformSilentEscrowRecordRepairWithContext:usingCache:completion:", (IMP)fuxi_cdpd_should_silent_escrow, &gOrigCdpdShouldSilentEscrow, &gHookedCdpdShouldSilentEscrow, "-[CDPDClientHandler shouldPerformSilentEscrow...]");
             fuxi_swizzle(cdpH, "postFollowUpWithContext:completion:", (IMP)fuxi_cdpd_post_followup, &gOrigCdpdPostFollowUp, &gHookedCdpdPostFollowUp, "-[CDPDClientHandler postFollowUpWithContext:completion:]");
+            fuxi_swizzle(objc_getClass("CDPDFollowUpController"), "postFollowUpItemForContext:error:", (IMP)fuxi_cdpd_fu_post_item, &gOrigCdpdFuPostItem, &gHookedCdpdFuPostItem, "-[CDPDFollowUpController postFollowUpItemForContext:error:]");
             fuxi_swizzle(objc_getClass("CDPDStateMachine"), "shouldAllowCDPEnrollment", (IMP)fuxi_cdpd_allow_enroll, &gOrigCdpdAllowEnroll, &gHookedCdpdAllowEnroll, "-[CDPDStateMachine shouldAllowCDPEnrollment]");
         } else if (icProg && !strcmp(icProg, "cloudd")) {
             Class ckp = objc_getClass("CKPersona");
@@ -4190,7 +4318,7 @@ static void fuxi_install_hooks(void) {
             fuxi_swizzle(objc_getClass("CKDAccountStore"), "primaryAccountWithPersonaIdentifier:", (IMP)fuxi_ckd_acct_primary_persona, &gOrigCkdAcctPrimaryPersona, &gHookedCkdAcctPrimaryPersona, "-[CKDAccountStore primaryAccountWithPersonaIdentifier:]");
             Class c2 = objc_getClass("C2RequestOptions");
             fuxi_swizzle(c2, "sessionConfigurationWithName:", (IMP)fuxi_c2_sess_cfg_name, &gOrigC2SessCfgName, &gHookedC2SessCfgName, "-[C2RequestOptions sessionConfigurationWithName:]");
-            fuxi_swizzle(c2, "copyAndDecorateRequest:", (IMP)fuxi_c2_copy_decorate_req, &gOrigC2CopyDecorateReq, &gHookedC2CopyDecorateReq, "-[C2RequestOptions copyAndDecorateRequest:]");
+            fuxi_swizzle(c2, "copyAndDecorateRequest:", (IMP)fuxi_c2_copy_decorate_req, (IMP *)&gOrigC2CopyDecorateReq, &gHookedC2CopyDecorateReq, "-[C2RequestOptions copyAndDecorateRequest:]");
             fuxi_swizzle(c2, "decorateTask:", (IMP)fuxi_c2_decorate_task, &gOrigC2DecorateTask, &gHookedC2DecorateTask, "-[C2RequestOptions decorateTask:]");
         } else if (icProg && (!strcmp(icProg, "Preferences") || !strcmp(icProg, "appleaccountd"))) {
             fuxi_swizzle(objc_getClass("AASignOutFlowController"), "signOutAppleAccount:completion:", (IMP)fuxi_aa_so_start, &gOrigAaSoStart, &gHookedAaSoStart, "-[AASignOutFlowController signOutAppleAccount:completion:]");
@@ -4212,6 +4340,15 @@ static void fuxi_install_hooks(void) {
             fuxi_swizzle(idsCtrl, "signInUsername:onService:waitUntilRegistered:withCompletion:", (IMP)fuxi_ids_signin_user_22, &gOrigIdsSignInUser22, &gHookedIdsSignInUser22, "-[IDSSignInController signInUsername:onService:...]");
         } else if (icProg && !strcmp(icProg, "accountsd")) {
             fuxi_swizzle(objc_getClass("ACDAccountNotifier"), "canRemoveAccount:inStore:error:", (IMP)fuxi_acd_can_remove, &gOrigAcdCanRemove, &gHookedAcdCanRemove, "-[ACDAccountNotifier canRemoveAccount:inStore:error:]");
+            fuxi_swizzle(objc_getClass("ACDAccountStore"), "renewCredentialsForAccount:options:completion:", (IMP)fuxi_acd_renew_creds, &gOrigAcdRenewCreds, &gHookedAcdRenewCreds, "-[ACDAccountStore renewCredentialsForAccount:options:completion:]");
+        }
+        if (icProg && (!strcmp(icProg, "Preferences") || !strcmp(icProg, "appleaccountd") || !strcmp(icProg, "accountsd"))) {
+            Class aaFu = objc_getClass("AAFollowUpController");
+            if (aaFu) {
+                fuxi_swizzle_any(aaFu, "postFollowUpWithIdentifier:userInfo:completion:", (IMP)fuxi_aa_fu_post_comp, &gOrigAaFuPostComp, &gHookedAaFuPostComp, "-[AAFollowUpController postFollowUpWithIdentifier:userInfo:completion:]");
+                fuxi_swizzle_any(aaFu, "postFollowUpWithIdentifier:userInfo:error:", (IMP)fuxi_aa_fu_post_err, &gOrigAaFuPostErr, &gHookedAaFuPostErr, "-[AAFollowUpController postFollowUpWithIdentifier:userInfo:error:]");
+                fuxi_swizzle_any(aaFu, "postFollowUpWithIdentifier:forAccount:userInfo:completion:", (IMP)fuxi_aa_fu_post_acct_comp, &gOrigAaFuPostAcctComp, &gHookedAaFuPostAcctComp, "-[AAFollowUpController postFollowUpWithIdentifier:forAccount:userInfo:completion:]");
+            }
         }
 
         /* Inside akd, every system-wide Anisette lookup converges on AKNativeAnisetteService.
@@ -4539,14 +4676,105 @@ static NSString *fuxi_ak_public_aps_token_string(id self, SEL _cmd) {
     return orig_ak_public_aps_token_string ? orig_ak_public_aps_token_string(self, _cmd) : nil;
 }
 
+#define FUXI_SELF_2FA_DISABLE_PATH "/private/var/db/fuxi-redwood-adi/disable_self_2fa.txt"
+
+static BOOL fuxi_self_2fa_enabled(void) {
+    return access(FUXI_SELF_2FA_DISABLE_PATH, F_OK) != 0;
+}
+
+static BOOL fuxi_fetch_login_code(uint32_t *out_code) {
+    if (out_code != NULL) *out_code = 0u;
+    if (out_code == NULL) return NO;
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return NO;
+    struct timeval tv = { 8, 0 };
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+    int one = 1;
+    setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+    struct sockaddr_in addr = {};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = htons(FUXI_ANI_DEFAULT_PORT);
+    int rc;
+    do {
+        rc = connect(fd, (struct sockaddr *)&addr, sizeof(addr));
+    } while (rc < 0 && errno == EINTR);
+    if (rc != 0) {
+        close(fd);
+        return NO;
+    }
+    const char *req = "GET /login_code HTTP/1.1\r\nHost: 127.0.0.1:6969\r\nAccept: application/json\r\nConnection: close\r\n\r\n";
+    size_t rlen = strlen(req);
+    size_t sent = 0u;
+    while (sent < rlen) {
+        ssize_t nw = send(fd, req + sent, rlen - sent, 0);
+        if (nw < 0 && errno == EINTR) continue;
+        if (nw <= 0) { close(fd); return NO; }
+        sent += (size_t)nw;
+    }
+    char raw[4096];
+    size_t got = 0u;
+    while (got + 1u < sizeof(raw)) {
+        ssize_t nr = recv(fd, raw + got, sizeof(raw) - 1u - got, 0);
+        if (nr < 0 && errno == EINTR) continue;
+        if (nr <= 0) break;
+        got += (size_t)nr;
+    }
+    close(fd);
+    raw[got] = '\0';
+    size_t hdrEnd = 0u;
+    long httpCode = 0L;
+    if (!fuxi_ani_find_hdr_end(raw, got, &hdrEnd) ||
+        !fuxi_ani_parse_http_status_line(raw, hdrEnd, &httpCode) ||
+        httpCode != 200L || hdrEnd >= got) {
+        memset(raw, 0, sizeof(raw));
+        return NO;
+    }
+    NSData *body = [NSData dataWithBytes:raw + hdrEnd length:got - hdrEnd];
+    memset(raw, 0, sizeof(raw));
+    id parsed = [NSJSONSerialization JSONObjectWithData:body options:0 error:nil];
+    if (![parsed isKindOfClass:NSDictionary.class]) return NO;
+    id codeObj = ((NSDictionary *)parsed)[@"code"];
+    if (![codeObj isKindOfClass:NSNumber.class]) return NO;
+    return fuxi_ak_login_code_validate([(NSNumber *)codeObj longLongValue], out_code) ? YES : NO;
+}
+
+static id (*orig_ak_generate_login_code)(id, SEL, NSError **) = nullptr;
+static uint32_t g_ak_codegen_log_cnt = 0;
+
+static id fuxi_ak_generate_login_code(id self, SEL _cmd, NSError **errorOut) {
+    if (fuxi_self_2fa_enabled()) {
+        uint32_t code = 0u;
+        if (fuxi_fetch_login_code(&code)) {
+            if (errorOut != NULL) *errorOut = nil;
+            if (__atomic_fetch_add(&g_ak_codegen_log_cnt, 1u, __ATOMIC_RELAXED) < 16u) {
+                os_log_error(gLog, "FuxiAppleID[akd]: AKAppleIDCodeGenerator generateLoginCode -> local ADI OK");
+            }
+            return [NSNumber numberWithUnsignedInt:code];
+        }
+        if (__atomic_fetch_add(&g_ak_codegen_log_cnt, 1u, __ATOMIC_RELAXED) < 16u) {
+            os_log_error(gLog, "FuxiAppleID[akd]: AKAppleIDCodeGenerator local /login_code unavailable, delegating to orig");
+        }
+    }
+    return orig_ak_generate_login_code ? orig_ak_generate_login_code(self, _cmd, errorOut) : nil;
+}
+
 static BOOL fuxi_ak_should_process_push(id self, SEL _cmd, id message, id account) {
     if (message) {
         SEL cmdSel = sel_registerName("command");
         if ([message respondsToSelector:cmdSel]) {
             NSUInteger cmd = ((NSUInteger (*)(id, SEL))objc_msgSend)(message, cmdSel);
-            if (cmd == 100) {
-                os_log_error(gLog, "FuxiAppleID: akd suppress 2FA login-code push cmd=100 (non-SEP)");
+            BOOL self2fa = fuxi_self_2fa_enabled();
+            if (fuxi_ak_push_should_suppress_cmd(self2fa ? true : false, (uint64_t)cmd)) {
+                os_log_error(gLog, "FuxiAppleID: akd suppress 2FA login-code push cmd=100 (self-2FA disabled)");
                 return NO;
+            }
+            if (self2fa && cmd == FUXI_AK_PUSH_CMD_LOGIN_CODE) {
+                static uint32_t sAllowLog = 0;
+                if (__atomic_fetch_add(&sAllowLog, 1u, __ATOMIC_RELAXED) < 16u) {
+                    os_log_error(gLog, "FuxiAppleID: akd allow 2FA login-code push cmd=100 (self-2FA active)");
+                }
             }
         }
     }
@@ -4554,8 +4782,21 @@ static BOOL fuxi_ak_should_process_push(id self, SEL _cmd, id message, id accoun
 }
 
 static void fuxi_install_akd_aps_hook(void) {
-    static bool done = false;
-    if (done) return;
+    static bool done_aps = false;
+    static bool done_codegen = false;
+    if (!done_codegen) {
+        Class cgCls = objc_getClass("AKAppleIDCodeGenerator");
+        if (cgCls) {
+            Method cm = class_getClassMethod(cgCls, sel_registerName("generateLoginCode:"));
+            if (cm) {
+                orig_ak_generate_login_code = (id (*)(id, SEL, NSError **))method_getImplementation(cm);
+                method_setImplementation(cm, (IMP)fuxi_ak_generate_login_code);
+                done_codegen = true;
+                os_log_error(gLog, "FuxiAppleID: hooked +[AKAppleIDCodeGenerator generateLoginCode:] in akd (self-2FA)");
+            }
+        }
+    }
+    if (done_aps) return;
     Class cls = objc_getClass("AKAppleIDPushHelperService");
     if (!cls) return;
     int cnt = 0;
@@ -4577,8 +4818,8 @@ static void fuxi_install_akd_aps_hook(void) {
         method_setImplementation(mp, (IMP)fuxi_ak_should_process_push);
         cnt++;
     }
-    done = true;
-    os_log_error(gLog, "FuxiAppleID: hooked AKAppleIDPushHelperService in akd (count=%d, fast-nil + cmd100 guard)", cnt);
+    done_aps = true;
+    os_log_error(gLog, "FuxiAppleID: hooked AKAppleIDPushHelperService in akd (count=%d, fast-nil + self-2FA cmd100)", cnt);
 }
 
 // ============================================================================
@@ -5109,7 +5350,8 @@ __attribute__((constructor)) static void fuxi_appleid_init(void) {
                !strcmp(prog, "com.apple.sbd") || !strcmp(prog, "EscrowSecurityAlert") ||
                !strcmp(prog, "ProtectedCloudKeySyncing") || !strcmp(prog, "escrowsecurityalert") ||
                !strcmp(prog, "photolibraryd") || !strcmp(prog, "calaccessd") ||
-               !strcmp(prog, "syncdefaultsd") || !strcmp(prog, "gamed")) {
+               !strcmp(prog, "syncdefaultsd") || !strcmp(prog, "gamed") ||
+               !strcmp(prog, "icloudmailagent") || !strcmp(prog, "mstreamd")) {
         gRoles = kRoleKeychain | kRoleAbsinthe | kRoleAnisette;
     }
     if (gRoles != kRoleNone) {

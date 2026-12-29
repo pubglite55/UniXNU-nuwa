@@ -50,6 +50,19 @@ static void test_paths(void) {
     assert(nuwa_fp_format_marker_path(42u, 7u, path, sizeof(path)));
     assert(strcmp(path, "/private/var/containers/Bundle/Application/.rw_fpdec_req_42_7") == 0);
     assert(!nuwa_fp_format_marker_path(0u, 7u, path, sizeof(path)));
+    assert(NUWA_FP_DECRYPT_TIMEOUT_MS == 45000u);
+    assert(nuwa_fp_has_app_suffix("Example.app", 11u));
+    assert(!nuwa_fp_has_app_suffix(".app", 4u));
+    assert(!nuwa_fp_has_app_suffix(".hidden.app", 11u));
+    assert(!nuwa_fp_has_app_suffix("Example.ipa", 11u));
+    assert(!nuwa_fp_has_app_suffix(NULL, 0u));
+    assert(nuwa_fp_normalize_bundle_path("/var/containers/Bundle/Application/UUID/App.app/", path, sizeof(path)));
+    assert(strcmp(path, "/private/var/containers/Bundle/Application/UUID/App.app") == 0);
+    assert(nuwa_fp_normalize_bundle_path("/private/var/containers/Bundle/Application/UUID/App.app", path, sizeof(path)));
+    assert(strcmp(path, "/private/var/containers/Bundle/Application/UUID/App.app") == 0);
+    assert(!nuwa_fp_normalize_bundle_path("/private/var/containers/Bundle/Application/../App.app", path, sizeof(path)));
+    assert(!nuwa_fp_normalize_bundle_path("/tmp/App.app", path, sizeof(path)));
+    assert(!nuwa_fp_normalize_bundle_path("/var/containers/Bundle/Application/UUID/NotAnApp", path, sizeof(path)));
 }
 
 static void test_enroll_json(void) {

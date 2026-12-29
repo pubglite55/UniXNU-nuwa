@@ -1,18 +1,18 @@
 // SPDX-License-Identifier: MIT
 // fuxi-anisetted: Native arm64e iOS 27 loopback Anisette / Store AMD / Store MD / KBSYNC daemon.
 //
-// Powered by clean-room MIT apple-auth (v0.1.3 + store-v1-md patch, C++20) + MbedTLS v3.6.2:
+// Powered by clean-room MIT apple-auth (v0.1.6 + store-v1-md patch, C++20) + MbedTLS v3.6.2:
 //   - Zero proprietary Apple binaries, zero Unicorn CPU emulation, zero JIT entitlements.
 //   - Binds strictly to 127.0.0.1:<port> (default 6969, INADDR_LOOPBACK only).
 //   - Zero boot-time network I/O: provisions lazily on first request, persists encrypted ADI
 //     profiles atomically (0600 tmp+fsync+rename) under /private/var/db/fuxi-redwood-adi,
 //     and serves all subsequent OTPs offline (<0.2 ms).
-//   - Provisions with Mac OS X 26.6 identity (required by Apple GSA policy) and exposes it under
-//     X-Redwood-GSA-Client-Info / X-Redwood-GSA-Device-Id while omitting raw X-MMe-Client-Info /
-//     X-Mme-Device-Id from generic responses so non-GSA callers (AppStore/appstored) preserve
-//     authentic native iOS headers.
+//   - Defaults to native iOS ADI (platform=3, iPhone14,3 / iOS 18.6.2 / 22G100), auto-detects
+//     any existing persisted Mac profile.bin losslessly via profile->platform(), and supports
+//     /private/var/db/fuxi-redwood-adi/adi_platform.txt or /reprovision?platform=iphone|mac.
 //   - Endpoints:
 //       GET  /  |  /v1/headers  |  /anisette  |  /reprovision   -> GSA Anisette (dsid=-2)
+//       GET  /login_code                                          -> 6-digit self-2FA OTP code
 //       GET  /store  |  POST /store/start  |  POST /store/finish  |  GET /store/erase -> Store AMD (dsid=-1)
 //       GET  /md?dsid=N  |  DELETE /md?dsid=N  |  POST /md/start?dsid=N  |  POST /md/finish?dsid=N&session_id=S  |  GET /md/erase?dsid=N
 //       GET  /kbsync?dsid=N[&hw=12or40hex]                       -> 212-byte FairPlay kbsync packet
@@ -52,9 +52,9 @@
 #include <vector>
 
 #define FUXI_ANI_DEFAULT_STATE_DIR "/private/var/db/fuxi-redwood-adi"
+#define FUXI_ANI_PLATFORM_PATH     "/private/var/db/fuxi-redwood-adi/adi_platform.txt"
 #define FUXI_ANI_PROFILE_NAME      "adi.pb"
 #define FUXI_ANI_STORE_PROF_NAME   "adi.pb"
-#define FUXI_ANI_PROV_CLIENT_INFO  "<MacBookPro13,3> <Mac OS X;26.6;25F84> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
 #define FUXI_ANI_PROV_USER_AGENT   "akd/1.0 CFNetwork/811.5.4 Darwin/16.7.0"
 #define FUXI_ANI_PROV_APP_NAME     "Setup"
 #define FUXI_ANI_STORE_USER_AGENT  "Configurator/2.17 (Macintosh; OS X 15.2; 24C101) AppleWebKit/0620.1.16.11.6"
@@ -782,6 +782,7 @@ struct AnisetteState {
     apple_auth::HardwareId hw{};
     std::string device_id;
     std::string local_user_hash;
+    std::string serial_number;
     std::string store_guid;
     std::string routing_info = FUXI_ANI_DEFAULT_RINFO;
     std::unique_ptr<apple_auth::Profile> profile;
@@ -816,14 +817,63 @@ struct AnisetteState {
         }
     }
 
+    static fuxi_ani_platform_t configured_platform(void) {
+        int fd = open(FUXI_ANI_PLATFORM_PATH, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+        if (fd < 0) return FUXI_ANI_PLAT_IPHONE;
+        fuxi_ani_platform_t plat = FUXI_ANI_PLAT_IPHONE;
+        struct stat st;
+        if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) &&
+            (st.st_mode & (S_IWGRP | S_IWOTH)) == 0 &&
+            st.st_size >= 0 && st.st_size <= FUXI_ANI_PLATFORM_MAX_BYTES) {
+            char raw[FUXI_ANI_PLATFORM_MAX_BYTES + 1];
+            ssize_t n;
+            do {
+                n = read(fd, raw, (size_t)FUXI_ANI_PLATFORM_MAX_BYTES);
+            } while (n < 0 && errno == EINTR);
+            if (n > 0) {
+                raw[n] = '\0';
+                plat = fuxi_ani_parse_platform_flag(raw, (size_t)n);
+            }
+        }
+        close(fd);
+        return plat;
+    }
+
+    static fuxi_ani_platform_t platform_of_profile(const apple_auth::Profile &p) {
+        return (p.platform() == apple_auth::ProfilePlatform::iphone)
+            ? FUXI_ANI_PLAT_IPHONE
+            : FUXI_ANI_PLAT_MAC;
+    }
+
+    static std::string generate_synthetic_serial(void) {
+        static const char kAlpha[] = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+        uint8_t rnd[10];
+        arc4random_buf(rnd, sizeof(rnd));
+        std::string s;
+        s.reserve(10u);
+        for (size_t i = 0u; i < sizeof(rnd); i++) {
+            s.push_back(kAlpha[rnd[i] & 31u]);
+        }
+        return s;
+    }
+
     void ensure_identity_locked(void) {
         if (device_id.empty() || local_user_hash.empty()) {
             arc4random_buf(hw.data(), hw.size());
-            uint8_t lu_raw[32];
-            arc4random_buf(lu_raw, sizeof(lu_raw));
-            local_user_hash = bytes_to_hex(lu_raw, sizeof(lu_raw), true);
             device_id = [[[NSUUID UUID] UUIDString] UTF8String];
+            NSData *didBytes = [NSData dataWithBytes:device_id.data() length:device_id.size()];
+            NSString *b64 = [didBytes base64EncodedStringWithOptions:0];
+            if (b64.length > 0) {
+                local_user_hash = b64.UTF8String;
+            } else {
+                uint8_t lu_raw[32];
+                arc4random_buf(lu_raw, sizeof(lu_raw));
+                local_user_hash = bytes_to_hex(lu_raw, sizeof(lu_raw), true);
+            }
             routing_info = FUXI_ANI_DEFAULT_RINFO;
+        }
+        if (!fuxi_ani_serial_is_valid(serial_number.c_str(), serial_number.size())) {
+            serial_number = generate_synthetic_serial();
         }
         if (store_guid.empty()) {
             uint8_t g_raw[6];
@@ -833,13 +883,16 @@ struct AnisetteState {
     }
 
     bool save_meta_locked(void) const {
-        NSDictionary *d = @{
+        NSMutableDictionary *d = [@{
             @"hw_hex": safe_nsstr(bytes_to_hex(hw.data(), hw.size(), false).c_str(), @""),
             @"device_id": safe_nsstr(device_id.c_str(), @""),
             @"local_user_hash": safe_nsstr(local_user_hash.c_str(), @""),
             @"store_guid": safe_nsstr(store_guid.c_str(), @""),
             @"rinfo": safe_nsstr(routing_info.c_str(), @FUXI_ANI_DEFAULT_RINFO),
-        };
+        } mutableCopy];
+        if (fuxi_ani_serial_is_valid(serial_number.c_str(), serial_number.size())) {
+            d[@"serial_number"] = safe_nsstr(serial_number.c_str(), @"");
+        }
         NSData *json = [NSJSONSerialization dataWithJSONObject:d options:0 error:nil];
         if (!json.length) return false;
         return atomic_write_file(meta_path(), json.bytes, json.length, 0600);
@@ -856,6 +909,7 @@ struct AnisetteState {
         NSString *hwHex = d[@"hw_hex"];
         NSString *devId = d[@"device_id"];
         NSString *lu = d[@"local_user_hash"];
+        NSString *sn = d[@"serial_number"];
         NSString *sg = d[@"store_guid"];
         NSString *ri = d[@"rinfo"];
         if (![hwHex isKindOfClass:[NSString class]] ||
@@ -868,6 +922,10 @@ struct AnisetteState {
         hw = parsed_hw;
         device_id = devId.UTF8String;
         local_user_hash = lu.UTF8String;
+        if ([sn isKindOfClass:[NSString class]] && sn.UTF8String != NULL &&
+            fuxi_ani_serial_is_valid(sn.UTF8String, strlen(sn.UTF8String))) {
+            serial_number = sn.UTF8String;
+        }
         if ([sg isKindOfClass:[NSString class]] && sg.length > 0) {
             store_guid = sg.UTF8String;
         }
@@ -880,9 +938,10 @@ struct AnisetteState {
             try {
                 auto p = apple_auth::Profile::import_file(
                     apple_auth::ByteView(pb.data(), pb.size()), hw, FUXI_ANI_PROFILE_NAME);
+                fuxi_ani_platform_t loaded_plat = platform_of_profile(p);
                 profile = std::make_unique<apple_auth::Profile>(std::move(p));
-                os_log_error(g_log, "fuxi-anisetted: loaded persisted GSA profile (%zu B, rinfo=%{public}s, dev=%{public}s)",
-                             pb.size(), routing_info.c_str(), device_id.c_str());
+                os_log_error(g_log, "fuxi-anisetted: loaded persisted GSA profile (%zu B, plat=%{public}s, rinfo=%{public}s, dev=%{public}s)",
+                             pb.size(), fuxi_ani_platform_name(loaded_plat), routing_info.c_str(), device_id.c_str());
             } catch (const std::exception &e) {
                 os_log_error(g_log, "fuxi-anisetted: persisted GSA profile invalid (%{public}s), will re-provision", e.what());
                 profile.reset();
@@ -903,7 +962,7 @@ struct AnisetteState {
         }
     }
 
-    bool provision_locked(bool force_reset) {
+    bool provision_locked(bool force_reset, int plat_override = 0) {
         if (force_reset) {
             profile.reset();
             unlink(prof_path().c_str());
@@ -918,17 +977,40 @@ struct AnisetteState {
         ensure_dir_tree(state_dir);
         ensure_identity_locked();
 
+        fuxi_ani_platform_t target_plat = configured_platform();
+        if (plat_override == FUXI_ANI_PLAT_MAC || plat_override == FUXI_ANI_PLAT_IPHONE) {
+            target_plat = (fuxi_ani_platform_t)plat_override;
+        }
+        if (force_reset && target_plat == FUXI_ANI_PLAT_IPHONE && local_user_hash.size() == 64u && !device_id.empty()) {
+            NSData *didBytes = [NSData dataWithBytes:device_id.data() length:device_id.size()];
+            NSString *b64 = [didBytes base64EncodedStringWithOptions:0];
+            if (b64.length > 0) {
+                local_user_hash = b64.UTF8String;
+            }
+        }
+        const char *ci_str = fuxi_ani_client_info_for_platform(target_plat);
+        apple_auth::ProfilePlatform aa_plat = (target_plat == FUXI_ANI_PLAT_IPHONE)
+            ? apple_auth::ProfilePlatform::iphone
+            : apple_auth::ProfilePlatform::mac;
+
         NSMutableDictionary<NSString *, NSString *> *hdrs = [@{
-            @"User-Agent": @FUXI_ANI_PROV_USER_AGENT,
+            @"User-Agent": (target_plat == FUXI_ANI_PLAT_IPHONE) ? @"akd/1.0" : @FUXI_ANI_PROV_USER_AGENT,
             @"Content-Type": @"application/x-www-form-urlencoded",
             @"X-Mme-Device-Id": safe_nsstr(device_id.c_str(), @""),
             @"X-Apple-I-MD-LU": safe_nsstr(local_user_hash.c_str(), @""),
-            @"X-MMe-Client-Info": @FUXI_ANI_PROV_CLIENT_INFO,
-            @"X-Apple-Client-App-Name": @FUXI_ANI_PROV_APP_NAME,
+            @"X-MMe-Client-Info": safe_nsstr(ci_str, @FUXI_ANI_PROV_CLIENT_INFO_MAC),
+            @"X-Apple-Client-App-Name": (target_plat == FUXI_ANI_PLAT_IPHONE) ? @"akd" : @FUXI_ANI_PROV_APP_NAME,
             @"X-Apple-I-Client-Time": safe_nsstr(iso_utc_now().c_str(), @""),
             @"X-Apple-I-TimeZone": @"UTC",
-            @"X-Apple-Locale": @"en_US",
         } mutableCopy];
+        if (target_plat == FUXI_ANI_PLAT_IPHONE) {
+            hdrs[@"X-Apple-I-Locale"] = @"en_US";
+        } else {
+            hdrs[@"X-Apple-Locale"] = @"en_US";
+        }
+        if (fuxi_ani_serial_is_valid(serial_number.c_str(), serial_number.size())) {
+            hdrs[@"X-Apple-I-SRL-NO"] = safe_nsstr(serial_number.c_str(), @"");
+        }
 
         long st = 0;
         NSData *bagData = https_apple_request(@"GET", @"https://gsa.apple.com/grandslam/GsService2/lookup", hdrs, nil, &st);
@@ -973,7 +1055,7 @@ struct AnisetteState {
         try {
             apple_auth::ProvisioningSession ps(
                 apple_auth::ByteView((const uint8_t *)spim.bytes, spim.length),
-                hw, (uint32_t)time(NULL), apple_auth::ProfilePlatform::mac);
+                hw, (uint32_t)time(NULL), aa_plat);
             std::string cpimB64 = apple_auth::base64(ps.request());
 
             hdrs[@"X-Apple-I-Client-Time"] = safe_nsstr(iso_utc_now().c_str(), @"");
@@ -1019,8 +1101,8 @@ struct AnisetteState {
             (void)atomic_write_file(prof_path(), blob.data(), blob.size(), 0600);
             profile = std::make_unique<apple_auth::Profile>(std::move(p));
             fuxi_ani_backoff_on_success(&gsa_backoff);
-            os_log_error(g_log, "fuxi-anisetted: provisioned GSA OK (blob=%zu B, rinfo=%{public}s, dev=%{public}s)",
-                         blob.size(), routing_info.c_str(), device_id.c_str());
+            os_log_error(g_log, "fuxi-anisetted: provisioned GSA OK (plat=%{public}s, blob=%zu B, rinfo=%{public}s, dev=%{public}s)",
+                         fuxi_ani_platform_name(target_plat), blob.size(), routing_info.c_str(), device_id.c_str());
             return true;
         } catch (const std::exception &e) {
             (void)fuxi_ani_backoff_on_failure(&gsa_backoff, fuxi_monotonic_ms(), 2000LL, 30000LL);
@@ -1029,39 +1111,81 @@ struct AnisetteState {
         }
     }
 
-    std::string build_headers_json(bool force_reprovision) {
+    std::string build_headers_json(bool force_reprovision, int plat_override = 0) {
         pthread_mutex_lock(&mu);
-        bool ok = provision_locked(force_reprovision);
+        bool ok = provision_locked(force_reprovision, plat_override);
         std::string out;
         if (ok && profile) {
             try {
+                fuxi_ani_platform_t active_plat = platform_of_profile(*profile);
+                const char *ci_str = fuxi_ani_client_info_for_platform(active_plat);
                 std::string mid = profile->machine_id_header();
                 std::string otp = profile->otp_header(apple_auth::time_counter(time(NULL)));
                 std::string now = iso_utc_now();
                 gsa_hits++;
                 if (gsa_hits <= 5 || (gsa_hits % 25) == 0) {
-                    os_log_error(g_log, "fuxi-anisetted: served GSA OTP #%llu (mdLen=%zu mdmLen=%zu rinfo=%{public}s)",
-                                 (unsigned long long)gsa_hits, otp.size(), mid.size(), routing_info.c_str());
+                    os_log_error(g_log, "fuxi-anisetted: served GSA OTP #%llu (plat=%{public}s mdLen=%zu mdmLen=%zu rinfo=%{public}s)",
+                                 (unsigned long long)gsa_hits, fuxi_ani_platform_name(active_plat),
+                                 otp.size(), mid.size(), routing_info.c_str());
                 }
-                NSDictionary *d = @{
+                NSMutableDictionary *d = [@{
                     @"ok": @YES,
                     @"X-Apple-I-MD": safe_nsstr(otp.c_str(), @""),
                     @"X-Apple-I-MD-M": safe_nsstr(mid.c_str(), @""),
                     @"X-Apple-I-MD-RINFO": safe_nsstr(routing_info.c_str(), @FUXI_ANI_DEFAULT_RINFO),
                     @"X-Apple-I-MD-LU": safe_nsstr(local_user_hash.c_str(), @""),
-                    @"X-Apple-I-SRL-NO": @"0",
+                    @"X-Apple-I-SRL-NO": fuxi_ani_serial_is_valid(serial_number.c_str(), serial_number.size())
+                        ? safe_nsstr(serial_number.c_str(), @"0") : @"0",
                     @"X-Apple-I-Client-Time": safe_nsstr(now.c_str(), @""),
                     @"X-Apple-I-TimeZone": @"UTC",
                     @"X-Apple-Locale": @"en_US",
-                    @"X-Redwood-GSA-Client-Info": @FUXI_ANI_PROV_CLIENT_INFO,
+                    @"X-Redwood-GSA-Client-Info": safe_nsstr(ci_str, @FUXI_ANI_PROV_CLIENT_INFO_MAC),
                     @"X-Redwood-GSA-Device-Id": safe_nsstr(device_id.c_str(), @""),
-                };
+                    @"X-Redwood-ADI-Platform": safe_nsstr(fuxi_ani_platform_name(active_plat), @"mac"),
+                } mutableCopy];
+                if (active_plat == FUXI_ANI_PLAT_IPHONE) {
+                    d[@"X-Apple-I-Locale"] = @"en_US";
+                }
                 NSData *json = [NSJSONSerialization dataWithJSONObject:d options:0 error:nil];
                 if (json.length) {
                     out.assign((const char *)json.bytes, json.length);
                 }
             } catch (const std::exception &e) {
                 os_log_error(g_log, "fuxi-anisetted: GSA otp exception: %{public}s", e.what());
+            }
+        }
+        pthread_mutex_unlock(&mu);
+        return out;
+    }
+
+    std::string build_login_code_json(void) {
+        pthread_mutex_lock(&mu);
+        bool ok = provision_locked(false);
+        std::string out;
+        if (ok && profile) {
+            try {
+                int64_t now = (int64_t)time(NULL);
+                if (now < 0LL) now = 0LL;
+                uint32_t ctr = apple_auth::time_counter(now);
+                uint32_t ttl = fuxi_ani_login_code_ttl_sec(now);
+                apple_auth::Block otp16 = profile->otp(ctr);
+                apple_auth::MachineId mid60 = profile->machine_id();
+                uint32_t code = 0u;
+                bool derived = fuxi_ani_derive_login_code(otp16.data(), mid60.data(), &code);
+                volatile uint8_t *votp = otp16.data();
+                for (size_t i = 0u; i < otp16.size(); i++) votp[i] = 0u;
+                if (derived) {
+                    const char *aplat = fuxi_ani_platform_name(platform_of_profile(*profile));
+                    char buf[160];
+                    int n = snprintf(buf, sizeof(buf),
+                                     "{\"code\":%u,\"counter\":%u,\"ttl\":%u,\"adi_platform\":\"%s\"}",
+                                     code, ctr, ttl, aplat);
+                    if (n > 0 && (size_t)n < sizeof(buf)) {
+                        out.assign(buf, (size_t)n);
+                    }
+                }
+            } catch (const std::exception &e) {
+                os_log_error(g_log, "fuxi-anisetted: login_code exception: %{public}s", e.what());
             }
         }
         pthread_mutex_unlock(&mu);
@@ -1530,18 +1654,19 @@ struct AnisetteState {
         bool prov = (profile != nullptr);
         bool sprov = (store_profile != nullptr);
         size_t md_cnt = md_profiles.size();
+        const char *aplat = prov ? fuxi_ani_platform_name(platform_of_profile(*profile)) : "none";
         std::string ri = json_escape(routing_info);
         uint64_t gh = gsa_hits, sh = store_hits, kh = kbsync_hits;
         pthread_mutex_unlock(&mu);
         std::string ver = json_escape(apple_auth::version() ? apple_auth::version() : "unknown");
-        char buf[512];
+        char buf[640];
         snprintf(buf, sizeof(buf),
                  "{\"status\":\"ok\",\"engine\":\"redwood-apple-auth\","
-                 "\"provisioned\":%s,\"store_provisioned\":%s,"
-                 "\"md_v1\":true,\"md_count\":%zu,\"kbsync\":true,"
+                 "\"provisioned\":%s,\"adi_platform\":\"%s\",\"store_provisioned\":%s,"
+                 "\"md_v1\":true,\"md_count\":%zu,\"kbsync\":true,\"login_code\":true,"
                  "\"gsa_hits\":%llu,\"store_hits\":%llu,\"kbsync_hits\":%llu,"
                  "\"rinfo\":\"%s\",\"version\":\"%s\"}",
-                 prov ? "true" : "false", sprov ? "true" : "false", md_cnt,
+                 prov ? "true" : "false", aplat, sprov ? "true" : "false", md_cnt,
                  (unsigned long long)gh, (unsigned long long)sh, (unsigned long long)kh,
                  ri.c_str(), ver.c_str());
         return std::string(buf);
@@ -2185,7 +2310,31 @@ handle_client(int cfd)
             return;
         }
 
+        if (fuxi_ani_path_is_endpoint(path, "/login_code")) {
+            if (strcmp(method, "GET") != 0) {
+                send_http_json(cfd, 405, "Method Not Allowed", "{\"error\":\"method_not_allowed\"}");
+                close(cfd);
+                return;
+            }
+            std::string body = g_state.build_login_code_json();
+            if (!body.empty()) {
+                send_http_json(cfd, 200, "OK", body);
+            } else {
+                send_http_json(cfd, 503, "Service Unavailable", "{\"error\":\"login_code_unavailable\"}");
+            }
+            close(cfd);
+            return;
+        }
+
         bool reprov = (fuxi_ani_path_is_endpoint(path, "/reprovision") || strstr(path, "reprovision=1") != NULL);
+        int plat_override = 0;
+        if (reprov) {
+            if (strstr(path, "platform=mac") != NULL) {
+                plat_override = FUXI_ANI_PLAT_MAC;
+            } else if (strstr(path, "platform=iphone") != NULL || strstr(path, "platform=ios") != NULL) {
+                plat_override = FUXI_ANI_PLAT_IPHONE;
+            }
+        }
         if (fuxi_ani_path_is_endpoint(path, "/store")) {
             std::string body = g_state.build_store_headers_json(reprov);
             if (!body.empty()) {
@@ -2200,7 +2349,7 @@ handle_client(int cfd)
             fuxi_ani_path_is_endpoint(path, "/v1/headers") ||
             fuxi_ani_path_is_endpoint(path, "/anisette") ||
             reprov) {
-            std::string body = g_state.build_headers_json(reprov);
+            std::string body = g_state.build_headers_json(reprov, plat_override);
             if (!body.empty()) {
                 send_http_json(cfd, 200, "OK", body);
             } else {

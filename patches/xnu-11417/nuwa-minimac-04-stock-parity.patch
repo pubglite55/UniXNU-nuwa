@@ -136,6 +136,27 @@ diff --git a/bsd/vfs/vfs_syscalls.c b/bsd/vfs/vfs_syscalls.c
  }
 
  /*
+@@ -14164,6 +14178,20 @@
+ 		vfs_getfstypename(mp, sfs.f_fstypename, MFSNAMELEN);
+ 		strlcpy(&sfs.f_mntonname[0], &sfsp->f_mntonname[0], MNAMELEN);
+ 		strlcpy(&sfs.f_mntfromname[0], &sfsp->f_mntfromname[0], MNAMELEN);
++		{
++			extern bool nuwa_minimac_proc_is_app_store(proc_t p);
++			if (nuwa_minimac_proc_is_app_store(current_proc())) {
++				if (strcmp(sfs.f_mntonname, "/") == 0) {
++					strlcpy(sfs.f_fstypename, "apfs", MFSNAMELEN);
++					strlcpy(sfs.f_mntfromname, "/dev/disk1s1s1", MNAMELEN);
++					sfs.f_flags |= MNT_RDONLY;
++				} else if (strcmp(sfs.f_mntonname, "/private/var") == 0) {
++					strlcpy(sfs.f_fstypename, "apfs", MFSNAMELEN);
++					strlcpy(sfs.f_mntfromname, "/dev/disk1s2", MNAMELEN);
++					sfs.f_flags |= (MNT_NOSUID | MNT_NODEV);
++				}
++			}
++		}
+
+ 		if (partial_copy) {
+ 			copy_size -= (sizeof(sfs.f_reserved3) + sizeof(sfs.f_reserved4));
 diff --git a/bsd/kern/kern_mib.c b/bsd/kern/kern_mib.c
 --- a/bsd/kern/kern_mib.c
 +++ b/bsd/kern/kern_mib.c

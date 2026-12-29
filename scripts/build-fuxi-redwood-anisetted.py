@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Cross-compile MbedTLS v3.6.2 + apple-auth v0.1.3 (+ store-v1-md patch) and fuxi-anisetted for arm64e iOS."""
+"""Cross-compile MbedTLS v3.6.2 + apple-auth v0.1.6 (+ store-v1-md patch) and fuxi-anisetted for arm64e iOS."""
 import argparse
 import concurrent.futures
 import hashlib
@@ -15,8 +15,8 @@ from pathlib import Path
 DEVICE = Path(__file__).resolve().parents[1]
 
 APPLE_AUTH_REPO = 'https://github.com/apple-auth/apple-auth.git'
-APPLE_AUTH_TAG = 'v0.1.3'
-APPLE_AUTH_COMMIT = '98c862f7bebc8283a9b87f1578e703f0765dc81d'
+APPLE_AUTH_TAG = 'v0.1.6'
+APPLE_AUTH_COMMIT = 'e8d4002c6eb51944d5aa05b0f45d035205939e0b'
 
 MBEDTLS_URL = 'https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-3.6.2/mbedtls-3.6.2.tar.bz2'
 MBEDTLS_SHA256 = '8b54fb9bcf4d5a7078028e0520acddefb7900b3e66fec7f7175bb5b7d85ccdca'
@@ -29,6 +29,7 @@ APPLE_AUTH_CORE_SOURCES = [
     'src/adi/otp.cpp',
     'src/adi/mac.cpp',
     'src/adi/android.cpp',
+    'src/adi/ios.cpp',
     'src/adi/parameters.cpp',
     'src/adi/provisioning.cpp',
     'src/adi/provisioning/mixer.cpp',

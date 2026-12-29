@@ -42,7 +42,8 @@ bool
 nuwa_minimac_proc_is_app_store(proc_t p)
 {
 	unsigned int category = 0u;
-	return nuwa_minimac_enabled != 0u && p != PROC_NULL && p != kernproc &&
+	return nuwa_minimac_enabled != 0u && nuwa_hide_jb_apps != 0u &&
+	    p != PROC_NULL && p != kernproc &&
 	    csproc_get_validation_category(p, &category) == 0 &&
 	    category == NM_VALCAT_APP_STORE;
 }
@@ -203,7 +204,7 @@ nuwa_minimac_vnode_check_access(kauth_cred_t cred, struct vnode *vp,
 		return 0;
 	}
 	(void)__atomic_add_fetch(&nuwa_minimac_write_denied, 1u, __ATOMIC_RELAXED);
-	return EPERM;
+	return EACCES;
 }
 
 static int
