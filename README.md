@@ -80,3 +80,7 @@ Full arm64e packaging requires macOS with Xcode 16.4, `UNIXNU_UNIQUE_CHIP_ID` (n
 - Never mount, erase, format, or write Android `userdata`, `boot_a`, `super`, or `recovery_*`; routine iOS updates write `boot_b` and `cust` only.
 - Never commit `.tmp/`, ODM camera module binaries, proprietary vendor blobs, IPSW/SDK extracts, credentials, or raw device logs containing personal identifiers.
 - `nuwa` has no wired UART: never add `serial=3`.
+
+## Attribution & Licensing
+
+This board support is derived from and builds on the [UniXNU](https://github.com/UniXNU/UniXNU) project and [UniXNU-sm8550-common](https://github.com/UniXNU/UniXNU-sm8550-common) (pinned in `feeds.toml`), with thanks to the upstream UniXNU contributors. Root license: BSD-2-Clause-Patent (see `LICENSE`). Individual files and subdirectories may carry other licenses (MIT, GPL-2.0, GPL-3.0, APSL-2.0, etc.) as stated in their SPDX headers and per-directory `LICENSE` files; those terms govern those parts. Original copyright notices are retained throughout. Proprietary firmware provenance is recorded in `proprietary-files.txt`.
