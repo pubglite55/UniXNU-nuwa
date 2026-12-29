@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Host tests and hygiene checks for 22G100 FairPlay hook sources."""
 from pathlib import Path
+import os
 import re
 import subprocess
 import tempfile
@@ -85,8 +86,11 @@ def main() -> int:
     check_existing_files_unchanged()
     with tempfile.TemporaryDirectory() as td:
         exe = Path(td) / "nuwa_fairplay_hooks_host.exe"
+        command = ["gcc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2", str(TEST), "-o", str(exe)]
+        if os.name == "nt":
+            command.append("-lws2_32")
         subprocess.run(
-            ["gcc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2", str(TEST), "-o", str(exe), "-lws2_32"],
+            command,
             check=True,
         )
         subprocess.run([str(exe)], check=True)

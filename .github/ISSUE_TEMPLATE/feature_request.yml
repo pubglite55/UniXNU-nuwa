@@ -1,0 +1,39 @@
+name: Feature request
+description: Propose a focused improvement to the nuwa port.
+title: "[feature] "
+labels:
+  - enhancement
+body:
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Board configuration
+        - XNU patch series
+        - Driver or peripheral
+        - Build and CI
+        - Documentation
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed change
+      description: Describe the smallest useful implementation and the target OS profile.
+    validations:
+      required: true
+  - type: textarea
+    id: validation
+    attributes:
+      label: Validation plan
+      description: State the host checks, CI evidence, and device test that would establish completion.
+    validations:
+      required: true

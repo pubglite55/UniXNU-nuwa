@@ -152,7 +152,11 @@ def main() -> int:
         if required not in test_bytes:
             fail(f"host test missing ABI size assertion: {required.decode()}")
 
-    with tempfile.TemporaryDirectory(prefix="nuwa-fp-host-", dir=workspace / ".tmp") as temp_name:
+    temp_parent = workspace / ".tmp"
+    temp_kwargs = {"prefix": "nuwa-fp-host-"}
+    if temp_parent.is_dir():
+        temp_kwargs["dir"] = temp_parent
+    with tempfile.TemporaryDirectory(**temp_kwargs) as temp_name:
         temp_root = Path(temp_name)
         shim = temp_root / "shim" / "sys" / "ioctl.h"
         shim.parent.mkdir(parents=True, exist_ok=True)
@@ -167,7 +171,10 @@ def main() -> int:
         if "PASS: nuwa Hakios FairPlay kernel core host regression" not in test_result.stdout:
             fail(f"host regression did not print PASS\n{test_result.stdout}")
         print(test_result.stdout.strip())
-        verify_ordered_patch_application(repo, xnu_stack, patch_paths, temp_root)
+        if xnu_stack.is_dir() and all((xnu_stack / Path(rel)).is_file() for rel in PATCH_CHECK_FILES):
+            verify_ordered_patch_application(repo, xnu_stack, patch_paths, temp_root)
+        else:
+            print(f"WARN: XNU verification stack unavailable; skipped ordered apply ({xnu_stack})")
 
     print("PASS patch payload parity, LF/whitespace, MIT, ABI 96/32/80, leak scan")
     return 0
