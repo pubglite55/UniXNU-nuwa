@@ -10,16 +10,15 @@ import tempfile
 import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
-EXPECTED_NM_REV = '7b8620cbd28a257d87d67d1ce3298dd4ad7f8911'
+EXPECTED_NM_REV = '46e522aa14d1ee44737b507b442fb0204e431352'
 EXPECTED_PATCHES = (
     '0001-ios18-publish-marker-sdk-and-runtime-compat.patch',
     '0002-nuwa-ios18-backboardd-quartzcore-and-backlight.patch',
     '0003-air-to-nir-legacy-store-old-and-inline-inttoptr-sampler.patch',
     '0004-ios18-camera-photos-xr10-and-compressed-fixes.patch',
     '0005-nil-texture-diagnostics.patch',
-    '0006-ios18-ycbcr500-rgba-shadow.patch',
-    '0007-ios18-ycbcr-420-swizzle-and-520-srgb.patch',
-    '0008-nuwa-ios18-wallpaper-freeze-and-mercury-guard.patch',
+    '0006-ios18-ycbcr-520-540-and-csc-fingerprint.patch',
+    '0007-nuwa-ios18-wallpaper-guard-optin.patch',
 )
 
 
@@ -129,14 +128,15 @@ def check_poster_mapping(compat, device, label):
         f'{label} newTextureWithDescriptor must map XR10 via nuwaIos18PosterFormat for iOS 18 Poster processes')
 
     require(re.search(
-        r'MTLPixelFormat physical\s*=\s*nm_v2_xr10::usesFP16\(ca\.pixelFormat\)\s*'
-        r'\?\s*MTLPixelFormatRGBA16Float\s*:\s*ca\.pixelFormat\s*;\s*'
+        r'MTLPixelFormat\s+reqFmt\s*=\s*ca\.pixelFormat\s*;\s*'
         r'#if\s+!TARGET_OS_OSX\s*&&\s*!defined\(NM_V2_HOST_TEST\)\s*'
         r'extern\s+MTLPixelFormat\s+nuwaIos18PosterFormat\(MTLPixelFormat\)\s*;\s*'
-        r'physical\s*=\s*nuwaIos18PosterFormat\(physical\)\s*;\s*#endif\s*'
+        r'reqFmt\s*=\s*nuwaIos18PosterFormat\(reqFmt\)\s*;\s*#endif\s*'
+        r'const\s+MTLPixelFormat\s+physical\s*=\s*nm_v2_is_xr10_mtl_format\(reqFmt\)\s*'
+        r'\?\s*MTLPixelFormatRGBA16Float\s*:\s*reqFmt\s*;\s*'
         r'const\s+uint16_t\s+mapped\s*=\s*nm_v2_map_mtl_pixel_format\(\(uint64_t\)physical\)\s*;',
         device, re.S) is not None,
-        f'{label} PSO physical format must use the same mapper before NativeMetal mapping')
+        f'{label} PSO physical format must apply nuwaIos18PosterFormat before nm_v2_is_xr10_mtl_format')
 
     # Exercise the exact guard/mapping contract without claiming an ObjC build.
     format_map = {
@@ -238,23 +238,23 @@ def main():
     require(t2.endswith('\n'), '0002 patch is missing its final newline (possible truncation)')
     t2_hunks = parse_unified_hunks(t2, EXPECTED_PATCHES[1])
     expected_hunk_paths = [
+        'objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm',
+        'objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm',
         'objc/NativeAdrenoMetalV2/NuwaIos18Compat.mm',
         'objc/NativeAdrenoMetalV2/shaders/scanout_convert.ll',
-        'objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm',
-        'objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm',
     ]
     require([h['path'] for h in t2_hunks] == expected_hunk_paths,
             f'0002 hunk/file sequence mismatch: {[h["path"] for h in t2_hunks]!r}')
-    require(t2_hunks[0]['header'] == f'@@ -0,0 +1,{sum(line.startswith("+") for line in t2_hunks[0]["body"])} @@' and
-            t2_hunks[0]['body'][-1] == '+#endif',
+    require(t2_hunks[2]['header'] == f'@@ -0,0 +1,{sum(line.startswith("+") for line in t2_hunks[2]["body"])} @@' and
+            t2_hunks[2]['body'][-1] == '+#endif',
             '0002 NuwaIos18Compat.mm hunk length or trailing #endif mismatch')
-    require(t2_hunks[1]['header'] == f'@@ -0,0 +1,{sum(line.startswith("+") for line in t2_hunks[1]["body"])} @@' and
-            t2_hunks[1]['body'][-1].startswith('+!32 = !{i32 3'),
+    require(t2_hunks[3]['header'] == f'@@ -0,0 +1,{sum(line.startswith("+") for line in t2_hunks[3]["body"])} @@' and
+            t2_hunks[3]['body'][-1].startswith('+!32 = !{i32 3'),
             '0002 scanout_convert.ll hunk length or trailing metadata mismatch')
-    require(t2_hunks[3]['body'][-1].strip().startswith('nm_v2_oslog_err("newRenderPSO -> nil (unsupported color[%lu]'),
+    require(t2_hunks[1]['body'][-1].strip().startswith('nm_v2_oslog_err("newRenderPSO -> nil (unsupported color[%lu]'),
             '0002 NativeAdrenoMetalV2.mm final context line missing or truncated')
-    compat_from_patch = '\n'.join(line[1:] for line in t2_hunks[0]['body'] if line.startswith('+'))
-    device_from_patch = materialize_hunk(t2_hunks[2]) + '\n' + materialize_hunk(t2_hunks[3])
+    compat_from_patch = '\n'.join(line[1:] for line in t2_hunks[2]['body'] if line.startswith('+'))
+    device_from_patch = materialize_hunk(t2_hunks[0]) + '\n' + materialize_hunk(t2_hunks[1])
     check_poster_mapping(compat_from_patch, device_from_patch, '0002 patch')
     added_lines = [ln[1:] for ln in t2.splitlines() if ln.startswith('+') and not ln.startswith('+++')]
     added_code = '\n'.join(added_lines)
@@ -274,7 +274,7 @@ def main():
         'nuwaIsIos18AegirPoster() ? MTLPixelFormatBGRA8Unorm_sRGB : format;',
         'setColorPixelFormat:',
         'const MTLPixelFormat posterFmt = nuwaIos18PosterFormat(desc.pixelFormat);',
-        'physical = nuwaIos18PosterFormat(physical);',
+        'reqFmt = nuwaIos18PosterFormat(reqFmt);',
         '0x18476ea7c',
         '0x37000848',
         'CA_DISABLE_FRAMEBUFFER_COMPRESSION',
@@ -298,8 +298,6 @@ def main():
         'alloc_inline_sampler_ptr',
         '__air_legacy_sampler_inttoptr',
         'PtrKind::InlineSampler',
-        'air.write_imageblock_slice_to_texture_2d_array.',
-        'write.image_array=is_2d_array;',
     ):
         require(needle in t3, f'0003 missing expected token: {needle}')
 
@@ -311,16 +309,11 @@ def main():
         'apple_bga_tiled_compressed',
         'nm_v2_is_bc_format(fmt) != 0u',
         '543 => PixelFormat::Rgba16Float as u16',
-        'rawMtlFmt >= 540u && rawMtlFmt <= 548u',
-        '+        (rawMtlFmt == (uint64_t)MTLPixelFormatInvalid ||',
+        '550 => PixelFormat::Bgra8Unorm as u16',
+        'nm_v2_ensure_pxg_ycbcr_matrix_setup',
+        'nuwaSpringBoardCompatCtor',
     ):
         require(needle in t4, f'0004 missing expected token: {needle}')
-    t4_added = '\n'.join(
-        ln for ln in t4.splitlines()
-        if ln.startswith('+') and not ln.startswith('+++')
-    )
-    require('500u && rawMtlFmt <= 505u' not in t4_added,
-            '0004 must not add 500..505 back into bindBiPlanarYCbCr')
 
     t5 = patch_texts[EXPECTED_PATCHES[4]]
     for needle in (
@@ -392,49 +385,40 @@ def main():
 
     t6 = patch_texts[EXPECTED_PATCHES[5]]
     for needle in (
-        'nm_v2_is_ycbcr500_reject_caller',
-        '/Tungsten.framework/',
-        '/PhotosUICore.framework/',
-        'nmv2_objc_runtime_test',
-        'nm_v2_resolve_ycbcr_matrix_mode',
-        'nm_v2_ycbcr420_to_rgba8_rect',
-        'ycbcr500ToRgba',
-        'nmv2-ycbcr500-rgba',
+        '_ycbcrCscLastSampleHash',
+        'nm_v2_ycbcr_csc_sample_hash',
+        'nm_v2_is_ycbcr_apple_rgb_fmt',
+        'nm_v2_is_ycbcr_srgb_mtl_fmt',
+        'rawMtlFmt == 520u',
+        'rawMtlFmt >= 540u && rawMtlFmt <= 548u',
+        'useV546YcbcrDirect',
+        'useV546YcbcrShadow',
+        'NM_FMT_RGBA8_UNORM_SRGB',
+        'NM_FMT_BGRA8_UNORM_SRGB',
     ):
         require(needle in t6, f'0006 missing expected token: {needle}')
 
     t7 = patch_texts[EXPECTED_PATCHES[6]]
-    for needle in (
-        'case NM_FMT_YCBCR_420V:',
-        'case NM_FMT_YCBCR_420F:',
-        'case NM_FMT_YCBCR_P010:',
-        'A6XX_TEX_Z',
-        'expected_ycbcr_swiz',
-        'rawMtlFmt == 520u',
-    ):
-        require(needle in t7, f'0007 missing expected token: {needle}')
-
-    t8 = patch_texts[EXPECTED_PATCHES[7]]
-    t8_added = '\n'.join(
-        ln[1:] for ln in t8.splitlines()
+    t7_added = '\n'.join(
+        ln[1:] for ln in t7.splitlines()
         if ln.startswith('+') and not ln.startswith('+++')
     )
-    t8_no_comments = '\n'.join(ln for ln in t8_added.splitlines() if not ln.lstrip().startswith('//'))
+    t7_no_comments = '\n'.join(ln for ln in t7_added.splitlines() if not ln.lstrip().startswith('//'))
     for forbidden in ('@synchronized', '@try', '@catch', '@throw'):
-        require(forbidden not in t8_no_comments, f'0008 must not contain {forbidden}')
+        require(forbidden not in t7_no_comments, f'0007 must not contain {forbidden}')
     for needle in (
         'nuwa_ios18_poster_guard_mode',
         'MercuryPosterExtension',
         'PosterBoard',
         'NUWA_MERCURY_GPU_ENABLE',
-        'mercury-gpu=1',
+        'mercury-gpu=0',
         'wallpaper-freeze=1',
         'nuwa-mercury-guard skip',
         'nuwa-wallpaper-freeze armed',
         'nuwaSkipGpuSubmit',
         'gNuwaWallpaperFrozen',
     ):
-        require(needle in t8_added, f'0008 missing expected token: {needle}')
+        require(needle in t7_added, f'0007 missing expected token: {needle}')
 
     board = tomllib.loads((ROOT / 'board.toml').read_text(encoding='utf-8'))
     require(board['payload']['runtime'].get('gpu_backend') == 'native',

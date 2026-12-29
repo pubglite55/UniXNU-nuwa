@@ -1,5 +1,5 @@
 diff --git a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
-index a2e0ced..cb4acf9 100644
+index 539a785..d385355 100644
 --- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
 +++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
 @@ -9,6 +9,13 @@
@@ -16,7 +16,7 @@ index a2e0ced..cb4acf9 100644
  #if __has_include(<IOSurface/IOSurface.h>)
  #import <IOSurface/IOSurface.h>
  #else
-@@ -1713,15 +1720,19 @@ static BOOL nm_check_publish_marker(void) {
+@@ -1882,15 +1889,19 @@ static BOOL nm_check_publish_marker(void) {
      // .../GPUBundles/NativeAdrenoMetal.bundle/Contents/MacOS/NativeAdrenoMetal
      NSString *bundleDir = [[[exePath stringByDeletingLastPathComponent]
          stringByDeletingLastPathComponent] stringByDeletingLastPathComponent];
@@ -40,7 +40,7 @@ index a2e0ced..cb4acf9 100644
      // Also honor explicit env override for standalone CLI harness testing on macOS.
      const char *env = getenv("NATIVE_ADRENO_METAL_FORCE_PUBLISH");
      return (env && env[0] == '1') ? YES : NO;
-@@ -1730,6 +1741,13 @@ static BOOL nm_check_publish_marker(void) {
+@@ -1899,6 +1910,13 @@ static BOOL nm_check_publish_marker(void) {
  // Strict Phase 5 `import ro` allowlist: ONLY map imported IOSurface textures GPU read-only
  // when caller explicitly declares read/view-only usage (never Unknown=0, RenderTarget,
  // ShaderWrite, ShaderAtomic, or unfamiliar SPI bits).
@@ -54,7 +54,7 @@ index a2e0ced..cb4acf9 100644
  static inline BOOL nm_v2_is_strict_ro_texture_usage(MTLTextureUsage usage) {
      const MTLTextureUsage kAllowedRo = MTLTextureUsageShaderRead | MTLTextureUsagePixelFormatView;
      return (usage != MTLTextureUsageUnknown) && ((usage & ~kAllowedRo) == 0);
-@@ -7334,6 +7352,7 @@ static inline uint64_t nm_v2_air_compiler_idle_teardown_ns(void) {
+@@ -8476,6 +8494,7 @@ static inline uint64_t nm_v2_air_compiler_idle_teardown_ns(void) {
              const uint32_t curSeed = isNonCoherent ? IOSurfaceGetSeed(iosurface) : 0u;
              const BOOL needCpuSync = isNonCoherent && idleHit->_res.token_id != 0 &&
                  (curSeed != idleHit->_lastSyncedSeed || curSeed == 0u ||
@@ -62,7 +62,7 @@ index a2e0ced..cb4acf9 100644
                   idleHit->_cpuMappedDirectly.load(std::memory_order_acquire));
              idleHit->_idleSinceNs = 0ULL;
              _diagIoSurfaceIdleHits += 1ULL;
-@@ -9090,7 +9109,9 @@ nmv2_ios_root_unlocked:
+@@ -10610,7 +10629,9 @@ nmv2_ios_root_unlocked:
          }
          NmV2ImportSeed entry{};
          entry.token_id = r->_res.token_id;
@@ -73,7 +73,7 @@ index a2e0ced..cb4acf9 100644
          entry.reserved = 0u;
          if (heapSeeds.empty() && stackCount < 128u) {
              stackSeeds[stackCount++] = entry;
-@@ -9429,7 +9450,8 @@ nmv2_ios_root_unlocked:
+@@ -10949,7 +10970,8 @@ nmv2_ios_root_unlocked:
              }
              BOOL needsUpload = NO;
              [_shadowCond lock];
@@ -83,15 +83,15 @@ index a2e0ced..cb4acf9 100644
              [_shadowCond unlock];
              BOOL copyOk = YES;
              if (needsUpload) {
-@@ -12776,6 +12798,7 @@ static std::unordered_map<std::string, NMV2ProfAgg> &nm_v2_prof_map(void) {
-     NSMutableArray<NMV2Texture *> *_pendingGpuRotPresentTextures;
+@@ -14402,6 +14424,7 @@ static std::unordered_map<std::string, NMV2ProfAgg> &nm_v2_prof_map(void) {
+     std::vector<uint32_t> _linearAnchorRefs;
      NSMutableArray<NMV2PendingEventOp *> *_pendingEventWaits;
      NSMutableArray<NMV2PendingEventOp *> *_pendingEventSignals;
 +    NSMutableArray<NMV2ResidencySet *> *_residencySets;
      NSMutableArray<NMV2CmdSegment *> *_segments;
      NSMutableArray<NMV2ShadowSyncEntry *> *_curBatchShadowSyncs; // #510: explicit shadow entries for unsealed batch
      std::vector<NMV2DirectAccessRecord> _curBatchDirectAccesses; // #510 P1 #4/#5: direct accesses for unsealed batch
-@@ -12934,6 +12957,7 @@ static std::unordered_map<std::string, NMV2ProfAgg> &nm_v2_prof_map(void) {
+@@ -14567,6 +14590,7 @@ static std::unordered_map<std::string, NMV2ProfAgg> &nm_v2_prof_map(void) {
  - (void)_executeCommitOnSubmitQueue;
  - (void)_executeCommitOnSubmitQueueWithCoalesced:(NSArray<NMV2CommandBuffer *> *)coalescedFollowers;
  - (void)_runCommitTimeUboCopies;
@@ -99,7 +99,7 @@ index a2e0ced..cb4acf9 100644
  - (void)_completeWithWaitCode:(int32_t)wrc
                   fenceRetired:(BOOL)fenceRetired
                    deviceState:(NMV2DeviceState *)capturedState
-@@ -24427,9 +24451,7 @@ static constexpr NSUInteger kNMV2QueueOqScratchMaxIdle = 8u;
+@@ -27210,9 +27234,7 @@ static constexpr NSUInteger kNMV2QueueOqScratchMaxIdle = 8u;
      NMV2_LOCK(self) {
          if (_residencySets.count > 0) queueSets = [_residencySets copy];
      }
@@ -110,23 +110,33 @@ index a2e0ced..cb4acf9 100644
      // #510 P1 #6: Register committed shadow write counts BEFORE returning from `commit`
      // (and outside `_queueCond` to maintain strict lock hierarchy!).
      [cb _registerCommittedShadowWritesIfNeeded];
-@@ -24905,9 +24927,10 @@ static void nm_v2_apply_residency_allocs_to_batch(NmV2CommandBatch *batch,
+@@ -27728,9 +27750,10 @@ static void nm_v2_apply_residency_allocs_to_batch(NmV2CommandBatch *batch,
          if ([a isKindOfClass:[NMV2Buffer class]]) {
              NMV2Buffer *b = (NMV2Buffer *)a;
              if (b->_res.token_id != 0) {
 -                nm_v2_latch_buffer_gpu_written(b);
 +                const uint32_t isWr = b->_isGpuRo ? 0u : 1u;
 +                if (isWr) nm_v2_latch_buffer_gpu_written(b);
-                 nm_v2_batch_use_resource(batch, b->_res.token_id, b->_res.token_generation,
--                                         b->_res.token_kind, b->_res.token_flags, 1u);
-+                                         b->_res.token_kind, b->_res.token_flags, isWr);
+                 pushItem(b->_res.token_id, b->_res.token_generation,
+-                         b->_res.token_kind, b->_res.token_flags, 1u);
++                         b->_res.token_kind, b->_res.token_flags, isWr);
              }
          } else if ([a isKindOfClass:[NMV2Texture class]]) {
              NMV2Texture *t = (NMV2Texture *)a;
-@@ -25043,19 +25066,49 @@ static NMV2VideoLease *nm_v2_create_video_lease(NSArray *objects) NS_RETURNS_RET
+@@ -27938,27 +27961,57 @@ static NMV2VideoLease *nm_v2_create_video_lease(NSArray *objects) NS_RETURNS_RET
      (void)group; (void)dashboard; (void)values; (void)indices; (void)count;
  }
  - (void)encodeConditionalAbortEvent:(id<MTLEvent>)event { (void)event; }
+-- (void)useResidencySet:(id<MTLResidencySet>)residencySet {
+-    if (!residencySet || ![residencySet isKindOfClass:[NMV2ResidencySet class]]) return;
+-    NMV2ResidencySet *rs = (NMV2ResidencySet *)residencySet;
+-    NSArray<id<MTLAllocation>> *allocs = [rs _snapshotAllocations];
+-    if (allocs.count == 0) return;
+-    for (id<MTLAllocation> a in allocs) {
+-        if ([a isKindOfClass:[NMV2Texture class]]) {
+-            NMV2Texture *t = (NMV2Texture *)a;
+-            if (__builtin_expect(t->_hasIosurfaceBacking, 0)) {
+-                [self _recordLinearAnchorUse:t];
 +- (void)_applyResidencySetsBeforeCommit:(NSArray<NMV2ResidencySet *> *)queueSets {
 +    NSMutableArray<NMV2ResidencySet *> *sets = nil;
 +    NMV2_LOCK(self) {
@@ -143,14 +153,25 @@ index a2e0ced..cb4acf9 100644
 +                if (rs && [sets indexOfObjectIdenticalTo:rs] == NSNotFound) {
 +                    [sets addObject:rs];
 +                }
-+            }
-+        }
-+    }
+             }
+         }
+     }
+-    if (_batch) nm_v2_apply_residency_allocs_to_batch(_batch, allocs);
+-    for (NMV2CmdSegment *seg in _segments) {
+-        if (seg && seg->_batch) nm_v2_apply_residency_allocs_to_batch(seg->_batch, allocs);
 +    if (sets.count == 0) return;
 +    for (NMV2ResidencySet *rs in sets) {
 +        if (!rs || ![rs isKindOfClass:[NMV2ResidencySet class]]) continue;
 +        NSArray<id<MTLAllocation>> *allocs = [rs _snapshotAllocations];
 +        if (allocs.count == 0) continue;
++        for (id<MTLAllocation> a in allocs) {
++            if ([a isKindOfClass:[NMV2Texture class]]) {
++                NMV2Texture *t = (NMV2Texture *)a;
++                if (__builtin_expect(t->_hasIosurfaceBacking, 0)) {
++                    [self _recordLinearAnchorUse:t];
++                }
++            }
++        }
 +        if (_batch) nm_v2_apply_residency_allocs_to_batch(_batch, allocs);
 +        for (NMV2CmdSegment *seg in _segments) {
 +            if (seg && seg->_batch) nm_v2_apply_residency_allocs_to_batch(seg->_batch, allocs);
@@ -160,17 +181,11 @@ index a2e0ced..cb4acf9 100644
 +            [_residencySnapshots addObject:allocs];
 +            [_retainedObjects addObject:allocs];
 +        }
-+    }
+     }
 +}
- - (void)useResidencySet:(id<MTLResidencySet>)residencySet {
-     if (!residencySet || ![residencySet isKindOfClass:[NMV2ResidencySet class]]) return;
-     NMV2ResidencySet *rs = (NMV2ResidencySet *)residencySet;
--    NSArray<id<MTLAllocation>> *allocs = [rs _snapshotAllocations];
--    if (allocs.count == 0) return;
--    if (_batch) nm_v2_apply_residency_allocs_to_batch(_batch, allocs);
--    for (NMV2CmdSegment *seg in _segments) {
--        if (seg && seg->_batch) nm_v2_apply_residency_allocs_to_batch(seg->_batch, allocs);
--    }
++- (void)useResidencySet:(id<MTLResidencySet>)residencySet {
++    if (!residencySet || ![residencySet isKindOfClass:[NMV2ResidencySet class]]) return;
++    NMV2ResidencySet *rs = (NMV2ResidencySet *)residencySet;
      NMV2_LOCK(self) {
 -        if (!_residencySnapshots) _residencySnapshots = [[NSMutableArray alloc] init];
 -        [_residencySnapshots addObject:allocs];
@@ -182,7 +197,7 @@ index a2e0ced..cb4acf9 100644
      }
  }
  - (void)useResidencySets:(const id<MTLResidencySet> __nonnull [__nonnull])residencySets count:(NSUInteger)count {
-@@ -27033,11 +27086,15 @@ static BOOL nm_v2_cb_desc_arena_slice_fast(
+@@ -30019,11 +30072,15 @@ static BOOL nm_v2_cb_desc_arena_slice_fast(
                      // strictly when `segFence` retires on GPU!
                      const BOOL nextSegIsCpuBlit =
                          (segIdx + 1u < segs.count && segs[segIdx + 1u]->_kind == kNMV2SegCpuBlit);
@@ -200,7 +215,7 @@ index a2e0ced..cb4acf9 100644
                          (seg->_signals.count > 0 && !canAsyncSegSignals);
                      BOOL segRetired = YES;
                      int32_t segWaitRc = NM_V2_OK;
-@@ -39616,6 +39673,15 @@ static inline Class nm_v2_device_superclass(void) {
+@@ -44283,6 +44340,15 @@ static inline Class nm_v2_device_superclass(void) {
      // NATIVE_METAL_ENABLE_IOS_FEATURE_SETS=1).
      if (nm_v2_ios_feature_sets_enabled(nm_v2_state_chip_id(nm_v2_state(self))) &&
          (featureSet <= 10 || (featureSet >= 12 && featureSet <= 14))) {
@@ -216,22 +231,17 @@ index a2e0ced..cb4acf9 100644
          return YES;
      }
      return NO;
-@@ -39792,8 +39858,14 @@ static inline Class nm_v2_device_superclass(void) {
+@@ -44459,6 +44525,9 @@ static inline Class nm_v2_device_superclass(void) {
  - (BOOL)supportsTextureSwizzle { return YES; }
  - (BOOL)supportsSRGBwrites { return YES; }
  - (BOOL)supportsBGR10A2 { return YES; }
 +#if !TARGET_OS_OSX
-+- (BOOL)supportsExtendedXR10Formats { return NO; }
 +- (BOOL)isRGB10A2GammaSupported { return NO; }
-+- (BOOL)supportsExtendedYUVFormats { return NO; }
-+#else
- - (BOOL)supportsExtendedXR10Formats { return NM_V2_ADVERTISE_EXTENDED_XR10; }
- - (BOOL)supportsExtendedYUVFormats { return YES; }
 +#endif
- - (BOOL)supportsNonUniformThreadgroupSize { return YES; }
- - (BOOL)supportsBaseVertexInstanceDrawing { return YES; }
- - (BOOL)supportsIndirectDrawAndDispatch { return YES; }
-@@ -40392,7 +40464,7 @@ static inline Class nm_v2_device_superclass(void) {
+ - (BOOL)supportsExtendedXR10Formats { return NM_V2_ADVERTISE_EXTENDED_XR10; }
+ // Contract 7 honest reporting + Turnip pure-GPU 2-plane YCbCr CSC:
+ // keep supportsExtendedYUVFormats == NO so AVFoundation/WebKit inline video prefers zero-copy
+@@ -45097,7 +45166,7 @@ static inline Class nm_v2_device_superclass(void) {
          return nil;
      }
      const BOOL wantRo = ((options & (1UL << 24)) != 0);
@@ -240,7 +250,7 @@ index a2e0ced..cb4acf9 100644
      const BOOL isManaged = ((options & MTLResourceStorageModeMask) == MTLResourceStorageModeManaged);
  #else
      const BOOL isManaged = NO;
-@@ -43481,6 +43553,9 @@ static NSData *nm_v2_mmap_read_file(const char *path) {
+@@ -48717,6 +48786,9 @@ static NSData *nm_v2_mmap_read_file(const char *path) {
          if (error) *error = nm_make_error(NM_V2_ERR_INVALID_ARG, @"metallib URL is nil");
          return nil;
      }
@@ -250,7 +260,7 @@ index a2e0ced..cb4acf9 100644
      NSData *data = [NSData dataWithContentsOfURL:url options:NSDataReadingMappedIfSafe error:error];
      if (!data && url.isFileURL && url.path.length > 0) {
          data = nm_v2_mmap_read_file(url.path.UTF8String);
-@@ -48135,6 +48210,9 @@ static Class nm_v2_metal_device_class(void) {
+@@ -53877,6 +53949,9 @@ static Class nm_v2_metal_device_class(void) {
      if (!port || !nm_check_publish_marker()) {
          return nil;
      }
@@ -260,7 +270,7 @@ index a2e0ced..cb4acf9 100644
      NMV2DeviceState *state = [[NMV2DeviceState alloc] initWithAcceleratorPort:port];
      if (!state) {
          return nil;
-@@ -48151,6 +48229,9 @@ static Class nm_v2_metal_device_class(void) {
+@@ -53893,6 +53968,9 @@ static Class nm_v2_metal_device_class(void) {
      objc_setAssociatedObject(deviceObj, &kNMV2DeviceStateKey, state,
                               OBJC_ASSOCIATION_RETAIN_NONATOMIC);
      nm_v2_fill_base_limits(deviceObj);
@@ -351,7 +361,7 @@ index 0000000..a4642c3
 +#endif
 +#endif
 diff --git a/rust/metal-plan/src/resource.rs b/rust/metal-plan/src/resource.rs
-index 30ea1cb..df7dc7f 100644
+index c803465..e4c9fd1 100644
 --- a/rust/metal-plan/src/resource.rs
 +++ b/rust/metal-plan/src/resource.rs
 @@ -1278,6 +1278,11 @@ impl ResourceRegistry {
@@ -367,10 +377,10 @@ index 30ea1cb..df7dc7f 100644
      pub fn get_live(&self, token: NmResourceToken) -> Result<&ManagedResource, ResourceError> {
          let res = self
 diff --git a/rust/native-metal-v2-ffi/src/lib.rs b/rust/native-metal-v2-ffi/src/lib.rs
-index 662199a..358f07f 100644
+index f165a26..8f1a498 100644
 --- a/rust/native-metal-v2-ffi/src/lib.rs
 +++ b/rust/native-metal-v2-ffi/src/lib.rs
-@@ -7224,11 +7224,31 @@ pub extern "C" fn nm_v2_batch_has_write_to(
+@@ -7889,11 +7889,31 @@ pub extern "C" fn nm_v2_batch_has_write_to(
          {
              return 1;
          }

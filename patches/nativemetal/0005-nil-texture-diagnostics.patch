@@ -1,8 +1,8 @@
 diff --git a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
-index 5312f48..676ecad 100644
+index f65cfd6..8e04852 100644
 --- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
 +++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
-@@ -1481,7 +1481,7 @@ static os_log_t nm_v2_os_log(void) {
+@@ -1650,7 +1650,7 @@ static os_log_t nm_v2_os_log(void) {
  static void nm_v2_oslog_err(const char *fmt, ...) {
      static std::atomic<uint32_t> sOsLogCount{0};
      const uint32_t seq = sOsLogCount.fetch_add(1u, std::memory_order_relaxed);
@@ -11,14 +11,13 @@ index 5312f48..676ecad 100644
      char msg[512];
      va_list ap;
      va_start(ap, fmt);
-@@ -1492,6 +1492,81 @@ static void nm_v2_oslog_err(const char *fmt, ...) {
+@@ -1661,6 +1661,78 @@ static void nm_v2_oslog_err(const char *fmt, ...) {
      os_log(nm_v2_os_log(), "nmv2-err #%u: %{public}s", seq, msg);
  }
  
 +// Batch22 diagnostics: aggregate nil-texture refusals by (reason, mtlFmt, fourCC) so
-+// backboardd's QuartzCore "Failed to allocate MTLTexture from IOSurface" failures remain
-+// attributable (XR10 unsupported vs apple_bga_tiled_compressed vs iosurface_alloc_err)
-+// even after the per-process os_log error budget is spent.
++// backboardd/app QuartzCore "Failed to allocate MTLTexture from IOSurface" failures remain
++// attributable even after the per-process os_log error budget is spent.
 +struct NmV2NilTexStat {
 +    uint64_t key;
 +    const char *reason;
@@ -43,8 +42,6 @@ index 5312f48..676ecad 100644
 +    return h ? h : 1ULL;
 +}
 +
-+// Returns the running count for this exact (reason, mtlFmt, fourCC) tuple.
-+// Callers log only the first few occurrences per tuple and rely on the periodic summary.
 +static uint32_t nm_v2_note_nil_tex(const char *reason, uint32_t mtlFmt, uint32_t fourCC) {
 +    sNilTexTotal.fetch_add(1ULL, std::memory_order_relaxed);
 +    const uint64_t key = nm_v2_nil_tex_key(reason, mtlFmt, fourCC);
@@ -93,7 +90,7 @@ index 5312f48..676ecad 100644
  // Log each distinct (code, message) error once per process, so a refusal is visible even when the
  // client swallows the NSError (RenderBox, IconRendering, WebKit). Remembers up to 256 messages.
  static void nm_v2_note_error_once(const char *domain, NSInteger code, NSString *msg) {
-@@ -9101,10 +9176,12 @@ nmv2_ios_root_unlocked:
+@@ -10621,10 +10693,12 @@ nmv2_ios_root_unlocked:
                  rBud = self->_diagIoSurfaceRejBudget;
                  [self->_ioSurfaceRootCond unlock];
              }
@@ -107,7 +104,7 @@ index 5312f48..676ecad 100644
                     n,
                     (unsigned long long)ps.gmem_emitted,
                     (unsigned long long)ps.sysmem_emitted,
-@@ -9127,7 +9204,15 @@ nmv2_ios_root_unlocked:
+@@ -10647,7 +10721,15 @@ nmv2_ios_root_unlocked:
                     (unsigned long long)ncM,
                     (unsigned long long)transH,
                     (unsigned long long)transM,
@@ -124,7 +121,7 @@ index 5312f48..676ecad 100644
          }
      };
      if (!_ioSurfaceRootCond || !_liveIoSurfaceRoots || cpuTagDisabled) {
-@@ -40839,12 +40924,17 @@ static inline Class nm_v2_device_superclass(void) {
+@@ -45552,12 +45634,17 @@ static inline Class nm_v2_device_superclass(void) {
  
  static void nm_v2_log_nil_tex(const char *method, const char *reason,
                                MTLTextureDescriptor *desc, uint16_t nmFmt, int32_t rc,
@@ -145,7 +142,7 @@ index 5312f48..676ecad 100644
                      (unsigned)nmFmt,
                      (unsigned long)(desc ? desc.textureType : 0),
                      (unsigned long)(desc ? desc.width : 0),
-@@ -40854,11 +40944,12 @@ static void nm_v2_log_nil_tex(const char *method, const char *reason,
+@@ -45567,11 +45654,12 @@ static void nm_v2_log_nil_tex(const char *method, const char *reason,
                      (unsigned long)(desc ? desc.sampleCount : 0),
                      (unsigned long)(desc ? desc.storageMode : 0),
                      (unsigned long)(desc ? desc.usage : 0),
@@ -160,7 +157,7 @@ index 5312f48..676ecad 100644
                      (unsigned)nmFmt,
                      (unsigned long)(desc ? desc.textureType : 0),
                      (unsigned long)(desc ? desc.width : 0),
-@@ -40868,6 +40959,7 @@ static void nm_v2_log_nil_tex(const char *method, const char *reason,
+@@ -45581,6 +45669,7 @@ static void nm_v2_log_nil_tex(const char *method, const char *reason,
                      (unsigned long)(desc ? desc.sampleCount : 0),
                      (unsigned long)(desc ? desc.storageMode : 0),
                      (unsigned long)(desc ? desc.usage : 0),
@@ -168,32 +165,21 @@ index 5312f48..676ecad 100644
                      detail[0] ? " detail=" : "",
                      detail);
  }
-@@ -41903,18 +41995,18 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
-         nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "invalid_args", desc, 0, 0);
+@@ -46660,11 +46749,11 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
+         // NIR/IR3 CSC compute kernel directly from the FMT6_R8_G8B8_2PLANE_420_UNORM / FMT6_P010
+         // hardware descriptor ({Z, X, Y, W} swizzle per fd6_view.cc:46-68).
+         if ((desc.usage & (MTLTextureUsageRenderTarget | MTLTextureUsageShaderWrite)) != 0) {
+-            nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "ycbcr_csc_rw_unsupported", desc, ycbcrFmt, -1);
++            nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "ycbcr_csc_rw_unsupported", desc, ycbcrFmt, -1, nullptr, (uint32_t)surfFourCC, (uint32_t)plane, (uint32_t)planeCount);
+             return nil;
+         }
+ #if !NM_V2_HAS_AIR_COMPILER
+-        nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "ycbcr_csc_unsupported", desc, ycbcrFmt, -1);
++        nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "ycbcr_csc_unsupported", desc, ycbcrFmt, -1, nullptr, (uint32_t)surfFourCC, (uint32_t)plane, (uint32_t)planeCount);
          return nil;
+ #endif
      }
-+    const size_t planeCount = IOSurfaceGetPlaneCount(iosurface);
-+    const OSType surfFourCC = IOSurfaceGetPixelFormat(iosurface);
-     if (desc.sampleCount > 1) {
--        nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "msaa_iosurface_unsupported", desc, 0, 0);
-+        nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "msaa_iosurface_unsupported", desc, 0, 0,
-+                          nullptr, (uint32_t)surfFourCC, (uint32_t)plane, (uint32_t)planeCount);
-         return nil;
-     }
--
--    const size_t planeCount = IOSurfaceGetPlaneCount(iosurface);
-     if ((planeCount == 0 && plane != 0) || (planeCount > 0 && plane >= planeCount)) {
--        nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "plane_oob", desc, 0, (int32_t)plane);
-+        nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "plane_oob", desc, 0, (int32_t)plane,
-+                          nullptr, (uint32_t)surfFourCC, (uint32_t)plane, (uint32_t)planeCount);
-         return nil;
-     }
--
--    const OSType surfFourCC = IOSurfaceGetPixelFormat(iosurface);
-     uint16_t ycbcrFmt = NM_FMT_NONE;
-     if (planeCount == 2 && plane == 0) {
-         if (surfFourCC == 0x34323076u /* '420v' */) ycbcrFmt = NM_FMT_YCBCR_420V;
-@@ -41937,7 +42029,7 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
+@@ -46673,7 +46762,7 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
      // upper bounds (stopping before any higher plane!) before creating views or shadow copies (#179.4, #510).
      const IOReturn lockRc = IOSurfaceLock(iosurface, kIOSurfaceLockReadOnly, nullptr);
      if (lockRc != kIOReturnSuccess) {
@@ -202,7 +188,7 @@ index 5312f48..676ecad 100644
          return nil;
      }
      void *surfBase = IOSurfaceGetBaseAddress(iosurface);
-@@ -42006,27 +42098,27 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
+@@ -46742,27 +46831,27 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
      }
      IOSurfaceUnlock(iosurface, kIOSurfaceLockReadOnly, nullptr);
      if (rejectAppleBga) {
@@ -235,7 +221,7 @@ index 5312f48..676ecad 100644
          return nil;
      }
  
-@@ -42035,12 +42127,12 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
+@@ -46771,12 +46860,12 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
      const uint64_t pageAlignedBase = ((uint64_t)surfAddr) & ~pageMask;
      const uint64_t headSlack = (uint64_t)surfAddr - pageAlignedBase;
      if ((uint64_t)allocSize > UINT64_MAX - headSlack - pageMask) {
@@ -250,7 +236,7 @@ index 5312f48..676ecad 100644
          return nil;
      }
      const uint64_t planeOffsetFromPage = (uint64_t)planeAddr - pageAlignedBase;
-@@ -42048,7 +42140,7 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
+@@ -46784,7 +46873,7 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
      const uint64_t rawPlaneBytes = (uint64_t)bpr * (uint64_t)planeHeight;
      const uint64_t planeBytes = (rawPlaneBytes <= planeRegionLimit) ? rawPlaneBytes : planeRegionLimit;
      if (planeBytes == 0) {
@@ -259,7 +245,7 @@ index 5312f48..676ecad 100644
          return nil;
      }
  
-@@ -42078,12 +42170,12 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
+@@ -46819,12 +46908,12 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
          if (!plane1Base || plane1Bpr == 0 || plane1Height == 0 ||
              (uintptr_t)plane1Base < surfAddr ||
              (uint64_t)plane1Bpr > UINT64_MAX / (uint64_t)plane1Height) {
@@ -274,7 +260,7 @@ index 5312f48..676ecad 100644
              return nil;
          }
          p1OffPage = (uint64_t)((uintptr_t)plane1Base) - pageAlignedBase;
-@@ -42091,7 +42183,7 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
+@@ -46832,7 +46921,7 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
          const uint64_t p1Raw = (uint64_t)plane1Bpr * (uint64_t)plane1Height;
          p1Bytes = (p1Raw <= p1Limit) ? p1Raw : p1Limit;
          if (p1Bytes == 0ULL) {
@@ -283,7 +269,7 @@ index 5312f48..676ecad 100644
              return nil;
          }
          uvW = (uint32_t)((desc.width + 1u) / 2u);
-@@ -42146,7 +42238,7 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
+@@ -46888,7 +46977,7 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
              st->_diagShadowImportAttempts.fetch_add(1ULL, std::memory_order_relaxed);
              st->_diagShadowImportFails.fetch_add(1ULL, std::memory_order_relaxed);
          }
@@ -292,7 +278,7 @@ index 5312f48..676ecad 100644
          return nil;
      }
      size_t p0LastRowBytes = bpr;
-@@ -42159,7 +42251,7 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
+@@ -46901,7 +46990,7 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
                  st->_diagShadowImportAttempts.fetch_add(1ULL, std::memory_order_relaxed);
                  st->_diagShadowImportFails.fetch_add(1ULL, std::memory_order_relaxed);
              }
@@ -301,7 +287,7 @@ index 5312f48..676ecad 100644
              return nil;
          }
      }
-@@ -42174,7 +42266,7 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
+@@ -46916,7 +47005,7 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
                  st->_diagShadowImportAttempts.fetch_add(1ULL, std::memory_order_relaxed);
                  st->_diagShadowImportFails.fetch_add(1ULL, std::memory_order_relaxed);
              }
@@ -310,93 +296,146 @@ index 5312f48..676ecad 100644
              return nil;
          }
          effUvH = (uint32_t)reqUvH;
-@@ -42546,7 +42638,7 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
+@@ -47380,7 +47469,7 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
              }
          }
          if (!root && !p0NeedsShadow && !p1NeedsShadow) {
 -            nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "iosurface_alloc_err", desc, fmt, rootRc, st->_dev);
-+            nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "iosurface_alloc_err", desc, fmt, rootRc, st->_dev, surfFourCC, (uint32_t)plane, (uint32_t)planeCount);
++            nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "iosurface_alloc_err", desc, fmt, rootRc, st->_dev, (uint32_t)surfFourCC, (uint32_t)plane, (uint32_t)planeCount);
              return nil;
          }
          if (root) {
-@@ -42578,7 +42670,7 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
+@@ -47412,7 +47501,7 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
                                               fmt, (uint32_t)desc.width, (uint32_t)desc.height,
                                               (uint32_t)bpr, &activeInfo);
              if (viewRc != NM_V2_OK) {
 -                nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "iosurface_view_err", desc, fmt, viewRc, st->_dev);
-+                nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "iosurface_view_err", desc, fmt, viewRc, st->_dev, surfFourCC, (uint32_t)plane, (uint32_t)planeCount);
++                nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "iosurface_view_err", desc, fmt, viewRc, st->_dev, (uint32_t)surfFourCC, (uint32_t)plane, (uint32_t)planeCount);
                  [st _releaseIoSurfaceRoot:root];
                  return nil;
              }
-@@ -42591,7 +42683,7 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
+@@ -47425,7 +47514,7 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
                                                 plane1Fmt, uvW, effUvH, (uint32_t)plane1Bpr,
                                                 &plane1Info) != NM_V2_OK ||
                      plane1Info.token_id == 0 || plane1Info.gpu_va == 0ULL) {
 -                    nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "ycbcr_plane1_err", desc, fmt, -1);
-+                    nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "ycbcr_plane1_err", desc, fmt, -1, st->_dev, (uint32_t)surfFourCC, (uint32_t)plane, (uint32_t)planeCount);
++                    nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "ycbcr_plane1_err", desc, fmt, -1, nullptr, (uint32_t)surfFourCC, (uint32_t)plane, (uint32_t)planeCount);
                      nm_v2_resource_destroy(st->_dev, activeInfo.token_id, activeInfo.token_generation,
                                             activeInfo.token_kind, activeInfo.token_flags);
                      [st _releaseIoSurfaceRoot:root];
-@@ -42822,7 +42914,7 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
+@@ -47452,7 +47541,7 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
+                     nm_v2_resource_destroy(st->_dev, activeInfo.token_id, activeInfo.token_generation,
+                                            activeInfo.token_kind, activeInfo.token_flags);
+                     [st _releaseIoSurfaceRoot:root];
+-                    nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "ycbcr_csc_dst_alloc_err", desc, ycbcrFmt, dstRc, st->_dev);
++                    nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "ycbcr_csc_dst_alloc_err", desc, ycbcrFmt, dstRc, st->_dev, (uint32_t)surfFourCC, (uint32_t)plane, (uint32_t)planeCount);
+                     return nil;
+                 }
+                 st->_diagDirectIoSurfaceImports.fetch_add(1ULL, std::memory_order_relaxed);
+@@ -47493,7 +47582,7 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
+                 tex->_ycbcrCscValid = NO;
+                 nm_v2_init_swizzle_from_channels(desc.swizzle, tex->_swizzle);
+                 if (!nm_v2_dispatch_ycbcr_csc_if_needed(st, tex, NO)) {
+-                    nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "ycbcr_csc_init_dispatch_err", desc, ycbcrFmt, -1);
++                    nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "ycbcr_csc_init_dispatch_err", desc, ycbcrFmt, -1, nullptr, (uint32_t)surfFourCC, (uint32_t)plane, (uint32_t)planeCount);
+                     tex = nil;
+                     return nil;
+                 }
+@@ -47748,14 +47837,14 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
+             // tags without publisher ownership). Same-process publisher rotation untags, evicts,
+             // and emits "UBW0" cleanly.
+             if (hasUbwc4Tag) {
+-                nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "rot_ubwc_conflict", desc, fmt, NM_V2_ERR_INVALID_ARG);
++                nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "rot_ubwc_conflict", desc, fmt, NM_V2_ERR_INVALID_ARG, nullptr, (uint32_t)surfFourCC, (uint32_t)plane, (uint32_t)planeCount);
+                 return nil;
+             }
+             if (existingCompId != 0u) {
+                 uint64_t authGen = 0ULL;
+                 const uint32_t authId = nm_v2_auth_ubwc_companion_id(surfId, &authGen);
+                 if (authId != existingCompId) {
+-                    nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "rot_ubwc_conflict", desc, fmt, NM_V2_ERR_INVALID_ARG);
++                    nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "rot_ubwc_conflict", desc, fmt, NM_V2_ERR_INVALID_ARG, nullptr, (uint32_t)surfFourCC, (uint32_t)plane, (uint32_t)planeCount);
+                     return nil;
+                 }
+                 nm_v2_untag_ubwc_companion_id(iosurface, existingCompId, authGen);
+@@ -47967,7 +48056,7 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
          }
          if (!directRoot && ((!p0NeedsShadow) || (bindBiPlanarYCbCr && !p1NeedsShadow))) {
              st->_diagShadowImportFails.fetch_add(1ULL, std::memory_order_relaxed);
 -            nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "shadow_mixed_direct_err", desc, fmt, dRc, st->_dev);
-+            nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "shadow_mixed_direct_err", desc, fmt, dRc, st->_dev, surfFourCC, (uint32_t)plane, (uint32_t)planeCount);
++            nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "shadow_mixed_direct_err", desc, fmt, dRc, st->_dev, (uint32_t)surfFourCC, (uint32_t)plane, (uint32_t)planeCount);
              return nil;
          }
      }
-@@ -42846,7 +42938,7 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
+@@ -47992,7 +48081,7 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
                                                   outRc:&srRc];
          if (!p0ShadowRoot) {
              cleanupPartial();
 -            nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "shadow_p0_root_err", desc, fmt, srRc, st->_dev);
-+            nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "shadow_p0_root_err", desc, fmt, srRc, st->_dev, surfFourCC, (uint32_t)plane, (uint32_t)planeCount);
++            nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "shadow_p0_root_err", desc, fmt, srRc, st->_dev, (uint32_t)surfFourCC, (uint32_t)plane, (uint32_t)planeCount);
              return nil;
          }
          // Pass exact `shadowViewBytes` (shadowBpr * planeHeight, NOT page-rounded alloc size!) so
-@@ -42860,7 +42952,7 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
+@@ -48006,7 +48095,7 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
          if (vrc != NM_V2_OK || activeInfo.token_id == 0 || activeInfo.gpu_va == 0ULL) {
              cleanupPartial();
              st->_diagShadowImportFails.fetch_add(1ULL, std::memory_order_relaxed);
 -            nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "shadow_p0_view_err", desc, fmt, vrc, st->_dev);
-+            nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "shadow_p0_view_err", desc, fmt, vrc, st->_dev, surfFourCC, (uint32_t)plane, (uint32_t)planeCount);
++            nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "shadow_p0_view_err", desc, fmt, vrc, st->_dev, (uint32_t)surfFourCC, (uint32_t)plane, (uint32_t)planeCount);
              return nil;
          }
          activeGpuBpr = (NSUInteger)p0ShadowRoot->_shadowBpr;
-@@ -42877,7 +42969,7 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
+@@ -48023,7 +48112,7 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
          if (vrc != NM_V2_OK || activeInfo.token_id == 0 || activeInfo.gpu_va == 0ULL) {
              cleanupPartial();
              st->_diagShadowImportFails.fetch_add(1ULL, std::memory_order_relaxed);
 -            nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "shadow_p0_direct_view_err", desc, fmt, vrc, st->_dev);
-+            nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "shadow_p0_direct_view_err", desc, fmt, vrc, st->_dev, surfFourCC, (uint32_t)plane, (uint32_t)planeCount);
++            nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "shadow_p0_direct_view_err", desc, fmt, vrc, st->_dev, (uint32_t)surfFourCC, (uint32_t)plane, (uint32_t)planeCount);
              return nil;
          }
          activeGpuRo = ((directRoot->_gpuAccessMask & 2u) == 0u);
-@@ -42898,7 +42990,7 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
+@@ -48044,7 +48133,7 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
                                                       outRc:&sr1Rc];
              if (!p1ShadowRoot) {
                  cleanupPartial();
 -                nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "shadow_p1_root_err", desc, fmt, sr1Rc, st->_dev);
-+                nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "shadow_p1_root_err", desc, fmt, sr1Rc, st->_dev, surfFourCC, (uint32_t)plane, (uint32_t)planeCount);
++                nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "shadow_p1_root_err", desc, fmt, sr1Rc, st->_dev, (uint32_t)surfFourCC, (uint32_t)plane, (uint32_t)planeCount);
                  return nil;
              }
              const int32_t v1rc = nm_v2_resource_create_view(
-@@ -42909,7 +43001,7 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
+@@ -48055,7 +48144,7 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
              if (v1rc != NM_V2_OK || plane1Info.token_id == 0 || plane1Info.gpu_va == 0ULL) {
                  cleanupPartial();
                  st->_diagShadowImportFails.fetch_add(1ULL, std::memory_order_relaxed);
 -                nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "shadow_p1_view_err", desc, fmt, v1rc, st->_dev);
-+                nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "shadow_p1_view_err", desc, fmt, v1rc, st->_dev, surfFourCC, (uint32_t)plane, (uint32_t)planeCount);
++                nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "shadow_p1_view_err", desc, fmt, v1rc, st->_dev, (uint32_t)surfFourCC, (uint32_t)plane, (uint32_t)planeCount);
                  return nil;
              }
              activePlane1GpuBpr = (NSUInteger)p1ShadowRoot->_shadowBpr;
-@@ -42922,7 +43014,7 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
+@@ -48068,7 +48157,7 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
              if (v1rc != NM_V2_OK || plane1Info.token_id == 0 || plane1Info.gpu_va == 0ULL) {
                  cleanupPartial();
                  st->_diagShadowImportFails.fetch_add(1ULL, std::memory_order_relaxed);
 -                nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "shadow_p1_direct_view_err", desc, fmt, v1rc, st->_dev);
-+                nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "shadow_p1_direct_view_err", desc, fmt, v1rc, st->_dev, surfFourCC, (uint32_t)plane, (uint32_t)planeCount);
++                nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "shadow_p1_direct_view_err", desc, fmt, v1rc, st->_dev, (uint32_t)surfFourCC, (uint32_t)plane, (uint32_t)planeCount);
                  return nil;
              }
+         }
+@@ -48086,7 +48175,7 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
+             (uint32_t)desc.width, (uint32_t)desc.height, (uint32_t)logicalBpr, 0ULL, &dstRes);
+         if (dstRc != NM_V2_OK || dstRes.token_id == 0u || dstRes.gpu_va == 0ULL) {
+             cleanupPartial();
+-            nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "ycbcr_csc_shadow_dst_alloc_err", desc, ycbcrFmt, dstRc, st->_dev);
++            nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "ycbcr_csc_shadow_dst_alloc_err", desc, ycbcrFmt, dstRc, st->_dev, (uint32_t)surfFourCC, (uint32_t)plane, (uint32_t)planeCount);
+             return nil;
+         }
+         NMV2Texture *tex = [[NMV2Texture alloc] init];
+@@ -48129,7 +48218,7 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
+         tex->_ycbcrCscValid = NO;
+         nm_v2_init_swizzle_from_channels(desc.swizzle, tex->_swizzle);
+         if (!nm_v2_dispatch_ycbcr_csc_if_needed(st, tex, NO)) {
+-            nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "ycbcr_csc_shadow_init_dispatch_err", desc, ycbcrFmt, -1);
++            nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "ycbcr_csc_shadow_init_dispatch_err", desc, ycbcrFmt, -1, nullptr, (uint32_t)surfFourCC, (uint32_t)plane, (uint32_t)planeCount);
+             tex = nil;
+             return nil;
          }

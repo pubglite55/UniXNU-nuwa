@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Static checks for the nuwa GopFramebuffer@53f49cd and Adreno740@0bd6c5e patch series.
+"""Static checks for the nuwa GopFramebuffer@53f49cd and Adreno740@9bf91609 patch series.
 
 UniXNU@6a8a363 upstreamed the prior GopFramebuffer 0001-0009/0011-0015 and Adreno740 0001-0010
-correctness backports into GopFramebuffer@53f49cd and Adreno740@0bd6c5e. This gate verifies:
+correctness backports into GopFramebuffer@53f49cd and Adreno740@0bd6c5e, and nuwa advances
+Adreno740 to 9bf91609 (upstream IFPC/preempt/SMMU OOB hooks + UBWQ companion). This gate verifies:
   - nuwa's remaining deduplicated patches are present, LF-only, and carry required nuwa markers
     (iOS display attributes, DPU9 QSEED3.2 aspect-fit scaler + extern native_legacy_last_display_wait,
     120fps HW VBlank latch pacing, unmatched-surface global fence fallback, and Adreno740
@@ -66,20 +67,14 @@ GOP_UPSTREAM_MARKERS = (
     'native_legacy_relbuf_notify',
 )
 
+EXPECTED_ADRENO_REV = '9bf9160945029173f2c64a688f8caed8d74927c5'
 ADRENO_PATCHES = (
     '0001-default-import-rw-coherent-off.patch',
-    '0002-forgetvm-preempt-smmu-guard.patch',
 )
 ADRENO_PATCH_MARKERS = (
     'importRwCoherentEnabled',
     'gpu-import-rw-coherent',
     'uint32_t on=0;',
-    'preempt_.inFlight()',
-    'executedTable(&exec)',
-    'preempt_setup_.pages.smmu_cpu[i]',
-    'if(preempt_dead_)return;',
-    '!preemption() || preempt_dead_ || !preempt_.inFlight()',
-    'ring(0)->idle(clock,2000000)',
 )
 ADRENO_UPSTREAM_MARKERS = (
     'NativeAdrenoCleanInvalidate',
@@ -112,6 +107,12 @@ ADRENO_UPSTREAM_MARKERS = (
     'native_adreno_both_rings_fences',
     'native_adreno_scanout_released',
     'native_adreno_scanout_waits',
+    'NativeAdrenoGpuContextSetOobHooks',
+    'NativeAdrenoParamsScanoutCancelReturn',
+    'NativeAdrenoParamsUbwcCompanionState',
+    'preempt_dead_',
+    'ring(0)->idle(clock, 2000000)',
+    'UBWQ',
 )
 
 
@@ -133,12 +134,26 @@ def patch_text(directory, expected):
     return '\n'.join(parts)
 
 
-def find_repo(explicit, candidates):
+def git_head(repo):
+    res = subprocess.run(['git', '-C', str(repo), 'rev-parse', 'HEAD'],
+                         text=True, capture_output=True)
+    return res.stdout.strip() if res.returncode == 0 else ''
+
+
+def find_repo(explicit, candidates, expected_rev=None):
     if explicit:
-        return Path(explicit).resolve()
+        resolved = Path(explicit).resolve()
+        if expected_rev:
+            head = git_head(resolved)
+            require(head == expected_rev,
+                    f'{resolved} HEAD is {head or "<unknown>"}, expected {expected_rev}')
+        return resolved
     for cand in candidates:
         if (cand / '.git').exists():
-            return cand.resolve()
+            resolved = cand.resolve()
+            if expected_rev and git_head(resolved) != expected_rev:
+                continue
+            return resolved
     return None
 
 
@@ -169,7 +184,7 @@ def verify_sequential_apply(repo, directory, expected, markers):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--gop', type=Path, default=None, help='Optional GopFramebuffer@53f49cd checkout')
-    parser.add_argument('--adreno', type=Path, default=None, help='Optional Adreno740@0bd6c5e checkout')
+    parser.add_argument('--adreno', type=Path, default=None, help='Optional Adreno740@9bf91609 checkout')
     args = parser.parse_args()
 
     gop = patch_text('gopframebuffer', GOP_PATCHES)
@@ -198,7 +213,7 @@ def main():
     adreno_repo = find_repo(args.adreno, (
         ROOT.parent / 'UniXNU/drivers/Adreno740',
         ROOT.parents[1] / '.tmp/pc-Adreno740',
-    ))
+    ), expected_rev=EXPECTED_ADRENO_REV)
     if adreno_repo:
         verify_sequential_apply(adreno_repo, 'adreno740', ADRENO_PATCHES,
                                 ADRENO_PATCH_MARKERS + ADRENO_UPSTREAM_MARKERS)
@@ -213,8 +228,13 @@ def main():
             'NuwaPanelProbe.cpp standby wake wait state missing')
 
     workflow = (ROOT / '.github/workflows/package.yml').read_text(encoding='utf-8')
+    require('repository: UniXNU/Adreno740' in workflow and f'ref: {EXPECTED_ADRENO_REV}' in workflow,
+            f'.github/workflows/package.yml must pin UniXNU/Adreno740 at {EXPECTED_ADRENO_REV}')
     require('patches/adreno740/*.patch' in workflow and 'drivers/Adreno740 apply' in workflow,
             '.github/workflows/package.yml missing patches/adreno740 apply loop')
+    bitrise = (ROOT / 'bitrise.yml').read_text(encoding='utf-8')
+    require(f'ADRENO740_REV="{EXPECTED_ADRENO_REV}"' in bitrise,
+            f'bitrise.yml must pin ADRENO740_REV={EXPECTED_ADRENO_REV}')
     require('patches/gopframebuffer/*.patch' in workflow,
             '.github/workflows/package.yml missing patches/gopframebuffer apply loop')
     require('[ -e "$p" ] || continue' in workflow,

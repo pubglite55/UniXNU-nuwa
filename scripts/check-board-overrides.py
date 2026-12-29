@@ -36,11 +36,11 @@ def main():
     require(arch_page == 4096, f'[arch] page_size must be the explicit 4 KiB guard, got {arch_page!r}')
     base_args = board['payload']['kernel_args']
     base_cmdline = ' '.join(base_args)
-    require(len(base_cmdline) == 714, f'22G100 default kernel_args changed: {len(base_cmdline)} != 714 B')
+    require(len(base_cmdline) == 695, f'22G100 default kernel_args changed: {len(base_cmdline)} != 695 B')
     confirm_args = board['payload'].get('install', {}).get('confirm_args', [])
     confirm_cmdline = ' '.join(base_args + confirm_args)
-    require(len(confirm_cmdline) == 727,
-            f'22G100 default+confirm kernel_args changed: {len(confirm_cmdline)} != 727 B')
+    require(len(confirm_cmdline) == 708,
+            f'22G100 default+confirm kernel_args changed: {len(confirm_cmdline)} != 708 B')
     require(not any(arg.startswith('offline-') for arg in base_args),
             '22G100 default must not carry offline-* args; they live in PE_builtin_boot_args')
     require('sensors=1011' in base_args and 'sensors=371' not in base_args and 'sensors=115' not in base_args,
@@ -51,7 +51,8 @@ def main():
     require('gpu-preempt=1' not in base_args, '22G100 default must not pin gpu-preempt=1')
     require({'usb=2', 'aks-sls=3', 'log-sys=1', 'log-audio=1', 'charge-auth=0', 'cpufreq-boost-ms=350', 'cpufreq-frame-ms=180'} <= set(base_args),
             '22G100 default is missing required USB/audio baseline args')
-    require('wallpaper-freeze=1' in base_args, '22G100 default must keep wallpaper-freeze=1')
+    require('wallpaper-freeze=1' not in base_args,
+            '22G100 default must allow live dynamic wallpapers (wallpaper-freeze=1 stays opt-in)')
     require('fb-logical-w=1284' in base_args and 'fb-logical-h=2778' in base_args,
             '22G100 default fb-logical must stay 1284x2778')
 
@@ -66,7 +67,7 @@ def main():
         sizes[name] = size
         require(size < 1000, f'22G100 extra_entry {name} cmdline {size} B >= 1000 B')
     require(sizes['xnu-usb-debug'] == 711, f'22G100 xnu-usb-debug changed: {sizes["xnu-usb-debug"]} != 711 B')
-    require(sizes['xnu-ids'] == 725, f'22G100 xnu-ids changed: {sizes["xnu-ids"]} != 725 B')
+    require(sizes['xnu-ids'] == 706, f'22G100 xnu-ids changed: {sizes["xnu-ids"]} != 706 B')
 
     # The package.yml usb_debug rewrite swaps the default entry's usb=2 for the two qcom-usb args.
     require(base_args.count('usb=2') == 1, '22G100 default must carry exactly one usb=2 entry')
@@ -79,13 +80,13 @@ def main():
             usb_debug_args.append(arg)
     usb_debug_cmdline = ' '.join(usb_debug_args)
     sizes['usb_debug'] = len(usb_debug_cmdline)
-    require(len(usb_debug_cmdline) == 740,
-            f'22G100 usb_debug rewrite changed: {len(usb_debug_cmdline)} != 740 B')
+    require(len(usb_debug_cmdline) == 721,
+            f'22G100 usb_debug rewrite changed: {len(usb_debug_cmdline)} != 721 B')
     require(len(usb_debug_cmdline) < 1000, '22G100 usb_debug rewrite reaches the 1000 B command-line limit')
     usb_debug_confirm_cmdline = ' '.join(usb_debug_args + confirm_args)
     sizes['usb_debug+confirm'] = len(usb_debug_confirm_cmdline)
-    require(len(usb_debug_confirm_cmdline) == 753,
-            f'22G100 usb_debug+confirm rewrite changed: {len(usb_debug_confirm_cmdline)} != 753 B')
+    require(len(usb_debug_confirm_cmdline) == 734,
+            f'22G100 usb_debug+confirm rewrite changed: {len(usb_debug_confirm_cmdline)} != 734 B')
     require(len(usb_debug_confirm_cmdline) < 1000, '22G100 usb_debug+confirm reaches 1000 B limit')
     require('usb=2' not in usb_debug_args and {'qcom-usb-debug=1', 'qcom-usb-ctl=1'} <= set(usb_debug_args),
             '22G100 usb_debug rewrite must replace usb=2 with qcom-usb-debug=1 and qcom-usb-ctl=1')

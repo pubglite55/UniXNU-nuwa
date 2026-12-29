@@ -1,8 +1,8 @@
 diff --git a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
-index 5d4e8d7..f814a1a 100644
+index e5c2c77..de09be7 100644
 --- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
 +++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
-@@ -2450,6 +2450,62 @@ static inline BOOL nm_v2_is_replayd_proc(void) {
+@@ -2838,6 +2838,63 @@ static inline BOOL nm_v2_is_replayd_proc(void) {
      return sIsReplayd;
  }
  
@@ -11,11 +11,10 @@ index 5d4e8d7..f814a1a 100644
 +static std::atomic<uint32_t> gNuwaWallpaperGpuDraws{0u};
 +static std::atomic<uint32_t> gNuwaMercurySkipLogs{0u};
 +
-+// iOS 18 Poster / Wallpaper stability guard:
-+//   0 = normal process (SpringBoard, backboardd, PosterBoard, AppStore, user apps)
-+//   1 = iOS 18 *Poster* extension with wallpaper-freeze=1 (render Frame 1 on GPU, freeze subsequent frames)
-+//   2 = iOS 18 MercuryPosterExtension (bypass GPU submit to avoid Frame-1 SoC hard reboot unless
-+//       opted in via NUWA_MERCURY_GPU_ENABLE=1 or mercury-gpu=1; logs pass diagnostics for first 8 commits)
++// iOS 18 Poster / Wallpaper diagnostic guard (default OFF = full live GPU rendering):
++//   0 = normal live GPU rendering (default for all processes, including all *Poster* & MercuryPosterExtension)
++//   1 = opt-in freeze after first present when wallpaper-freeze=1 or NUWA_WALLPAPER_FREEZE=1 is set
++//   2 = opt-in skip GPU submit for MercuryPosterExtension when mercury-gpu=0 or NUWA_MERCURY_GPU_ENABLE=0 is set
 +static inline int nuwa_ios18_poster_guard_mode(void) {
 +    static int sMode = 0;
 +    static dispatch_once_t sOnce;
@@ -38,34 +37,36 @@ index 5d4e8d7..f814a1a 100644
 +        }
 +        if (strcmp(prog, "MercuryPosterExtension") == 0) {
 +            const char *envAllow = getenv("NUWA_MERCURY_GPU_ENABLE");
-+            const bool envOn = (envAllow && envAllow[0] == '1');
-+            const bool argOn = (haveBootArgs && strstr(args, "mercury-gpu=1") != nullptr);
-+            sMode = (envOn || argOn) ? 0 : 2;
-+            return;
++            const bool envOff = (envAllow && envAllow[0] == '0');
++            const bool argOff = (haveBootArgs && strstr(args, "mercury-gpu=0") != nullptr);
++            if (envOff || argOff) {
++                sMode = 2;
++                return;
++            }
 +        }
 +        const char *envFreeze = getenv("NUWA_WALLPAPER_FREEZE");
-+        if (envFreeze && envFreeze[0] == '0') {
-+            sMode = 0;
-+            return;
-+        }
 +        if (envFreeze && envFreeze[0] == '1') {
 +            sMode = 1;
 +            return;
 +        }
-+        if (haveBootArgs) {
-+            sMode = (strstr(args, "wallpaper-freeze=1") != nullptr) ? 1 : 0;
-+        } else {
-+            sMode = 1;
++        if (envFreeze && envFreeze[0] == '0') {
++            sMode = 0;
++            return;
 +        }
++        if (haveBootArgs && strstr(args, "wallpaper-freeze=1") != nullptr) {
++            sMode = 1;
++            return;
++        }
++        sMode = 0;
 +    });
 +    return sMode;
 +}
 +#endif
 +
- static inline int nm_v2_dpu_ubwc_scanout_mode(NmV2Device *dev) {
-     static const BOOL sEnvDisabled = []() {
-         const char *dis = getenv("NM_DISABLE_UBWC_SCANOUT");
-@@ -27123,6 +27179,22 @@ static BOOL nm_v2_cb_desc_arena_slice_fast(
+ #if NM_V2_HOST_TEST
+ static std::atomic<uint64_t> gNmV2DpuUbwcLastCheckNs{0ULL};
+ static std::atomic<int> gNmV2DpuUbwcCachedMode{0};
+@@ -29935,6 +29992,22 @@ static BOOL nm_v2_cb_desc_arena_slice_fast(
          [_pendingEventSignals removeAllObjects];
          [_pendingEventWaits removeAllObjects];
      }
@@ -88,7 +89,7 @@ index 5d4e8d7..f814a1a 100644
      if (nowSec-_gpuStartTime>0.25 && nm_v2_trace_dpu_ios()) {
          fprintf(stderr,"DPU_LONG_CB fence=%llu scheduled_ms=%.2f draws=%u dispatches=%u status=%d\n",
                  (unsigned long long)_fenceValue,(nowSec-_gpuStartTime)*1000.0,
-@@ -27445,10 +27517,41 @@ static BOOL nm_v2_cb_desc_arena_slice_fast(
+@@ -30259,10 +30332,41 @@ static BOOL nm_v2_cb_desc_arena_slice_fast(
          os_unfair_lock_unlock(&_cbArenaLocalLock);
          sharedArenaDirtyBos.swap(_sharedArenaDirtyBos);
      }
@@ -131,7 +132,7 @@ index 5d4e8d7..f814a1a 100644
          nm_v2_resources_mark_cpu_written_batch(st->_dev, sharedArenaDirtyBos.data(),
                                                 sharedArenaDirtyBos.size());
      }
-@@ -27482,7 +27585,7 @@ static BOOL nm_v2_cb_desc_arena_slice_fast(
+@@ -30296,7 +30400,7 @@ static BOOL nm_v2_cb_desc_arena_slice_fast(
  
      // D2-P0.3 / D2-P0.4 / #510: Execute any earlier ordered segments (split GPU batches, mid-CB
      // event waits, and deferred CPU blit fallbacks) strictly in program order BEFORE committing tail.
@@ -140,7 +141,7 @@ index 5d4e8d7..f814a1a 100644
          if (!st || !st->_dev) {
              hasExistingError = YES;
              commitRc = NM_V2_ERR_BACKEND;
-@@ -27729,7 +27832,7 @@ static BOOL nm_v2_cb_desc_arena_slice_fast(
+@@ -30549,7 +30653,7 @@ static BOOL nm_v2_cb_desc_arena_slice_fast(
      // A failed command buffer still advances the MTLEvent / MTLSharedEvent values its segments encoded
      // (signals only ever raise the value, so segments that already signalled are unaffected). Otherwise a
      // later encodeWaitForEvent: or another client's waitUntilSignaledValue: blocks until it times out.
@@ -149,7 +150,7 @@ index 5d4e8d7..f814a1a 100644
          NMV2_LOCK(self) {
              if (!_pendingEventSignals) _pendingEventSignals = [[NSMutableArray alloc] init];
              for (NMV2CmdSegment *seg in segs) {
-@@ -27740,7 +27843,7 @@ static BOOL nm_v2_cb_desc_arena_slice_fast(
+@@ -30560,7 +30664,7 @@ static BOOL nm_v2_cb_desc_arena_slice_fast(
          }
      }
  
@@ -158,7 +159,7 @@ index 5d4e8d7..f814a1a 100644
          (tailExplicitShadowSyncs.count > 0 || !tailDirectAccesses.empty())) {
          BOOL faulted = NO;
          if (![st _acquireShadowReservationsForEntries:tailExplicitShadowSyncs
-@@ -27774,7 +27877,7 @@ static BOOL nm_v2_cb_desc_arena_slice_fast(
+@@ -30594,7 +30698,7 @@ static BOOL nm_v2_cb_desc_arena_slice_fast(
          }
      }
  
@@ -167,7 +168,7 @@ index 5d4e8d7..f814a1a 100644
          NSError *uboErr = nil;
          if (![self _executeDeferredUboCopies:tailDeferredUboCopies
                                   deviceState:st
-@@ -27827,6 +27930,24 @@ static BOOL nm_v2_cb_desc_arena_slice_fast(
+@@ -30631,6 +30735,25 @@ static BOOL nm_v2_cb_desc_arena_slice_fast(
              _curBatchDirectAccesses.clear();
              _curBatchDeferredUboCopies = nil;
          }
@@ -186,9 +187,10 @@ index 5d4e8d7..f814a1a 100644
 +            _curBatchDeferredUboCopies = nil;
 +            _kernelEndTime = tSched;
 +            _gpuStartTime = tSched;
++            _gpuEndTime = tSched;
 +            _fenceValue = 0ULL;
 +            _status = MTLCommandBufferStatusScheduled;
 +        }
-     } else {
-         static const bool sLogAllSubmits = []() {
-             const char *e = getenv("NATIVE_METAL_LOG_ALL_SUBMITS");
+     } else if (!st || !st->_dev || !_batch) {
+         commitRc = NM_V2_ERR_BACKEND;
+         NMV2_LOCK(self) {

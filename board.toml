@@ -152,7 +152,6 @@
   "cpufreq-boost=1",
   "cpufreq-boost-ms=350",
   "cpufreq-frame-ms=180",
-  "wallpaper-freeze=1",
   "tu-autotune=0",
   "m2v-inline=0",
   "usb=2",

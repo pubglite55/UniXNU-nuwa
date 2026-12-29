@@ -1,6 +1,47 @@
+diff --git a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+index d385355..6b98815 100644
+--- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
++++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+@@ -45441,6 +45441,15 @@ static void nm_v2_log_nil_tex(const char *method, const char *reason,
+         nm_v2_log_nil_tex("newTextureWithDescriptor:", "invalid_dev_or_desc", desc, 0, 0);
+         return nil;
+     }
++#if !TARGET_OS_OSX && !defined(NM_V2_HOST_TEST)
++    extern MTLPixelFormat nuwaIos18PosterFormat(MTLPixelFormat);
++    const MTLPixelFormat posterFmt = nuwaIos18PosterFormat(desc.pixelFormat);
++    if (posterFmt != desc.pixelFormat) {
++        MTLTextureDescriptor *compatDesc = [desc copy];
++        compatDesc.pixelFormat = posterFmt;
++        return [self newTextureWithDescriptor:compatDesc];
++    }
++#endif
+     const NSUInteger reqSampleCount = desc.sampleCount ? desc.sampleCount : 1;
+     if (reqSampleCount != 1 && reqSampleCount != 2 && reqSampleCount != 4) {
+         nm_v2_log_nil_tex("newTextureWithDescriptor:", "unsupported_sample_count", desc, 0, 0);
+@@ -51651,10 +51660,16 @@ static NMV2Function *nm_v2_make_empty_depth_only_fs(id<MTLDevice> device) {
+     for (NSUInteger i = 0; i < 8; ++i) {
+         MTLRenderPipelineColorAttachmentDescriptor *ca = descriptor.colorAttachments[i];
+         if (!ca || ca.pixelFormat == MTLPixelFormatInvalid) continue;
+-        // Match the physical RGBA16Float storage used for all emulated XR10
+-        // render targets (552..555) when configuring GMEM and blending.
+-        const MTLPixelFormat physical = nm_v2_is_xr10_mtl_format(ca.pixelFormat)
+-            ? MTLPixelFormatRGBA16Float : ca.pixelFormat;
++        // Apply iOS 18 Poster XR10->BGRA8 fallback BEFORE checking nm_v2_is_xr10_mtl_format so
++        // Poster PSOs stay matched to BGRA8 CAMetalLayer drawables while non-Poster processes
++        // keep upstream 0-ULP FP16<->XR10 (552..555) rendering.
++        MTLPixelFormat reqFmt = ca.pixelFormat;
++#if !TARGET_OS_OSX && !defined(NM_V2_HOST_TEST)
++        extern MTLPixelFormat nuwaIos18PosterFormat(MTLPixelFormat);
++        reqFmt = nuwaIos18PosterFormat(reqFmt);
++#endif
++        const MTLPixelFormat physical = nm_v2_is_xr10_mtl_format(reqFmt)
++            ? MTLPixelFormatRGBA16Float : reqFmt;
+         const uint16_t mapped = nm_v2_map_mtl_pixel_format((uint64_t)physical);
+         if (mapped == NM_FMT_NONE) {
+             nm_v2_oslog_err("newRenderPSO -> nil (unsupported color[%lu] mtlFmt=%lu vs=%s fs=%s)",
 diff --git a/objc/NativeAdrenoMetalV2/NuwaIos18Compat.mm b/objc/NativeAdrenoMetalV2/NuwaIos18Compat.mm
 new file mode 100644
-index 0000000..62c8bf7
+index 0000000..983cd3b
 --- /dev/null
 +++ b/objc/NativeAdrenoMetalV2/NuwaIos18Compat.mm
 @@ -0,0 +1,1250 @@
@@ -1526,38 +1567,3 @@ index 0000000..8de4c84
 +!30 = !{ptr @scanout_opaque_scale, !10, !31}
 +!31 = !{!12, !13, !25, !32, !16}
 +!32 = !{i32 3, !"air.buffer", !"air.buffer_size", i32 16, !"air.location_index", i32 4, i32 1, !"air.read", !"air.address_space", i32 2, !"air.arg_type_size", i32 16, !"air.arg_type_align_size", i32 16, !"air.arg_type_name", !"uint4", !"air.arg_name", !"q"}
-diff --git a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
---- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
-+++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
-@@ -40766,6 +40766,17 @@
-         return texture;
-     }
- 
-+#if !TARGET_OS_OSX && !defined(NM_V2_HOST_TEST)
-+    {
-+        extern MTLPixelFormat nuwaIos18PosterFormat(MTLPixelFormat);
-+        const MTLPixelFormat posterFmt = nuwaIos18PosterFormat(desc.pixelFormat);
-+        if (posterFmt != desc.pixelFormat) {
-+            MTLTextureDescriptor *compatDesc = [desc copy];
-+            compatDesc.pixelFormat = posterFmt;
-+            return [self newTextureWithDescriptor:compatDesc];
-+        }
-+    }
-+#endif
-     if (nm_v2_is_pvrtc_mtl_format(desc.pixelFormat) && sampleCount == 1) {
-         MTLTextureDescriptor *backedDesc = [desc copy];
-         backedDesc.pixelFormat = nm_v2_pvrtc_is_srgb(desc.pixelFormat)
-@@ -46343,8 +46354,12 @@
-         if (!ca || ca.pixelFormat == MTLPixelFormatInvalid) continue;
-         // Match the storage used for both compositor scratch targets and
-         // approved display surfaces when configuring GMEM and blending.
--        const MTLPixelFormat physical = nm_v2_xr10::usesFP16(ca.pixelFormat)
-+        MTLPixelFormat physical = nm_v2_xr10::usesFP16(ca.pixelFormat)
-             ? MTLPixelFormatRGBA16Float : ca.pixelFormat;
-+#if !TARGET_OS_OSX && !defined(NM_V2_HOST_TEST)
-+        extern MTLPixelFormat nuwaIos18PosterFormat(MTLPixelFormat);
-+        physical = nuwaIos18PosterFormat(physical);
-+#endif
-         const uint16_t mapped = nm_v2_map_mtl_pixel_format((uint64_t)physical);
-         if (mapped == NM_FMT_NONE) {
-             nm_v2_oslog_err("newRenderPSO -> nil (unsupported color[%lu] mtlFmt=%lu vs=%s fs=%s)",

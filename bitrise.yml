@@ -109,7 +109,7 @@ workflows:
                 cd "$BITRISE_SOURCE_DIR"
                 nm="$(mktemp -d)/NativeMetal"
                 git init -q "$nm"
-                git -C "$nm" fetch --depth 1 https://github.com/UniXNU/NativeMetal.git 7b8620cbd28a257d87d67d1ce3298dd4ad7f8911
+                git -C "$nm" fetch --depth 1 https://github.com/UniXNU/NativeMetal.git 46e522aa14d1ee44737b507b442fb0204e431352
                 git -C "$nm" checkout -q --detach FETCH_HEAD
                 for patch in "$PWD"/patches/nativemetal/*.patch; do
                   git -C "$nm" apply --check "$patch"
@@ -374,7 +374,8 @@ workflows:
                 cd "$BITRISE_SOURCE_DIR"
 
                 UNIXNU_REV="6a8a3639b16b2bae452034e3701b03d8d9a4b111"
-                NATIVEMETAL_REV="7b8620cbd28a257d87d67d1ce3298dd4ad7f8911"
+                NATIVEMETAL_REV="46e522aa14d1ee44737b507b442fb0204e431352"
+                ADRENO740_REV="9bf9160945029173f2c64a688f8caed8d74927c5"
                 AKS_FALLBACK_REV="f08daaacce161c5eb462c5fc29fc3aded248e1a9"
 
                 rm -rf UniXNU uefi-nuwa
@@ -400,6 +401,12 @@ workflows:
                 git -C drivers/NativeMetal remote add origin https://github.com/UniXNU/NativeMetal.git
                 git -C drivers/NativeMetal fetch --depth 1 origin "$NATIVEMETAL_REV"
                 git -C drivers/NativeMetal checkout --detach FETCH_HEAD
+
+                rm -rf drivers/Adreno740
+                git init drivers/Adreno740
+                git -C drivers/Adreno740 remote add origin https://github.com/UniXNU/Adreno740.git
+                git -C drivers/Adreno740 fetch --depth 1 origin "$ADRENO740_REV"
+                git -C drivers/Adreno740 checkout --detach FETCH_HEAD
 
                 for p in ../device/unixnu-patches/*.patch; do
                   [ -e "$p" ] || continue
@@ -469,8 +476,9 @@ workflows:
 
                 UNIXNU_SHA="$(git -C UniXNU rev-parse --short=12 HEAD)"
                 NATIVEMETAL_SHA="$(git -C UniXNU/drivers/NativeMetal rev-parse --short=12 HEAD)"
+                ADRENO740_SHA="$(git -C UniXNU/drivers/Adreno740 rev-parse --short=12 HEAD)"
                 UEFI_SHA="$(git -C uefi-nuwa rev-parse --short=12 HEAD)"
-                echo "pins: unixnu=${UNIXNU_SHA} nativemetal=${NATIVEMETAL_SHA} uefi=${UEFI_SHA}"
+                echo "pins: unixnu=${UNIXNU_SHA} nativemetal=${NATIVEMETAL_SHA} adreno740=${ADRENO740_SHA} uefi=${UEFI_SHA}"
 
                 ls -d /Applications/Xcode*.app || true
                 if [ "$OS_PROFILE" = "ios-27.0.1-24A446" ]; then

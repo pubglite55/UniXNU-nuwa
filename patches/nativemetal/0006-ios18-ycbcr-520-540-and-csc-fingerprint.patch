@@ -1,0 +1,277 @@
+diff --git a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+index 8e04852..e5c2c77 100644
+--- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
++++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+@@ -12655,6 +12655,7 @@ static void nm_v2_register_spi_protocols(void);
+     uint32_t _ycbcrCscPlane0Stride;
+     uint32_t _ycbcrCscPlane1Stride;
+     uint32_t _ycbcrCscLastSeed;
++    uint64_t _ycbcrCscLastSampleHash;
+     BOOL _ycbcrCscValid;
+     // v546: GPU YCbCr->RGB backing for Apple single-plane YCbCr formats (500..505).
+     NMV2Texture *_ycbcrSourceTex;
+@@ -15408,6 +15409,78 @@ static BOOL nm_v2_refresh_ycbcr_raw_shadow_plane(NMV2DeviceState *st,
+     return YES;
+ }
+ 
++// Fast (~0.3 us) sparse 24-word FNV-1a Y-luma content fingerprint for the Turnip pure-GPU
++// YCbCr CSC path so pooled CVPixelBuffer IOSurfaces updated in-place by hardware video decoders
++// (e.g. QcomIris VtHost direct DMA without incrementing IOSurfaceGetSeed) always refresh.
++static inline uint64_t nm_v2_ycbcr_csc_sample_hash(__unsafe_unretained NMV2Texture *tex) {
++    if (!tex || !tex->_iosurface || !tex->_desc) return 0ULL;
++    const uint64_t w = (uint64_t)tex->_desc.width;
++    const uint64_t h = (uint64_t)tex->_desc.height;
++    if (w < 16ULL || h == 0ULL) return 0ULL;
++    const uint64_t elemBytes = (tex->_ycbcrCscFmt == NM_FMT_YCBCR_P010) ? 2ULL : 1ULL;
++    const uint8_t *basePtr = nullptr;
++    uint64_t bpr = 0ULL;
++    uint64_t availBytes = 0ULL;
++    if (tex->_iosurfaceRoot && tex->_iosurfaceRoot->_pageAlignedBase != 0ULL &&
++        tex->_ycbcrCscPlane0Stride >= 16u &&
++        tex->_physRange.cpuBaseAddr >= tex->_iosurfaceRoot->_pageAlignedBase) {
++        const uint64_t off = tex->_physRange.cpuBaseAddr - tex->_iosurfaceRoot->_pageAlignedBase;
++        if (off < tex->_iosurfaceRoot->_totalPinBytes) {
++            basePtr = (const uint8_t *)(uintptr_t)tex->_physRange.cpuBaseAddr;
++            bpr = (uint64_t)tex->_ycbcrCscPlane0Stride;
++            availBytes = tex->_iosurfaceRoot->_totalPinBytes - off;
++        }
++    }
++    BOOL locked = NO;
++    if (!basePtr) {
++        if (IOSurfaceLock(tex->_iosurface, kIOSurfaceLockReadOnly, nullptr) != kIOReturnSuccess) {
++            return 0ULL;
++        }
++        locked = YES;
++        const size_t pc = IOSurfaceGetPlaneCount(tex->_iosurface);
++        void *p0 = (pc > 0u) ? IOSurfaceGetBaseAddressOfPlane(tex->_iosurface, 0u)
++                             : IOSurfaceGetBaseAddress(tex->_iosurface);
++        const size_t p0Bpr = (pc > 0u) ? IOSurfaceGetBytesPerRowOfPlane(tex->_iosurface, 0u)
++                                       : IOSurfaceGetBytesPerRow(tex->_iosurface);
++        const size_t p0H = (pc > 0u) ? IOSurfaceGetHeightOfPlane(tex->_iosurface, 0u)
++                                     : IOSurfaceGetHeight(tex->_iosurface);
++        if (p0 && p0Bpr >= 16u && p0H > 0u) {
++            basePtr = (const uint8_t *)p0;
++            bpr = (uint64_t)p0Bpr;
++            availBytes = bpr * (uint64_t)p0H;
++        }
++    }
++    uint64_t hash = 0ULL;
++    if (basePtr && bpr >= 16ULL) {
++        const uint64_t rowBytes = w * elemBytes;
++        const uint64_t effRow = (rowBytes <= bpr) ? rowBytes : bpr;
++        if (effRow >= 16ULL) {
++            const uint64_t x0 = ((effRow / 3ULL) & ~7ULL);
++            const uint64_t x1 = (((effRow * 2ULL) / 3ULL) & ~7ULL);
++            hash = 14695981039346656037ULL;
++            for (uint64_t r = 0; r < 12ULL; ++r) {
++                const uint64_t y = (h * (r + 1ULL)) / 13ULL;
++                const uint64_t o0 = y * bpr + x0;
++                const uint64_t o1 = y * bpr + x1;
++                if (o1 + 8ULL > availBytes) {
++                    hash = 0ULL;
++                    break;
++                }
++                uint64_t w0 = 0ULL, w1 = 0ULL;
++                memcpy(&w0, basePtr + o0, sizeof(w0));
++                memcpy(&w1, basePtr + o1, sizeof(w1));
++                hash ^= w0;
++                hash *= 1099511628211ULL;
++                hash ^= w1;
++                hash *= 1099511628211ULL;
++            }
++            if (hash == 0ULL && availBytes >= bpr * h) hash = 1ULL;
++        }
++    }
++    if (locked) IOSurfaceUnlock(tex->_iosurface, kIOSurfaceLockReadOnly, nullptr);
++    return hash;
++}
++
+ static BOOL nm_v2_dispatch_ycbcr_csc_if_needed(NMV2DeviceState *st,
+                                                __unsafe_unretained NMV2Texture *tex,
+                                                BOOL waitFence) {
+@@ -15419,7 +15492,9 @@ static BOOL nm_v2_dispatch_ycbcr_csc_if_needed(NMV2DeviceState *st,
+     {
+         std::lock_guard<std::mutex> dg(st->_ycbcrCscDispatchMu);
+         const uint32_t curSeed = IOSurfaceGetSeed(tex->_iosurface);
+-        if (tex->_ycbcrCscValid && tex->_ycbcrCscLastSeed == curSeed) {
++        const uint64_t curHash = nm_v2_ycbcr_csc_sample_hash(tex);
++        if (tex->_ycbcrCscValid && tex->_ycbcrCscLastSeed == curSeed &&
++            curHash != 0ULL && tex->_ycbcrCscLastSampleHash == curHash) {
+             if (!waitFence) return YES;
+         } else {
+             const uint32_t w = (uint32_t)tex->_desc.width;
+@@ -15642,6 +15717,7 @@ static BOOL nm_v2_dispatch_ycbcr_csc_if_needed(NMV2DeviceState *st,
+                 return NO;
+             }
+             tex->_ycbcrCscLastSeed = curSeed;
++            tex->_ycbcrCscLastSampleHash = curHash;
+             tex->_ycbcrCscValid = YES;
+             needWait = (waitFence && waitFenceVal != 0ULL);
+         }
+@@ -44334,6 +44410,15 @@ static void nm_v2_refresh_ycbcr_rgb_texture(NMV2Texture *tex, NMV2CommandBuffer
+     }
+ }
+ 
++static inline BOOL nm_v2_is_ycbcr_apple_rgb_fmt(uint64_t rawMtlFmt) {
++    // 500..505: Apple single-plane YCbCr formats; 520: iOS 18 YCBCR8_420_2P_sRGB (Live Photo / RenderBox).
++    return (rawMtlFmt >= 500u && rawMtlFmt <= 505u) || rawMtlFmt == 520u;
++}
++
++static inline BOOL nm_v2_is_ycbcr_srgb_mtl_fmt(uint64_t rawMtlFmt) {
++    return rawMtlFmt == 501u || rawMtlFmt == 520u;
++}
++
+ static NMV2Texture *nm_v2_wrap_ycbcr_rgb_texture(id<MTLDevice> devObj,
+                                                  NMV2DeviceState *st,
+                                                  MTLTextureDescriptor *desc,
+@@ -44345,8 +44430,10 @@ static NMV2Texture *nm_v2_wrap_ycbcr_rgb_texture(id<MTLDevice> devObj,
+     const uint32_t w = (uint32_t)desc.width;
+     const uint32_t h = (uint32_t)desc.height;
+     const BOOL isP010 = (ycbcrFmt == NM_FMT_YCBCR_P010);
++    const BOOL isSrgbView = (!isP010 && nm_v2_is_ycbcr_srgb_mtl_fmt((uint64_t)desc.pixelFormat));
+     const MTLPixelFormat rgbMtlFmt = isP010 ? MTLPixelFormatRGBA16Float : MTLPixelFormatRGBA8Unorm;
+-    const uint16_t rgbNmFmt = isP010 ? NM_FMT_RGBA16_FLOAT : NM_FMT_RGBA8_UNORM;
++    const uint16_t rgbNmFmt = isP010 ? NM_FMT_RGBA16_FLOAT
++                                     : (isSrgbView ? NM_FMT_RGBA8_UNORM_SRGB : NM_FMT_RGBA8_UNORM);
+ 
+     NMV2YcbcrRgbEntry *entry = nil;
+     if (surfId != 0u) {
+@@ -44370,7 +44457,7 @@ static NMV2Texture *nm_v2_wrap_ycbcr_rgb_texture(id<MTLDevice> devObj,
+         MTLTextureDescriptor *rgbDesc =
+             [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:rgbMtlFmt width:w height:h mipmapped:NO];
+         rgbDesc.storageMode = MTLStorageModeShared;
+-        rgbDesc.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
++        rgbDesc.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite | MTLTextureUsagePixelFormatView;
+         NMV2Texture *rgbTex = (NMV2Texture *)[devObj newTextureWithDescriptor:rgbDesc];
+         if (!rgbTex || rgbTex->_res.token_id == 0) {
+             return srcYcbcrTex;
+@@ -46734,13 +46821,18 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
+                  surfFourCC == 0x78663230u /* 'xf20' */) ycbcrFmt = NM_FMT_YCBCR_P010;
+     }
+     const uint64_t rawMtlFmt = (uint64_t)desc.pixelFormat;
+-    // Detect explicit bi-planar YCbCr request (invalid/Apple private YCbCr 500..505) vs explicit
+-    // single-plane R8/RG8 views (which AVFoundation/CoreAnimation also use on '420v'/'420f' IOSurfaces).
+-    // Formats 500..505 are wrapped by v546 nm_v2_wrap_ycbcr_rgb_texture() on both macOS and iOS
+-    // for exact BT.601/BT.709/BT.2020 GPU YCbCr->RGB conversion.
++    // Detect explicit bi-planar YCbCr request (invalid, Apple private YCbCr 500..505 & 520, or
++    // VideoStabilizationV2 540..548) vs explicit single-plane R8/RG8 views.
++    // Formats 500..505 and 520 use v546 GPU YCbCr->RGB when online MSL compilation is available,
++    // automatically falling back to pure-C++ NIR->IR3 Turnip CSC when MTLCompiler is blocked in
++    // strict iOS 18 App Store sandboxes so video textures never render black.
++    const BOOL isAppleYcbcrRgbFmt = nm_v2_is_ycbcr_apple_rgb_fmt(rawMtlFmt);
++    const BOOL isYcbcrSrgbFmt = nm_v2_is_ycbcr_srgb_mtl_fmt(rawMtlFmt);
+     const BOOL bindBiPlanarYCbCr =
+         (ycbcrFmt != NM_FMT_NONE) &&
+-        (rawMtlFmt == (uint64_t)MTLPixelFormatInvalid || (rawMtlFmt >= 500u && rawMtlFmt <= 505u));
++        (rawMtlFmt == (uint64_t)MTLPixelFormatInvalid ||
++         isAppleYcbcrRgbFmt ||
++         (rawMtlFmt >= 540u && rawMtlFmt <= 548u));
+     if (bindBiPlanarYCbCr) {
+         // Pure-GPU Mesa Turnip-standard 2-plane YCbCr -> BGRA8Unorm CSC (zero CPU pixel conversion):
+         // keep supportsYCBCRFormats/supportsExtendedYUVFormats == NO and reject writable usages so
+@@ -47522,18 +47614,23 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
+                 }
+             }
+ 
++            const BOOL useV546YcbcrDirect =
++                bindBiPlanarYCbCr && isAppleYcbcrRgbFmt &&
++                (nm_v2_get_ycbcr_to_rgb_pso((id<MTLDevice>)self, st) != nil);
+ #if NM_V2_HAS_AIR_COMPILER
+-            // Preserve macOS 500..505 cached RGBA16F/RGBA8 wrapper (nm_v2_wrap_ycbcr_rgb_texture)
+-            // which drains WindowServer's _rtSubmitExecutor before CSC and caches by surfId;
+-            // keep upstream Turnip CSC for MTLPixelFormatInvalid (iOS 27 camera/CoreVideo).
+-            if (bindBiPlanarYCbCr && !(rawMtlFmt >= 500u && rawMtlFmt <= 505u)) {
++            // Use v546 cached RGBA16F/RGBA8 wrapper for 500..505/520 when online MSL compile works;
++            // fall back cleanly to pure-C++ NIR->IR3 Turnip CSC when MTLCompiler is unavailable
++            // (strict iOS 18 sandboxes) or for MTLPixelFormatInvalid / 540..548.
++            if (bindBiPlanarYCbCr && !useV546YcbcrDirect) {
++                const uint16_t cscDstNmFmt = isYcbcrSrgbFmt ? NM_FMT_BGRA8_UNORM_SRGB : NM_FMT_BGRA8_UNORM;
++                const MTLPixelFormat cscDstMtlFmt = isYcbcrSrgbFmt ? MTLPixelFormatBGRA8Unorm_sRGB : MTLPixelFormatBGRA8Unorm;
+                 const uint64_t logicalBpr = ((uint64_t)desc.width * 4ULL + 63ULL) & ~63ULL;
+                 const uint64_t alignedLogH = ((uint64_t)desc.height + 3ULL) & ~3ULL;
+                 const uint64_t logicalBytes = logicalBpr * alignedLogH;
+                 const uint64_t allocBytes = (logicalBytes + pageMask) & ~pageMask;
+                 NmV2ResourceInfo dstRes{};
+                 const int32_t dstRc = nm_v2_resource_alloc_with_layout(
+-                    st->_dev, NM_RES_TEXTURE_2D, allocBytes, 4096u, NM_FMT_BGRA8_UNORM, NM_LAYOUT_LINEAR,
++                    st->_dev, NM_RES_TEXTURE_2D, allocBytes, 4096u, cscDstNmFmt, NM_LAYOUT_LINEAR,
+                     (uint32_t)desc.width, (uint32_t)desc.height, (uint32_t)logicalBpr, 0ULL, &dstRes);
+                 if (dstRc != NM_V2_OK || dstRes.token_id == 0u || dstRes.gpu_va == 0ULL) {
+                     nm_v2_resource_destroy(st->_dev, plane1Info.token_id, plane1Info.token_generation,
+@@ -47557,7 +47654,7 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
+                 tex->_physRange = effP0PhysRange;
+                 tex->_plane1PhysRange = p1PhysRange;
+                 MTLTextureDescriptor *outDesc = [desc copy];
+-                outDesc.pixelFormat = MTLPixelFormatBGRA8Unorm;
++                outDesc.pixelFormat = cscDstMtlFmt;
+                 outDesc.usage = MTLTextureUsageShaderRead;
+                 tex->_desc = outDesc;
+                 tex->_hwSampleCount = 1u;
+@@ -47570,7 +47667,7 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
+                 tex->_bytesPerRow = (NSUInteger)logicalBpr;
+                 tex->_bytesPerImage = (NSUInteger)logicalBytes;
+                 tex->_bufferOffset = 0u;
+-                tex->_nmPixelFormat = NM_FMT_BGRA8_UNORM;
++                tex->_nmPixelFormat = cscDstNmFmt;
+                 tex->_layout = NM_LAYOUT_LINEAR;
+                 tex->_gpuReadOnly = YES;
+                 tex->_isImmutableGpuRo = YES;
+@@ -47623,7 +47720,7 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
+                 tex->_nonNativeScanout = (!nativeSize && !nm_v2_is_window_server_proc());
+             }
+             nm_v2_init_swizzle_from_channels(desc.swizzle, tex->_swizzle);
+-            if (bindBiPlanarYCbCr && rawMtlFmt >= 500u && rawMtlFmt <= 505u) {
++            if (useV546YcbcrDirect) {
+                 return nm_v2_wrap_ycbcr_rgb_texture((id<MTLDevice>)self, st, desc, iosurface, ycbcrFmt, tex);
+             }
+             return tex;
+@@ -48163,15 +48260,20 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
+         }
+     }
+ 
++    const BOOL useV546YcbcrShadow =
++        bindBiPlanarYCbCr && isAppleYcbcrRgbFmt &&
++        (nm_v2_get_ycbcr_to_rgb_pso((id<MTLDevice>)self, st) != nil);
+ #if NM_V2_HAS_AIR_COMPILER
+-    if (bindBiPlanarYCbCr && !(rawMtlFmt >= 500u && rawMtlFmt <= 505u)) {
++    if (bindBiPlanarYCbCr && !useV546YcbcrShadow) {
++        const uint16_t cscDstNmFmt = isYcbcrSrgbFmt ? NM_FMT_BGRA8_UNORM_SRGB : NM_FMT_BGRA8_UNORM;
++        const MTLPixelFormat cscDstMtlFmt = isYcbcrSrgbFmt ? MTLPixelFormatBGRA8Unorm_sRGB : MTLPixelFormatBGRA8Unorm;
+         const uint64_t logicalBpr = ((uint64_t)desc.width * 4ULL + 63ULL) & ~63ULL;
+         const uint64_t alignedLogH = ((uint64_t)desc.height + 3ULL) & ~3ULL;
+         const uint64_t logicalBytes = logicalBpr * alignedLogH;
+         const uint64_t allocBytes = (logicalBytes + pageMask) & ~pageMask;
+         NmV2ResourceInfo dstRes{};
+         const int32_t dstRc = nm_v2_resource_alloc_with_layout(
+-            st->_dev, NM_RES_TEXTURE_2D, allocBytes, 4096u, NM_FMT_BGRA8_UNORM, NM_LAYOUT_LINEAR,
++            st->_dev, NM_RES_TEXTURE_2D, allocBytes, 4096u, cscDstNmFmt, NM_LAYOUT_LINEAR,
+             (uint32_t)desc.width, (uint32_t)desc.height, (uint32_t)logicalBpr, 0ULL, &dstRes);
+         if (dstRc != NM_V2_OK || dstRes.token_id == 0u || dstRes.gpu_va == 0ULL) {
+             cleanupPartial();
+@@ -48193,7 +48295,7 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
+         tex->_physRange = p0PhysRange;
+         tex->_plane1PhysRange = p1PhysRange;
+         MTLTextureDescriptor *outDesc = [desc copy];
+-        outDesc.pixelFormat = MTLPixelFormatBGRA8Unorm;
++        outDesc.pixelFormat = cscDstMtlFmt;
+         outDesc.usage = MTLTextureUsageShaderRead;
+         tex->_desc = outDesc;
+         tex->_hwSampleCount = 1u;
+@@ -48206,7 +48308,7 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
+         tex->_bytesPerRow = (NSUInteger)logicalBpr;
+         tex->_bytesPerImage = (NSUInteger)logicalBytes;
+         tex->_bufferOffset = 0u;
+-        tex->_nmPixelFormat = NM_FMT_BGRA8_UNORM;
++        tex->_nmPixelFormat = cscDstNmFmt;
+         tex->_layout = NM_LAYOUT_LINEAR;
+         tex->_gpuReadOnly = YES;
+         tex->_isImmutableGpuRo = YES;
+@@ -48258,7 +48360,7 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
+     if (tex->_xr10FP16) {
+         nm_v2_apply_xr10_alpha_swizzle(desc.pixelFormat, desc.swizzle, tex->_swizzle);
+     }
+-    if (bindBiPlanarYCbCr && rawMtlFmt >= 500u && rawMtlFmt <= 505u) {
++    if (useV546YcbcrShadow) {
+         return nm_v2_wrap_ycbcr_rgb_texture((id<MTLDevice>)self, st, desc, iosurface, ycbcrFmt, tex);
+     }
+     return tex;

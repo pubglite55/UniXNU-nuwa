@@ -105,6 +105,7 @@ extern "C" ShengGmuStatus ShengGmuBindMmio(ShengGmuMmio *, ShengGmuIo *) __attri
 extern "C" IOReturn NativeAdrenoGmuContextPayloads(NativeAdrenoGmuPayload out[5]) __attribute__((weak));
 extern "C" IOReturn NativeAdrenoGpuContextBringup(volatile uint8_t *, size_t, unsigned, unsigned, unsigned, unsigned, unsigned,
     unsigned, void (*)(uint32_t), NativeAdrenoGmuContextReport *) __attribute__((weak));
+extern "C" void NativeAdrenoGpuContextSetOobHooks(bool (*)(void *), void (*)(void *), void *) __attribute__((weak));
 extern "C" IOReturn NativeAdrenoGpuContextBuffers(NativeAdrenoGpuBuffer out[GpuBufferCount]) __attribute__((weak));
 extern "C" NativeAdrenoVm *NativeAdrenoGpuContextVm() __attribute__((weak));
 extern "C" unsigned NativeAdrenoGpuContextInputBits() __attribute__((weak));
@@ -459,6 +460,9 @@ void ifpcOobRelease(void *) {
     IOLockLock(gIfpc.lock);
     ifpcOobReleaseLocked();
     IOLockUnlock(gIfpc.lock);
+}
+bool ifpcOobAcquireBool(void *cookie) {
+    return ifpcOobAcquire(cookie) == 0;
 }
 // A paused governor owns just one vote. Resume cannot clear an IRQ, restart
 // or submitter's vote, and never toggles the guarded MMIO path off.
@@ -1965,6 +1969,9 @@ void gpuStart() {
     NativeAdrenoGmuContextReport &q = native_gpu_context;
     // Before the bring-up: owned BOs on the IO-coherent path are not write-combined (the mode applies once the coherence proof passes).
     {unsigned owned = 0; PE_parse_boot_argn("gpu-owned-coherent", &owned, sizeof owned); native_adreno_owned_coherent = owned ? 1 : 0;}
+    if (NativeAdrenoGpuContextSetOobHooks) {
+        NativeAdrenoGpuContextSetOobHooks(ifpcOobAcquireBool, ifpcOobRelease, nullptr);
+    }
     const IOReturn ctx = NativeAdrenoGpuContextBringup(reinterpret_cast<volatile uint8_t *>(gSmmuMap->getVirtualAddress()),
         kSmmuWindow, 0, 2, 0, 0, 1, 1, gpuCtxProgress, &q);
     // Q s<step> st<IOReturn> k<program>/<attach kit status> p<phase>e<enabled> r<route phase>v<verified> n<spans>
