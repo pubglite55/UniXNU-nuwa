@@ -19,6 +19,7 @@ EXPECTED_PATCHES = (
     '0005-nil-texture-diagnostics.patch',
     '0006-ios18-ycbcr-520-540-and-csc-fingerprint.patch',
     '0007-nuwa-ios18-wallpaper-guard-optin.patch',
+    '0008-ios18-gles-a740-coherency-color-and-bilinear-scanout.patch',
 )
 
 
@@ -419,6 +420,51 @@ def main():
         'gNuwaWallpaperFrozen',
     ):
         require(needle in t7_added, f'0007 missing expected token: {needle}')
+
+    t8 = patch_texts[EXPECTED_PATCHES[7]]
+    for required_file in (
+        'cpp/pm4-a740/src/ib_writer.cpp',
+        'objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm',
+        'objc/NativeAdrenoMetalV2/shaders/scanout_convert.ll',
+        'rust/native-metal-v2-ffi/src/lib.rs',
+    ):
+        require(f'diff --git a/{required_file} b/{required_file}' in t8,
+                f'0008 missing file hunk: {required_file}')
+    t8_added = '\n'.join(
+        ln[1:] for ln in t8.splitlines()
+        if ln.startswith('+') and not ln.startswith('+++')
+    )
+    t8_no_comments = '\n'.join(ln for ln in t8_added.splitlines() if not ln.lstrip().startswith('//'))
+    for forbidden in ('@synchronized', '@try', '@catch', '@throw'):
+        require(forbidden not in t8_no_comments, f'0008 must not contain {forbidden}')
+    for needle in (
+        'OpenGLES.framework/libGLVMPlugin.dylib',
+        '/usr/lib/libLLVM.dylib',
+        'oglCodeGenServiceInitialize',
+        'oglCodeGenServiceGenerateIR',
+        'GLIR codegen ios18 fallback unavailable',
+        'NATIVE_METAL_DISABLE_FAST_CLEAR_SYNC',
+        'NATIVE_METAL_DISABLE_CS_TEX_UCHE',
+        'disable_cs_tex_uche',
+        'disable_fast_clear_sync',
+        'staging BO; A2D takes the x/y origins',
+        '_stagedTiledCopyFromTexture:s',
+        'nm_v2_xr10_is_2p_a8',
+        '(uint64_t)fmt == 550ULL',
+        'mtlFmt == 551u',
+        'nm_v2_b3a8_alpha_plane',
+        'nm_v2_shadow_b3a8_alpha_plane',
+        'alphaPlane',
+        'rawMtlFmt == 520u;',
+        'BOOL forceUpload',
+        'tex->_iosurfaceRoot->_res.token_id, 0u, 0u',
+        '550 => PixelFormat::Rgba16Float as u16',
+        '551 => PixelFormat::Rgba16Float as u16',
+        '2x2 bilinear',
+        '%w00 = mul i32',
+        '%sx0 = select i1',
+    ):
+        require(needle in t8_added, f'0008 missing expected token: {needle}')
 
     board = tomllib.loads((ROOT / 'board.toml').read_text(encoding='utf-8'))
     require(board['payload']['runtime'].get('gpu_backend') == 'native',

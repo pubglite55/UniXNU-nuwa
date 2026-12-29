@@ -1,0 +1,1048 @@
+diff --git a/cpp/pm4-a740/src/ib_writer.cpp b/cpp/pm4-a740/src/ib_writer.cpp
+index 81ea117..0a16432 100644
+--- a/cpp/pm4-a740/src/ib_writer.cpp
++++ b/cpp/pm4-a740/src/ib_writer.cpp
+@@ -1233,11 +1233,17 @@ NmEmitStatus IbWriter::emit_a740_sysmem_pre_ds_clear_sync() {
+ }
+ 
+ NmEmitStatus IbWriter::emit_a740_sysmem_clear_sync(bool color_cleared, bool ds_cleared) {
+-    static const bool sDisableFastClearSync = []() {
++    // Default fast clear sync off on A740: skipping CCU_RESOLVE_CLEAN / CACHE_CLEAN /
++    // CACHE_INVALIDATE7 while clearing NM_DIRTY_BLIT_CACHE caused Chrome 159 top-bar/text snow on
++    // hardware (opt back in explicitly via NATIVE_METAL_DISABLE_FAST_CLEAR_SYNC=0); keep A750 unchanged.
++    static const int sFastClearSyncOv = []() -> int {
+         const char *e = getenv("NATIVE_METAL_DISABLE_FAST_CLEAR_SYNC");
+-        return e && e[0] != '\0' && e[0] != '0';
++        if (!e || e[0] == '\0') return -1;
++        return (e[0] != '0') ? 1 : 0;
+     }();
+-    if (sDisableFastClearSync || fast_sync_disabled()) {
++    const bool disable_fast_clear_sync =
++        (sFastClearSyncOv >= 0) ? (sFastClearSyncOv != 0) : !is_a750();
++    if (disable_fast_clear_sync || fast_sync_disabled()) {
+         if (ds_cleared) {
+             const auto ev_z = CP_EVENT_WRITE7_0(
+                 .event = CCU_CLEAN_DEPTH, .write_src = EV_WRITE_USER_32B, .write_dst = EV_DST_RAM);
+@@ -1520,10 +1526,16 @@ NmEmitStatus IbWriter::emit_a740_barrier_ex(bool flush_writes, bool invalidate_r
+     //   bit 5 (32u):  pure_tex_no_cche (A750 local)
+     //   bit 6 (64u):  INDIRECT_READ (CACHE_CLEAN-only on indirect CS)
+     //   bit 7 (128u): is_explicit_untracked (untracked explicit memoryBarrierWithScope)
+-    static const bool sDisableCsTexUche = []() {
++    // On Adreno 740, skipping CACHE_CLEAN + CACHE_INVALIDATE7 on shader->shader texture barriers
++    // (emitting WFI + CP_CCHE_INVALIDATE only) leaves stale TPL1/UCHE texture lines across
++    // WindowServer BlurStateCompute -> CASDFLayer passes on macOS 27.3. Default disabled on A740
++    // (opt back in explicitly via NATIVE_METAL_DISABLE_CS_TEX_UCHE=0); keep A750 unchanged.
++    static const int sCsTexUcheOv = []() -> int {
+         const char *e = getenv("NATIVE_METAL_DISABLE_CS_TEX_UCHE");
+-        return e && e[0] != '\0' && e[0] != '0';
++        if (!e || e[0] == '\0') return -1;
++        return (e[0] != '0') ? 1 : 0;
+     }();
++    const bool disable_cs_tex_uche = (sCsTexUcheOv >= 0) ? (sCsTexUcheOv != 0) : !is_a750();
+     static const bool sDisableShaderUcheFastSync = []() {
+         const char *e = getenv("NATIVE_METAL_DISABLE_SHADER_UCHE_FAST_SYNC");
+         return e && e[0] != '\0' && e[0] != '0';
+@@ -1576,7 +1588,7 @@ NmEmitStatus IbWriter::emit_a740_barrier_ex(bool flush_writes, bool invalidate_r
+            (((resource_hints & 8u) != 0u) &&
+             heap_ok_for_sp && (!dirty_non_buf || allow_a740_ubwc_uche)) ||
+            (((resource_hints & 16u) != 0u) && !dirty_non_buf))) ||
+-         (!sDisableCsTexUche &&
++         (!disable_cs_tex_uche &&
+           ((((resource_hints & 1u) != 0u) && ((resource_hints & 8u) == 0u) && tex_ccu_ok_for_sp) ||
+            (!is_a750() && heap_ok_for_sp && ((resource_hints & 8u) != 0u)))));
+     if (cs_to_cs_buf) {
+diff --git a/cpp/pm4-a740/tests/pm4_a740_test.cpp b/cpp/pm4-a740/tests/pm4_a740_test.cpp
+index af012b2..5ca804d 100644
+--- a/cpp/pm4-a740/tests/pm4_a740_test.cpp
++++ b/cpp/pm4-a740/tests/pm4_a740_test.cpp
+@@ -14100,10 +14100,16 @@ void test_pr71_fastsync_a740_vsc_gate_and_etc2_astc() {
+         lim.emit_ib1_preamble = false;
+         lim.chip_id = NM_ADRENO740_CHIP_ID;
+ 
+-        // 1a. SYSMEM A2D color clear sync: CCU_CLEAN_COLOR + CCU_INVALIDATE_COLOR + WFI, 0 UCHE clean/inv.
++        const char *fcs_env = std::getenv("NATIVE_METAL_DISABLE_FAST_CLEAR_SYNC");
++        const bool fast_clear_disabled = !fcs_env || fcs_env[0] != '0';
++
++        // 1a. A740 SYSMEM A2D color clears use the full barrier unless fast clear sync is opted in.
+         {
+             nm::pm4::IbWriter w(lim);
+             assert(w.ensure_budget(64u, 0u, 0u, NM_IB_SEG_CONTAINS_RENDER_PASS) == NM_EMIT_OK);
++            w.clear_dirty_domains();
++            w.mark_dirty(nm::pm4::IbWriter::NM_DIRTY_CCU_COLOR |
++                         nm::pm4::IbWriter::NM_DIRTY_BLIT_CACHE);
+             assert(w.emit_a740_sysmem_clear_sync(true, false) == NM_EMIT_OK);
+             nm::pm4::SegmentedBatch b{};
+             assert(w.finish(b) == NM_EMIT_OK);
+@@ -14111,7 +14117,8 @@ void test_pr71_fastsync_a740_vsc_gate_and_etc2_astc() {
+             assert(count_events(b.words, static_cast<uint32_t>(CCU_INVALIDATE_COLOR)) == 1u);
+             assert(count_events(b.words, static_cast<uint32_t>(CCU_CLEAN_DEPTH)) == 0u);
+             assert(count_events(b.words, static_cast<uint32_t>(CACHE_FLUSH7)) == 0u);
+-            assert(count_events(b.words, static_cast<uint32_t>(CACHE_INVALIDATE7)) == 0u);
++            assert(count_events(b.words, static_cast<uint32_t>(CCU_RESOLVE_CLEAN)) == (fast_clear_disabled ? 1u : 0u));
++            assert(count_events(b.words, static_cast<uint32_t>(CACHE_INVALIDATE7)) == (fast_clear_disabled ? 1u : 0u));
+             assert(count_pkt7(b.words, CP_WAIT_FOR_IDLE) == 1u);
+         }
+ 
+@@ -14786,9 +14793,8 @@ void test_pr71_fastsync_a740_vsc_gate_and_etc2_astc() {
+             assert(count_pkt7(tail, CP_WAIT_FOR_IDLE) == 1u);
+         }
+ 
+-        // 1q. Clear-only SYSMEM pass -> COLOR_OUTPUT -> FRAGMENT barrier still emits
+-        //     CACHE_INVALIDATE7 (barrier_uche_invalidated_ remains false after sysmem_clear_sync)
+-        //     and keeps 0 CACHE_FLUSH7 (Turnip-compliant per Mesa tu_cmd_buffer.cc:5641-5698).
++        // 1q. The COLOR_OUTPUT -> FRAGMENT barrier only needs to invalidate UCHE and wait
++        //     if the preceding SYSMEM clear skipped those operations.
+         {
+             nm::pm4::IbWriter w(lim);
+             assert(w.ensure_budget(128u, 0u, 0u, NM_IB_SEG_CONTAINS_RENDER_PASS) == NM_EMIT_OK);
+@@ -14802,10 +14808,10 @@ void test_pr71_fastsync_a740_vsc_gate_and_etc2_astc() {
+             nm::pm4::SegmentedBatch b{};
+             assert(w.finish(b) == NM_EMIT_OK);
+             auto tail = slice_words(b.words, start_w);
+-            assert(count_events(tail, static_cast<uint32_t>(CACHE_INVALIDATE7)) == 1u);
++            assert(count_events(tail, static_cast<uint32_t>(CACHE_INVALIDATE7)) == (fast_clear_disabled ? 0u : 1u));
+             assert(count_events(tail, static_cast<uint32_t>(CACHE_FLUSH7)) == 0u);
+             assert(count_events(tail, static_cast<uint32_t>(CCU_CLEAN_COLOR)) == 0u);
+-            assert(count_pkt7(tail, CP_WAIT_FOR_IDLE) == 1u);
++            assert(count_pkt7(tail, CP_WAIT_FOR_IDLE) == (fast_clear_disabled ? 0u : 1u));
+         }
+ 
+         // 1r. End-to-end 2-pass SYSMEM: Pass 1 draw (dirty CCU Color) -> COLOR->COLOR WFI ->
+@@ -17361,7 +17367,7 @@ int main(int argc, char **argv) {
+             assert(br_hits == 2u && sc_hits == 3u);
+         }
+ 
+-        // 3. FastSync shader-to-shader (FRAGMENT -> COMPUTE) UCHE coherency without L2 wipe when CCU clean!
++        // 3. A740 shader-to-shader texture barriers invalidate UCHE unless Fast Path A is opted in.
+         {
+             const uint32_t cs_args[4] = {0u, 1u, 1u, 1u};
+             nm::pm4::IbLimits lim{};
+@@ -17377,7 +17383,10 @@ int main(int argc, char **argv) {
+                                           NM_STAGE_COMPUTE, 1u) == NM_EMIT_OK);
+             nm::pm4::SegmentedBatch out;
+             assert(w.finish(out) == NM_EMIT_OK);
+-            if (!fast_sync_disabled && !shader_uche_disabled) {
++            const char *cs_tex_env = std::getenv("NATIVE_METAL_DISABLE_CS_TEX_UCHE");
++            const bool a740_cs_tex_disabled =
++                (cs_tex_env && cs_tex_env[0] != '\0') ? (cs_tex_env[0] != '0') : true;
++            if (!fast_sync_disabled && !shader_uche_disabled && !a740_cs_tex_disabled) {
+                 assert(count_pkt7_br(out.words, static_cast<uint8_t>(CP_CCHE_INVALIDATE)) == 1u);
+                 assert(count_ev7_br(out.words, CACHE_INVALIDATE7) == 1u);
+                 assert(count_ev7_br(out.words, CACHE_FLUSH7) == 1u);
+@@ -17453,8 +17462,12 @@ int main(int argc, char **argv) {
+         };
+         const uint32_t cs_args[4] = {0u, 1u, 1u, 1u};
+ 
++        const char *cs_tex_env_bs = std::getenv("NATIVE_METAL_DISABLE_CS_TEX_UCHE");
++        const bool a740_cs_tex_disabled_bs =
++            (cs_tex_env_bs && cs_tex_env_bs[0] != '\0') ? (cs_tex_env_bs[0] != '0') : true;
+         // 1. A740 UBWC4 COMPUTE -> COMPUTE (res_hints = 1u | 2u) after pure SP UCHE/image write:
+-        //    takes Fast Path A (WFI + CP_CCHE_INVALIDATE, 0 extra CACHE_FLUSH7 / CACHE_INVALIDATE7).
++        //    defaults to full CACHE_CLEAN/INVALIDATE7 on A740 (CS texture Fast Path A opt-in via
++        //    NATIVE_METAL_DISABLE_CS_TEX_UCHE=0).
+         {
+             nm::pm4::IbLimits lim{};
+             lim.emit_ib1_preamble = false;
+@@ -17471,7 +17484,7 @@ int main(int argc, char **argv) {
+                                           NM_STAGE_COMPUTE, NM_STAGE_COMPUTE, 1u | 2u) == NM_EMIT_OK);
+             nm::pm4::SegmentedBatch out;
+             assert(w.finish(out) == NM_EMIT_OK);
+-            if (!fast_sync_disabled && !ubwc_uche_disabled) {
++            if (!fast_sync_disabled && !ubwc_uche_disabled && !a740_cs_tex_disabled_bs) {
+                 assert(count_pkt7_bs(out.words, static_cast<uint8_t>(CP_CCHE_INVALIDATE)) == 1u);
+                 assert(count_ev7_bs(out.words, CACHE_INVALIDATE7) == 1u);
+                 assert(count_ev7_bs(out.words, CACHE_FLUSH7) == 1u);
+@@ -17480,11 +17493,31 @@ int main(int argc, char **argv) {
+                 assert(count_ev7_bs(out.words, CACHE_INVALIDATE7) == 2u);
+             }
+         }
++        // 1b. A740 COMPUTE -> FRAGMENT texture barrier (res_hints = 1u | 32u) after NM_DIRTY_IMAGE_WRITE
++        //     (WindowServer BlurStateCompute -> CASDFLayer regression): MUST invalidate TPL1/UCHE.
++        {
++            nm::pm4::IbLimits lim{};
++            lim.emit_ib1_preamble = false;
++            lim.chip_id = NM_ADRENO740_CHIP_ID;
++            nm::pm4::IbWriter w(lim);
++            assert(w.ensure_budget(128, 0, 0, 0) == NM_EMIT_OK);
++            assert(w.emit_a740_barrier(true, true, true) == NM_EMIT_OK);
++            assert(w.emit_pkt7(CP_EXEC_CS, cs_args, 4) == NM_EMIT_OK);
++            w.mark_dirty(nm::pm4::IbWriter::NM_DIRTY_IMAGE_WRITE);
++            assert(w.emit_a740_barrier_ex(true, true, true,
++                                          NM_STAGE_COMPUTE, NM_STAGE_FRAGMENT, 1u | 32u) == NM_EMIT_OK);
++            nm::pm4::SegmentedBatch out;
++            assert(w.finish(out) == NM_EMIT_OK);
++            if (!fast_sync_disabled && a740_cs_tex_disabled_bs) {
++                assert(count_pkt7_bs(out.words, static_cast<uint8_t>(CP_CCHE_INVALIDATE)) == 0u);
++                assert(count_ev7_bs(out.words, CACHE_INVALIDATE7) == 2u);
++            }
++        }
+ 
+         // 2. Safety invariant:
+         //    2a. Untracked explicit barrier (bit 7 = 128u) with dirty CCU Color MUST clean CCU + invalidate UCHE
+         //        AND clear NM_DIRTY_CCU_COLOR (no deadlock!).
+-        //    2b. Hazard-tracked SP->SP barrier (bit 7 = 0) with unrelated dirty CCU Color takes Fast Path A
++        //    2b. With texture Fast Path A enabled, a tracked SP->SP barrier can skip unrelated dirty CCU Color
+         //        while preserving NM_DIRTY_CCU_COLOR so a subsequent COLOR_OUTPUT -> FRAGMENT barrier cleans it!
+         {
+             const bool hazard_sp_disabled = env_off("NATIVE_METAL_DISABLE_HAZARD_SP_FAST_SYNC");
+@@ -17517,7 +17550,7 @@ int main(int argc, char **argv) {
+             wh.mark_dirty(nm::pm4::IbWriter::NM_DIRTY_CCU_COLOR | nm::pm4::IbWriter::NM_DIRTY_IMAGE_WRITE);
+             assert(wh.emit_a740_barrier_ex(true, true, true,
+                                            NM_STAGE_COMPUTE, NM_STAGE_COMPUTE, 1u | 2u) == NM_EMIT_OK);
+-            if (!fast_sync_disabled && !ubwc_uche_disabled && !hazard_sp_disabled) {
++            if (!fast_sync_disabled && !ubwc_uche_disabled && !hazard_sp_disabled && !a740_cs_tex_disabled_bs) {
+                 // Fast Path A taken AND NM_DIRTY_CCU_COLOR preserved for unrelated RT!
+                 assert((wh.dirty_domains() & nm::pm4::IbWriter::NM_DIRTY_CCU_COLOR) != 0u);
+                 // Now unrelated RT is read by FRAGMENT (src=COLOR_OUTPUT) -> MUST clean CCU Color!
+@@ -17527,7 +17560,7 @@ int main(int argc, char **argv) {
+             }
+             nm::pm4::SegmentedBatch outh;
+             assert(wh.finish(outh) == NM_EMIT_OK);
+-            if (!fast_sync_disabled && !ubwc_uche_disabled && !hazard_sp_disabled) {
++            if (!fast_sync_disabled && !ubwc_uche_disabled && !hazard_sp_disabled && !a740_cs_tex_disabled_bs) {
+                 assert(count_pkt7_bs(outh.words, static_cast<uint8_t>(CP_CCHE_INVALIDATE)) == 1u);
+                 assert(count_ev7_bs(outh.words, CACHE_INVALIDATE7) == 2u); // 1 init + 1 COLOR_OUTPUT->FRAGMENT
+                 assert(count_ev7_bs(outh.words, CCU_CLEAN_COLOR) == 2u);   // 1 init + 1 COLOR_OUTPUT->FRAGMENT
+@@ -17731,7 +17764,7 @@ int main(int argc, char **argv) {
+ 
+         // 5. Stage-scoped Compute MTLFence (NM_CMD_SIGNAL_FENCE / NM_CMD_WAIT_FENCE with
+         //    inline_args[0]==0, inline_args[1]==COMPUTE|(COMPUTE<<32), inline_args[2]==1|2|128):
+-        //    hits Fast Path A (CP_CCHE_INVALIDATE, 0 CACHE_FLUSH7 / 0 CACHE_INVALIDATE7) on clean CCU!
++        //    emitter.cpp's direct-compute lookahead bypasses the cs_tex_uche decision in ib_writer.cpp.
+         {
+             const uint64_t as_gen = 995;
+             std::vector<NmResourceDescriptor> ress = {
+diff --git a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+index de09be7..828dab7 100644
+--- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
++++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+@@ -4389,12 +4389,15 @@ static inline BOOL nm_v2_is_xr10_mtl_format(MTLPixelFormat fmt) {
+     return fmt == MTLPixelFormatBGRA10_XR ||
+            fmt == MTLPixelFormatBGRA10_XR_sRGB ||
+            fmt == MTLPixelFormatBGR10_XR ||
+-           fmt == MTLPixelFormatBGR10_XR_sRGB;
++           fmt == MTLPixelFormatBGR10_XR_sRGB ||
++           (uint64_t)fmt == 550ULL /* MTLPixelFormatRGB10A8_2P_XR10 */ ||
++           (uint64_t)fmt == 551ULL /* MTLPixelFormatRGB10A8_2P_XR10_sRGB */;
+ }
+ 
+ static inline BOOL nm_v2_xr10_is_srgb(uint16_t mtlFmt) {
+     return mtlFmt == (uint16_t)MTLPixelFormatBGRA10_XR_sRGB ||
+-           mtlFmt == (uint16_t)MTLPixelFormatBGR10_XR_sRGB;
++           mtlFmt == (uint16_t)MTLPixelFormatBGR10_XR_sRGB ||
++           mtlFmt == 551u;
+ }
+ 
+ static inline BOOL nm_v2_xr10_has_alpha(uint16_t mtlFmt) {
+@@ -4402,6 +4405,10 @@ static inline BOOL nm_v2_xr10_has_alpha(uint16_t mtlFmt) {
+            mtlFmt == (uint16_t)MTLPixelFormatBGRA10_XR_sRGB;
+ }
+ 
++static inline BOOL nm_v2_xr10_is_2p_a8(uint16_t mtlFmt) {
++    return mtlFmt == 550u || mtlFmt == 551u;
++}
++
+ static inline uint32_t nm_v2_xr10_bytes_per_pixel(uint16_t mtlFmt) {
+     return nm_v2_xr10_has_alpha(mtlFmt) ? 8u : 4u;
+ }
+@@ -4409,7 +4416,8 @@ static inline uint32_t nm_v2_xr10_bytes_per_pixel(uint16_t mtlFmt) {
+ static inline void nm_v2_apply_xr10_alpha_swizzle(MTLPixelFormat mtlFmt,
+                                                   MTLTextureSwizzleChannels reqSwiz,
+                                                   uint8_t swiz[4]) {
+-    if (!nm_v2_xr10_has_alpha((uint16_t)mtlFmt) && reqSwiz.alpha == MTLTextureSwizzleAlpha) {
++    if (!nm_v2_xr10_has_alpha((uint16_t)mtlFmt) && !nm_v2_xr10_is_2p_a8((uint16_t)mtlFmt) &&
++        reqSwiz.alpha == MTLTextureSwizzleAlpha) {
+         swiz[3] = NM_A740_SWIZ_ONE;
+     }
+ }
+@@ -4419,6 +4427,7 @@ struct NMV2Xr10Luts {
+     uint16_t xr10SrgbToFp16[1024];
+     uint16_t fp16ToXr10Lin[65536];
+     uint16_t fp16ToXr10Srgb[65536];
++    uint16_t a8ToFp16[256];
+ };
+ 
+ static inline float nm_v2_xr10_ext_srgb_to_linear(float c) {
+@@ -4473,10 +4482,25 @@ static const NMV2Xr10Luts &nm_v2_xr10_luts(void) {
+             sLuts.fp16ToXr10Srgb[h] = isnan(f) ? 384u
+                 : nm_v2_xr10_float_to_raw10(nm_v2_xr10_linear_to_ext_srgb(f));
+         }
++        for (uint32_t a = 0; a < 256u; ++a) {
++            sLuts.a8ToFp16[a] = nm_v2_xr10_f32_to_fp16_bits((float)a / 255.0f);
++        }
+     });
+     return sLuts;
+ }
+ 
++static inline uint16_t nm_v2_xr10_a8_to_fp16(uint8_t a) {
++    return nm_v2_xr10_luts().a8ToFp16[a];
++}
++
++static inline uint8_t nm_v2_xr10_fp16_to_a8(uint16_t h) {
++    const float f = nm_v2_xr10_fp16_bits_to_f32(h);
++    if (!(f > 0.0f)) return 0u;
++    if (f >= 1.0f) return 255u;
++    const uint32_t q = (uint32_t)(f * 255.0f + 0.5f);
++    return (uint8_t)(q > 255u ? 255u : q);
++}
++
+ static inline void nm_v2_xr10_unpack_row(uint16_t *dstFp16,
+                                          const uint8_t *srcXr10,
+                                          size_t width,
+@@ -4540,13 +4564,21 @@ static inline void nm_v2_xr10_pack_row(uint8_t *dstXr10,
+ 
+ static void nm_v2_xr10_upload_plane(uint8_t *dstFp16, size_t dstBpr, size_t logW, size_t logH,
+                                     const uint8_t *srcXr10, size_t srcBpr, size_t physW, size_t physH,
+-                                    uint16_t xr10Fmt, uint8_t rotMode) {
++                                    uint16_t xr10Fmt, uint8_t rotMode,
++                                    const uint8_t *alphaPlane, size_t alphaBpr) {
+     if (!dstFp16 || !srcXr10 || logW == 0 || logH == 0) return;
+     const size_t dstRowBytes = logW * 8u;
+     if (rotMode == 0u) {
+         for (size_t y = 0; y < logH; ++y) {
+             uint8_t *dstRow = dstFp16 + y * dstBpr;
+             nm_v2_xr10_unpack_row((uint16_t *)dstRow, srcXr10 + y * srcBpr, logW, xr10Fmt);
++            if (alphaPlane) {
++                uint16_t *dstRow16 = (uint16_t *)dstRow;
++                const uint8_t *aRow = alphaPlane + y * alphaBpr;
++                for (size_t x = 0; x < logW; ++x) {
++                    dstRow16[x * 4u + 3u] = nm_v2_xr10_a8_to_fp16(aRow[x]);
++                }
++            }
+             if (dstBpr > dstRowBytes) {
+                 memset(dstRow + dstRowBytes, 0, dstBpr - dstRowBytes);
+             }
+@@ -4572,7 +4604,7 @@ static void nm_v2_xr10_upload_plane(uint8_t *dstFp16, size_t dstBpr, size_t logW
+                     dstRow[lx * 4u + 0u] = rgbLut[(v >> 20) & 0x3FFu];
+                     dstRow[lx * 4u + 1u] = rgbLut[(v >> 10) & 0x3FFu];
+                     dstRow[lx * 4u + 2u] = rgbLut[v & 0x3FFu];
+-                    dstRow[lx * 4u + 3u] = 0x3C00u;
++                    dstRow[lx * 4u + 3u] = alphaPlane ? nm_v2_xr10_a8_to_fp16(alphaPlane[py * alphaBpr + px]) : 0x3C00u;
+                 }
+             }
+             if (dstBpr > dstRowBytes) {
+@@ -4584,11 +4616,19 @@ static void nm_v2_xr10_upload_plane(uint8_t *dstFp16, size_t dstBpr, size_t logW
+ 
+ static void nm_v2_xr10_writeback_plane(uint8_t *dstXr10, size_t dstBpr, size_t physW, size_t physH,
+                                        const uint8_t *srcFp16, size_t srcBpr, size_t logW, size_t logH,
+-                                       uint16_t xr10Fmt, uint8_t rotMode) {
++                                       uint16_t xr10Fmt, uint8_t rotMode,
++                                       uint8_t *alphaPlane, size_t alphaBpr) {
+     if (!dstXr10 || !srcFp16 || logW == 0 || logH == 0) return;
+     if (rotMode == 0u) {
+         for (size_t y = 0; y < logH; ++y) {
+-            nm_v2_xr10_pack_row(dstXr10 + y * dstBpr, (const uint16_t *)(srcFp16 + y * srcBpr), logW, xr10Fmt);
++            const uint16_t *srcRow = (const uint16_t *)(srcFp16 + y * srcBpr);
++            nm_v2_xr10_pack_row(dstXr10 + y * dstBpr, srcRow, logW, xr10Fmt);
++            if (alphaPlane) {
++                uint8_t *aRow = alphaPlane + y * alphaBpr;
++                for (size_t x = 0; x < logW; ++x) {
++                    aRow[x] = nm_v2_xr10_fp16_to_a8(srcRow[x * 4u + 3u]);
++                }
++            }
+         }
+     } else {
+         const NMV2Xr10Luts &luts = nm_v2_xr10_luts();
+@@ -4610,9 +4650,12 @@ static void nm_v2_xr10_writeback_plane(uint8_t *dstXr10, size_t dstBpr, size_t p
+                 } else {
+                     uint32_t *d = (uint32_t *)(dstXr10 + py * dstBpr);
+                     d[px] = 0xC0000000u |
+-                            ((uint32_t)rgbLut[p[0]] << 20) |
+-                            ((uint32_t)rgbLut[p[1]] << 10) |
+-                            (uint32_t)rgbLut[p[2]];
++                        ((uint32_t)rgbLut[p[0]] << 20) |
++                        ((uint32_t)rgbLut[p[1]] << 10) |
++                        (uint32_t)rgbLut[p[2]];
++                }
++                if (alphaPlane) {
++                    alphaPlane[py * alphaBpr + px] = nm_v2_xr10_fp16_to_a8(p[3]);
+                 }
+             }
+         }
+@@ -4653,6 +4696,42 @@ static void nm_v2_xr10_writeback_plane(uint8_t *dstXr10, size_t dstBpr, size_t p
+ }
+ @end
+ 
++// 'b3a8' (RGB10A8_2P_XR10) plane 0 is BGR10_XR ('w30r', 4 bytes/pixel); plane 1 is A8.
++// Compute the 64B-row-aligned linear plane-1 base used when IOSurfaceGetBytesPerRowOfPlane(1)
++// is unavailable (macOS 27 reports 0 per plane).
++static uint8_t *nm_v2_b3a8_alpha_plane(const uint8_t *surfBase, size_t allocSize,
++                                       size_t physW, size_t physH, size_t *outBpr) {
++    if (!surfBase || !outBpr || physW == 0u || physH == 0u) return nullptr;
++    const uint64_t row0 = ((uint64_t)physW * 4ULL + 63ULL) & ~63ULL;
++    const uint64_t row1 = ((uint64_t)physW + 63ULL) & ~63ULL;
++    if (row0 > UINT64_MAX / (uint64_t)physH || row1 > UINT64_MAX / (uint64_t)physH) return nullptr;
++    const uint64_t plane0Bytes = row0 * (uint64_t)physH;
++    const uint64_t plane1Bytes = row1 * (uint64_t)physH;
++    if (plane0Bytes > (uint64_t)allocSize || plane1Bytes > (uint64_t)allocSize - plane0Bytes) return nullptr;
++    *outBpr = (size_t)row1;
++    return const_cast<uint8_t *>(surfBase) + plane0Bytes;
++}
++
++static uint8_t *nm_v2_shadow_b3a8_alpha_plane(NMV2IoSurfaceShadowRoot *r, const uint8_t *surfBase,
++                                               size_t allocSize, size_t *outBpr) {
++    if (!r || !r->_iosurface || !surfBase || !outBpr) return nullptr;
++    if (!nm_v2_xr10_is_2p_a8(r->_xr10MtlFormat) || r->_rotMode != 0u) return nullptr;
++    if (IOSurfaceGetPixelFormat(r->_iosurface) != 0x62336138u /* 'b3a8' */) return nullptr;
++    if (IOSurfaceGetPlaneCount(r->_iosurface) < 2u) return nullptr;
++    const size_t w = r->_physWidth, h = r->_planeHeight;
++    if (w == 0u || h == 0u) return nullptr;
++    void *p1 = IOSurfaceGetBaseAddressOfPlane(r->_iosurface, 1);
++    size_t bpr1 = IOSurfaceGetBytesPerRowOfPlane(r->_iosurface, 1);
++    if (p1 && bpr1 >= w && (uintptr_t)p1 >= (uintptr_t)surfBase) {
++        const uint64_t rel = (uint64_t)((uintptr_t)p1 - (uintptr_t)surfBase);
++        if (rel < (uint64_t)allocSize && (uint64_t)bpr1 <= ((uint64_t)allocSize - rel) / (uint64_t)h) {
++            *outBpr = bpr1;
++            return (uint8_t *)p1;
++        }
++    }
++    return nm_v2_b3a8_alpha_plane(surfBase, allocSize, w, h, outBpr);
++}
++
+ @implementation NMV2IoSurfaceShadowRoot
+ - (void)dealloc {
+     uint32_t destroyStatus = NM_V2_DESTROY_FREED;
+@@ -11179,11 +11258,15 @@ nmv2_ios_root_unlocked:
+                     const uint8_t *srcBase = (const uint8_t *)surfBase + r->_physRange.relOffset;
+                     uint8_t *dstBase = (uint8_t *)r->_res.cpu_ptr;
+                     if (r->_xr10MtlFormat != 0u) {
++                        size_t alphaBpr = 0u;
++                        const uint8_t *alphaBase = nm_v2_shadow_b3a8_alpha_plane(
++                            r, (const uint8_t *)surfBase, allocSize, &alphaBpr);
+                         nm_v2_xr10_upload_plane(dstBase, (size_t)r->_shadowBpr,
+                                                 (size_t)r->_shadowWidth, (size_t)r->_shadowHeight,
+                                                 srcBase, r->_origBpr,
+                                                 r->_physWidth, r->_planeHeight,
+-                                                r->_xr10MtlFormat, r->_rotMode);
++                                                r->_xr10MtlFormat, r->_rotMode,
++                                                alphaBase, alphaBpr);
+                     } else if (r->_rotMode != 0u) {
+                         nm_v2_rotate_upload_plane(dstBase, (size_t)r->_shadowBpr,
+                                                   (size_t)r->_shadowWidth, (size_t)r->_shadowHeight,
+@@ -11388,11 +11471,15 @@ nmv2_ios_root_unlocked:
+                 const uint8_t *srcBase = (const uint8_t *)r->_res.cpu_ptr;
+                 uint8_t *dstBase = (uint8_t *)surfBase + r->_physRange.relOffset;
+                 if (r->_xr10MtlFormat != 0u) {
++                    size_t alphaBpr = 0u;
++                    uint8_t *alphaBase = nm_v2_shadow_b3a8_alpha_plane(
++                        r, (const uint8_t *)surfBase, allocSize, &alphaBpr);
+                     nm_v2_xr10_writeback_plane(dstBase, r->_origBpr,
+                                                r->_physWidth, r->_planeHeight,
+                                                srcBase, (size_t)r->_shadowBpr,
+                                                (size_t)r->_shadowWidth, (size_t)r->_shadowHeight,
+-                                               r->_xr10MtlFormat, r->_rotMode);
++                                               r->_xr10MtlFormat, r->_rotMode,
++                                               alphaBase, alphaBpr);
+                 } else if (r->_rotMode != 0u) {
+                     nm_v2_rotate_writeback_plane(dstBase, r->_origBpr,
+                                                  r->_physWidth, r->_planeHeight,
+@@ -15415,11 +15502,12 @@ static uint8_t nm_v2_query_ycbcr_matrix(IOSurfaceRef iosurface, size_t width, si
+ 
+ static BOOL nm_v2_refresh_ycbcr_raw_shadow_plane(NMV2DeviceState *st,
+                                                  NMV2IoSurfaceShadowRoot *sr,
+-                                                 uint32_t curSeed) {
++                                                 uint32_t curSeed,
++                                                 BOOL forceUpload) {
+     if (!st || !st->_dev || !sr || !sr->_iosurface || !sr->_res.cpu_ptr) return NO;
+     BOOL needsUpload = NO;
+     [st->_shadowCond lock];
+-    needsUpload = (!sr->_shadowHasValidData || sr->_lastSyncedSeed != curSeed);
++    needsUpload = (forceUpload || !sr->_shadowHasValidData || sr->_lastSyncedSeed != curSeed);
+     [st->_shadowCond unlock];
+     if (!needsUpload) return YES;
+ 
+@@ -15572,11 +15660,11 @@ static BOOL nm_v2_dispatch_ycbcr_csc_if_needed(NMV2DeviceState *st,
+             }
+             // Refresh raw byte staging ONLY for unaligned planes (aligned planes are 100% zero-copy).
+             if (tex->_ycbcrCscP0ShadowRoot &&
+-                !nm_v2_refresh_ycbcr_raw_shadow_plane(st, tex->_ycbcrCscP0ShadowRoot, curSeed)) {
++                !nm_v2_refresh_ycbcr_raw_shadow_plane(st, tex->_ycbcrCscP0ShadowRoot, curSeed, YES)) {
+                 return NO;
+             }
+             if (tex->_ycbcrCscP1ShadowRoot &&
+-                !nm_v2_refresh_ycbcr_raw_shadow_plane(st, tex->_ycbcrCscP1ShadowRoot, curSeed)) {
++                !nm_v2_refresh_ycbcr_raw_shadow_plane(st, tex->_ycbcrCscP1ShadowRoot, curSeed, YES)) {
+                 return NO;
+             }
+ 
+@@ -15759,7 +15847,9 @@ static BOOL nm_v2_dispatch_ycbcr_csc_if_needed(NMV2DeviceState *st,
+             }
+             if (rc == NM_V2_OK) {
+                 if (tex->_iosurfaceRoot && tex->_iosurfaceRoot->_res.token_id != 0u) {
+-                    const NmV2ImportSeed seed{tex->_iosurfaceRoot->_res.token_id, curSeed, 0u};
++                    // Video decoders may rewrite YCbCr planes without bumping IOSurfaceGetSeed();
++                    // seed=0 forces the kernel impw cache clean for this CSC read.
++                    const NmV2ImportSeed seed{tex->_iosurfaceRoot->_res.token_id, 0u, 0u};
+                     rc = nm_v2_batch_commit_with_seeds(st->_dev, cscBatch, &seed, 1u, &waitFenceVal);
+                 } else {
+                     rc = nm_v2_batch_commit(st->_dev, cscBatch, &waitFenceVal);
+@@ -16545,6 +16635,77 @@ static const NMV2GlirCodegenAPI &nm_v2_glir_codegen_api(void) {
+             }
+         }
+ 
++        if (!sApi.llvmReady) {
++            // iOS 18.6.2 (22G100) has no versioned GPUCompiler libLLVM/libGLDPlugin; its
++            // OpenGLES.framework/libGLVMPlugin.dylib and /usr/lib/libLLVM.dylib provide
++            // the GLESIR codegen used by AppleMetalGLRenderer (bitcodeType == 3).
++            void *candGles = nullptr;
++            void *(*genGles)(void *, const void *, size_t) = nullptr;
++            const char *glesPaths[] = {
++                "/System/Library/Frameworks/OpenGLES.framework/libGLVMPlugin.dylib",
++                "/System/Library/Frameworks/OpenGL.framework/Libraries/libGLVMPlugin.dylib",
++            };
++            for (const char *glesPath : glesPaths) {
++                void *cand = dlopen(glesPath, RTLD_NOW | RTLD_LOCAL);
++                if (!cand) continue;
++                auto initFn = (void (*)(void))dlsym(cand, "oglCodeGenServiceInitialize");
++                auto gFn = (void *(*)(void *, const void *, size_t))dlsym(cand, "oglCodeGenServiceGenerateIR");
++                if (initFn && gFn) {
++                    initFn();
++                    candGles = cand;
++                    genGles = gFn;
++                    break;
++                }
++            }
++            if (!candGles) {
++                nm_v2_oslog_err("GLIR codegen ios18 fallback unavailable: libGLVMPlugin missing");
++            } else {
++                auto loadLlvm = [&](void *h) -> bool {
++                    if (!h) return false;
++                    auto ctxC = (void *(*)(void))dlsym(h, "LLVMContextCreate");
++                    auto wBC = (void *(*)(void *))dlsym(h, "LLVMWriteBitcodeToMemoryBuffer");
++                    auto bStart = (const char *(*)(void *))dlsym(h, "LLVMGetBufferStart");
++                    auto bSize = (size_t (*)(void *))dlsym(h, "LLVMGetBufferSize");
++                    auto dMB = (void (*)(void *))dlsym(h, "LLVMDisposeMemoryBuffer");
++                    auto dMod = (void (*)(void *))dlsym(h, "LLVMDisposeModule");
++                    auto dCtx = (void (*)(void))dlsym(h, "LLVMContextDispose");
++                    if (!ctxC || !wBC || !bStart || !bSize || !dMB || !dMod || !dCtx) return false;
++                    sApi.llvmCtxCreate = ctxC;
++                    sApi.llvmWriteBC = wBC;
++                    sApi.llvmBufStart = bStart;
++                    sApi.llvmBufSize = bSize;
++                    sApi.llvmDispMB = dMB;
++                    sApi.llvmDispMod = dMod;
++                    sApi.llvmDispCtx = dCtx;
++                    sApi.llvmGetFirstFn = (void *(*)(void *))dlsym(h, "LLVMGetFirstFunction");
++                    sApi.llvmGetNextFn = (void *(*)(void *))dlsym(h, "LLVMGetNextFunction");
++                    sApi.llvmIsDecl = (int (*)(void *))dlsym(h, "LLVMIsDeclaration");
++                    sApi.llvmGetName = (const char *(*)(void *))dlsym(h, "LLVMGetValueName");
++                    return YES;
++                };
++                void *llvmHandles[4] = { candGles, nullptr, nullptr, nullptr };
++                const char *llvmPaths[3] = {
++                    "/usr/lib/libLLVM.dylib",
++                    "/System/Library/PrivateFrameworks/GPUCompiler.framework/Libraries/libGPUCompilerImpl.dylib",
++                    "/System/Library/PrivateFrameworks/GPUCompiler.framework/Libraries/libGPUCompiler.dylib",
++                };
++                for (int i = 0; i < 4 && !sApi.llvmReady; ++i) {
++                    if (i > 0) llvmHandles[i] = dlopen(llvmPaths[i - 1], RTLD_NOW | RTLD_LOCAL);
++                    if (llvmHandles[i] && loadLlvm(llvmHandles[i])) {
++                        sApi.llvmReady = YES;
++                        hLlvm = llvmHandles[i];
++                    }
++                }
++                if (sApi.llvmReady) {
++                    sApi.glesGen = genGles;
++                    hGles = candGles;
++                    matchedVer = "ios18";
++                } else {
++                    nm_v2_oslog_err("GLIR codegen ios18 fallback unavailable: libLLVM symbols missing (gles=%p)", candGles);
++                }
++            }
++        }
++
+         nm_v2_diag_logf("GLIR codegen init ready=%d ver=%s llvm=%p gld=%p gldPR=%p glesLib=%p gles=%p",
+                         (int)sApi.llvmReady, matchedVer.empty() ? "unversioned" : matchedVer.c_str(),
+                         hLlvm, hGld, (void *)sApi.gldGenPR, hGles, (void *)sApi.glesGen);
+@@ -36027,6 +36188,16 @@ static BOOL nm_v2_blit_level_geometry(NMV2Texture *t, NSUInteger level, NSUInteg
+     }
+ 
+     if (!s->_res.cpu_ptr || !d->_res.cpu_ptr) {
++        // Private linear textures whose region is not 4B/64B aligned (Maps' 1-byte glyph atlases), or overlapping
++        // ranges: the direct blit above cannot express them and there is no CPU mapping. Go through a 64B-pitched
++        // staging BO; A2D takes the x/y origins in texels, so only the level base and pitch need 64B alignment.
++        if (s->_layout == NM_LAYOUT_LINEAR && d->_layout == NM_LAYOUT_LINEAR &&
++            [self _stagedTiledCopyFromTexture:s sourceSlice:sourceSlice sourceLevel:sourceLevel
++                                 sourceOrigin:sourceOrigin sourceSize:sourceSize
++                                    toTexture:d destinationSlice:destinationSlice
++                             destinationLevel:destinationLevel destinationOrigin:destinationOrigin]) {
++            return;
++        }
+         NMV2_LOCK(_cmdBuf) {
+             _cmdBuf->_error = nm_make_error(NM_V2_ERR_UNSUPPORTED, @"sub-rect linear copyFromTexture requires CPU-mapped textures");
+         }
+@@ -44539,7 +44710,8 @@ static inline BOOL nm_v2_is_ycbcr_apple_rgb_fmt(uint64_t rawMtlFmt) {
+ }
+ 
+ static inline BOOL nm_v2_is_ycbcr_srgb_mtl_fmt(uint64_t rawMtlFmt) {
+-    return rawMtlFmt == 501u || rawMtlFmt == 520u;
++    // 520 = MTLPixelFormatYCBCR8_420_2P_sRGB; 501 = YCBCR8_422_1P (linear view).
++    return rawMtlFmt == 520u;
+ }
+ 
+ static NMV2Texture *nm_v2_wrap_ycbcr_rgb_texture(id<MTLDevice> devObj,
+@@ -47095,7 +47267,9 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
+     const bool xr10Panel = nm_v2_xr10::usesFP16(desc.pixelFormat) &&
+         nm_v2_xr10::scanout(NM_V2_XR10_PANEL_LAYOUT, surfFourCC, planeCount, plane,
+                             desc.width, desc.height, planeHeight, planeRelToSurf, bpr, allocSize, planeBytes);
+-    const BOOL xr10Shadow = (!bindBiPlanarYCbCr && !xr10Panel && nm_v2_is_xr10_mtl_format(desc.pixelFormat));
++    const BOOL isB3a8AlphaPlane = (surfFourCC == 0x62336138u /* 'b3a8' */ && planeCount == 2u && plane == 1u);
++    const BOOL xr10Shadow = (!bindBiPlanarYCbCr && !xr10Panel && !isB3a8AlphaPlane &&
++                             nm_v2_is_xr10_mtl_format(desc.pixelFormat));
+     const uint16_t xr10MtlFmt = xr10Shadow ? (uint16_t)rawMtlFmt : 0u;
+     const uint16_t fmt = bindBiPlanarYCbCr ? ycbcrFmt :
+         nm_v2_map_mtl_pixel_format((xr10Panel || xr10Shadow) ? (uint64_t)MTLPixelFormatRGBA16Float : rawMtlFmt);
+@@ -54790,6 +54964,15 @@ extern "C" id<MTLFunction> nm_v2_host_test_make_glir_function(id<MTLDevice> devi
+     return fn;
+ }
+ 
++// Swaps a texture's CPU mapping and returns the old one: the mock transport maps private textures too, the device does not.
++extern "C" void *nm_v2_host_test_texture_swap_cpu_ptr(id<MTLTexture> tex, void *ptr) {
++    if (![tex isKindOfClass:[NMV2Texture class]]) return nullptr;
++    NMV2Texture *t = (NMV2Texture *)tex;
++    void *old = (void *)t->_res.cpu_ptr;
++    t->_res.cpu_ptr = (decltype(t->_res.cpu_ptr))ptr;
++    return old;
++}
++
+ extern "C" uint16_t nm_v2_host_test_texture_layout(id<MTLTexture> tex) {
+     return [(id)tex isKindOfClass:[NMV2Texture class]] ? ((NMV2Texture *)tex)->_layout : 0u;
+ }
+diff --git a/objc/NativeAdrenoMetalV2/shaders/scanout_convert.ll b/objc/NativeAdrenoMetalV2/shaders/scanout_convert.ll
+index 8de4c84..f38b34c 100644
+--- a/objc/NativeAdrenoMetalV2/shaders/scanout_convert.ll
++++ b/objc/NativeAdrenoMetalV2/shaders/scanout_convert.ll
+@@ -106,7 +106,7 @@ done:
+   ret void
+ }
+ 
+-; scanout_convert_scale: RGBA 16F rows scaled (nearest-neighbor, 16.16 fixed point) to the scanout's BGRX rows.
++; scanout_convert_scale: RGBA 16F rows scaled (2x2 bilinear, 16.16 fixed point) to the scanout's BGRX rows.
+ ; p: dstW, dstH, source row pitch in words, destination row pitch in words.
+ ; q: srcW, srcH, stepX = (srcW << 16) / dstW, stepY = (srcH << 16) / dstH.
+ define void @scanout_convert_scale(ptr addrspace(1) noundef readonly "air-buffer-no-alias" %src, ptr addrspace(1) noundef "air-buffer-no-alias" %dst, ptr addrspace(1) noundef readonly "air-buffer-no-alias" %table, ptr addrspace(2) noundef readonly align 16 dereferenceable(16) "air-buffer-no-alias" %p, ptr addrspace(2) noundef readonly align 16 dereferenceable(16) "air-buffer-no-alias" %q, <2 x i32> noundef %gid) local_unnamed_addr #0 {
+@@ -118,6 +118,10 @@ entry:
+   %ss = load i32, ptr addrspace(2) %pss, align 8
+   %pds = getelementptr inbounds i32, ptr addrspace(2) %p, i64 3
+   %ds = load i32, ptr addrspace(2) %pds, align 4
++  %psw = getelementptr inbounds i32, ptr addrspace(2) %q, i64 0
++  %sw = load i32, ptr addrspace(2) %psw, align 16
++  %psh = getelementptr inbounds i32, ptr addrspace(2) %q, i64 1
++  %sh = load i32, ptr addrspace(2) %psh, align 4
+   %psx = getelementptr inbounds i32, ptr addrspace(2) %q, i64 2
+   %stepx = load i32, ptr addrspace(2) %psx, align 8
+   %psy = getelementptr inbounds i32, ptr addrspace(2) %q, i64 3
+@@ -126,7 +130,11 @@ entry:
+   %y = extractelement <2 x i32> %gid, i64 1
+   %inx = icmp ult i32 %x, %w
+   %iny = icmp ult i32 %y, %h
+-  %in = and i1 %inx, %iny
++  %hasw = icmp ugt i32 %sw, 0
++  %hash = icmp ugt i32 %sh, 0
++  %in0 = and i1 %inx, %iny
++  %in1 = and i1 %hasw, %hash
++  %in = and i1 %in0, %in1
+   br i1 %in, label %body, label %done
+ 
+ body:
+@@ -135,34 +143,147 @@ body:
+   %stepx64 = zext i32 %stepx to i64
+   %stepy64 = zext i32 %stepy to i64
+   %sxprod = mul i64 %x64, %stepx64
+-  %sx = lshr i64 %sxprod, 16
+   %syprod = mul i64 %y64, %stepy64
++  %sx = lshr i64 %sxprod, 16
+   %sy = lshr i64 %syprod, 16
++  %sx32 = trunc i64 %sx to i32
++  %sy32 = trunc i64 %sy to i32
++  %fxsh = lshr i64 %sxprod, 8
++  %fx32 = trunc i64 %fxsh to i32
++  %fx = and i32 %fx32, 255
++  %fysh = lshr i64 %syprod, 8
++  %fy32 = trunc i64 %fysh to i32
++  %fy = and i32 %fy32, 255
++  %swm1 = sub i32 %sw, 1
++  %shm1 = sub i32 %sh, 1
++  %sxok = icmp ult i32 %sx32, %sw
++  %sx0 = select i1 %sxok, i32 %sx32, i32 %swm1
++  %syok = icmp ult i32 %sy32, %sh
++  %sy0 = select i1 %syok, i32 %sy32, i32 %shm1
++  %sx0p1 = add i32 %sx0, 1
++  %sx1ok = icmp ult i32 %sx0p1, %sw
++  %sx1 = select i1 %sx1ok, i32 %sx0p1, i32 %sx0
++  %sy0p1 = add i32 %sy0, 1
++  %sy1ok = icmp ult i32 %sy0p1, %sh
++  %sy1 = select i1 %sy1ok, i32 %sy0p1, i32 %sy0
++  %sx0_64 = zext i32 %sx0 to i64
++  %sx1_64 = zext i32 %sx1 to i64
++  %sy0_64 = zext i32 %sy0 to i64
++  %sy1_64 = zext i32 %sy1 to i64
++  %invx = sub i32 256, %fx
++  %invy = sub i32 256, %fy
++  %w00 = mul i32 %invx, %invy
++  %w10 = mul i32 %fx, %invy
++  %w01 = mul i32 %invx, %fy
++  %w11 = mul i32 %fx, %fy
+   %ss64 = zext i32 %ss to i64
+-  %srow = mul i64 %sy, %ss64
+-  %sx2 = shl i64 %sx, 1
+-  %si = add i64 %srow, %sx2
+-  %sp = getelementptr inbounds i32, ptr addrspace(1) %src, i64 %si
+-  %lo = load i32, ptr addrspace(1) %sp, align 4
+-  %si1 = add i64 %si, 1
+-  %sp1 = getelementptr inbounds i32, ptr addrspace(1) %src, i64 %si1
+-  %hi = load i32, ptr addrspace(1) %sp1, align 4
+-  %r = and i32 %lo, 65535
+-  %g = lshr i32 %lo, 16
+-  %b = and i32 %hi, 65535
+-  %r64 = zext i32 %r to i64
+-  %g64 = zext i32 %g to i64
+-  %b64 = zext i32 %b to i64
+-  %rp = getelementptr inbounds i32, ptr addrspace(1) %table, i64 %r64
+-  %gp = getelementptr inbounds i32, ptr addrspace(1) %table, i64 %g64
+-  %bp = getelementptr inbounds i32, ptr addrspace(1) %table, i64 %b64
+-  %rv = load i32, ptr addrspace(1) %rp, align 4
+-  %gv = load i32, ptr addrspace(1) %gp, align 4
+-  %bv = load i32, ptr addrspace(1) %bp, align 4
+-  %rs = shl i32 %rv, 16
+-  %gs = shl i32 %gv, 8
++  %sx0_2 = shl i64 %sx0_64, 1
++  %sx1_2 = shl i64 %sx1_64, 1
++  %row0 = mul i64 %sy0_64, %ss64
++  %row1 = mul i64 %sy1_64, %ss64
++  %i00 = add i64 %row0, %sx0_2
++  %i10 = add i64 %row0, %sx1_2
++  %i01 = add i64 %row1, %sx0_2
++  %i11 = add i64 %row1, %sx1_2
++  %plo00 = getelementptr inbounds i32, ptr addrspace(1) %src, i64 %i00
++  %lo00 = load i32, ptr addrspace(1) %plo00, align 4
++  %i00h = add i64 %i00, 1
++  %phi00 = getelementptr inbounds i32, ptr addrspace(1) %src, i64 %i00h
++  %hi00 = load i32, ptr addrspace(1) %phi00, align 4
++  %plo10 = getelementptr inbounds i32, ptr addrspace(1) %src, i64 %i10
++  %lo10 = load i32, ptr addrspace(1) %plo10, align 4
++  %i10h = add i64 %i10, 1
++  %phi10 = getelementptr inbounds i32, ptr addrspace(1) %src, i64 %i10h
++  %hi10 = load i32, ptr addrspace(1) %phi10, align 4
++  %plo01 = getelementptr inbounds i32, ptr addrspace(1) %src, i64 %i01
++  %lo01 = load i32, ptr addrspace(1) %plo01, align 4
++  %i01h = add i64 %i01, 1
++  %phi01 = getelementptr inbounds i32, ptr addrspace(1) %src, i64 %i01h
++  %hi01 = load i32, ptr addrspace(1) %phi01, align 4
++  %plo11 = getelementptr inbounds i32, ptr addrspace(1) %src, i64 %i11
++  %lo11 = load i32, ptr addrspace(1) %plo11, align 4
++  %i11h = add i64 %i11, 1
++  %phi11 = getelementptr inbounds i32, ptr addrspace(1) %src, i64 %i11h
++  %hi11 = load i32, ptr addrspace(1) %phi11, align 4
++  %rv00h = and i32 %lo00, 65535
++  %gv00h = lshr i32 %lo00, 16
++  %bv00h = and i32 %hi00, 65535
++  %rv10h = and i32 %lo10, 65535
++  %gv10h = lshr i32 %lo10, 16
++  %bv10h = and i32 %hi10, 65535
++  %rv01h = and i32 %lo01, 65535
++  %gv01h = lshr i32 %lo01, 16
++  %bv01h = and i32 %hi01, 65535
++  %rv11h = and i32 %lo11, 65535
++  %gv11h = lshr i32 %lo11, 16
++  %bv11h = and i32 %hi11, 65535
++  %r00_64 = zext i32 %rv00h to i64
++  %g00_64 = zext i32 %gv00h to i64
++  %b00_64 = zext i32 %bv00h to i64
++  %rp00 = getelementptr inbounds i32, ptr addrspace(1) %table, i64 %r00_64
++  %gp00 = getelementptr inbounds i32, ptr addrspace(1) %table, i64 %g00_64
++  %bp00 = getelementptr inbounds i32, ptr addrspace(1) %table, i64 %b00_64
++  %r00 = load i32, ptr addrspace(1) %rp00, align 4
++  %g00 = load i32, ptr addrspace(1) %gp00, align 4
++  %b00 = load i32, ptr addrspace(1) %bp00, align 4
++  %r10_64 = zext i32 %rv10h to i64
++  %g10_64 = zext i32 %gv10h to i64
++  %b10_64 = zext i32 %bv10h to i64
++  %rp10 = getelementptr inbounds i32, ptr addrspace(1) %table, i64 %r10_64
++  %gp10 = getelementptr inbounds i32, ptr addrspace(1) %table, i64 %g10_64
++  %bp10 = getelementptr inbounds i32, ptr addrspace(1) %table, i64 %b10_64
++  %r10 = load i32, ptr addrspace(1) %rp10, align 4
++  %g10 = load i32, ptr addrspace(1) %gp10, align 4
++  %b10 = load i32, ptr addrspace(1) %bp10, align 4
++  %r01_64 = zext i32 %rv01h to i64
++  %g01_64 = zext i32 %gv01h to i64
++  %b01_64 = zext i32 %bv01h to i64
++  %rp01 = getelementptr inbounds i32, ptr addrspace(1) %table, i64 %r01_64
++  %gp01 = getelementptr inbounds i32, ptr addrspace(1) %table, i64 %g01_64
++  %bp01 = getelementptr inbounds i32, ptr addrspace(1) %table, i64 %b01_64
++  %r01 = load i32, ptr addrspace(1) %rp01, align 4
++  %g01 = load i32, ptr addrspace(1) %gp01, align 4
++  %b01 = load i32, ptr addrspace(1) %bp01, align 4
++  %r11_64 = zext i32 %rv11h to i64
++  %g11_64 = zext i32 %gv11h to i64
++  %b11_64 = zext i32 %bv11h to i64
++  %rp11 = getelementptr inbounds i32, ptr addrspace(1) %table, i64 %r11_64
++  %gp11 = getelementptr inbounds i32, ptr addrspace(1) %table, i64 %g11_64
++  %bp11 = getelementptr inbounds i32, ptr addrspace(1) %table, i64 %b11_64
++  %r11 = load i32, ptr addrspace(1) %rp11, align 4
++  %g11 = load i32, ptr addrspace(1) %gp11, align 4
++  %b11 = load i32, ptr addrspace(1) %bp11, align 4
++  %rm00 = mul i32 %r00, %w00
++  %rm10 = mul i32 %r10, %w10
++  %rm01 = mul i32 %r01, %w01
++  %rm11 = mul i32 %r11, %w11
++  %rs0 = add i32 %rm00, %rm10
++  %rs1 = add i32 %rm01, %rm11
++  %rsum = add i32 %rs0, %rs1
++  %rsumr = add i32 %rsum, 32768
++  %rout = lshr i32 %rsumr, 16
++  %gm00 = mul i32 %g00, %w00
++  %gm10 = mul i32 %g10, %w10
++  %gm01 = mul i32 %g01, %w01
++  %gm11 = mul i32 %g11, %w11
++  %gs0 = add i32 %gm00, %gm10
++  %gs1 = add i32 %gm01, %gm11
++  %gsum = add i32 %gs0, %gs1
++  %gsumr = add i32 %gsum, 32768
++  %gout = lshr i32 %gsumr, 16
++  %bm00 = mul i32 %b00, %w00
++  %bm10 = mul i32 %b10, %w10
++  %bm01 = mul i32 %b01, %w01
++  %bm11 = mul i32 %b11, %w11
++  %bs0 = add i32 %bm00, %bm10
++  %bs1 = add i32 %bm01, %bm11
++  %bsum = add i32 %bs0, %bs1
++  %bsumr = add i32 %bsum, 32768
++  %bout = lshr i32 %bsumr, 16
++  %rs = shl i32 %rout, 16
++  %gs = shl i32 %gout, 8
+   %rg = or i32 %rs, %gs
+-  %rgb = or i32 %rg, %bv
++  %rgb = or i32 %rg, %bout
+   %px = or i32 %rgb, -16777216
+   %ds64 = zext i32 %ds to i64
+   %drow = mul i64 %y64, %ds64
+@@ -175,7 +296,7 @@ done:
+   ret void
+ }
+ 
+-; scanout_opaque_scale: BGRA rows scaled (nearest-neighbor, 16.16 fixed point) to the scanout's BGRX rows with alpha 0xff.
++; scanout_opaque_scale: BGRA rows scaled (2x2 bilinear, 16.16 fixed point) to the scanout's BGRX rows with alpha 0xff.
+ define void @scanout_opaque_scale(ptr addrspace(1) noundef readonly "air-buffer-no-alias" %src, ptr addrspace(1) noundef "air-buffer-no-alias" %dst, ptr addrspace(2) noundef readonly align 16 dereferenceable(16) "air-buffer-no-alias" %p, ptr addrspace(2) noundef readonly align 16 dereferenceable(16) "air-buffer-no-alias" %q, <2 x i32> noundef %gid) local_unnamed_addr #0 {
+ entry:
+   %w = load i32, ptr addrspace(2) %p, align 16
+@@ -185,6 +306,10 @@ entry:
+   %ss = load i32, ptr addrspace(2) %pss, align 8
+   %pds = getelementptr inbounds i32, ptr addrspace(2) %p, i64 3
+   %ds = load i32, ptr addrspace(2) %pds, align 4
++  %psw = getelementptr inbounds i32, ptr addrspace(2) %q, i64 0
++  %sw = load i32, ptr addrspace(2) %psw, align 16
++  %psh = getelementptr inbounds i32, ptr addrspace(2) %q, i64 1
++  %sh = load i32, ptr addrspace(2) %psh, align 4
+   %psx = getelementptr inbounds i32, ptr addrspace(2) %q, i64 2
+   %stepx = load i32, ptr addrspace(2) %psx, align 8
+   %psy = getelementptr inbounds i32, ptr addrspace(2) %q, i64 3
+@@ -193,7 +318,11 @@ entry:
+   %y = extractelement <2 x i32> %gid, i64 1
+   %inx = icmp ult i32 %x, %w
+   %iny = icmp ult i32 %y, %h
+-  %in = and i1 %inx, %iny
++  %hasw = icmp ugt i32 %sw, 0
++  %hash = icmp ugt i32 %sh, 0
++  %in0 = and i1 %inx, %iny
++  %in1 = and i1 %hasw, %hash
++  %in = and i1 %in0, %in1
+   br i1 %in, label %body, label %done
+ 
+ body:
+@@ -202,15 +331,106 @@ body:
+   %stepx64 = zext i32 %stepx to i64
+   %stepy64 = zext i32 %stepy to i64
+   %sxprod = mul i64 %x64, %stepx64
+-  %sx = lshr i64 %sxprod, 16
+   %syprod = mul i64 %y64, %stepy64
++  %sx = lshr i64 %sxprod, 16
+   %sy = lshr i64 %syprod, 16
++  %sx32 = trunc i64 %sx to i32
++  %sy32 = trunc i64 %sy to i32
++  %fxsh = lshr i64 %sxprod, 8
++  %fx32 = trunc i64 %fxsh to i32
++  %fx = and i32 %fx32, 255
++  %fysh = lshr i64 %syprod, 8
++  %fy32 = trunc i64 %fysh to i32
++  %fy = and i32 %fy32, 255
++  %swm1 = sub i32 %sw, 1
++  %shm1 = sub i32 %sh, 1
++  %sxok = icmp ult i32 %sx32, %sw
++  %sx0 = select i1 %sxok, i32 %sx32, i32 %swm1
++  %syok = icmp ult i32 %sy32, %sh
++  %sy0 = select i1 %syok, i32 %sy32, i32 %shm1
++  %sx0p1 = add i32 %sx0, 1
++  %sx1ok = icmp ult i32 %sx0p1, %sw
++  %sx1 = select i1 %sx1ok, i32 %sx0p1, i32 %sx0
++  %sy0p1 = add i32 %sy0, 1
++  %sy1ok = icmp ult i32 %sy0p1, %sh
++  %sy1 = select i1 %sy1ok, i32 %sy0p1, i32 %sy0
++  %sx0_64 = zext i32 %sx0 to i64
++  %sx1_64 = zext i32 %sx1 to i64
++  %sy0_64 = zext i32 %sy0 to i64
++  %sy1_64 = zext i32 %sy1 to i64
++  %invx = sub i32 256, %fx
++  %invy = sub i32 256, %fy
++  %w00 = mul i32 %invx, %invy
++  %w10 = mul i32 %fx, %invy
++  %w01 = mul i32 %invx, %fy
++  %w11 = mul i32 %fx, %fy
+   %ss64 = zext i32 %ss to i64
+-  %srow = mul i64 %sy, %ss64
+-  %si = add i64 %srow, %sx
+-  %sp = getelementptr inbounds i32, ptr addrspace(1) %src, i64 %si
+-  %v = load i32, ptr addrspace(1) %sp, align 4
+-  %px = or i32 %v, -16777216
++  %row0 = mul i64 %sy0_64, %ss64
++  %row1 = mul i64 %sy1_64, %ss64
++  %i00 = add i64 %row0, %sx0_64
++  %i10 = add i64 %row0, %sx1_64
++  %i01 = add i64 %row1, %sx0_64
++  %i11 = add i64 %row1, %sx1_64
++  %p00 = getelementptr inbounds i32, ptr addrspace(1) %src, i64 %i00
++  %p10 = getelementptr inbounds i32, ptr addrspace(1) %src, i64 %i10
++  %p01 = getelementptr inbounds i32, ptr addrspace(1) %src, i64 %i01
++  %p11 = getelementptr inbounds i32, ptr addrspace(1) %src, i64 %i11
++  %c00 = load i32, ptr addrspace(1) %p00, align 4
++  %c10 = load i32, ptr addrspace(1) %p10, align 4
++  %c01 = load i32, ptr addrspace(1) %p01, align 4
++  %c11 = load i32, ptr addrspace(1) %p11, align 4
++  %b00 = and i32 %c00, 255
++  %b10 = and i32 %c10, 255
++  %b01 = and i32 %c01, 255
++  %b11 = and i32 %c11, 255
++  %bm00 = mul i32 %b00, %w00
++  %bm10 = mul i32 %b10, %w10
++  %bm01 = mul i32 %b01, %w01
++  %bm11 = mul i32 %b11, %w11
++  %bs0 = add i32 %bm00, %bm10
++  %bs1 = add i32 %bm01, %bm11
++  %bsum = add i32 %bs0, %bs1
++  %bsumr = add i32 %bsum, 32768
++  %bout = lshr i32 %bsumr, 16
++  %g00s = lshr i32 %c00, 8
++  %g10s = lshr i32 %c10, 8
++  %g01s = lshr i32 %c01, 8
++  %g11s = lshr i32 %c11, 8
++  %g00 = and i32 %g00s, 255
++  %g10 = and i32 %g10s, 255
++  %g01 = and i32 %g01s, 255
++  %g11 = and i32 %g11s, 255
++  %gm00 = mul i32 %g00, %w00
++  %gm10 = mul i32 %g10, %w10
++  %gm01 = mul i32 %g01, %w01
++  %gm11 = mul i32 %g11, %w11
++  %gs0 = add i32 %gm00, %gm10
++  %gs1 = add i32 %gm01, %gm11
++  %gsum = add i32 %gs0, %gs1
++  %gsumr = add i32 %gsum, 32768
++  %gout = lshr i32 %gsumr, 16
++  %r00s = lshr i32 %c00, 16
++  %r10s = lshr i32 %c10, 16
++  %r01s = lshr i32 %c01, 16
++  %r11s = lshr i32 %c11, 16
++  %r00 = and i32 %r00s, 255
++  %r10 = and i32 %r10s, 255
++  %r01 = and i32 %r01s, 255
++  %r11 = and i32 %r11s, 255
++  %rm00 = mul i32 %r00, %w00
++  %rm10 = mul i32 %r10, %w10
++  %rm01 = mul i32 %r01, %w01
++  %rm11 = mul i32 %r11, %w11
++  %rs0 = add i32 %rm00, %rm10
++  %rs1 = add i32 %rm01, %rm11
++  %rsum = add i32 %rs0, %rs1
++  %rsumr = add i32 %rsum, 32768
++  %rout = lshr i32 %rsumr, 16
++  %rs = shl i32 %rout, 16
++  %gs = shl i32 %gout, 8
++  %rg = or i32 %rs, %gs
++  %rgb = or i32 %rg, %bout
++  %px = or i32 %rgb, -16777216
+   %ds64 = zext i32 %ds to i64
+   %drow = mul i64 %y64, %ds64
+   %di = add i64 %drow, %x64
+diff --git a/objc/NativeAdrenoMetalV2/tests/nmv2_objc_runtime_test.mm b/objc/NativeAdrenoMetalV2/tests/nmv2_objc_runtime_test.mm
+index f88407e..278764f 100644
+--- a/objc/NativeAdrenoMetalV2/tests/nmv2_objc_runtime_test.mm
++++ b/objc/NativeAdrenoMetalV2/tests/nmv2_objc_runtime_test.mm
+@@ -118,6 +118,7 @@ extern "C" NSString *nm_v2_host_test_msl_compile_args(MTLCompileOptions *options
+ extern "C" void nm_v2_host_test_force_purge_volatile(id<MTLDevice> device);
+ extern "C" BOOL nm_v2_host_test_is_raw_llvm_bitcode(const uint8_t *bytes, size_t len);
+ extern "C" uint16_t nm_v2_host_test_texture_layout(id<MTLTexture> tex);
++extern "C" void *nm_v2_host_test_texture_swap_cpu_ptr(id<MTLTexture> tex, void *ptr);
+ extern "C" BOOL nm_v2_host_test_msl_options_supported_inprocess(MTLCompileOptions *options);
+ extern "C" NSString *nm_v2_host_test_msl_cache_path(NSString *cacheKeyArgs, NSData *sourceUtf8);
+ extern "C" void nm_v2_host_test_iosurface_idle_stats(id<MTLDevice> device,
+@@ -648,6 +649,38 @@ static void test_tiled_subrect_texture_copy(id<MTLDevice> dev) {
+     printf("PASS: sub-rect copyFromTexture between UBWC textures\n");
+ }
+ 
++// The same for private linear textures at byte offsets the direct blit cannot express: a glyph atlas with one byte
++// per pixel, copied into a second one (Maps grows its label atlas this way).
++static void test_private_linear_unaligned_subrect_copy(id<MTLDevice> dev) {
++    id<MTLCommandQueue> q = [dev newCommandQueue];
++    MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR8Unorm
++                                                                                  width:256 height:256 mipmapped:NO];
++    td.storageMode = MTLStorageModePrivate;
++    td.usage = MTLTextureUsageShaderRead;
++    id<MTLTexture> a = [dev newTextureWithDescriptor:td];
++    id<MTLTexture> b = [dev newTextureWithDescriptor:td];
++    assert(a != nil && b != nil);
++    assert(nm_v2_host_test_texture_layout(a) == 0 && nm_v2_host_test_texture_layout(b) == 0);   // NM_LAYOUT_LINEAR
++    void *cpuA = nm_v2_host_test_texture_swap_cpu_ptr(a, nullptr), *cpuB = nm_v2_host_test_texture_swap_cpu_ptr(b, nullptr);
++    id<MTLCommandBuffer> cb = [q commandBuffer];
++    id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
++    [bl copyFromTexture:a sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(3, 5, 0)
++             sourceSize:MTLSizeMake(13, 11, 1) toTexture:b destinationSlice:0 destinationLevel:0
++      destinationOrigin:MTLOriginMake(7, 9, 0)];
++    // Overlapping ranges of one texture.
++    [bl copyFromTexture:a sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(1, 1, 0)
++             sourceSize:MTLSizeMake(30, 30, 1) toTexture:a destinationSlice:0 destinationLevel:0
++      destinationOrigin:MTLOriginMake(6, 6, 0)];
++    [bl endEncoding];
++    [cb commit];
++    [cb waitUntilCompleted];
++    nm_v2_host_test_texture_swap_cpu_ptr(a, cpuA);
++    nm_v2_host_test_texture_swap_cpu_ptr(b, cpuB);
++    if (cb.error) fprintf(stderr, "linear sub-rect copy: %s\n", cb.error.localizedDescription.UTF8String);
++    assert(cb.status == MTLCommandBufferStatusCompleted && cb.error == nil);
++    printf("PASS: unaligned sub-rect copyFromTexture between private linear textures\n");
++}
++
+ // A command buffer that fails must still signal the events it encoded; otherwise waiters (a later
+ // encodeWaitForEvent:, another client's waitUntilSignaledValue:) block until they time out.
+ static void test_failed_command_buffer_signals_events(id<MTLDevice> dev) {
+@@ -8693,6 +8726,7 @@ int main() {
+         NMV2_RUN_TEST(test_dynamic_attribute_stride_advertised, dev);
+         NMV2_RUN_TEST(test_bytes_no_copy_unaligned_and_odd_length, dev);
+         NMV2_RUN_TEST(test_tiled_subrect_texture_copy, dev);
++        NMV2_RUN_TEST(test_private_linear_unaligned_subrect_copy, dev);
+         NMV2_RUN_TEST(test_failed_command_buffer_signals_events, dev);
+         NMV2_RUN_TEST(test_fragmentless_pipeline_with_color_attachment, dev);
+         NMV2_RUN_TEST(test_windowserver_linear_textures_all_geometries, dev);
+diff --git a/rust/native-metal-v2-ffi/src/lib.rs b/rust/native-metal-v2-ffi/src/lib.rs
+index a6ddfa3..66b86bc 100644
+--- a/rust/native-metal-v2-ffi/src/lib.rs
++++ b/rust/native-metal-v2-ffi/src/lib.rs
+@@ -14779,8 +14779,8 @@ pub extern "C" fn nm_v2_map_mtl_pixel_format(mtl_fmt: u64) -> u16 {
+         // 550/551 = RGB10A8_2P_XR10 / _sRGB (b3a8 extended-range 2-plane, selected by
+         // QuartzCore when EDR headroom is enabled). Map to BGRA8 renderable proxies so
+         // backboardd newRenderPSO never returns nil (exit 6) if a b3a8 pipeline is requested.
+-        550 => PixelFormat::Bgra8Unorm as u16,          // MTLPixelFormatRGB10A8_2P_XR10
+-        551 => PixelFormat::Bgra8UnormSrgb as u16,      // MTLPixelFormatRGB10A8_2P_XR10_sRGB
++        550 => PixelFormat::Rgba16Float as u16,         // MTLPixelFormatRGB10A8_2P_XR10 (b3a8 -> RGBA16F shadow)
++        551 => PixelFormat::Rgba16Float as u16,         // MTLPixelFormatRGB10A8_2P_XR10_sRGB (b3a8 -> RGBA16F shadow)
+         _ => PixelFormat::None as u16,
+     }
+ }
+@@ -16081,6 +16081,8 @@ mod tests {
+         for code in 552..=555 {
+             assert_eq!(nm_v2_map_mtl_pixel_format(code), 0);
+         }
++        assert_eq!(nm_v2_map_mtl_pixel_format(550), PixelFormat::Rgba16Float as u16);
++        assert_eq!(nm_v2_map_mtl_pixel_format(551), PixelFormat::Rgba16Float as u16);
+         let fp16 = nm_v2_map_mtl_pixel_format(115);
+         assert_eq!(fp16, PixelFormat::Rgba16Float as u16);
+         assert_eq!(nm_v2_bytes_per_pixel(fp16), 8);
