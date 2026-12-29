@@ -1,5 +1,0 @@
-UniXNU-nuwa - Xiaomi 13 Pro (nuwa / SM8550) board support for UniXNU.
-
-This repository is derived from and builds on the UniXNU project and UniXNU-sm8550-common (see feeds.toml for pinned upstream sources and commits).
-Root license: BSD-2-Clause-Patent (see LICENSE). Individual files and subdirectories may carry other licenses (MIT, GPL-2.0, GPL-3.0, APSL-2.0, etc.) as stated in their SPDX headers and per-directory LICENSE files; those terms govern those parts.
-Original copyright notices are retained throughout.
