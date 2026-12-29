@@ -560,11 +560,28 @@ static bool write_cred_file(uint32_t user_id, uint32_t key_id, const uint8_t cre
     return atomic_write_file(path, credential, 16u, 0600);
 }
 
+static bool file_matches_bytes(const std::string &path, const void *data, size_t len) {
+    int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    if (fd < 0) return false;
+    char buf[16];
+    ssize_t n = (len <= sizeof(buf)) ? read(fd, buf, sizeof(buf)) : -1;
+    close(fd);
+    return n == (ssize_t)len && memcmp(buf, data, len) == 0;
+}
+
 static void refresh_armed_marker(void) {
     if (count_cred_files() == 0u) return;
     static const char marker[] = "1\n";
-    (void)atomic_write_file(kArmedMarker, marker, sizeof(marker) - 1u, 0644);
-    (void)atomic_write_file(kAppsArmedMarker, marker, sizeof(marker) - 1u, 0644);
+    /* Rewrite only when missing or stale: writing the state-dir marker fires the kqueue watch on
+     * that directory again, which previously spun refresh_armed_marker() in a self-triggering
+     * loop (and kept pushing the pending scan debounce forward, so app installs were never
+     * rescanned and registered). */
+    if (!file_matches_bytes(kArmedMarker, marker, sizeof(marker) - 1u)) {
+        (void)atomic_write_file(kArmedMarker, marker, sizeof(marker) - 1u, 0644);
+    }
+    if (!file_matches_bytes(kAppsArmedMarker, marker, sizeof(marker) - 1u)) {
+        (void)atomic_write_file(kAppsArmedMarker, marker, sizeof(marker) - 1u, 0644);
+    }
 }
 
 static int handle_auto_enroll(NSDictionary *req, std::string &out_json) {
@@ -1380,14 +1397,14 @@ static void *kqueue_thread(void *arg) {
                 if (tag == 1u) {
                     if (revoked && apps_fd >= 0) { close(apps_fd); apps_fd = -1; }
                     size_t handled = process_pending_req_files();
-                    if (handled == 0u && count_cred_files() > 0u) {
+                    if (handled == 0u && count_cred_files() > 0u && !pending_scan) {
                         pending_scan = true;
                         pending_deadline_ms = monotonic_ms() + kScanDebounceMs;
                     }
                 } else if (tag == 2u) {
                     if (revoked && state_fd >= 0) { close(state_fd); state_fd = -1; }
                     refresh_armed_marker();
-                    if (count_cred_files() > 0u) {
+                    if (count_cred_files() > 0u && !pending_scan) {
                         pending_scan = true;
                         pending_deadline_ms = monotonic_ms() + kScanDebounceMs;
                     }

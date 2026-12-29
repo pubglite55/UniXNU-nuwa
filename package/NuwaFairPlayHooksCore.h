@@ -927,6 +927,41 @@ done:
     return ok;
 }
 
+/*
+ * Cross-sandbox armed probe: ask redwood_fpd how many FairPlay credentials are enrolled.
+ * Sandboxed install/store processes (installd, appstored) are denied lstat() on the state-dir
+ * armed marker and redwood_fpd itself is denied creating the apps-dir marker, so the loopback
+ * status endpoint is the authoritative armed signal. Returns the credential count (>= 0) or -1
+ * when the daemon is unreachable or the reply is malformed.
+ */
+static inline int nuwa_fp_parse_cred_count_json(const char *json) {
+    const char *p;
+    int value = 0;
+    if (json == NULL) return -1;
+    p = strstr(json, "\"cred_count\":");
+    if (p == NULL) return -1;
+    p += 13u;
+    while (*p == ' ' || *p == '\t') ++p;
+    if (*p < '0' || *p > '9') return -1;
+    while (*p >= '0' && *p <= '9') {
+        if (value > 1000000) return -1;
+        value = value * 10 + (*p - '0');
+        ++p;
+    }
+    return value;
+}
+
+static inline int nuwa_fp_daemon_cred_count(uint32_t timeout_ms) {
+    uint8_t resp[2048];
+    size_t resp_len = 0u;
+    int status = 0;
+    if (!nuwa_fp_http_request_loopback((uint16_t)NUWA_FP_HTTP_PORT, "GET", "/v1/fairplay/status",
+                                       NULL, NULL, 0u, resp, sizeof(resp), &resp_len,
+                                       timeout_ms, &status)) return -1;
+    if (status != 200 || resp_len == 0u) return -1;
+    return nuwa_fp_parse_cred_count_json((const char *)resp);
+}
+
 #ifdef __cplusplus
 }
 #endif

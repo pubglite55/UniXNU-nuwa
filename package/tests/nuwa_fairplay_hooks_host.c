@@ -173,6 +173,15 @@ static void test_download_dispatch_helpers(void) {
     assert(nuwa_fp_should_auto_enroll_twostep(1, 0, 12345ULL, 0ULL, 12345ULL, 65000LL, 1000LL));
 }
 
+static void test_cred_count_parse(void) {
+    assert(nuwa_fp_parse_cred_count_json("{\"status\":\"ok\",\"cred_count\":2}") == 2);
+    assert(nuwa_fp_parse_cred_count_json("{\"cred_count\": 0}") == 0);
+    assert(nuwa_fp_parse_cred_count_json("{\"cred_count\":12}") == 12);
+    assert(nuwa_fp_parse_cred_count_json("{\"cred_count\":-1}") == -1);
+    assert(nuwa_fp_parse_cred_count_json("{\"status\":\"ok\"}") == -1);
+    assert(nuwa_fp_parse_cred_count_json(NULL) == -1);
+}
+
 int main(void) {
     test_variant_decision();
     test_lru();
@@ -181,6 +190,7 @@ int main(void) {
     test_policy();
     test_decrypt_json();
     test_download_dispatch_helpers();
+    test_cred_count_parse();
     puts("nuwa_fairplay_hooks_host: PASS");
     return 0;
 }

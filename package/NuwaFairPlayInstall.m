@@ -41,7 +41,10 @@ static BOOL nuwa_fp_installer_process(void) {
 static BOOL nuwa_fp_armed(void) {
     struct stat st;
     if (lstat(NUWA_FP_APPS_ARMED_PATH, &st) == 0 && S_ISREG(st.st_mode)) return YES;
-    return lstat(NUWA_FP_ARMED_PATH, &st) == 0 && S_ISREG(st.st_mode);
+    if (lstat(NUWA_FP_ARMED_PATH, &st) == 0 && S_ISREG(st.st_mode)) return YES;
+    /* installd's sandbox denies lstat() on the state-dir marker (and redwood_fpd cannot create
+     * the apps-dir marker), so ask the daemon directly whether credentials are enrolled. */
+    return nuwa_fp_daemon_cred_count(1000u) > 0;
 }
 
 static const char *nuwa_fp_url_fsrep(id value) {
