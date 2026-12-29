@@ -64,6 +64,56 @@ constexpr int64_t kScanDebounceMs = 1500LL;
 static std::vector<uint64_t> g_limit_reached_dsids;
 static int64_t g_enroll_backoff_until_ms = 0LL;
 
+struct AuthorizeSession {
+    bool active = false;
+    char session_id[33] = {};
+    uint64_t dsid = 0ULL;
+    uint8_t hw6[6] = {};
+    uint8_t payload[rw_fp_enroll::kSessionPayloadBytes] = {};
+    int64_t expires_ms = 0LL;
+    void wipe() {
+        active = false;
+        rw_fp_enroll::secure_zero(session_id, sizeof(session_id));
+        dsid = 0ULL;
+        rw_fp_enroll::secure_zero(hw6, sizeof(hw6));
+        rw_fp_enroll::secure_zero(payload, sizeof(payload));
+        expires_ms = 0LL;
+    }
+};
+
+constexpr size_t kMaxAuthSessions = 4u;
+constexpr int64_t kAuthSessionTtlMs = 60000LL;
+static AuthorizeSession g_auth_sessions[kMaxAuthSessions];
+
+static void ensure_state_dir_0755(void) {
+    (void)mkdir(kParentStateDir, 0755);
+    (void)chmod(kParentStateDir, 0755);
+    (void)mkdir(kStateDir, 0755);
+    (void)chmod(kStateDir, 0755);
+}
+
+static void expire_auth_sessions_locked(int64_t now_ms) {
+    for (size_t i = 0u; i < kMaxAuthSessions; ++i) {
+        if (g_auth_sessions[i].active && now_ms >= g_auth_sessions[i].expires_ms) {
+            g_auth_sessions[i].wipe();
+        }
+    }
+}
+
+static std::string sanitize_machine_name(NSString *mnameNs, const std::string &guid_upper) {
+    std::string machine_name = (guid_upper.size() >= 12u) ? ("NuwaMac-" + guid_upper.substr(8u, 4u)) : "NuwaMac";
+    if (mnameNs.length > 0 && mnameNs.length <= 48) {
+        std::string clean;
+        const char *ms = mnameNs.UTF8String;
+        for (size_t i = 0u; ms && ms[i] != '\0'; ++i) {
+            unsigned char c = static_cast<unsigned char>(ms[i]);
+            if (isalnum(c) || c == '-' || c == '_') clean.push_back(static_cast<char>(c));
+        }
+        if (!clean.empty()) machine_name = clean;
+    }
+    return machine_name;
+}
+
 static int64_t monotonic_ms(void) {
     struct timespec ts;
     if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0LL;
@@ -487,7 +537,7 @@ static void save_enroll_state_locked(const char *status_str, uint64_t dsid, uint
         @"last_error": [NSString stringWithUTF8String:err_str ?: ""],
     };
     std::string state_json = json_string_from_obj(state);
-    (void)mkdir(kStateDir, 0700);
+    ensure_state_dir_0755();
     if (!state_json.empty()) atomic_write_file(kEnrollState, state_json.data(), state_json.size(), 0600);
 }
 
@@ -635,16 +685,7 @@ static int handle_auto_enroll(NSDictionary *req, std::string &out_json) {
             snprintf(target_url, sizeof(target_url), "https://buy.itunes.apple.com/commerce/machine/authorize");
         }
 
-        std::string machine_name = (guid_upper.size() >= 12u) ? ("NuwaMac-" + guid_upper.substr(8u, 4u)) : "NuwaMac";
-        if (mnameNs.length > 0 && mnameNs.length <= 48) {
-            std::string clean;
-            const char *ms = mnameNs.UTF8String;
-            for (size_t i = 0u; ms && ms[i] != '\0'; ++i) {
-                unsigned char c = static_cast<unsigned char>(ms[i]);
-                if (isalnum(c) || c == '-' || c == '_') clean.push_back(static_cast<char>(c));
-            }
-            if (!clean.empty()) machine_name = clean;
-        }
+        std::string machine_name = sanitize_machine_name(mnameNs, guid_upper);
 
         NSDictionary *plistDict = @{
             @"kbsync": kbB64 ?: @"",
@@ -794,7 +835,7 @@ static int handle_auto_enroll(NSDictionary *req, std::string &out_json) {
         out_json = make_enroll_json("error", err.empty() ? "keybag_unwrap_failed" : err.c_str(), 0, 0, cnt);
         return 500;
     }
-    (void)mkdir(kStateDir, 0700);
+    ensure_state_dir_0755();
     size_t written = 0u;
     for (const auto &key : result.keys) {
         if (write_cred_file(result.user_id, key.key_id, key.credential)) written++;
@@ -811,6 +852,264 @@ static int handle_auto_enroll(NSDictionary *req, std::string &out_json) {
     size_t final_cnt = count_cred_files();
     pthread_mutex_unlock(&g_enroll_mu);
     if (written > 0u && online_mode) {
+        std::string scan_out;
+        (void)run_fpdec_serialized({kFpdecBin, "--scan-installed", "--json"}, scan_out, 120000);
+    }
+    out_json = make_enroll_json(written > 0u ? "ok" : "error", written > 0u ? "" : "cred_write_failed", written, user_id, final_cnt);
+    return written > 0u ? 200 : 500;
+}
+
+static int handle_authorize_prepare(NSDictionary *req, std::string &out_json) {
+    if (![req isKindOfClass:[NSDictionary class]]) {
+        out_json = make_enroll_json("error", "invalid_json", 0, 0, count_cred_files());
+        return 400;
+    }
+    uint64_t dsid = 0ULL;
+    id dsidObj = req[@"dsid"];
+    if ([dsidObj isKindOfClass:[NSNumber class]]) dsid = [(NSNumber *)dsidObj unsignedLongLongValue];
+    else if ([dsidObj isKindOfClass:[NSString class]]) dsid = strtoull([(NSString *)dsidObj UTF8String], nullptr, 10);
+    bool force = [req[@"force"] isKindOfClass:[NSNumber class]] && [(NSNumber *)req[@"force"] boolValue];
+    if (dsid == 0ULL) {
+        out_json = make_enroll_json("error", "missing_dsid", 0, 0, count_cred_files());
+        return 400;
+    }
+
+    pthread_mutex_lock(&g_enroll_mu);
+    load_enroll_limits_locked();
+    if (!force && count_cred_files() > 0u) {
+        refresh_armed_marker();
+        size_t cnt = count_cred_files();
+        pthread_mutex_unlock(&g_enroll_mu);
+        out_json = make_enroll_json("already_enrolled", "", 0, 0, cnt);
+        return 200;
+    }
+    if (std::find(g_limit_reached_dsids.begin(), g_limit_reached_dsids.end(), dsid) != g_limit_reached_dsids.end()) {
+        size_t cnt = count_cred_files();
+        pthread_mutex_unlock(&g_enroll_mu);
+        out_json = make_enroll_json("limit_reached", "max_5_computers", 0, 0, cnt);
+        return 409;
+    }
+    int64_t now_ms = monotonic_ms();
+    if (!force && now_ms > 0LL && now_ms < g_enroll_backoff_until_ms) {
+        size_t cnt = count_cred_files();
+        pthread_mutex_unlock(&g_enroll_mu);
+        out_json = make_enroll_json("cooldown", "retry_later", 0, 0, cnt);
+        return 429;
+    }
+
+    uint8_t hw6[6] = {0};
+    std::string guid_upper;
+    id hwObj = req[@"hw_hex"];
+    bool have_hw = false;
+    if ([hwObj isKindOfClass:[NSString class]]) {
+        have_hw = hex_to_hw6((NSString *)hwObj, hw6);
+        if (have_hw) {
+            char buf[16];
+            snprintf(buf, sizeof(buf), "%02X%02X%02X%02X%02X%02X",
+                     hw6[0], hw6[1], hw6[2], hw6[3], hw6[4], hw6[5]);
+            guid_upper = buf;
+        }
+    }
+    if (!have_hw) have_hw = hw6_from_state(hw6, &guid_upper);
+    if (!have_hw) {
+        g_enroll_backoff_until_ms = monotonic_ms() + 60000LL;
+        save_enroll_state_locked("error", dsid, 0, 0, "missing_hw_hex");
+        size_t cnt = count_cred_files();
+        pthread_mutex_unlock(&g_enroll_mu);
+        out_json = make_enroll_json("error", "missing_hw_hex", 0, 0, cnt);
+        return 500;
+    }
+
+    uint8_t kbsync[rw_fp_enroll::kStoreKbsyncBytes] = {0};
+    uint8_t payload[rw_fp_enroll::kSessionPayloadBytes] = {0};
+    std::string err;
+    if (!rw_fp_enroll::derive_machine_authorize(hw6, dsid, kbsync, payload, &err)) {
+        rw_fp_enroll::secure_zero(kbsync, sizeof(kbsync));
+        rw_fp_enroll::secure_zero(payload, sizeof(payload));
+        rw_fp_enroll::secure_zero(hw6, sizeof(hw6));
+        g_enroll_backoff_until_ms = monotonic_ms() + 60000LL;
+        save_enroll_state_locked("error", dsid, 0, 0, err.empty() ? "kbsync_derive_failed" : err.c_str());
+        size_t cnt = count_cred_files();
+        pthread_mutex_unlock(&g_enroll_mu);
+        out_json = make_enroll_json("error", err.empty() ? "kbsync_derive_failed" : err.c_str(), 0, 0, cnt);
+        return 500;
+    }
+
+    now_ms = monotonic_ms();
+    expire_auth_sessions_locked(now_ms);
+    size_t slot_idx = kMaxAuthSessions;
+    int64_t oldest_exp = INT64_MAX;
+    for (size_t i = 0u; i < kMaxAuthSessions; ++i) {
+        if (!g_auth_sessions[i].active) {
+            slot_idx = i;
+            break;
+        }
+        if (g_auth_sessions[i].expires_ms < oldest_exp) {
+            oldest_exp = g_auth_sessions[i].expires_ms;
+            slot_idx = i;
+        }
+    }
+    if (slot_idx >= kMaxAuthSessions) slot_idx = 0u;
+    g_auth_sessions[slot_idx].wipe();
+
+    uint8_t rnd[16] = {0};
+    arc4random_buf(rnd, sizeof(rnd));
+    static const char kHex[] = "0123456789abcdef";
+    for (size_t i = 0u; i < sizeof(rnd); ++i) {
+        g_auth_sessions[slot_idx].session_id[i * 2u] = kHex[rnd[i] >> 4];
+        g_auth_sessions[slot_idx].session_id[i * 2u + 1u] = kHex[rnd[i] & 0x0fu];
+    }
+    g_auth_sessions[slot_idx].session_id[32] = '\0';
+    rw_fp_enroll::secure_zero(rnd, sizeof(rnd));
+    g_auth_sessions[slot_idx].dsid = dsid;
+    memcpy(g_auth_sessions[slot_idx].hw6, hw6, sizeof(hw6));
+    memcpy(g_auth_sessions[slot_idx].payload, payload, sizeof(payload));
+    g_auth_sessions[slot_idx].expires_ms = now_ms + kAuthSessionTtlMs;
+    g_auth_sessions[slot_idx].active = true;
+    std::string sid(g_auth_sessions[slot_idx].session_id);
+
+    NSString *kbB64 = [[NSData dataWithBytes:kbsync length:sizeof(kbsync)] base64EncodedStringWithOptions:0];
+    rw_fp_enroll::secure_zero(kbsync, sizeof(kbsync));
+    rw_fp_enroll::secure_zero(payload, sizeof(payload));
+    rw_fp_enroll::secure_zero(hw6, sizeof(hw6));
+
+    NSString *mnameNs = [req[@"machine_name"] isKindOfClass:[NSString class]] ? (NSString *)req[@"machine_name"] : nil;
+    std::string machine_name = sanitize_machine_name(mnameNs, guid_upper);
+    size_t cnt = count_cred_files();
+    pthread_mutex_unlock(&g_enroll_mu);
+
+    NSDictionary *resp = @{
+        @"status": @"ok",
+        @"session_id": [NSString stringWithUTF8String:sid.c_str()] ?: @"",
+        @"kbsync": kbB64 ?: @"",
+        @"guid": [NSString stringWithUTF8String:guid_upper.c_str()] ?: @"",
+        @"machine_name": [NSString stringWithUTF8String:machine_name.c_str()] ?: @"NuwaMac",
+        @"cred_count": @((unsigned long long)cnt),
+    };
+    out_json = json_string_from_obj(resp);
+    return 200;
+}
+
+static int handle_authorize_complete(NSDictionary *req, std::string &out_json) {
+    if (![req isKindOfClass:[NSDictionary class]]) {
+        out_json = make_enroll_json("error", "invalid_json", 0, 0, count_cred_files());
+        return 400;
+    }
+    NSString *sidNs = [req[@"session_id"] isKindOfClass:[NSString class]] ? (NSString *)req[@"session_id"] : nil;
+    uint64_t dsid = 0ULL;
+    id dsidObj = req[@"dsid"];
+    if ([dsidObj isKindOfClass:[NSNumber class]]) dsid = [(NSNumber *)dsidObj unsignedLongLongValue];
+    else if ([dsidObj isKindOfClass:[NSString class]]) dsid = strtoull([(NSString *)dsidObj UTF8String], nullptr, 10);
+    if (!sidNs || sidNs.length != 32u || dsid == 0ULL) {
+        out_json = make_enroll_json("error", "missing_session_or_dsid", 0, 0, count_cred_files());
+        return 400;
+    }
+
+    pthread_mutex_lock(&g_enroll_mu);
+    load_enroll_limits_locked();
+    int64_t now_ms = monotonic_ms();
+    expire_auth_sessions_locked(now_ms);
+
+    const char *sid_c = sidNs.UTF8String;
+    size_t found_idx = kMaxAuthSessions;
+    for (size_t i = 0u; i < kMaxAuthSessions; ++i) {
+        if (g_auth_sessions[i].active && g_auth_sessions[i].dsid == dsid &&
+            sid_c != nullptr && strcmp(g_auth_sessions[i].session_id, sid_c) == 0) {
+            found_idx = i;
+            break;
+        }
+    }
+    if (found_idx >= kMaxAuthSessions) {
+        size_t cnt = count_cred_files();
+        pthread_mutex_unlock(&g_enroll_mu);
+        out_json = make_enroll_json("error", "session_not_found", 0, 0, cnt);
+        return 404;
+    }
+
+    uint8_t hw6[6] = {0};
+    uint8_t payload[rw_fp_enroll::kSessionPayloadBytes] = {0};
+    memcpy(hw6, g_auth_sessions[found_idx].hw6, sizeof(hw6));
+    memcpy(payload, g_auth_sessions[found_idx].payload, sizeof(payload));
+    g_auth_sessions[found_idx].wipe();
+
+    NSData *keybag = nil;
+    id kb64 = req[@"keybag_b64"];
+    if ([kb64 isKindOfClass:[NSString class]] && [(NSString *)kb64 length] > 0u) {
+        keybag = [[NSData alloc] initWithBase64EncodedString:(NSString *)kb64
+                                                     options:NSDataBase64DecodingIgnoreUnknownCharacters];
+    }
+    long http_st = [req[@"http_status"] isKindOfClass:[NSNumber class]] ? [(NSNumber *)req[@"http_status"] longValue] : 0L;
+    std::string ft_str;
+    id ftObj = req[@"failure_type"];
+    if ([ftObj isKindOfClass:[NSString class]]) ft_str = [(NSString *)ftObj UTF8String];
+    else if ([ftObj isKindOfClass:[NSNumber class]]) ft_str = [[(NSNumber *)ftObj stringValue] UTF8String];
+    std::string err_msg;
+    if ([req[@"error"] isKindOfClass:[NSString class]]) err_msg = [(NSString *)req[@"error"] UTF8String];
+
+    if (!keybag || keybag.length == 0u) {
+        rw_fp_enroll::secure_zero(payload, sizeof(payload));
+        rw_fp_enroll::secure_zero(hw6, sizeof(hw6));
+        if (is_limit_failure(ft_str, err_msg)) {
+            if (std::find(g_limit_reached_dsids.begin(), g_limit_reached_dsids.end(), dsid) == g_limit_reached_dsids.end()) {
+                if (g_limit_reached_dsids.size() >= 32u) g_limit_reached_dsids.erase(g_limit_reached_dsids.begin());
+                g_limit_reached_dsids.push_back(dsid);
+            }
+            save_enroll_state_locked("limit_reached", dsid, 0, 0, ft_str.empty() ? "max_5_computers" : ("failureType_" + ft_str).c_str());
+            size_t cnt = count_cred_files();
+            pthread_mutex_unlock(&g_enroll_mu);
+            out_json = make_enroll_json("limit_reached", "max_5_computers", 0, 0, cnt);
+            return 409;
+        }
+        if (is_auth_expired_failure(http_st, ft_str)) {
+            g_enroll_backoff_until_ms = monotonic_ms() + 60000LL;
+            save_enroll_state_locked("session_expired", dsid, 0, 0, ft_str.empty() ? "auth_expired" : ("failureType_" + ft_str).c_str());
+            size_t cnt = count_cred_files();
+            pthread_mutex_unlock(&g_enroll_mu);
+            out_json = make_enroll_json("session_expired", "auth_expired", 0, 0, cnt);
+            return 401;
+        }
+        char ebuf[128];
+        snprintf(ebuf, sizeof(ebuf), "twostep_http_%ld_ft_%s", http_st, ft_str.empty() ? "none" : ft_str.c_str());
+        g_enroll_backoff_until_ms = monotonic_ms() + 60000LL;
+        save_enroll_state_locked("rejected", dsid, 0, 0, ebuf);
+        size_t cnt = count_cred_files();
+        pthread_mutex_unlock(&g_enroll_mu);
+        out_json = make_enroll_json("error", "authorize_rejected", 0, 0, cnt);
+        return 502;
+    }
+
+    rw_fp_enroll::EnrollResult result;
+    std::string err;
+    bool unwrapped = rw_fp_enroll::unwrap_keybag_to_keys(
+        static_cast<const uint8_t *>(keybag.bytes), keybag.length, payload, hw6, dsid, result, &err);
+    rw_fp_enroll::secure_zero(payload, sizeof(payload));
+    rw_fp_enroll::secure_zero(hw6, sizeof(hw6));
+    if (!unwrapped || result.keys.empty()) {
+        result.clear();
+        g_enroll_backoff_until_ms = monotonic_ms() + 60000LL;
+        save_enroll_state_locked("unwrap_failed", dsid, 0, 0, err.empty() ? "keybag_unwrap_failed" : err.c_str());
+        size_t cnt = count_cred_files();
+        pthread_mutex_unlock(&g_enroll_mu);
+        out_json = make_enroll_json("error", err.empty() ? "keybag_unwrap_failed" : err.c_str(), 0, 0, cnt);
+        return 500;
+    }
+    ensure_state_dir_0755();
+    size_t written = 0u;
+    for (const auto &key : result.keys) {
+        if (write_cred_file(result.user_id, key.key_id, key.credential)) written++;
+    }
+    uint32_t user_id = result.user_id;
+    result.clear();
+
+    save_enroll_state_locked(written > 0u ? "enrolled" : "write_failed", dsid, user_id, written,
+                             written > 0u ? "" : "cred_write_failed");
+    if (written > 0u) {
+        g_enroll_backoff_until_ms = 0LL;
+        refresh_armed_marker();
+    }
+    size_t final_cnt = count_cred_files();
+    pthread_mutex_unlock(&g_enroll_mu);
+    if (written > 0u) {
         std::string scan_out;
         (void)run_fpdec_serialized({kFpdecBin, "--scan-installed", "--json"}, scan_out, 120000);
     }
@@ -914,6 +1213,24 @@ static void handle_client(int fd) {
             std::string enroll_out;
             int http_rc = handle_auto_enroll((NSDictionary *)obj, enroll_out);
             send_json(fd, http_rc, enroll_out);
+        }
+    } else if (method == "POST" && path == "/v1/fairplay/authorize_prepare") {
+        id obj = parse_json_data(std::vector<uint8_t>(body.begin(), body.end()));
+        if (![obj isKindOfClass:[NSDictionary class]]) {
+            send_json(fd, 400, "{\"status\":\"error\",\"error\":\"invalid_json\"}");
+        } else {
+            std::string prep_out;
+            int http_rc = handle_authorize_prepare((NSDictionary *)obj, prep_out);
+            send_json(fd, http_rc, prep_out);
+        }
+    } else if (method == "POST" && path == "/v1/fairplay/authorize_complete") {
+        id obj = parse_json_data(std::vector<uint8_t>(body.begin(), body.end()));
+        if (![obj isKindOfClass:[NSDictionary class]]) {
+            send_json(fd, 400, "{\"status\":\"error\",\"error\":\"invalid_json\"}");
+        } else {
+            std::string comp_out;
+            int http_rc = handle_authorize_complete((NSDictionary *)obj, comp_out);
+            send_json(fd, http_rc, comp_out);
         }
     } else if (method == "POST" && path == "/v1/fairplay/decrypt") {
         id obj = parse_json_data(std::vector<uint8_t>(body.begin(), body.end()));
@@ -1097,9 +1414,7 @@ int main(int argc, char **argv) {
         (void)argc;
         (void)argv;
         signal(SIGPIPE, SIG_IGN);
-        (void)mkdir(kParentStateDir, 0755);
-        (void)chmod(kParentStateDir, 0755);
-        (void)mkdir(kStateDir, 0700);
+        ensure_state_dir_0755();
         refresh_armed_marker();
         int s = socket(AF_INET, SOCK_STREAM, 0);
         if (s < 0) { perror("redwood_fpd socket"); return 1; }

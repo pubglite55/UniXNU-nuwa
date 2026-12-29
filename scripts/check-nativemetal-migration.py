@@ -19,6 +19,7 @@ EXPECTED_PATCHES = (
     '0005-nil-texture-diagnostics.patch',
     '0006-ios18-ycbcr500-rgba-shadow.patch',
     '0007-ios18-ycbcr-420-swizzle-and-520-srgb.patch',
+    '0008-nuwa-ios18-wallpaper-freeze-and-mercury-guard.patch',
 )
 
 
@@ -412,6 +413,28 @@ def main():
         'rawMtlFmt == 520u',
     ):
         require(needle in t7, f'0007 missing expected token: {needle}')
+
+    t8 = patch_texts[EXPECTED_PATCHES[7]]
+    t8_added = '\n'.join(
+        ln[1:] for ln in t8.splitlines()
+        if ln.startswith('+') and not ln.startswith('+++')
+    )
+    t8_no_comments = '\n'.join(ln for ln in t8_added.splitlines() if not ln.lstrip().startswith('//'))
+    for forbidden in ('@synchronized', '@try', '@catch', '@throw'):
+        require(forbidden not in t8_no_comments, f'0008 must not contain {forbidden}')
+    for needle in (
+        'nuwa_ios18_poster_guard_mode',
+        'MercuryPosterExtension',
+        'PosterBoard',
+        'NUWA_MERCURY_GPU_ENABLE',
+        'mercury-gpu=1',
+        'wallpaper-freeze=1',
+        'nuwa-mercury-guard skip',
+        'nuwa-wallpaper-freeze armed',
+        'nuwaSkipGpuSubmit',
+        'gNuwaWallpaperFrozen',
+    ):
+        require(needle in t8_added, f'0008 missing expected token: {needle}')
 
     board = tomllib.loads((ROOT / 'board.toml').read_text(encoding='utf-8'))
     require(board['payload']['runtime'].get('gpu_backend') == 'native',

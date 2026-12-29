@@ -23,6 +23,9 @@
 
 #define NUWA_DD_CONFIGURATOR_UA \
     "Configurator/2.21 (Macintosh; OS X 15.6; 24G90) AppleWebKit/605.1.15"
+#define NUWA_DD_MAC_CLIENT_INFO \
+    "<MacBookPro18,2> <macOS;15.6;24G90> <com.apple.AuthKit/1 (com.apple.dt.Xcode/3594.4.19)>"
+#define NUWA_DD_AUTHORIZE_PATH "/commerce/machine/authorize"
 #define NUWA_DD_FALLBACK_IOS_UA \
     "appstored/1.0 iOS/18.6.2 model/iPhone14,3 hwp/t8110 build/22G100 (6; dt:320)"
 #define NUWA_DD_DOWNLOAD_DISPATCH_URL \
@@ -94,7 +97,9 @@ static uint64_t g_enroll_done_dsid = 0ULL;
 static uint64_t g_enroll_last_dsid = 0ULL;
 static int64_t g_enroll_last_ms = 0LL;
 static int64_t g_enroll_miss_log_ms = 0LL;
+static int g_enroll_twostep_inflight = 0;
 static void nuwa_fp_try_enroll_from_account(uint64_t dsidHint, NSString *buyHostHint, NSString *sfHint, const char *reason);
+static void nuwa_fp_maybe_trigger_twostep_enroll(uint64_t dsid, NSString *buyHost, NSString *storefront, const char *reason);
 
 static pthread_mutex_t g_hook_mu = PTHREAD_MUTEX_INITIALIZER;
 static void (*g_nuwa_fp_download_main)(id, SEL) = NULL;
@@ -165,13 +170,19 @@ static BOOL nuwa_fp_armed_exists(void) {
     return lstat(NUWA_FP_ARMED_PATH, &st) == 0 && S_ISREG(st.st_mode);
 }
 
+static const char *nuwa_fp_sinf_dir_path(void) {
+    NSString *tmp = NSTemporaryDirectory();
+    const char *fs = (tmp.length > 0u) ? tmp.fileSystemRepresentation : NULL;
+    return (fs != NULL && fs[0] == '/') ? fs : NUWA_FP_SINF_DIR;
+}
+
 static void nuwa_fp_cache_sinf(uint64_t item, NSData *sinf) {
-    char path[256];
+    char path[640];
     int fd;
     size_t offset = 0u;
     if (item == 0ULL || ![sinf isKindOfClass:[NSData class]] ||
         !nuwa_fp_sinf_size_valid((size_t)sinf.length) ||
-        !nuwa_fp_format_sinf_path(item, path, sizeof(path))) return;
+        !nuwa_fp_format_sinf_path_in_dir(nuwa_fp_sinf_dir_path(), item, path, sizeof(path))) return;
     NSData *copyData = [sinf copy];
     if (copyData == nil) return;
     pthread_mutex_lock(&g_nuwa_fp_sinf_lock);
@@ -212,13 +223,13 @@ static void nuwa_fp_cache_sinf(uint64_t item, NSData *sinf) {
 }
 
 static NSData *nuwa_fp_read_sinf_file(uint64_t item) {
-    char path[256];
+    char path[640];
     struct stat st;
     int fd;
     uint8_t *bytes;
     size_t offset = 0u;
     NSData *result = nil;
-    if (!nuwa_fp_format_sinf_path(item, path, sizeof(path))) return nil;
+    if (!nuwa_fp_format_sinf_path_in_dir(nuwa_fp_sinf_dir_path(), item, path, sizeof(path))) return nil;
     fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
     if (fd < 0) return nil;
     if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0 ||
@@ -728,7 +739,7 @@ static NSString *nuwa_dd_resolve_secure_token(id acct, NSString *buyXtok, NSStri
 }
 
 static void nuwa_fp_try_enroll_from_account(uint64_t dsidHint, NSString *buyHostHint, NSString *sfHint, const char *reason) {
-    if (!g_is_appstored || nuwa_fp_armed_exists()) return;
+    if (!nuwa_fp_store_process() || nuwa_fp_armed_exists()) return;
     pthread_mutex_lock(&g_dd_mu);
     uint64_t cachedDsid = g_dd_dsid;
     NSString *cachedBuyXtok = [g_dd_buy_xtoken copy];
@@ -751,8 +762,12 @@ static void nuwa_fp_try_enroll_from_account(uint64_t dsidHint, NSString *buyHost
     }
     if (sf == nil) sf = cachedSf;
 
-    if (dsid > 0ULL && tok.length > 0u) {
+    if (g_is_appstored && dsid > 0ULL && tok.length > 0u) {
         nuwa_fp_maybe_trigger_online_enroll(dsid, tok, buyHost, sf);
+        return;
+    }
+    if (dsid > 0ULL) {
+        nuwa_fp_maybe_trigger_twostep_enroll(dsid, buyHost, sf, reason);
         return;
     }
     int64_t nowMs = nuwa_fp_monotonic_ms();
@@ -955,6 +970,356 @@ static NSData *nuwa_dd_post_plist(NSString *urlStr, NSDictionary<NSString *, NSS
     return nuwa_dd_sync_http(req, statusOut);
 }
 
+static NSString *nuwa_fp_iso_utc_now(void) {
+    time_t now = time(NULL);
+    struct tm tm_utc;
+    memset(&tm_utc, 0, sizeof(tm_utc));
+    gmtime_r(&now, &tm_utc);
+    char buf[32];
+    strftime(buf, sizeof(buf), "%Y-%m-%dT%H:%M:%SZ", &tm_utc);
+    return [NSString stringWithUTF8String:buf];
+}
+
+static NSString *nuwa_fp_header_ci(NSDictionary<NSString *, NSString *> *hdrs, NSString *name) {
+    if (![hdrs isKindOfClass:[NSDictionary class]] || name == nil) return nil;
+    for (NSString *k in hdrs) {
+        if ([k isKindOfClass:[NSString class]] && [k caseInsensitiveCompare:name] == NSOrderedSame) {
+            id v = hdrs[k];
+            if ([v isKindOfClass:[NSString class]] && [(NSString *)v length] > 0u) return (NSString *)v;
+        }
+    }
+    return nil;
+}
+
+static NSURLRequest *nuwa_fp_encode_ams_request(NSString *urlStr, id acct, id bag, NSData *xmlBody) {
+    if (urlStr.length == 0u || xmlBody.length == 0u || bag == nil) return nil;
+    Class encCls = objc_getClass("AMSURLRequestEncoder");
+    SEL initBagSel = sel_registerName("initWithBag:");
+    SEL encodeSel = sel_registerName("requestByEncodingRequest:parameters:");
+    if (encCls == Nil || ![encCls instancesRespondToSelector:initBagSel] || ![encCls instancesRespondToSelector:encodeSel]) {
+        return nil;
+    }
+    NSURL *u = [NSURL URLWithString:urlStr];
+    if (u == nil) return nil;
+    id encAlloc = ((NuwaObjcAllocFn)objc_msgSend)((id)encCls, sel_registerName("alloc"));
+    id enc = (encAlloc != nil) ? ((NuwaObjcInit1Fn)objc_msgSend)(encAlloc, initBagSel, bag) : nil;
+    if (enc == nil) return nil;
+    if (acct != nil && [enc respondsToSelector:sel_registerName("setAccount:")]) {
+        ((void (*)(id, SEL, id))objc_msgSend)(enc, sel_registerName("setAccount:"), acct);
+    }
+    Class procCls = objc_getClass("AMSProcessInfo");
+    if (procCls != Nil && [(id)procCls respondsToSelector:sel_registerName("currentProcess")] &&
+        [enc respondsToSelector:sel_registerName("setClientInfo:")]) {
+        id pi = ((id (*)(id, SEL))objc_msgSend)((id)procCls, sel_registerName("currentProcess"));
+        if (pi != nil) ((void (*)(id, SEL, id))objc_msgSend)(enc, sel_registerName("setClientInfo:"), pi);
+    }
+    if ([enc respondsToSelector:sel_registerName("setUrlKnownToBeTrusted:")]) {
+        ((void (*)(id, SEL, BOOL))objc_msgSend)(enc, sel_registerName("setUrlKnownToBeTrusted:"), YES);
+    }
+    if ([enc respondsToSelector:sel_registerName("setIncludeClientVersions:")]) {
+        ((void (*)(id, SEL, BOOL))objc_msgSend)(enc, sel_registerName("setIncludeClientVersions:"), YES);
+    }
+    if ([enc respondsToSelector:sel_registerName("setMescalType:")]) {
+        ((void (*)(id, SEL, NSInteger))objc_msgSend)(enc, sel_registerName("setMescalType:"), (NSInteger)1);
+    }
+
+    NSMutableURLRequest *baseReq = [NSMutableURLRequest requestWithURL:u];
+    baseReq.HTTPMethod = @"POST";
+    baseReq.HTTPBody = xmlBody;
+    [baseReq setValue:@"application/x-apple-plist" forHTTPHeaderField:@"Content-Type"];
+
+    t_in_dd_fetch++;
+    id prom = ((id (*)(id, SEL, id, id))objc_msgSend)(enc, encodeSel, baseReq, nil);
+    t_in_dd_fetch--;
+    if (prom == nil || ![prom respondsToSelector:sel_registerName("addFinishBlock:")]) return nil;
+
+    __block NSURLRequest *encReq = nil;
+    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+    void (^fin)(id, id) = ^(id res, id err) {
+        (void)err;
+        if ([res isKindOfClass:[NSURLRequest class]]) encReq = [(NSURLRequest *)res copy];
+        dispatch_semaphore_signal(sem);
+    };
+    ((void (*)(id, SEL, id))objc_msgSend)(prom, sel_registerName("addFinishBlock:"), fin);
+    if (dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 4LL * NSEC_PER_SEC)) != 0) return nil;
+    return encReq;
+}
+
+static void nuwa_fp_parse_authorize_reply(NSData *respData, NSData *__autoreleasing *keybagOut,
+                                          NSString *__autoreleasing *ftOut, NSString *__autoreleasing *msgOut) {
+    if (keybagOut) *keybagOut = nil;
+    if (ftOut) *ftOut = @"";
+    if (msgOut) *msgOut = @"";
+    if (respData.length == 0u) return;
+    id respPl = [NSPropertyListSerialization propertyListWithData:respData options:NSPropertyListImmutable format:NULL error:nil];
+    if (![respPl isKindOfClass:[NSDictionary class]]) return;
+    NSDictionary *fields = (NSDictionary *)respPl;
+    id ftObj = fields[@"failureType"];
+    if (ftOut) {
+        if ([ftObj isKindOfClass:[NSString class]]) *ftOut = (NSString *)ftObj;
+        else if ([ftObj isKindOfClass:[NSNumber class]]) *ftOut = [(NSNumber *)ftObj stringValue];
+    }
+    NSMutableString *msg = [NSMutableString string];
+    if ([fields[@"customerMessage"] isKindOfClass:[NSString class]]) [msg appendString:(NSString *)fields[@"customerMessage"]];
+    id dlg = fields[@"dialog"];
+    if ([dlg isKindOfClass:[NSDictionary class]]) {
+        NSDictionary *dd = (NSDictionary *)dlg;
+        if ([dd[@"message"] isKindOfClass:[NSString class]]) [msg appendFormat:@" %@", dd[@"message"]];
+        if ([dd[@"explanation"] isKindOfClass:[NSString class]]) [msg appendFormat:@" %@", dd[@"explanation"]];
+    }
+    if (msgOut) *msgOut = msg;
+    id kbObj = fields[@"keybag"];
+    NSData *kbData = nil;
+    if ([kbObj isKindOfClass:[NSData class]] && [(NSData *)kbObj length] > 0u) {
+        kbData = (NSData *)kbObj;
+    } else if ([kbObj isKindOfClass:[NSString class]] && [(NSString *)kbObj length] > 0u) {
+        kbData = [[NSData alloc] initWithBase64EncodedString:(NSString *)kbObj
+                                                     options:NSDataBase64DecodingIgnoreUnknownCharacters];
+    }
+    if (keybagOut && kbData.length > 0u) *keybagOut = kbData;
+}
+
+static BOOL nuwa_fp_is_limit_ft(NSString *ft, NSString *msg) {
+    if ([ft isEqualToString:@"2015"] || [ft isEqualToString:@"3005"] || [ft isEqualToString:@"5002"]) return YES;
+    NSString *lo = msg.lowercaseString;
+    return [lo containsString:@"5 computers"] || [lo containsString:@"five computers"] ||
+           [lo containsString:@"maximum number of computers"] || [lo containsString:@"already authorized 5"];
+}
+
+static void nuwa_fp_maybe_trigger_twostep_enroll(uint64_t dsid, NSString *buyHost, NSString *storefront, const char *reason) {
+    int armed = nuwa_fp_armed_exists() ? 1 : 0;
+    int64_t nowMs = nuwa_fp_monotonic_ms();
+    pthread_mutex_lock(&g_enroll_mu);
+    int go = (!g_enroll_twostep_inflight) &&
+             nuwa_fp_should_auto_enroll_twostep(nuwa_fp_store_process() ? 1 : 0, armed, dsid,
+                                                g_enroll_done_dsid, g_enroll_last_dsid, nowMs, g_enroll_last_ms);
+    if (go) {
+        g_enroll_twostep_inflight = 1;
+        g_enroll_last_dsid = dsid;
+        g_enroll_last_ms = nowMs;
+    }
+    pthread_mutex_unlock(&g_enroll_mu);
+    if (!go) return;
+
+    NSString *hostCopy = (buyHost.length > 0u && nuwa_dd_is_buy_host(buyHost.UTF8String)) ? [buyHost copy] : nil;
+    NSString *sfCopy = (storefront.length > 0u) ? [storefront copy] : nil;
+    NSString *reasonCopy = [NSString stringWithUTF8String:(reason ?: "twostep")];
+
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        @autoreleasepool {
+            NSDictionary *prepReqObj = @{ @"dsid": @(dsid) };
+            NSData *prepBody = [NSJSONSerialization dataWithJSONObject:prepReqObj options:0 error:nil];
+            uint8_t prepResp[8192];
+            size_t prepLen = 0u;
+            int prepSt = 0;
+            BOOL prepOk = (prepBody.length > 0u) &&
+                          nuwa_fp_http_request_loopback(NUWA_FP_HTTP_PORT, "POST", "/v1/fairplay/authorize_prepare",
+                                                        "application/json", (const uint8_t *)prepBody.bytes,
+                                                        (size_t)prepBody.length, prepResp, sizeof(prepResp),
+                                                        &prepLen, 20000u, &prepSt);
+            NSDictionary *prepJson = nil;
+            if (prepOk && prepLen > 0u) {
+                id obj = [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:prepResp length:prepLen] options:0 error:nil];
+                if ([obj isKindOfClass:[NSDictionary class]]) prepJson = (NSDictionary *)obj;
+            }
+            NSString *prepStatus = [prepJson[@"status"] isKindOfClass:[NSString class]] ? (NSString *)prepJson[@"status"] : @"";
+            if ((prepSt == 200 && [prepStatus isEqualToString:@"already_enrolled"]) || prepSt == 409) {
+                pthread_mutex_lock(&g_enroll_mu);
+                g_enroll_done_dsid = dsid;
+                g_enroll_twostep_inflight = 0;
+                pthread_mutex_unlock(&g_enroll_mu);
+                return;
+            }
+            NSString *sid = [prepJson[@"session_id"] isKindOfClass:[NSString class]] ? (NSString *)prepJson[@"session_id"] : nil;
+            NSString *kbsyncB64 = [prepJson[@"kbsync"] isKindOfClass:[NSString class]] ? (NSString *)prepJson[@"kbsync"] : nil;
+            NSString *guidStr = [prepJson[@"guid"] isKindOfClass:[NSString class]] ? (NSString *)prepJson[@"guid"] : nil;
+            NSString *mname = [prepJson[@"machine_name"] isKindOfClass:[NSString class]] ? (NSString *)prepJson[@"machine_name"] : @"NuwaMac";
+            if (!prepOk || prepSt != 200 || sid.length != 32u || kbsyncB64.length < 32u || guidStr.length != 12u) {
+                if (g_nuwa_fp_log != NULL) {
+                    os_log_error(g_nuwa_fp_log, "NuwaFairPlayStore: twostep prepare fail src=%{public}@ dsid=%llu http=%d st=%{public}@",
+                                 reasonCopy, (unsigned long long)dsid, prepSt, prepStatus);
+                }
+                pthread_mutex_lock(&g_enroll_mu);
+                g_enroll_twostep_inflight = 0;
+                pthread_mutex_unlock(&g_enroll_mu);
+                return;
+            }
+
+            pthread_mutex_lock(&g_dd_mu);
+            NSDictionary<NSString *, NSString *> *snapGenCookies = [g_dd_cookies copy];
+            NSDictionary<NSString *, NSString *> *snapBuyCookies = [g_dd_buy_cookies copy];
+            NSDictionary<NSString *, NSString *> *winBuyHdrs = [g_dd_win_buy_hdrs copy];
+            NSString *winBuyCookieRaw = [g_dd_win_buy_cookie_raw copy];
+            NSString *cachedHost = [g_dd_buy_host copy];
+            NSString *cachedSf = [g_dd_storefront copy];
+            NSString *cachedAdsid = [g_dd_adsid copy];
+            id winBuyBag = g_dd_win_buy_bag;
+            pthread_mutex_unlock(&g_dd_mu);
+
+            NSString *targetHost = hostCopy;
+            if (targetHost.length == 0u && cachedHost.length > 0u && nuwa_dd_is_buy_host(cachedHost.UTF8String)) {
+                targetHost = cachedHost;
+            }
+            if (targetHost.length == 0u) targetHost = @"buy.itunes.apple.com";
+            NSString *authURL = [NSString stringWithFormat:@"https://%@%s", targetHost, NUWA_DD_AUTHORIZE_PATH];
+
+            id acct = nuwa_dd_find_itunes_account(dsid);
+            id bag = nuwa_dd_resolve_live_bag(winBuyBag);
+            NSString *sf = sfCopy.length > 0u ? sfCopy : cachedSf;
+            if (sf.length == 0u && acct != nil && [acct respondsToSelector:sel_registerName("ams_storefront")]) {
+                id asf = ((id (*)(id, SEL))objc_msgSend)(acct, sel_registerName("ams_storefront"));
+                if ([asf isKindOfClass:[NSString class]] && [(NSString *)asf length] > 0u) sf = (NSString *)asf;
+            }
+            if (sf.length == 0u) sf = @NUWA_DD_DEFAULT_STOREFRONT;
+            NSString *adsid = cachedAdsid;
+            if (adsid.length == 0u && acct != nil && [acct respondsToSelector:sel_registerName("ams_altDSID")]) {
+                id ad = ((id (*)(id, SEL))objc_msgSend)(acct, sel_registerName("ams_altDSID"));
+                if ([ad isKindOfClass:[NSString class]]) adsid = (NSString *)ad;
+            }
+
+            NSMutableDictionary *plistDict = [@{
+                @"kbsync": kbsyncB64,
+                @"guid": guidStr,
+                @"machineName": mname,
+                @"ownerDsid": @(dsid),
+                @"needDiv": @"1",
+                @"reason": @"refetchApps",
+            } mutableCopy];
+            NSData *probeBody = [NSPropertyListSerialization dataWithPropertyList:plistDict
+                                                                           format:NSPropertyListXMLFormat_v1_0
+                                                                          options:0
+                                                                            error:nil];
+            NSURLRequest *encReq = nuwa_fp_encode_ams_request(authURL, acct, bag, probeBody);
+            NSDictionary<NSString *, NSString *> *encHdrs = encReq.allHTTPHeaderFields;
+            NSString *encXtok = nuwa_fp_header_ci(encHdrs, @"X-Token");
+            if (encXtok.length > 0u && nuwa_dd_header_value_safe(encXtok.UTF8String, 4096u)) {
+                plistDict[@"xToken"] = encXtok;
+            }
+            NSString *encCookie = nuwa_fp_header_ci(encHdrs, @"Cookie");
+            NSString *storeCookie = nuwa_dd_build_cookie_header(acct, snapGenCookies, snapBuyCookies, targetHost);
+            NSString *effCookie = encCookie.length > 0u ? encCookie : (winBuyCookieRaw.length > 0u ? winBuyCookieRaw : storeCookie);
+
+            NSDictionary *gsaAni = nuwa_fp_loopback_get_json(NUWA_FP_ANI_PORT, @"/", 12000u, NULL);
+            NSDictionary *storeAni = nuwa_fp_loopback_get_json(NUWA_FP_ANI_PORT, @"/store", 12000u, NULL);
+            NSDictionary *mdAni = nuwa_fp_loopback_get_json(NUWA_FP_ANI_PORT,
+                                                            [NSString stringWithFormat:@"/md?dsid=%llu", (unsigned long long)dsid],
+                                                            12000u, NULL);
+
+            NSString *dsidStr = [NSString stringWithFormat:@"%llu", (unsigned long long)dsid];
+            NSMutableDictionary<NSString *, NSString *> *macHdrs = [NSMutableDictionary dictionaryWithCapacity:28];
+            for (NSString *k in winBuyHdrs) {
+                if (nuwa_dd_is_cloneable_auth_header(k.UTF8String)) nuwa_dd_set_header_ci(macHdrs, k, winBuyHdrs[k]);
+            }
+            for (NSString *k in encHdrs) {
+                if (nuwa_dd_is_cloneable_auth_header(k.UTF8String)) nuwa_dd_set_header_ci(macHdrs, k, encHdrs[k]);
+            }
+            nuwa_dd_set_header_ci(macHdrs, @"User-Agent", @NUWA_DD_CONFIGURATOR_UA);
+            nuwa_dd_set_header_ci(macHdrs, @"Content-Type", @"application/x-apple-plist");
+            nuwa_dd_set_header_ci(macHdrs, @"Accept-Language", @"en-US");
+            nuwa_dd_set_header_ci(macHdrs, @"X-MMe-Client-Info", @NUWA_DD_MAC_CLIENT_INFO);
+            nuwa_dd_set_header_ci(macHdrs, @"X-FM-Dsid", dsidStr);
+            nuwa_dd_set_header_ci(macHdrs, @"X-Dsid", dsidStr);
+            nuwa_dd_set_header_ci(macHdrs, @"ICloud-DSID", dsidStr);
+            nuwa_dd_set_header_ci(macHdrs, @"X-Apple-I-Client-Time", nuwa_fp_iso_utc_now());
+            nuwa_dd_set_header_ci(macHdrs, @"X-Apple-Locale", @"en_US");
+            nuwa_dd_set_header_ci(macHdrs, @"X-Apple-I-TimeZone", @"UTC");
+            if (sf.length > 0u) nuwa_dd_set_header_ci(macHdrs, @"X-Apple-Store-Front", sf);
+            if (adsid.length > 0u) nuwa_dd_set_header_ci(macHdrs, @"X-Apple-ADSID", adsid);
+            if (encXtok.length > 0u) nuwa_dd_set_header_ci(macHdrs, @"X-Token", encXtok);
+            if (effCookie.length > 0u) nuwa_dd_set_header_ci(macHdrs, @"Cookie", effCookie);
+            if ([gsaAni[@"X-Redwood-GSA-Device-Id"] isKindOfClass:[NSString class]] &&
+                [(NSString *)gsaAni[@"X-Redwood-GSA-Device-Id"] length] > 0u) {
+                nuwa_dd_set_header_ci(macHdrs, @"X-Mme-Device-Id", gsaAni[@"X-Redwood-GSA-Device-Id"]);
+            }
+            for (NSDictionary *src in @[gsaAni ?: @{}, storeAni ?: @{}, mdAni ?: @{}]) {
+                for (NSString *k in src) {
+                    id v = src[k];
+                    if ([k hasPrefix:@"X-Apple-"] && [v isKindOfClass:[NSString class]] && [(NSString *)v length] > 0u) {
+                        nuwa_dd_set_header_ci(macHdrs, k, (NSString *)v);
+                    }
+                }
+            }
+
+            long httpSt = 0;
+            NSData *respData = nuwa_dd_post_plist(authURL, macHdrs, plistDict, YES, &httpSt);
+            NSData *keybag = nil;
+            NSString *ftStr = @"";
+            NSString *errMsg = @"";
+            nuwa_fp_parse_authorize_reply(respData, &keybag, &ftStr, &errMsg);
+
+            int usedFallback = 0;
+            if (keybag.length == 0u && !nuwa_fp_is_limit_ft(ftStr, errMsg) && encReq != nil) {
+                usedFallback = 1;
+                NSMutableDictionary<NSString *, NSString *> *iosHdrs = [NSMutableDictionary dictionaryWithCapacity:28];
+                for (NSString *k in encHdrs) {
+                    if (!nuwa_dd_is_thinning_header(k.UTF8String) &&
+                        [k caseInsensitiveCompare:@"Content-Length"] != NSOrderedSame &&
+                        [k caseInsensitiveCompare:@"X-Apple-ActionSignature"] != NSOrderedSame) {
+                        nuwa_dd_set_header_ci(iosHdrs, k, encHdrs[k]);
+                    }
+                }
+                nuwa_dd_set_header_ci(iosHdrs, @"Content-Type", @"application/x-apple-plist");
+                nuwa_dd_set_header_ci_if_missing(iosHdrs, @"X-Dsid", dsidStr);
+                nuwa_dd_set_header_ci_if_missing(iosHdrs, @"X-FM-Dsid", dsidStr);
+                nuwa_dd_set_header_ci_if_missing(iosHdrs, @"ICloud-DSID", dsidStr);
+                if (effCookie.length > 0u) nuwa_dd_set_header_ci_if_missing(iosHdrs, @"Cookie", effCookie);
+                for (NSDictionary *src in @[gsaAni ?: @{}, storeAni ?: @{}, mdAni ?: @{}]) {
+                    for (NSString *k in src) {
+                        id v = src[k];
+                        if ([k hasPrefix:@"X-Apple-"] && [v isKindOfClass:[NSString class]] && [(NSString *)v length] > 0u) {
+                            nuwa_dd_set_header_ci_if_missing(iosHdrs, k, (NSString *)v);
+                        }
+                    }
+                }
+                long fbSt = 0;
+                NSData *fbResp = nuwa_dd_post_plist(authURL, iosHdrs, plistDict, YES, &fbSt);
+                NSData *fbKb = nil;
+                NSString *fbFt = @"";
+                NSString *fbMsg = @"";
+                nuwa_fp_parse_authorize_reply(fbResp, &fbKb, &fbFt, &fbMsg);
+                if (fbKb.length > 0u || httpSt == 0) {
+                    httpSt = fbSt;
+                    keybag = fbKb;
+                    ftStr = fbFt;
+                    errMsg = fbMsg;
+                }
+            }
+
+            NSMutableDictionary *compReq = [@{
+                @"session_id": sid,
+                @"dsid": @(dsid),
+                @"http_status": @(httpSt),
+            } mutableCopy];
+            if (keybag.length > 0u) compReq[@"keybag_b64"] = [keybag base64EncodedStringWithOptions:0];
+            if (ftStr.length > 0u) compReq[@"failure_type"] = ftStr;
+            if (errMsg.length > 0u) compReq[@"error"] = (errMsg.length > 256u) ? [errMsg substringToIndex:256u] : errMsg;
+
+            NSData *compBody = [NSJSONSerialization dataWithJSONObject:compReq options:0 error:nil];
+            uint8_t compResp[8192];
+            size_t compLen = 0u;
+            int compSt = 0;
+            if (compBody.length > 0u) {
+                (void)nuwa_fp_http_request_loopback(NUWA_FP_HTTP_PORT, "POST", "/v1/fairplay/authorize_complete",
+                                                    "application/json", (const uint8_t *)compBody.bytes,
+                                                    (size_t)compBody.length, compResp, sizeof(compResp),
+                                                    &compLen, 60000u, &compSt);
+            }
+            pthread_mutex_lock(&g_enroll_mu);
+            if (compSt == 200 || compSt == 409) g_enroll_done_dsid = dsid;
+            g_enroll_twostep_inflight = 0;
+            pthread_mutex_unlock(&g_enroll_mu);
+            if (g_nuwa_fp_log != NULL) {
+                os_log_error(g_nuwa_fp_log,
+                             "NuwaFairPlayStore: twostep authorize src=%{public}@ host=%{public}@ dsid=%llu appleHttp=%ld ft=%{public}@ kb=%lu enc=%d xtok=%d ck=%lu fb=%d fpdHttp=%d",
+                             reasonCopy, targetHost, (unsigned long long)dsid, httpSt,
+                             ftStr.length > 0u ? ftStr : @"none", (unsigned long)keybag.length,
+                             encReq != nil ? 1 : 0, encXtok.length > 0u ? 1 : 0,
+                             (unsigned long)effCookie.length, usedFallback, compSt);
+            }
+        }
+    });
+}
+
 static NSMutableDictionary *nuwa_dd_build_cloned_body(NSDictionary *winBuyBody, NSString *itemStr, NSString *evidStr,
                                                       NSString *effGuid, NSString *kbsyncB64, NSString *serialB64,
                                                       BOOL includeMacSerial, BOOL includeEvid,
@@ -1079,6 +1444,8 @@ static BOOL nuwa_dd_fetch_plaintext_asset(uint64_t itemId, uint64_t evid, uint64
     NSString *secToken = nuwa_dd_resolve_secure_token(acct, cachedBuyXtok, cachedAnyXtok);
     if (secToken.length > 0u) {
         nuwa_fp_maybe_trigger_online_enroll(dsid, secToken, cachedBuyHost, storefront);
+    } else if (!nuwa_fp_armed_exists()) {
+        nuwa_fp_maybe_trigger_twostep_enroll(dsid, cachedBuyHost, storefront, "dd_fetch");
     }
 
     NSString *adsid = cachedAdsid;
@@ -1588,19 +1955,28 @@ __attribute__((constructor)) static void nuwa_fp_store_init(void) {
                          g_orig_ams_url_encode_req != NULL ? 1 : 0,
                          g_orig_task_resume != NULL ? 1 : 0);
         }
-        if (g_is_appstored && !nuwa_fp_armed_exists()) {
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 5LL * NSEC_PER_SEC),
-                           dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-                @autoreleasepool {
-                    nuwa_fp_try_enroll_from_account(0ULL, nil, nil, "boot_probe_5s");
-                }
-            });
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 25LL * NSEC_PER_SEC),
-                           dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-                @autoreleasepool {
-                    nuwa_fp_try_enroll_from_account(0ULL, nil, nil, "boot_probe_25s");
-                }
-            });
+        if (!nuwa_fp_armed_exists()) {
+            if (g_is_appstored) {
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 5LL * NSEC_PER_SEC),
+                               dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+                    @autoreleasepool {
+                        nuwa_fp_try_enroll_from_account(0ULL, nil, nil, "boot_probe_5s");
+                    }
+                });
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 25LL * NSEC_PER_SEC),
+                               dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+                    @autoreleasepool {
+                        nuwa_fp_try_enroll_from_account(0ULL, nil, nil, "boot_probe_25s");
+                    }
+                });
+            } else {
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 5LL * NSEC_PER_SEC),
+                               dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+                    @autoreleasepool {
+                        nuwa_fp_try_enroll_from_account(0ULL, nil, nil, "appstore_probe_5s");
+                    }
+                });
+            }
         }
     }
 }

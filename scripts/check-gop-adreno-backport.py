@@ -68,11 +68,18 @@ GOP_UPSTREAM_MARKERS = (
 
 ADRENO_PATCHES = (
     '0001-default-import-rw-coherent-off.patch',
+    '0002-forgetvm-preempt-smmu-guard.patch',
 )
 ADRENO_PATCH_MARKERS = (
     'importRwCoherentEnabled',
     'gpu-import-rw-coherent',
     'uint32_t on=0;',
+    'preempt_.inFlight()',
+    'executedTable(&exec)',
+    'preempt_setup_.pages.smmu_cpu[i]',
+    'if(preempt_dead_)return;',
+    '!preemption() || preempt_dead_ || !preempt_.inFlight()',
+    'ring(0)->idle(clock,2000000)',
 )
 ADRENO_UPSTREAM_MARKERS = (
     'NativeAdrenoCleanInvalidate',

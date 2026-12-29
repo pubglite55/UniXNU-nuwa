@@ -439,6 +439,8 @@ static void test_source_contracts(const char *root)
 	expect_text(fpd, "path == \"/v1/fairplay/status\"", "route status");
 	expect_text(fpd, "path == \"/v1/fairplay/enroll_status\"", "route enroll_status");
 	expect_text(fpd, "path == \"/v1/fairplay/auto_enroll\"", "route auto_enroll");
+	expect_text(fpd, "path == \"/v1/fairplay/authorize_prepare\"", "route authorize_prepare");
+	expect_text(fpd, "path == \"/v1/fairplay/authorize_complete\"", "route authorize_complete");
 	expect_text(fpd, "path == \"/v1/fairplay/decrypt\"", "route decrypt");
 	expect_text(fpd, "path == \"/v1/fairplay/scan\"", "route scan");
 	expect_text(fpd, "path == \"/v1/fairplay/kernel_status\"", "route kernel_status");
@@ -452,7 +454,9 @@ static void test_source_contracts(const char *root)
 	expect_text(fpd, "@\"force\"", "json force");
 	expect_text(fpd, "atomic_write_file(path, credential, 16u, 0600);", "cred mode 0600");
 	expect_text(fpd, "atomic_write_file(kEnrollState, state_json.data(), state_json.size(), 0600);", "state mode 0600");
-	expect_text(fpd, "mkdir(kStateDir, 0700);", "state dir 0700");
+	expect_text(fpd, "mkdir(kStateDir, 0755);", "state dir 0755");
+	expect_text(fpd, "chmod(kStateDir, 0755);", "state dir chmod 0755");
+	expect_text(fpd, "@\"session_id\"", "json session_id");
 	expect_text(fpd, "htonl(INADDR_LOOPBACK)", "loopback bind");
 	expect_absent(fpd, "NSLog", "fpd NSLog");
 	expect_absent(fpd, "syslog", "fpd syslog");

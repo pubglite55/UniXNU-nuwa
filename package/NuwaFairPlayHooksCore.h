@@ -124,11 +124,21 @@ static inline const nuwa_fp_sinf_entry *nuwa_fp_sinf_lru_get(nuwa_fp_sinf_lru *l
     return NULL;
 }
 
-static inline int nuwa_fp_format_sinf_path(uint64_t item_id, char *out, size_t capacity) {
+static inline int nuwa_fp_format_sinf_path_in_dir(const char *dir, uint64_t item_id,
+                                                  char *out, size_t capacity) {
+    size_t dlen;
     int n;
     if (item_id == 0u || out == NULL || capacity == 0u) return 0;
-    n = snprintf(out, capacity, NUWA_FP_SINF_DIR "/rw_sinf_%" PRIu64 ".bin", item_id);
+    if (dir == NULL || dir[0] != '/') dir = NUWA_FP_SINF_DIR;
+    dlen = strlen(dir);
+    while (dlen > 1u && dir[dlen - 1u] == '/') --dlen;
+    if (dlen == 0u || dlen >= 512u || strstr(dir, "..") != NULL) return 0;
+    n = snprintf(out, capacity, "%.*s" "/rw_sinf_%" PRIu64 ".bin", (int)dlen, dir, item_id);
     return n > 0 && (size_t)n < capacity;
+}
+
+static inline int nuwa_fp_format_sinf_path(uint64_t item_id, char *out, size_t capacity) {
+    return nuwa_fp_format_sinf_path_in_dir(NUWA_FP_SINF_DIR, item_id, out, capacity);
 }
 
 static inline int nuwa_fp_parse_sinf_path(const char *path, uint64_t *item_id_out) {
@@ -767,6 +777,15 @@ static inline int nuwa_fp_should_auto_enroll_online(int is_appstored, int armed,
     if (!is_appstored || armed || dsid == 0ULL || !has_xtoken) return 0;
     if (done_dsid == dsid) return 0;
     if (last_dsid == dsid && last_ms > 0LL && now_ms >= last_ms && (now_ms - last_ms) < 120000LL) return 0;
+    return 1;
+}
+
+static inline int nuwa_fp_should_auto_enroll_twostep(int is_store_proc, int armed, uint64_t dsid,
+                                                      uint64_t done_dsid, uint64_t last_dsid,
+                                                      int64_t now_ms, int64_t last_ms) {
+    if (!is_store_proc || armed || dsid == 0ULL) return 0;
+    if (done_dsid == dsid) return 0;
+    if (last_dsid == dsid && last_ms > 0LL && now_ms >= last_ms && (now_ms - last_ms) < 60000LL) return 0;
     return 1;
 }
 

@@ -61,6 +61,9 @@ def check_no_duplicates() -> None:
     assert '"/.rw_fpdec_armed"' in header_text
     assert '/private/var/db/fuxi-redwood-adi/fairplay' in header_text
     assert '"/v1/fairplay/auto_enroll"' in store_text
+    assert '"/v1/fairplay/authorize_prepare"' in store_text
+    assert '"/v1/fairplay/authorize_complete"' in store_text
+    assert 'NSTemporaryDirectory()' in store_text
     assert '"/v1/fairplay/decrypt"' in install_text
     assert '"/.rw_fpdec_req_' in header_text
     assert '"/rw_sinf_%"' in header_text

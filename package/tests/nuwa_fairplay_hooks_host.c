@@ -43,6 +43,11 @@ static void test_paths(void) {
     assert(nuwa_fp_parse_sinf_path(path, &item) && item == UINT64_C(123456789));
     assert(!nuwa_fp_parse_sinf_path("/private/var/tmp/rw_sinf_0.bin", &item));
     assert(!nuwa_fp_parse_sinf_path("/private/var/tmp/rw_sinf_4.bin/../x", &item));
+    assert(nuwa_fp_format_sinf_path_in_dir("/private/var/mobile/Containers/Data/tmp/", UINT64_C(42), path, sizeof(path)));
+    assert(strcmp(path, "/private/var/mobile/Containers/Data/tmp/rw_sinf_42.bin") == 0);
+    assert(!nuwa_fp_format_sinf_path_in_dir("/private/var/../tmp", UINT64_C(42), path, sizeof(path)));
+    assert(nuwa_fp_format_sinf_path_in_dir(NULL, UINT64_C(7), path, sizeof(path)));
+    assert(strcmp(path, "/private/var/tmp/rw_sinf_7.bin") == 0);
     assert(nuwa_fp_path_is_safe_bundle("/private/var/containers/Bundle/Application/ABC/Example.app"));
     assert(!nuwa_fp_path_is_safe_bundle("/private/var/containers/Bundle/Application/../Example.app"));
     assert(!nuwa_fp_path_is_safe_bundle("/private/var/containers/Bundle/Application/ABC/Example.app/"));
@@ -159,6 +164,13 @@ static void test_download_dispatch_helpers(void) {
     assert(!nuwa_fp_should_auto_enroll_online(1, 0, 12345ULL, 1, 12345ULL, 0ULL, 1000LL, 0LL));
     assert(!nuwa_fp_should_auto_enroll_online(1, 0, 12345ULL, 1, 0ULL, 12345ULL, 50000LL, 1000LL));
     assert(nuwa_fp_should_auto_enroll_online(1, 0, 12345ULL, 1, 0ULL, 12345ULL, 130000LL, 1000LL));
+    assert(nuwa_fp_should_auto_enroll_twostep(1, 0, 12345ULL, 0ULL, 0ULL, 1000LL, 0LL));
+    assert(!nuwa_fp_should_auto_enroll_twostep(0, 0, 12345ULL, 0ULL, 0ULL, 1000LL, 0LL));
+    assert(!nuwa_fp_should_auto_enroll_twostep(1, 1, 12345ULL, 0ULL, 0ULL, 1000LL, 0LL));
+    assert(!nuwa_fp_should_auto_enroll_twostep(1, 0, 0ULL, 0ULL, 0ULL, 1000LL, 0LL));
+    assert(!nuwa_fp_should_auto_enroll_twostep(1, 0, 12345ULL, 12345ULL, 0ULL, 1000LL, 0LL));
+    assert(!nuwa_fp_should_auto_enroll_twostep(1, 0, 12345ULL, 0ULL, 12345ULL, 30000LL, 1000LL));
+    assert(nuwa_fp_should_auto_enroll_twostep(1, 0, 12345ULL, 0ULL, 12345ULL, 65000LL, 1000LL));
 }
 
 int main(void) {
