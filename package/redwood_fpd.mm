@@ -63,6 +63,12 @@ constexpr int kMaxConcurrentClients = 8;
 constexpr int64_t kScanDebounceMs = 1500LL;
 static std::vector<uint64_t> g_limit_reached_dsids;
 static int64_t g_enroll_backoff_until_ms = 0LL;
+static uint64_t g_tmp_seq = 0ULL;
+static int g_boot_scan_attempts = 0;
+static int g_boot_scan_last_rc = -1;
+static int64_t g_boot_scan_last_reg = -1LL;
+static bool g_boot_scan_done = false;
+static bool g_apps_marker_denied = false;
 
 struct AuthorizeSession {
     bool active = false;
@@ -319,8 +325,9 @@ static bool read_whole_file(const std::string &path, std::vector<uint8_t> &out, 
 
 static bool atomic_write_file(const std::string &path, const void *data, size_t len, mode_t mode) {
     if (!path.empty() && path.back() == '/') return false;
+    uint64_t seq = __atomic_add_fetch(&g_tmp_seq, 1ULL, __ATOMIC_RELAXED);
     std::string tmp = path + ".tmp." + std::to_string(static_cast<unsigned long long>(getpid())) + "." +
-                      std::to_string(static_cast<unsigned long long>(time(nullptr)));
+                      std::to_string(static_cast<unsigned long long>(seq));
     int fd = open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, mode);
     if (fd < 0) return false;
     size_t off = 0u;
@@ -328,11 +335,13 @@ static bool atomic_write_file(const std::string &path, const void *data, size_t 
     while (off < len) {
         ssize_t n = write(fd, p + off, len - off);
         if (n < 0 && errno == EINTR) continue;
-        if (n <= 0) { close(fd); unlink(tmp.c_str()); return false; }
+        if (n <= 0) { int saved = errno; close(fd); unlink(tmp.c_str()); errno = saved; return false; }
         off += static_cast<size_t>(n);
     }
     if (fsync(fd) != 0 || close(fd) != 0 || rename(tmp.c_str(), path.c_str()) != 0) {
+        int saved = errno;
         unlink(tmp.c_str());
+        errno = saved;
         return false;
     }
     chmod(path.c_str(), mode);
@@ -397,10 +406,12 @@ static int run_capture(const std::vector<std::string> &args, std::string &out, i
     if (spawn_rc != 0) { close(pipefd[0]); return -1; }
     std::vector<uint8_t> buf;
     buf.reserve(65536u);
-    int64_t deadline = static_cast<int64_t>(time(nullptr)) * 1000LL + timeout_ms;
+    /* Always use CLOCK_MONOTONIC for child deadlines: timed steps wall-clock time forward
+     * during early boot NTP sync, which with time(nullptr) falsely SIGKILLed redwood_fpdec. */
+    int64_t deadline = monotonic_ms() + static_cast<int64_t>(timeout_ms);
     bool timed_out = false;
     for (;;) {
-        int64_t remain = deadline - static_cast<int64_t>(time(nullptr)) * 1000LL;
+        int64_t remain = deadline - monotonic_ms();
         if (remain <= 0) { timed_out = true; break; }
         struct pollfd pfd = {pipefd[0], POLLIN, 0};
         int pr = poll(&pfd, 1, static_cast<int>(std::min<int64_t>(remain, 250LL)));
@@ -437,6 +448,79 @@ static std::string kernel_status_json(void) {
     int rc = run_capture({kFpdecBin, "--kernel-status", "--json"}, out, 8000);
     if (rc != 0 || out.empty()) return "{\"status\":\"error\",\"error\":\"kernel_dev_unavailable\"}";
     return out;
+}
+
+static NSDictionary *parse_trailing_json_dict(const std::string &text) {
+    if (text.empty()) return nil;
+    size_t pos = std::string::npos;
+    if (text[0] == '{') {
+        pos = 0u;
+    } else {
+        size_t nl = text.rfind("\n{");
+        if (nl != std::string::npos) pos = nl + 1u;
+    }
+    if (pos == std::string::npos) return nil;
+    NSData *data = [NSData dataWithBytes:text.data() + pos length:text.size() - pos];
+    id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+    return [obj isKindOfClass:[NSDictionary class]] ? (NSDictionary *)obj : nil;
+}
+
+static int64_t kernel_registered_count(void) {
+    NSDictionary *dict = parse_trailing_json_dict(kernel_status_json());
+    if (!dict) return -1LL;
+    id st = dict[@"status"];
+    id reg = dict[@"reg_count"];
+    if (![st isKindOfClass:[NSString class]] || ![(NSString *)st isEqualToString:@"ok"]) return -1LL;
+    if (![reg isKindOfClass:[NSNumber class]]) return -1LL;
+    return [(NSNumber *)reg longLongValue];
+}
+
+static bool scan_output_is_complete(const std::string &out, int64_t *out_enc,
+                                    int64_t *out_unmatched, int64_t *out_bundles) {
+    if (out_enc) *out_enc = -1LL;
+    if (out_unmatched) *out_unmatched = -1LL;
+    if (out_bundles) *out_bundles = -1LL;
+    NSDictionary *dict = parse_trailing_json_dict(out);
+    if (!dict) return false;
+    id st = dict[@"status"];
+    id errs = dict[@"errors"];
+    if (![st isKindOfClass:[NSString class]] || ![(NSString *)st isEqualToString:@"ok"]) return false;
+    if (![errs isKindOfClass:[NSNumber class]] || [(NSNumber *)errs longLongValue] != 0LL) return false;
+    if (out_enc && [dict[@"binaries_encrypted"] isKindOfClass:[NSNumber class]]) {
+        *out_enc = [(NSNumber *)dict[@"binaries_encrypted"] longLongValue];
+    }
+    if (out_unmatched && [dict[@"binaries_unmatched"] isKindOfClass:[NSNumber class]]) {
+        *out_unmatched = [(NSNumber *)dict[@"binaries_unmatched"] longLongValue];
+    }
+    if (out_bundles && [dict[@"bundles_scanned"] isKindOfClass:[NSNumber class]]) {
+        *out_bundles = [(NSNumber *)dict[@"bundles_scanned"] longLongValue];
+    }
+    return true;
+}
+
+static size_t count_app_containers(void) {
+    DIR *dir = opendir(kAppsRoot);
+    if (!dir) return 0u;
+    size_t count = 0u;
+    struct dirent *de = nullptr;
+    while ((de = readdir(dir)) != nullptr) {
+        if (de->d_name[0] == '.') continue;
+        std::string entry = std::string(kAppsRoot) + "/" + de->d_name;
+        struct stat st;
+        if (lstat(entry.c_str(), &st) == 0 && !S_ISLNK(st.st_mode) && S_ISDIR(st.st_mode)) {
+            count++;
+        }
+    }
+    closedir(dir);
+    return count;
+}
+
+static void sleep_monotonic_seconds(unsigned sec) {
+    struct timespec req = {static_cast<time_t>(sec), 0L};
+    struct timespec rem = {0, 0L};
+    while (nanosleep(&req, &rem) != 0 && errno == EINTR) {
+        req = rem;
+    }
 }
 
 static bool normalize_bundle_path(const std::string &raw, std::string &out) {
@@ -579,8 +663,12 @@ static void refresh_armed_marker(void) {
     if (!file_matches_bytes(kArmedMarker, marker, sizeof(marker) - 1u)) {
         (void)atomic_write_file(kArmedMarker, marker, sizeof(marker) - 1u, 0644);
     }
-    if (!file_matches_bytes(kAppsArmedMarker, marker, sizeof(marker) - 1u)) {
-        (void)atomic_write_file(kAppsArmedMarker, marker, sizeof(marker) - 1u, 0644);
+    if (!__atomic_load_n(&g_apps_marker_denied, __ATOMIC_RELAXED) &&
+        !file_matches_bytes(kAppsArmedMarker, marker, sizeof(marker) - 1u)) {
+        if (!atomic_write_file(kAppsArmedMarker, marker, sizeof(marker) - 1u, 0644) &&
+            (errno == EPERM || errno == EACCES)) {
+            __atomic_store_n(&g_apps_marker_denied, true, __ATOMIC_RELAXED);
+        }
     }
 }
 
@@ -870,7 +958,7 @@ static int handle_auto_enroll(NSDictionary *req, std::string &out_json) {
     pthread_mutex_unlock(&g_enroll_mu);
     if (written > 0u && online_mode) {
         std::string scan_out;
-        (void)run_fpdec_serialized({kFpdecBin, "--scan-installed", "--json"}, scan_out, 120000);
+        (void)run_fpdec_serialized({kFpdecBin, "--scan-installed", "--json"}, scan_out, 180000);
     }
     out_json = make_enroll_json(written > 0u ? "ok" : "error", written > 0u ? "" : "cred_write_failed", written, user_id, final_cnt);
     return written > 0u ? 200 : 500;
@@ -1128,7 +1216,7 @@ static int handle_authorize_complete(NSDictionary *req, std::string &out_json) {
     pthread_mutex_unlock(&g_enroll_mu);
     if (written > 0u) {
         std::string scan_out;
-        (void)run_fpdec_serialized({kFpdecBin, "--scan-installed", "--json"}, scan_out, 120000);
+        (void)run_fpdec_serialized({kFpdecBin, "--scan-installed", "--json"}, scan_out, 180000);
     }
     out_json = make_enroll_json(written > 0u ? "ok" : "error", written > 0u ? "" : "cred_write_failed", written, user_id, final_cnt);
     return written > 0u ? 200 : 500;
@@ -1212,6 +1300,10 @@ static void handle_client(int fd) {
             @"armed": @(file_exists(kArmedMarker)),
             @"cred_count": @((unsigned long long)count_cred_files()),
             @"fpdec_bin_present": @(file_exists(kFpdecBin)),
+            @"boot_scan_done": @(__atomic_load_n(&g_boot_scan_done, __ATOMIC_ACQUIRE)),
+            @"boot_scan_attempts": @(__atomic_load_n(&g_boot_scan_attempts, __ATOMIC_ACQUIRE)),
+            @"boot_scan_last_rc": @(__atomic_load_n(&g_boot_scan_last_rc, __ATOMIC_ACQUIRE)),
+            @"boot_scan_last_reg": @(__atomic_load_n(&g_boot_scan_last_reg, __ATOMIC_ACQUIRE)),
         } mutableCopy];
         d[@"kernel"] = [NSString stringWithUTF8String:kernel_status_json().c_str()];
         send_json(fd, 200, json_string_from_obj(d));
@@ -1268,7 +1360,7 @@ static void handle_client(int fd) {
         }
     } else if (method == "POST" && path == "/v1/fairplay/scan") {
         std::string out;
-        int rc = run_fpdec_serialized({kFpdecBin, "--scan-installed", "--json"}, out, 120000);
+        int rc = run_fpdec_serialized({kFpdecBin, "--scan-installed", "--json"}, out, 180000);
         send_json(fd, rc == 0 ? 200 : 500, out.empty() ? "{\"status\":\"error\",\"error\":\"redwood_fpdec_failed\"}" : out);
     } else if (method == "GET" && path == "/v1/fairplay/kernel_status") {
         send_json(fd, 200, kernel_status_json());
@@ -1306,7 +1398,7 @@ static size_t process_pending_req_files(void) {
             if (!content.empty() && normalize_bundle_path(content, norm)) {
                 (void)run_fpdec_serialized({kFpdecBin, "--bundle", norm, "--kernel-register", "--json"}, out, 120000);
             } else if (count_cred_files() > 0u) {
-                (void)run_fpdec_serialized({kFpdecBin, "--scan-installed", "--json"}, out, 120000);
+                (void)run_fpdec_serialized({kFpdecBin, "--scan-installed", "--json"}, out, 180000);
             }
         }
         unlink(path.c_str());
@@ -1332,12 +1424,44 @@ static void *client_thread(void *arg) {
 }
 
 static void *scan_thread(void *) {
+    static const unsigned kRetryDelaySec[] = {2u, 4u, 6u, 10u, 15u, 20u, 30u};
+    constexpr size_t kMaxAttempts = (sizeof(kRetryDelaySec) / sizeof(kRetryDelaySec[0])) + 1u;
     @autoreleasepool {
-        refresh_armed_marker();
-        (void)process_pending_req_files();
-        if (count_cred_files() > 0u) {
+        for (size_t attempt = 0u; attempt < kMaxAttempts; ++attempt) {
+            __atomic_store_n(&g_boot_scan_attempts, static_cast<int>(attempt + 1u), __ATOMIC_RELEASE);
+            refresh_armed_marker();
+            (void)process_pending_req_files();
+            if (count_cred_files() == 0u) {
+                /* Wait briefly on early cold boot in case /private/var is still settling;
+                 * exit cleanly when the device genuinely has no enrolled credentials yet. */
+                if (attempt >= 3u) {
+                    __atomic_store_n(&g_boot_scan_last_rc, 0, __ATOMIC_RELEASE);
+                    __atomic_store_n(&g_boot_scan_done, true, __ATOMIC_RELEASE);
+                    break;
+                }
+                sleep_monotonic_seconds(kRetryDelaySec[attempt]);
+                continue;
+            }
             std::string out;
-            (void)run_fpdec_serialized({kFpdecBin, "--scan-installed", "--json"}, out, 120000);
+            int rc = run_fpdec_serialized({kFpdecBin, "--scan-installed", "--json"}, out, 180000);
+            __atomic_store_n(&g_boot_scan_last_rc, rc, __ATOMIC_RELEASE);
+            int64_t enc_bins = -1LL;
+            int64_t unmatched_bins = -1LL;
+            int64_t bundles_scanned = -1LL;
+            bool json_ok = scan_output_is_complete(out, &enc_bins, &unmatched_bins, &bundles_scanned);
+            int64_t kreg = kernel_registered_count();
+            __atomic_store_n(&g_boot_scan_last_reg, kreg, __ATOMIC_RELEASE);
+            if (rc == 0 && json_ok && kreg >= 0LL) {
+                bool no_encrypted_apps = (enc_bins == 0LL) && (bundles_scanned > 0LL || count_app_containers() == 0u);
+                bool all_unmatched = (enc_bins > 0LL) && (unmatched_bins >= enc_bins);
+                if (kreg > 0LL || no_encrypted_apps || all_unmatched) {
+                    __atomic_store_n(&g_boot_scan_done, true, __ATOMIC_RELEASE);
+                    break;
+                }
+            }
+            if (attempt + 1u < kMaxAttempts) {
+                sleep_monotonic_seconds(kRetryDelaySec[attempt]);
+            }
         }
     }
     return nullptr;
@@ -1417,7 +1541,7 @@ static void *kqueue_thread(void *arg) {
                 (void)process_pending_req_files();
                 if (count_cred_files() > 0u) {
                     std::string out;
-                    (void)run_fpdec_serialized({kFpdecBin, "--scan-installed", "--json"}, out, 120000);
+                    (void)run_fpdec_serialized({kFpdecBin, "--scan-installed", "--json"}, out, 180000);
                 }
             }
         }

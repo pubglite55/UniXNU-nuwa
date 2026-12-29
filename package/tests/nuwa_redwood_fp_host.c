@@ -458,6 +458,13 @@ static void test_source_contracts(const char *root)
 	expect_text(fpd, "chmod(kStateDir, 0755);", "state dir chmod 0755");
 	expect_text(fpd, "@\"session_id\"", "json session_id");
 	expect_text(fpd, "htonl(INADDR_LOOPBACK)", "loopback bind");
+	expect_text(fpd, "int64_t deadline = monotonic_ms() + static_cast<int64_t>(timeout_ms);", "monotonic capture deadline");
+	expect_text(fpd, "int64_t remain = deadline - monotonic_ms();", "monotonic capture remain");
+	expect_absent(fpd, "static_cast<int64_t>(time(nullptr)) * 1000LL", "no wall-clock capture deadline");
+	expect_text(fpd, "kRetryDelaySec", "boot scan retry schedule");
+	expect_text(fpd, "kernel_registered_count()", "boot scan kernel reg check");
+	expect_text(fpd, "scan_output_is_complete(", "boot scan json completion check");
+	expect_text(fpd, "@\"boot_scan_done\"", "status boot_scan_done");
 	expect_absent(fpd, "NSLog", "fpd NSLog");
 	expect_absent(fpd, "syslog", "fpd syslog");
 	expect(fpd != NULL && strstr(fpd, "fprintf(") != NULL && strstr(strstr(fpd, "fprintf(") + 8, "fprintf(") == NULL,

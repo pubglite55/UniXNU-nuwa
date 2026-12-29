@@ -70,10 +70,12 @@ def main():
         'GpuLlcc.h',
         'GpuIfpc.h',
         'GpuPowerBoard.h',
+        'NuwaGlesDiscovery.h',
         'GpuPowerBoardTests.c',
         'tests/gpu_dcvs_policy_host.cpp',
         'tests/gpu_llcc_host.cpp',
         'tests/gpu_ifpc_host.cpp',
+        'tests/nuwa_gles_discovery_host.cpp',
         'tests/armcpu_psci_idle_host.c',
     ):
         if not (PACKAGE / rel).is_file():
@@ -92,11 +94,12 @@ def main():
         print('gpu_power_board_host:', out or 'PASS')
         checks += 1
 
-        # C++17 policy/LLCC/IFPC unit tests.
+        # C++17 policy/LLCC/IFPC/GLES discovery unit tests.
         for name, src in (
             ('gpu_dcvs_policy_host', 'tests/gpu_dcvs_policy_host.cpp'),
             ('gpu_llcc_host', 'tests/gpu_llcc_host.cpp'),
             ('gpu_ifpc_host', 'tests/gpu_ifpc_host.cpp'),
+            ('nuwa_gles_discovery_host', 'tests/nuwa_gles_discovery_host.cpp'),
         ):
             exe = tmp_path / (name + ext)
             run_checked([cxx, '-std=c++17', '-O2', '-Wall', '-Wextra', '-Werror', *san,
@@ -111,6 +114,8 @@ def main():
             '#include "GpuDcvsPolicy.h"',
             '#include "GpuLlcc.h"',
             '#include "GpuIfpc.h"',
+            '#include "NuwaGlesDiscovery.h"',
+            'nuwaPublishGlesRenderer(accelerator)',
             'GP_RO_CONST',
             'sheng_gpu_dcvs_make_config(',
             '"gpu-dcvs-min"',
@@ -198,6 +203,12 @@ def main():
         # Unused eligible local/assignment removed.
         if re.search(r'\beligible\b', probe):
             raise SystemExit('FAIL: unused eligible local/assignment remains in GpuPowerProbe.cpp')
+        checks += 1
+
+        # OpenGL ES renderer properties must be published before registerService().
+        publish_metal = probe[probe.index('void publishMetal() {'):probe.index('void metalRows() {')]
+        if publish_metal.index('nuwaPublishGlesRenderer(accelerator)') >= publish_metal.index('accelerator->registerService()'):
+            raise SystemExit('FAIL: nuwaPublishGlesRenderer must run before accelerator->registerService()')
         checks += 1
 
         # Hard IRQ must not touch GX, even on timeout. Check that the worker

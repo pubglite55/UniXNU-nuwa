@@ -62,9 +62,9 @@ LAUNCHD_JOB = {
     'EnablePressuredExit': False,
     'ProcessType': 'Adaptive',
     'JetsamProperties': {
-        'ActiveSoftMemoryLimit': 64,
-        'InactiveHardMemoryLimit': 48,
-        'JetsamMemoryLimit': 64,
+        'ActiveSoftMemoryLimit': 96,
+        'InactiveHardMemoryLimit': 64,
+        'JetsamMemoryLimit': 96,
         'JetsamPriority': 100,
     },
     'ThrottleInterval': 3,

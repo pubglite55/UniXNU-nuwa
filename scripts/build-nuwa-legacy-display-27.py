@@ -1070,6 +1070,7 @@ sources = [
     KITS / 'GpuPowerProbe.cpp',
     KITS / 'GpuDcvsPolicy.h',
     KITS / 'GpuPowerBoard.h',
+    KITS / 'NuwaGlesDiscovery.h',
     KITS / 'NuwaBasebandGate.h',
     KITS / 'NuwaBasebandGate.c',
     KITS / 'NuwaBasebandProbe.cpp',

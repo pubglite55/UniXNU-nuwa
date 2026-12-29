@@ -5,6 +5,7 @@
 #include "GpuDcvsPolicy.h"
 #include "GpuIfpc.h"
 #include "GpuLlcc.h"
+#include "NuwaGlesDiscovery.h"
 #include "ShengScm.h"
 #ifdef __APPLE__
 #define GP_RO_CONST __attribute__((section("__DATA_CONST,__const")))
@@ -1597,6 +1598,13 @@ void publishMetal() {
     // the original profiles name no class of this driver, and any Metal client (the wallpaper's poster extensions, widgets, icons) runs the plugin.
     accelerator->setProperty("NativeSandboxGrantProcess", "*");
     accelerator->setProperty("MetalPluginClassName", "NativeAdrenoMetalDevice");
+#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
+    accelerator->setProperty("IOGLBundleName", "AppleMetalOpenGLRenderer");
+#else
+    if (!nuwaPublishGlesRenderer(accelerator)) {
+        accelerator->release(); gMetalStatus = kIOReturnNoMemory; return;
+    }
+#endif
     gMetalStage = 4; native_gpu_metal_stage = 4;
     IOService *attachParent = native_adreno_published_service ? native_adreno_published_service() : nullptr;
     if (!attachParent) attachParent = IOService::getPlatform();
