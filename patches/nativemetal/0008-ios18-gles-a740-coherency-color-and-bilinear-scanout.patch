@@ -213,7 +213,7 @@ index af012b2..5ca804d 100644
              const uint64_t as_gen = 995;
              std::vector<NmResourceDescriptor> ress = {
 diff --git a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
-index de09be7..828dab7 100644
+index de09be7..1bdf5fb 100644
 --- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
 +++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
 @@ -4389,12 +4389,15 @@ static inline BOOL nm_v2_is_xr10_mtl_format(MTLPixelFormat fmt) {
@@ -513,7 +513,7 @@ index de09be7..828dab7 100644
 +                    auto bSize = (size_t (*)(void *))dlsym(h, "LLVMGetBufferSize");
 +                    auto dMB = (void (*)(void *))dlsym(h, "LLVMDisposeMemoryBuffer");
 +                    auto dMod = (void (*)(void *))dlsym(h, "LLVMDisposeModule");
-+                    auto dCtx = (void (*)(void))dlsym(h, "LLVMContextDispose");
++                    auto dCtx = (void (*)(void *))dlsym(h, "LLVMContextDispose");
 +                    if (!ctxC || !wBC || !bStart || !bSize || !dMB || !dMod || !dCtx) return false;
 +                    sApi.llvmCtxCreate = ctxC;
 +                    sApi.llvmWriteBC = wBC;
