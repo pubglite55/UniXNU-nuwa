@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -195,6 +196,23 @@ def main():
     for needle in ("NUWA_BASEBAND_DATA", "baseband-data=1"):
         if needle not in bitrise:
             raise SystemExit(f"bitrise.yml missing baseband-data opt-in wiring: {needle}")
+    board = tomllib.loads((ROOT / "board.toml").read_text(encoding="utf-8"))
+    adt = board.get("adt", {})
+    bb = adt.get("baseband", {})
+    if (bb.get("string", {}).get("device_type") != "baseband"
+            or bb.get("string", {}).get("compatible") != "baseband,n41"
+            or bb.get("u32", {}).get("class") != 3
+            or bb.get("u32", {}).get("default-options") != 4
+            or bb.get("bytes", {}).get("config")
+            != "fa000000f401000000000000e8030000640000006400000000000000000000000000000064000000"):
+        raise SystemExit("board.toml must publish the 22G100 D64AP /baseband ADT node")
+    if adt.get("product", {}).get("string", {}).get("baseband-chipset") != "mav21":
+        raise SystemExit("board.toml [adt.product.string] baseband-chipset must be mav21 for D64AP")
+    vmm = (ROOT / "patches" / "xnu-11417" / "nuwa-vmm-present-proc-filter.patch").read_text(encoding="utf-8")
+    for name in ("CommCenter", "abm-helper", "CommCenterRootHelper", "BasebandUpdater", "MobileGestaltHelper", "fuxi-logdump"):
+        if f",{name}," not in vmm and f',{name}"' not in vmm:
+            raise SystemExit(f"nuwa-vmm-present-proc-filter.patch default hide list missing {name}")
+    print("PASS baseband /baseband ADT node and vmm hide list")
     legacy = (PKG / "LegacyDisplayProbe.cpp").read_text(encoding="utf-8")
     if "nuwa_baseband_probe" not in legacy or "if (nuwa_baseband_probe) nuwa_baseband_probe();" not in legacy:
         raise SystemExit("LegacyDisplayProbe.cpp does not call the weak nuwa_baseband_probe hook")

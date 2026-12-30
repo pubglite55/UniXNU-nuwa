@@ -254,6 +254,8 @@ trust_components = ["StaticTrustCache", "Cryptex1,SystemTrustCache"]
 
 ["adt"."product"."string"]
 "artwork-display-gamut" = "sRGB"
+# 22G100 D64AP DeviceTree /product/baseband-chipset (DeviceTree.d64ap.im4p, EmbeddedDeviceTrees-9747.140.47).
+"baseband-chipset" = "mav21"
 
 ["adt"."product"."u32"]
 "thin-bezel" = 1
@@ -296,6 +298,23 @@ trust_components = ["StaticTrustCache", "Cryptex1,SystemTrustCache"]
 
 ["adt"."buttons"."u32"]
 "home-button-type" = 2
+
+# /baseband node: launchd only loads com.apple.CommCenter when the device tree has /baseband
+# (_LimitLoadToDeviceTree baseband); without it CommCenter / abm-helper never start.
+# Values from the 22G100 D64AP DeviceTree (DeviceTree.d64ap.im4p, EmbeddedDeviceTrees-9747.140.47);
+# Apple's GPIO/PMU/SPMI function-* and phandle properties are omitted (no Apple hardware here).
+["adt"."baseband"]
+
+["adt"."baseband"."string"]
+"device_type" = "baseband"
+"compatible" = "baseband,n41"
+
+["adt"."baseband"."u32"]
+"class" = 3
+"default-options" = 4
+
+["adt"."baseband"."bytes"]
+"config" = "fa000000f401000000000000e8030000640000006400000000000000000000000000000064000000"
 
 ["package"]
 "unixnu" = "../UniXNU"

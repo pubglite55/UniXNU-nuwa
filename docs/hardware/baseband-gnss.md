@@ -69,7 +69,7 @@
 ## 6. 已知缺口与未适配项
 
 1. **无端到端蜂窝能力验收**：SIM 识别、运营商驻网、信号强度、PDP 数据收发、短信收发、双卡 DSDS、VoLTE/IMS 承载与双向通话音频路由均未完成实机验证。
-2. **IODT 与芯片 ID 缺口**：尚未发布 `/baseband` IODT 节点；D64AP `CommCenter` 真实芯片 ID 与 Sahara PK-hash 分类待实证。
+2. **IODT 与芯片 ID**：`/baseband` ADT 节点已按 22G100 D64AP DeviceTree 写入 `board.toml`（`[adt.baseband.*]` + `[adt.product.string] baseband-chipset = "mav21"`；UniXNU `6a8a363` 的 `devicetree.py` 直接发出，无需改 UniXNU）；`nuwa-vmm-present-proc-filter.patch` 默认隐藏名单补 `CommCenter`/`abm-helper`/`CommCenterRootHelper`/`BasebandUpdater`/`MobileGestaltHelper`/`fuxi-logdump`（消除 `IsVirtualDevice` 根因）。以上均为宿主/静态验证、**待实机验证**；D64AP `CommCenter` 真实芯片 ID（`baseband-chip-id=`）与 Sahara PK-hash 分类仍待实证。
 3. **SMMU bank 共存风险**：全外设并发运行时的动态 SMMU bank 占用清单尚未实机建立。
 4. **GNSS 未适配闭环**：仅有 QMI LOC `0x10` 接口痕迹，无搜星/定位实测证据。
 
