@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <cstdio>
 #include "NuwaBacklightMath.h"
+#include "NuwaBacklightCurve.h"
 
 static int checks = 0;
 static int failures = 0;
@@ -144,6 +145,35 @@ int main() {
         check(flips <= 2, "em16 debounce caps flips under noisy ALS", flips);
         check(totalSteps - 1 > 50, "em16 debounce test actually simulates many raw crossings", totalSteps - 1);
     }
+
+    // --- Perceptual brightness curve (NuwaBacklightCurve.h) ---
+    check(nuwa_bl_curve_sanitize_mode(0u) == NUWA_BL_CURVE_LINEAR, "curve sanitize 0");
+    check(nuwa_bl_curve_sanitize_mode(1u) == NUWA_BL_CURVE_GAMMA_20, "curve sanitize 1");
+    check(nuwa_bl_curve_sanitize_mode(2u) == NUWA_BL_CURVE_GAMMA_22, "curve sanitize 2");
+    check(nuwa_bl_curve_sanitize_mode(3u) == NUWA_BL_CURVE_GAMMA_24, "curve sanitize 3");
+    check(nuwa_bl_curve_sanitize_mode(99u) == NUWA_BL_CURVE_DEFAULT, "curve sanitize oob -> default");
+    check(nuwa_bl_curve_mid_nits(NUWA_BL_CURVE_LINEAR) == NUWA_BL_LEGACY_MID_NITS, "curve linear mid nits");
+    check(nuwa_bl_curve_mid_nits(NUWA_BL_CURVE_GAMMA_22) == NUWA_BL_LINEAR_MID_NITS, "curve gamma22 linear mid nits");
+    for (uint32_t mode = 0u; mode <= NUWA_BL_CURVE_GAMMA_24; ++mode) {
+        check(nuwa_bl_curve_map(0u, mode) == 0u, "curve 0 stays 0", (int)mode);
+        check(nuwa_bl_curve_map(1u, mode) == NUWA_BL_MIN_LEVEL, "curve below min clamps", (int)mode);
+        check(nuwa_bl_curve_map(NUWA_BL_MIN_LEVEL, mode) == NUWA_BL_MIN_LEVEL, "curve min endpoint", (int)mode);
+        check(nuwa_bl_curve_map(NUWA_BL_MAX_LEVEL, mode) == NUWA_BL_MAX_LEVEL, "curve max endpoint", (int)mode);
+        check(nuwa_bl_curve_map(4096u, mode) == NUWA_BL_MAX_LEVEL, "curve above max clamps", (int)mode);
+        uint32_t prev = 0u;
+        for (uint32_t lvl = NUWA_BL_MIN_LEVEL; lvl <= NUWA_BL_MAX_LEVEL; ++lvl) {
+            const uint32_t cur = nuwa_bl_curve_map(lvl, mode);
+            check(cur >= prev, "curve monotonic", (int)mode, (int)lvl);
+            if (mode == NUWA_BL_CURVE_LINEAR) check(cur == lvl, "linear identity", (int)lvl);
+            prev = cur;
+        }
+    }
+    // Mid-slider perceptual gamma 2.2 gives finer dark control (~22% physical DBV at 50% slider).
+    const uint32_t g20Mid = nuwa_bl_curve_map(1026u, NUWA_BL_CURVE_GAMMA_20);
+    const uint32_t g22Mid = nuwa_bl_curve_map(1026u, NUWA_BL_CURVE_GAMMA_22);
+    const uint32_t g24Mid = nuwa_bl_curve_map(1026u, NUWA_BL_CURVE_GAMMA_24);
+    check(g24Mid < g22Mid && g22Mid < g20Mid && g20Mid < 1026u, "gamma ordering at midpoint", (int)g22Mid, (int)g20Mid);
+    check(g22Mid >= 430u && g22Mid <= 470u, "gamma 2.2 midpoint ~449 DBV", (int)g22Mid);
 
     if (failures) {
         std::printf("FAIL: nuwa backlight host: %d/%d checks failed\n", failures, checks);

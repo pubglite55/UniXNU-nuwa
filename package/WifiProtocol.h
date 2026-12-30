@@ -143,8 +143,22 @@ static inline void wifi_proto_synthesize_current_network(struct sheng_wifi_scan_
   const uint8_t sl = ssid && ssid_len <= 32u ? ssid_len : 0u;
   r->ssid_length = sl;
   if (sl) memcpy(r->ssid, ssid, sl);
+  // Standard 22-byte WPA2-PSK AES-CCMP RSN IE (ID 0x30, len 20: version 1, group CCMP,
+  // 1 pairwise CCMP, 1 AKM PSK, caps 0x0000). Emitting Privacy=1 with an empty IE makes
+  // CoreWiFi classify the network as WEP ("Weak Security" / security=0x15) on fallback.
+  static const uint8_t kWpa2PskRsnIe[22] = {
+    0x30u, 0x14u, 0x01u, 0x00u,
+    0x00u, 0x0fu, 0xacu, 0x04u,
+    0x01u, 0x00u, 0x00u, 0x0fu, 0xacu, 0x04u,
+    0x01u, 0x00u, 0x00u, 0x0fu, 0xacu, 0x02u,
+    0x00u, 0x00u,
+  };
   static const uint8_t kEmptyIe[1] = {0};
-  sheng_wifi_scan_result_stamp(r, kEmptyIe, 0u, 0u, now_ns, request_bytes);
+  if (keyed) {
+    sheng_wifi_scan_result_stamp(r, kWpa2PskRsnIe, sizeof(kWpa2PskRsnIe), 0u, now_ns, request_bytes);
+  } else {
+    sheng_wifi_scan_result_stamp(r, kEmptyIe, 0u, 0u, now_ns, request_bytes);
+  }
 }
 
 #ifdef __cplusplus

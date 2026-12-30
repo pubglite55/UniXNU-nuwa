@@ -48,11 +48,12 @@ static inline const struct thermal_level_trip *thermal_level_trips_of(unsigned i
     return thermal_level_input_group[input] == THERMAL_GROUP_GPU ? thermal_level_gpu_trips : thermal_level_cpu_trips;
 }
 
-/* One input: the trip points crossed, given how many were crossed before. */
+/* One input: the trip points crossed, given how many were crossed before.
+ * Transient missing reading (THERMAL_NONE) preserves previously crossed trips instead of clearing limits. */
 static inline unsigned thermal_level_input(unsigned crossed, int32_t mc, const struct thermal_level_trip *trips)
 {
     unsigned level = 0;
-    if (mc == THERMAL_NONE) return 0;
+    if (mc == THERMAL_NONE) return crossed;
     for (unsigned t = 0; t < THERMAL_LEVEL_TRIPS; ++t) {
         const int32_t threshold = crossed > t ? trips[t].mc - trips[t].hysteresis_mc : trips[t].mc;
         if (mc < threshold) break;
@@ -84,7 +85,12 @@ static inline unsigned thermal_level_step(struct thermal_level_state *s, const i
     const int usable = sampled && s->same_samples < THERMAL_LEVEL_STALE_ROUNDS;
     unsigned level = 0;
     for (unsigned i = 0; i < THERMAL_LEVEL_INPUTS; ++i) {
-        const int32_t mc = usable ? groups[thermal_level_input_group[i]] : THERMAL_NONE;
+        if (!usable) {
+            s->mc[i] = THERMAL_NONE;
+            s->crossed[i] = 0;
+            continue;
+        }
+        const int32_t mc = groups[thermal_level_input_group[i]];
         s->mc[i] = mc;
         s->crossed[i] = (uint8_t)thermal_level_input(s->crossed[i], mc, thermal_level_trips_of(i));
         if (s->crossed[i] > level) level = s->crossed[i];

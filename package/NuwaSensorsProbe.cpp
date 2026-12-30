@@ -48,6 +48,8 @@ int gStarted;
 uint32_t gTraceLines;
 volatile uint32_t gDemandValue[NSH_KIND_COUNT];
 volatile uint32_t gDemandPendingMask;
+volatile int gDisplayPowerReq = 1;
+volatile uint32_t gDisplayPowerSeq = 0;
 
 /* Called from the IOHIDEventDriver::setProperties hook on whatever thread sets the property; the owner sensor
  * thread applies the demand to gCore. One slot per HID kind so concurrent properties cannot overwrite each other. */
@@ -229,8 +231,14 @@ void sensorThread(void *, wait_result_t)
 {
     thread_set_thread_name(current_thread(), "nuwa-sensors");
     nuwa_sns_core_init(&gCore, &kOps, &gCfg);
+    uint32_t seenDisplaySeq = 0u;
     uint64_t lastDiagMs = 0;
     for (;;) {
+        const uint32_t dispSeq = __atomic_load_n(&gDisplayPowerSeq, __ATOMIC_ACQUIRE);
+        if (dispSeq != seenDisplaySeq) {
+            seenDisplaySeq = dispSeq;
+            nuwa_sns_core_display_power(&gCore, __atomic_load_n(&gDisplayPowerReq, __ATOMIC_ACQUIRE));
+        }
         uint32_t generation, node, port, instance;
         int up;
         IOSimpleLockLock(gRingLock);
@@ -316,6 +324,16 @@ void cleanupFailedStart(void)
 }
 
 }  // namespace
+
+extern "C" void nuwa_sensors_display_power(int on)
+{
+    __atomic_store_n(&gDisplayPowerReq, on ? 1 : 0, __ATOMIC_RELEASE);
+    __atomic_fetch_add(&gDisplayPowerSeq, 1u, __ATOMIC_RELEASE);
+    if (__atomic_load_n(&gStarted, __ATOMIC_ACQUIRE)) {
+        __atomic_fetch_or(&gWakePending, 4u, __ATOMIC_RELEASE);
+        thread_wakeup((event_t)&gWakePending);
+    }
+}
 
 extern "C" void nuwa_sensors_probe_start(void *resource, unsigned mode)
 {

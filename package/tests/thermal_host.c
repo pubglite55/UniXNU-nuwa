@@ -26,6 +26,13 @@ static void test_status(void) {
   mc = 7;
   assert(!thermal_pick(none, 3, &mc) && mc == 7);
   assert(!thermal_pick(none, 1, &mc));                             // one read without the valid bit is no reading
+  const uint32_t dead_zero[3] = {0, 0, 0};
+  assert(!thermal_pick(dead_zero, 3, &mc) && mc == 7);             // repeated dead-zero reads without VALID are rejected
+  const uint32_t valid_zero[3] = {THERMAL_STATUS_VALID, 0, 0};
+  assert(thermal_pick(valid_zero, 3, &mc) && mc == 0);             // explicit VALID 0.0 C is accepted
+  const uint32_t oor[3] = {1600 | THERMAL_STATUS_VALID, 1600, 1600};
+  mc = 7;
+  assert(!thermal_pick(oor, 3, &mc) && mc == 7);                   // > 150 C out-of-range garbage rejected
 
   assert(!thermal_sensor_enabled(0, 0));
   assert(!thermal_sensor_enabled(0xfffffffe, 3));                  // controller off

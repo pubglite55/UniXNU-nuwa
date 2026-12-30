@@ -37,6 +37,8 @@ volatile uint32_t native_touch_ttw[4];
 // Wake hooks called on a completed tap-to-wake gesture (weak so host builds still resolve).
 extern "C" void nuwa_cpufreq_display_power(bool on) __attribute__((weak_import));
 extern "C" void nuwa_gpu_display_power(bool on) __attribute__((weak_import));
+extern "C" void nuwa_thermal_display_power(bool on) __attribute__((weak_import));
+extern "C" void nuwa_backlight_prewake(void) __attribute__((weak_import));
 extern "C" void nuwa_cpufreq_wake(void) __attribute__((weak_import));
 extern "C" void nuwa_gpu_dcvs_wake(void) __attribute__((weak_import));
 extern "C" bool sheng_buttons_press(uint32_t mask, uint32_t ms) __attribute__((weak_import));
@@ -500,14 +502,15 @@ void maybeKeepalive(const nuwa_ftm5_state &st) {
 void touchThread(void *, wait_result_t) {
     thread_set_thread_name(current_thread(), "nuwa_touch");
     unsigned delayMs = 2000u, useRpmh = 1u, superRes = 1u, thpOff = 1u, flipX = 0u, flipY = 0u;
-    unsigned ttwEnabled = 0u;   // tap-to-wake=1 opts in; off by default (needs hardware qualification)
+    unsigned ttwMode = 2u;      // tap-to-wake=0 off, 1 single tap, 2 double tap (default)
     (void)PE_parse_boot_argn("touch-delay-ms", &delayMs, sizeof(delayMs));
     (void)PE_parse_boot_argn("touch-rpmh", &useRpmh, sizeof(useRpmh));
     (void)PE_parse_boot_argn("touch-super", &superRes, sizeof(superRes));
     (void)PE_parse_boot_argn("touch-thp-off", &thpOff, sizeof(thpOff));
     (void)PE_parse_boot_argn("touch-flip-x", &flipX, sizeof(flipX));
     (void)PE_parse_boot_argn("touch-flip-y", &flipY, sizeof(flipY));
-    (void)PE_parse_boot_argn("tap-to-wake", &ttwEnabled, sizeof(ttwEnabled));
+    (void)PE_parse_boot_argn("tap-to-wake", &ttwMode, sizeof(ttwMode));
+    if (ttwMode > 2u) ttwMode = 2u;
     if (delayMs) IOSleep(delayMs);
 
     TouchPins pins;
@@ -580,13 +583,13 @@ void touchThread(void *, wait_result_t) {
 
     nuwa_ftm5_state st;
     nuwa_ftm5_init(&st, static_cast<int>(superRes), static_cast<int>(flipX), static_cast<int>(flipY));
-    IOSimpleLock *const ttwLock = ttwEnabled ? IOSimpleLockAlloc() : nullptr;
+    IOSimpleLock *const ttwLock = ttwMode ? IOSimpleLockAlloc() : nullptr;
     if (ttwLock) {
-        nuwa_ttw_init(&gTtw, 1u);
+        nuwa_ttw_init(&gTtw, static_cast<uint8_t>(ttwMode));
         // Pair publication with the display callbacks' store/load so neither side can miss an early sleep.
         __atomic_store_n(&gTtwLock, ttwLock, __ATOMIC_SEQ_CST);
         nuwaTtwOnDisplayPower();
-        native_touch_ttw[0] = 1u;
+        native_touch_ttw[0] = ttwMode;
     }
     nuwa_ftm5_watchdog wd = {};
     nanoseconds_to_absolutetime(16000000ULL, &gKeepalive.keepaliveIntervalAbs);
@@ -625,6 +628,9 @@ void touchThread(void *, wait_result_t) {
                     // so the state machine observes the eventual finger lift and arms tap-to-wake.
                     ttwContacts = nuwa_ftm5_pack(&st, ids, xs, ys, NUWA_FTM5_MAX_SLOTS);
                     if (ttwContacts != 0u) publishContacts(0u, ids, xs, ys);
+                    const IOInterruptState syncIrq = IOSimpleLockLockDisableInterrupt(ttwLock);
+                    nuwa_ttw_sync_contacts_at_sleep(&gTtw, ttwContacts);
+                    IOSimpleLockUnlockEnableInterrupt(ttwLock, syncIrq);
                 }
             }
             if (!ttwLock) {
@@ -657,6 +663,9 @@ void touchThread(void *, wait_result_t) {
             if (needReset) {
                 IOLog("NuwaFtm5Touch: controller reset while asleep, re-arming\n");
                 ftsStartSensing(pins, thpOff != 0u);
+                const IOInterruptState rstIrq = IOSimpleLockLockDisableInterrupt(ttwLock);
+                nuwa_ttw_on_controller_reset(&gTtw);
+                IOSimpleLockUnlockEnableInterrupt(ttwLock, rstIrq);
             }
             const unsigned packed = nuwa_ftm5_pack(&st, ids, xs, ys, NUWA_FTM5_MAX_SLOTS);
             if (dirty || packed != ttwContacts) {
@@ -679,8 +688,10 @@ void touchThread(void *, wait_result_t) {
                     native_touch_ttw[1] = native_touch_ttw[1] + 1u;
                     native_touch_ttw[3] = (static_cast<uint32_t>(rx) << 16) | (static_cast<uint32_t>(ry) & 0xffffu);
                     IOLog("NuwaFtm5Touch: tap-to-wake #%u at panel=(%d,%d)\n", wakeCount, rx, ry);
+                    if (&nuwa_backlight_prewake) nuwa_backlight_prewake();
                     if (&nuwa_cpufreq_display_power) nuwa_cpufreq_display_power(true);
                     if (&nuwa_gpu_display_power) nuwa_gpu_display_power(true);
+                    if (&nuwa_thermal_display_power) nuwa_thermal_display_power(true);
                     if (&nuwa_cpufreq_wake) nuwa_cpufreq_wake();
                     if (&nuwa_gpu_dcvs_wake) nuwa_gpu_dcvs_wake();
                     if (&sheng_buttons_press) (void)sheng_buttons_press(kTapWakePowerMask, kTapWakePulseMs);

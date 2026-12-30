@@ -215,6 +215,51 @@ static void test_raw_panel_coordinate_mapping(void) {
     assert(nuwa_ftm5_pack_raw(&st, raw_x, raw_y, NUWA_FTM5_MAX_SLOTS) == 0u);
 }
 
+static void test_double_tap_and_reset(void) {
+    nuwa_ttw_state_t st;
+    nuwa_ttw_init(&st, 2u);
+    assert(st.enabled == 1u && st.required_taps == 2u);
+    nuwa_ttw_on_display_power(&st, 0u, 10u * TTW_SEC, 0u);
+
+    /* Single tap alone MUST NOT wake in mode=2. */
+    assert(nuwa_ttw_on_touch_xy(&st, 0u, 1u, 720, 1600, 11u * TTW_SEC) == NUWA_TTW_SUPPRESS);
+    assert(nuwa_ttw_on_touch_xy(&st, 1u, 0u, 720, 1600, 11u * TTW_SEC + 60u * TTW_MS) == NUWA_TTW_SUPPRESS);
+    assert(st.wake_pulses == 0u && st.tap1_valid == 1u);
+
+    /* Second tap within 450 ms and <= (144, 320) wakes. */
+    assert(nuwa_ttw_on_touch_xy(&st, 0u, 1u, 720 + NUWA_TTW_DOUBLE_DX, 1600 - NUWA_TTW_DOUBLE_DY,
+                                11u * TTW_SEC + 260u * TTW_MS) == NUWA_TTW_SUPPRESS);
+    assert(nuwa_ttw_on_touch_xy(&st, 1u, 0u, 720 + NUWA_TTW_DOUBLE_DX, 1600 - NUWA_TTW_DOUBLE_DY,
+                                11u * TTW_SEC + 310u * TTW_MS) == NUWA_TTW_WAKE);
+    assert(st.wake_pulses == 1u && st.tap1_valid == 0u);
+
+    /* Second tap past 450 ms gap becomes a new tap1 instead of waking. */
+    uint64_t t = 14u * TTW_SEC;
+    assert(nuwa_ttw_on_touch_xy(&st, 0u, 1u, 720, 1600, t) == NUWA_TTW_SUPPRESS);
+    assert(nuwa_ttw_on_touch_xy(&st, 1u, 0u, 720, 1600, t + 50u * TTW_MS) == NUWA_TTW_SUPPRESS);
+    assert(nuwa_ttw_on_touch_xy(&st, 0u, 1u, 720, 1600, t + 510u * TTW_MS) == NUWA_TTW_SUPPRESS);
+    assert(nuwa_ttw_on_touch_xy(&st, 1u, 0u, 720, 1600, t + 560u * TTW_MS) == NUWA_TTW_SUPPRESS);
+    assert(st.wake_pulses == 1u && st.tap1_valid == 1u);
+
+    /* Second tap too far spatially (> 144 dx) becomes new tap1 instead of waking. */
+    assert(nuwa_ttw_on_touch_xy(&st, 0u, 1u, 720 + NUWA_TTW_DOUBLE_DX + 1, 1600, t + 700u * TTW_MS) == NUWA_TTW_SUPPRESS);
+    assert(nuwa_ttw_on_touch_xy(&st, 1u, 0u, 720 + NUWA_TTW_DOUBLE_DX + 1, 1600, t + 750u * TTW_MS) == NUWA_TTW_SUPPRESS);
+    assert(st.wake_pulses == 1u && st.tap1_valid == 1u);
+
+    /* Controller reset clears pending tap1 so a following single tap does not wake. */
+    nuwa_ttw_on_controller_reset(&st);
+    assert(st.tap1_valid == 0u);
+    assert(nuwa_ttw_on_touch_xy(&st, 0u, 1u, 720 + NUWA_TTW_DOUBLE_DX + 1, 1600, t + 850u * TTW_MS) == NUWA_TTW_SUPPRESS);
+    assert(nuwa_ttw_on_touch_xy(&st, 1u, 0u, 720 + NUWA_TTW_DOUBLE_DX + 1, 1600, t + 900u * TTW_MS) == NUWA_TTW_SUPPRESS);
+    assert(st.wake_pulses == 1u && st.tap1_valid == 1u);
+
+    /* Sync contacts at sleep blocks arming until lift. */
+    nuwa_ttw_sync_contacts_at_sleep(&st, 1u);
+    assert(st.had_contacts_at_sleep == 1u && st.tap1_valid == 0u);
+    assert(nuwa_ttw_on_touch_xy(&st, 1u, 0u, 720, 1600, t + 1000u * TTW_MS) == NUWA_TTW_SUPPRESS);
+    assert(st.had_contacts_at_sleep == 0u);
+}
+
 int main(void) {
     test_awake_pass_through_and_sleep_arming();
     test_tap_wake_debounce_and_grace();
@@ -222,6 +267,7 @@ int main(void) {
     test_interior_bounds_and_multitouch();
     test_disabled_flag();
     test_raw_panel_coordinate_mapping();
+    test_double_tap_and_reset();
     printf("PASS: nuwa_tap_to_wake_host\n");
     return 0;
 }

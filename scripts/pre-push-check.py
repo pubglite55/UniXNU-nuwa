@@ -500,6 +500,17 @@ def check_host_tests():
             ([cc, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
               '-I', str(DEVICE / 'package'), str(DEVICE / 'package/tests/wifi_scan_host.c'), '-o', str(out / ('t_wscan' + suffix))],
              out / ('t_wscan' + suffix)),
+            ([cc, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', *san,
+              '-I', str(DEVICE / 'package'), str(DEVICE / 'package/tests/wifi_protocol_host.c'), '-o', str(out / ('t_wproto' + suffix))],
+             out / ('t_wproto' + suffix)),
+            ([cc, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', *san,
+              '-I', str(DEVICE / 'package'),
+              str(DEVICE / 'package/tests/nuwa_sensor_sleep_host.c'),
+              str(DEVICE / 'package/NuwaSensorsCore.c'),
+              str(DEVICE / 'package/NuwaSensorsProto.c'),
+              str(DEVICE / 'package/NuwaSensorsCompass.c'),
+              '-o', str(out / ('t_snssleep' + suffix))],
+             out / ('t_snssleep' + suffix)),
             ([cc, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
               '-I', str(DEVICE / 'package'), str(DEVICE / 'package/TouchBoardTests.c'), '-o', str(out / ('t_tb' + suffix))],
              out / ('t_tb' + suffix)),
@@ -536,6 +547,12 @@ def check_host_tests():
                      '-I', str(DEVICE / 'package'),
                      str(DEVICE / 'package/tests/nuwa_panel_vblank_host.cpp'), '-o', str(panel_exe)])
             msg = run_cmd([str(panel_exe)]).strip().splitlines()[-1]
+            print(f'  {msg}')
+            bl_exe = out / ('t_backlight' + suffix)
+            run_cmd([cxx, '-std=c++17', '-O2', '-Wall', '-Wextra', '-Werror', *san,
+                     '-I', str(DEVICE / 'package'),
+                     str(DEVICE / 'package/tests/nuwa_backlight_host.cpp'), '-o', str(bl_exe)])
+            msg = run_cmd([str(bl_exe)]).strip().splitlines()[-1]
             print(f'  {msg}')
             vt_policy_exe = out / ('t_vt_host_policy' + suffix)
             run_cmd([cxx, '-std=c++17', '-O2', '-Wall', '-Wextra', '-Werror', *san,

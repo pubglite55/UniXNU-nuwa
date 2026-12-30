@@ -39,7 +39,7 @@ static void test_input(void) {
   assert(thermal_level_input(1, 75000, gpu) == 1 && thermal_level_input(1, 74900, gpu) == 0);
   assert(thermal_level_input(2, 81000, gpu) == 2 && thermal_level_input(2, 80900, gpu) == 1);
   assert(thermal_level_input(1, 85900, cpu) == 1 && thermal_level_input(1, 86000, cpu) == 2);
-  for (unsigned crossed = 0; crossed <= 3; ++crossed) assert(thermal_level_input(crossed, THERMAL_NONE, cpu) == 0);
+  for (unsigned crossed = 0; crossed <= 3; ++crossed) assert(thermal_level_input(crossed, THERMAL_NONE, cpu) == crossed);
   assert(thermal_level_input(0, -204800, cpu) == 0);
 }
 
@@ -63,9 +63,11 @@ static void test_levels(void) {
   assert(s.highest == THERMAL_LEVEL_TRAPPING && s.level == THERMAL_LEVEL_NOMINAL);
   assert(step(&s, 204700, 204700, 204700, 204700) == THERMAL_LEVEL_TRAPPING);
   assert(step(&s, 45000, 45000, 87000, 40000) == THERMAL_LEVEL_HEAVY);
-  assert(step(&s, 45000, 45000, THERMAL_NONE, 40000) == THERMAL_LEVEL_NOMINAL);
-  assert(s.mc[2] == THERMAL_NONE && s.crossed[2] == 0);
-  assert(step(&s, 45000, 45000, 84500, 40000) == THERMAL_LEVEL_MODERATE);
+  // Transient missing sensor preserves crossed trips instead of clearing limits.
+  assert(step(&s, 45000, 45000, THERMAL_NONE, 40000) == THERMAL_LEVEL_HEAVY);
+  assert(s.mc[2] == THERMAL_NONE && s.crossed[2] == 2);
+  assert(step(&s, 45000, 45000, 84500, 40000) == THERMAL_LEVEL_HEAVY);
+  assert(step(&s, 45000, 45000, 77000, 40000) == THERMAL_LEVEL_NOMINAL);
   assert(step(&s, THERMAL_NONE, THERMAL_NONE, THERMAL_NONE, THERMAL_NONE) == THERMAL_LEVEL_NOMINAL);
   int32_t groups[THERMAL_GROUPS];
   groups_set(groups, 45000, 45000, 45000, 45000);

@@ -26,6 +26,8 @@ extern "C" {
 extern "C" int armcpu_spi_attach(uint32_t, bool, void (*)(void *), void *, uint32_t *, uint64_t *) __attribute__((weak_import));
 extern "C" void nuwa_cpufreq_display_power(bool on);
 extern "C" void nuwa_gpu_display_power(bool on);
+extern "C" void nuwa_thermal_display_power(bool on) __attribute__((weak_import));
+extern "C" void nuwa_backlight_prewake(void) __attribute__((weak_import));
 // [0] stage (1 mapped, 2 configured, 3 armed, -9 masked after an interrupt storm, other negatives: the step that failed), [1] interrupts, [2] reports, [3] pressed mask,
 // [4] power APID, [5] GPIO APID, [6] interrupts of other APIDs cleared, [7] PDC version, [8] last error, [9] spurious interrupts
 extern "C" {volatile int32_t native_buttons_stats[10];}
@@ -236,8 +238,10 @@ void buttonsThread(void *, wait_result_t) {
         }
         if (missed) {
             if (missed & kReportPower) {
+                if (&nuwa_backlight_prewake) nuwa_backlight_prewake();
                 nuwa_cpufreq_display_power(true);
                 nuwa_gpu_display_power(true);
+                if (&nuwa_thermal_display_power) nuwa_thermal_display_power(true);
             }
             gMissed += (uint32_t)__builtin_popcount(missed);
             void (*sink)(void *, uint32_t) = __atomic_load_n(&gSink, __ATOMIC_ACQUIRE);
@@ -260,8 +264,10 @@ void buttonsThread(void *, wait_result_t) {
                 if (released & (1u << bit)) lastReleaseNs[bit] = now;
             }
             if (newlyPressed & kReportPower) {
+                if (&nuwa_backlight_prewake) nuwa_backlight_prewake();
                 nuwa_cpufreq_display_power(true);
                 nuwa_gpu_display_power(true);
+                if (&nuwa_thermal_display_power) nuwa_thermal_display_power(true);
             }
             last = mask;
             native_buttons_stats[3] = (int32_t)mask;
@@ -315,6 +321,7 @@ extern "C" void native_buttons_set_sink(void (*sink)(void *, uint32_t), void *co
 
 // A synthetic press for unattended tests: the mask (report 2 bits) is held for `ms` milliseconds, then released. Returns false without a sink.
 extern "C" bool sheng_buttons_press(uint32_t mask, uint32_t ms) {
+    if ((mask & kReportPower) && &nuwa_backlight_prewake) nuwa_backlight_prewake();
     void (*sink)(void *, uint32_t) = __atomic_load_n(&gSink, __ATOMIC_ACQUIRE);
     if (!sink) return false;
     sink(gSinkContext, mask);

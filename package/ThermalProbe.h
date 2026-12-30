@@ -69,13 +69,21 @@ static inline int32_t thermal_status_mc(uint32_t status)
 }
 
 /* One sensor from up to three reads of its status word, in the order read: the first valid one, otherwise the value two consecutive
- * reads agree on (the later of the two), otherwise none. Returns 1 with *mc set, 0 for none. */
+ * reads agree on (the later of the two, rejecting dead-zero reads without VALID), otherwise none. Returns 1 with *mc set, 0 for none. */
 static inline int thermal_pick(const uint32_t *status, unsigned reads, int32_t *mc)
 {
     for (unsigned i = 0; i < reads; ++i)
-        if (status[i] & THERMAL_STATUS_VALID) {*mc = thermal_status_mc(status[i]); return 1;}
-    for (unsigned i = 1; i < reads; ++i)
-        if ((status[i] & THERMAL_STATUS_TEMP_MASK) == (status[i - 1] & THERMAL_STATUS_TEMP_MASK)) {*mc = thermal_status_mc(status[i]); return 1;}
+        if (status[i] & THERMAL_STATUS_VALID) {
+            const int32_t v = thermal_status_mc(status[i]);
+            if (v >= -40000 && v <= 150000) {*mc = v; return 1;}
+        }
+    for (unsigned i = 1; i < reads; ++i) {
+        if (status[i] == 0u || status[i - 1] == 0u) continue;
+        if ((status[i] & THERMAL_STATUS_TEMP_MASK) == (status[i - 1] & THERMAL_STATUS_TEMP_MASK)) {
+            const int32_t v = thermal_status_mc(status[i]);
+            if (v >= -40000 && v <= 150000) {*mc = v; return 1;}
+        }
+    }
     return 0;
 }
 

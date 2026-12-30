@@ -745,6 +745,11 @@ static void desired(const NuwaSnsCore *c, unsigned kind, int *want, uint32_t *ra
     uint32_t interval = s->demand_us;
     *want = NSC_OFF;
     *rate = 0;
+    if (c->display_asleep) {
+        /* Pause non-wakeup streams while display is off so ADSP QSH IPCC interrupts stop
+         * waking idle cores; keep proximity alive only while explicitly demanded by iOS. */
+        if (kind != NSK_PROX || !s->demand_us) return;
+    }
     const int compass_on = c->cfg.compass ? 1 : 0;
     if (!(c->cfg.hid_mask & (1u << kind)) && !s->demand_us && !(kind == NSK_ACCEL && c->cfg.orient) &&
         !(compass_on && (kind == NSK_ACCEL || kind == NSK_GYRO || kind == NSK_MAG || kind == NSK_ROTV || kind == NSK_MAGCAL)))
@@ -934,5 +939,17 @@ void nuwa_sns_core_demand(NuwaSnsCore *c, unsigned kind, uint32_t interval_us)
         return;
     }
     s->demand_us = interval_us;
+    step(c);
+}
+
+void nuwa_sns_core_display_power(NuwaSnsCore *c, int on)
+{
+    if (!c) return;
+    const int asleep = on ? 0 : 1;
+    if (c->display_asleep == asleep) return;
+    c->display_asleep = asleep;
+    if (!asleep) {
+        for (unsigned k = 0; k < NSK_COUNT; ++k) c->sensor[k].retry_at = 0;
+    }
     step(c);
 }

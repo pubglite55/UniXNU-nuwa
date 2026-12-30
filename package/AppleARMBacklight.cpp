@@ -30,6 +30,7 @@
 #include "GeniI2c.h"
 #include "LidClamshell.h"
 #include "NuwaBacklightMath.h"
+#include "NuwaBacklightCurve.h"
 #if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
 #include <IOKit/IOMessage.h>
 #include <IOKit/pwr_mgt/RootDomain.h>
@@ -49,9 +50,13 @@ extern "C" int nuwa_panel_open(void) __attribute__((weak_import));
 extern "C" int nuwa_panel_level(uint32_t) __attribute__((weak_import));
 extern "C" int nuwa_panel_sleep(void) __attribute__((weak_import));
 extern "C" int nuwa_panel_wake(void) __attribute__((weak_import));
+extern "C" int nuwa_panel_prewake(void) __attribute__((weak_import));
+extern "C" bool nuwa_panel_is_sleeping(void) __attribute__((weak_import));
 extern "C" uint64_t mach_continuous_time(void);
 extern "C" void nuwa_cpufreq_display_power(bool on);
 extern "C" void nuwa_gpu_display_power(bool on);
+extern "C" void nuwa_thermal_display_power(bool on) __attribute__((weak_import));
+extern "C" void nuwa_sensors_display_power(int on) __attribute__((weak_import));
 // The frames the display shows (GopFramebuffer NativeLegacyDisplay.cpp): [7] copies, [9] flips, [10] latches.
 extern "C" volatile uint32_t native_legacy_swapstat[16] __attribute__((weak_import));
 
@@ -85,6 +90,9 @@ volatile uint64_t gDisplayOnTs = 0;
 volatile int gEm16Shadow = -1;
 volatile uint64_t gEm16DwellUntil = 0;
 volatile uint32_t gLastLit = kPanelDefaultLevel;
+uint32_t gCurveMode = NUWA_BL_CURVE_DEFAULT;
+IOTimerEventSource *volatile gPreWakeTimer = nullptr;
+volatile uint32_t gPreWakeActive = 0;
 
 struct Window {IOMemoryMap *map; volatile uint32_t *va;};
 Window gGcc, gSe[2];
@@ -151,6 +159,7 @@ class ShengBacklight : public IOService {
     Engine engine[2] = {};
     IOWorkLoop *loop = nullptr;
     IOTimerEventSource *fade = nullptr, *tick = nullptr, *attachTimer = nullptr, *request = nullptr, *lid = nullptr, *wake = nullptr, *sleepPower = nullptr;
+    IOTimerEventSource *preWake = nullptr, *preWakeTimeout = nullptr;
     IOInterruptEventSource *inbox = nullptr;
     uint32_t level = 0, from = 0, to = 0, target = 0, attachTries = 0, lastSent = 0xffffffffu;
     uint64_t start = 0, period = 0;
@@ -329,6 +338,26 @@ class ShengBacklight : public IOService {
         if (!__atomic_load_n(&gDisplayPowered, __ATOMIC_ACQUIRE)) {
             nuwa_cpufreq_display_power(false);
             nuwa_gpu_display_power(false);
+            if (&nuwa_thermal_display_power) nuwa_thermal_display_power(false);
+        }
+    }
+    // Pre-wake DSI0 panel dark (DBV=0) on power key / tap-to-wake before SpringBoard/backboardd completes
+    // its unlock animation, cutting ~140 ms of black-screen latency; re-sleep if display stays off for 2 s.
+    static void preWakeFired(OSObject *owner, IOTimerEventSource *) {
+        ShengBacklight *self = static_cast<ShengBacklight *>(owner);
+        if (!self || !gPanel || __atomic_load_n(&gDisplayPowered, __ATOMIC_ACQUIRE)) return;
+        if (!&nuwa_panel_is_sleeping || !nuwa_panel_is_sleeping()) return;
+        const int rc = &nuwa_panel_prewake ? nuwa_panel_prewake() : -1;
+        if (rc == 0) {
+            __atomic_store_n(&gPreWakeActive, 1u, __ATOMIC_RELEASE);
+            if (self->preWakeTimeout) self->preWakeTimeout->setTimeoutMS(2000u);
+        }
+    }
+    static void preWakeTimeoutFired(OSObject *, IOTimerEventSource *) {
+        if (!gPanel) return;
+        if (__atomic_exchange_n(&gPreWakeActive, 0u, __ATOMIC_ACQ_REL) != 0u &&
+            !__atomic_load_n(&gDisplayPowered, __ATOMIC_ACQUIRE)) {
+            if (&nuwa_panel_sleep) (void)nuwa_panel_sleep();
         }
     }
     // Display power transitions from backboardd's CoreBrightness hook (fuxi-display-power): keep the fuxi semantics —
@@ -339,8 +368,12 @@ class ShengBacklight : public IOService {
         const bool wasOn = __atomic_exchange_n(&gDisplayPowered, on, __ATOMIC_ACQ_REL);
         if (on) {
             if (sleepPower) sleepPower->cancelTimeout();
+            if (preWakeTimeout) preWakeTimeout->cancelTimeout();
+            __atomic_store_n(&gPreWakeActive, 0u, __ATOMIC_RELEASE);
             nuwa_cpufreq_display_power(true);
             nuwa_gpu_display_power(true);
+            if (&nuwa_thermal_display_power) nuwa_thermal_display_power(true);
+            if (&nuwa_sensors_display_power) nuwa_sensors_display_power(1);
             uint32_t restore = __atomic_load_n(&gLastLit, __ATOMIC_ACQUIRE);
             if (restore < kPanelMinLevel) restore = kPanelDefaultLevel;
             if (!wasOn || !__atomic_load_n(&gDisplayOnTs, __ATOMIC_ACQUIRE)) {
@@ -354,6 +387,7 @@ class ShengBacklight : public IOService {
             __atomic_store_n(&gReqScheduled, true, __ATOMIC_RELEASE);
             if (request) request->setTimeoutUS(1);
         } else {
+            if (wasOn && &nuwa_sensors_display_power) nuwa_sensors_display_power(0);
             if (sleepPower) sleepPower->setTimeoutMS(kSleepPowerDelayMs);
             const uint32_t fadeMs = wasOn ? kDisplayOffFadeMs : 0u;
             __atomic_store_n(&gForceSend, true, __ATOMIC_RELEASE);
@@ -366,6 +400,9 @@ class ShengBacklight : public IOService {
         if (gPanel) {
             const bool powered = __atomic_load_n(&gDisplayPowered, __ATOMIC_ACQUIRE);
             value = (!value && !powered) ? 0u : (value < kPanelMinLevel ? kPanelMinLevel : value > kPanelMaxLevel ? kPanelMaxLevel : value);
+            // Apply perceptual brightness curve (default gamma 2.2, nuwa-bl-curve=0 for linear)
+            // in the physical DBV domain while CoreBrightness calibration keeps linear mid=251 nits.
+            value = nuwa_bl_curve_map(value, gCurveMode);
         }
         target = lid_backlight_level(value, lid_backlight_dark(__atomic_load_n(&gLidClosed, __ATOMIC_ACQUIRE) != 0,
                                                               __atomic_load_n(&gSystemAsleep, __ATOMIC_ACQUIRE) != 0));
@@ -584,17 +621,24 @@ class ShengBacklight : public IOService {
     }
 public:
     bool startPanel() {
+        unsigned rawCurve = NUWA_BL_CURVE_DEFAULT;
+        PE_parse_boot_argn("nuwa-bl-curve", &rawCurve, sizeof rawCurve);
+        gCurveMode = nuwa_bl_curve_sanitize_mode(rawCurve);
         loop = IOWorkLoop::workLoop();
         fade = IOTimerEventSource::timerEventSource(this, &ShengBacklight::fadeStep);
         request = IOTimerEventSource::timerEventSource(this, &ShengBacklight::requestFired);
         lid = IOTimerEventSource::timerEventSource(this, &ShengBacklight::lidFired);
         wake = IOTimerEventSource::timerEventSource(this, &ShengBacklight::wakeFired);
         sleepPower = IOTimerEventSource::timerEventSource(this, &ShengBacklight::sleepPowerFired);
-        if (!loop || !fade || !request || !lid || !wake || !sleepPower) return false;
+        preWake = IOTimerEventSource::timerEventSource(this, &ShengBacklight::preWakeFired);
+        preWakeTimeout = IOTimerEventSource::timerEventSource(this, &ShengBacklight::preWakeTimeoutFired);
+        if (!loop || !fade || !request || !lid || !wake || !sleepPower || !preWake || !preWakeTimeout) return false;
         if (loop->addEventSource(fade) || loop->addEventSource(request) || loop->addEventSource(lid) ||
-            loop->addEventSource(wake) || loop->addEventSource(sleepPower)) return false;
+            loop->addEventSource(wake) || loop->addEventSource(sleepPower) ||
+            loop->addEventSource(preWake) || loop->addEventSource(preWakeTimeout)) return false;
         gLidTimer = lid;
         gWakeTimer = wake;
+        gPreWakeTimer = preWake;
 #if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
         if (!registerSleepWakeInterest(&sleepWake, nullptr, nullptr)) IOLog("sheng backlight: no sleep/wake interest\n");
 #endif
@@ -724,12 +768,18 @@ public:
         }
         if (gPanel) {
             if (goal == 0) {
-                __atomic_store_n(&gDisplayPowered, false, __ATOMIC_RELEASE);
+                if (__atomic_exchange_n(&gDisplayPowered, false, __ATOMIC_ACQ_REL)) {
+                    if (&nuwa_sensors_display_power) nuwa_sensors_display_power(0);
+                }
             } else {
                 __atomic_store_n(&gLastLit, goal, __ATOMIC_RELEASE);
                 if (!__atomic_exchange_n(&gDisplayPowered, true, __ATOMIC_ACQ_REL)) {
+                    if (preWakeTimeout) preWakeTimeout->cancelTimeout();
+                    __atomic_store_n(&gPreWakeActive, 0u, __ATOMIC_RELEASE);
                     nuwa_cpufreq_display_power(true);
                     nuwa_gpu_display_power(true);
+                    if (&nuwa_thermal_display_power) nuwa_thermal_display_power(true);
+                    if (&nuwa_sensors_display_power) nuwa_sensors_display_power(1);
                     const uint64_t wakeTs = mach_continuous_time();
                     __atomic_store_n(&gDisplayOnTs, wakeTs, __ATOMIC_RELEASE);
                     setProperty("displayOnContinuousTimestamp", (unsigned long long)wakeTs, 64);
@@ -778,6 +828,12 @@ extern "C" void sheng_backlight_lid(bool closed) {
     __atomic_store_n(&gLidClosed, closed ? 1u : 0u, __ATOMIC_RELEASE);
     IOLog("sheng backlight: lid %s, panel %s\n", closed ? "closed" : "open", closed ? "dark" : "back to its level");
     if (IOTimerEventSource *timer = gLidTimer) timer->setTimeoutUS(1);
+}
+
+// Pre-wake the sleeping DSI0 panel dark (DBV=0) from power key / tap-to-wake on ShengBacklight's workloop.
+extern "C" void nuwa_backlight_prewake(void) {
+    if (!gPanel || __atomic_load_n(&gDisplayPowered, __ATOMIC_ACQUIRE)) return;
+    if (IOTimerEventSource *timer = gPreWakeTimer) timer->setTimeoutUS(1);
 }
 
 // backlight=2 (nuwa): Samsung E6 panel MIPI DCS brightness over DSI0.

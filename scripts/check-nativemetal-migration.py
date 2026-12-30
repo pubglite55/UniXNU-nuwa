@@ -20,6 +20,7 @@ EXPECTED_PATCHES = (
     '0006-ios18-ycbcr-520-540-and-csc-fingerprint.patch',
     '0007-nuwa-ios18-wallpaper-guard-optin.patch',
     '0008-ios18-gles-a740-coherency-color-and-bilinear-scanout.patch',
+    '0009-nuwa-ios18-ycbcr444-csc-reflect-gles-and-perf.patch',
 )
 
 
@@ -465,6 +466,37 @@ def main():
         '%sx0 = select i1',
     ):
         require(needle in t8_added, f'0008 missing expected token: {needle}')
+
+    t9 = patch_texts[EXPECTED_PATCHES[8]]
+    t9_added = '\n'.join(
+        ln[1:] for ln in t9.splitlines()
+        if ln.startswith('+') and not ln.startswith('+++')
+    )
+    t9_no_comments = '\n'.join(ln for ln in t9_added.splitlines() if not ln.lstrip().startswith('//'))
+    for forbidden in ('@synchronized', '@try', '@catch', '@throw'):
+        require(forbidden not in t9_no_comments, f'0009 must not contain {forbidden}')
+    for needle in (
+        '0x34343466u',
+        'nm_v2_is_poster_or_wallpaper_proc',
+        'gNmWsExternalUpdateTid',
+        'nm_v2_is_ws_update_thread',
+        'strongSelf->_pipelineCache.count > 384u',
+        '(1u << 1) | (1u << 2) | (1u << 3) | (1u << 4)',
+        'struct NMAsyncPipelinePool',
+        '_ycbcrCpuIosurface',
+        'nm_v2_convert_ycbcr_2p_rows',
+        'nmRefreshYCbCrCpuFromIOSurfaceForced:',
+        '_writesIoSurface',
+        'NM_CG_SURFACE_WAIT',
+        'kMinMmapBytes',
+        'MADV_DONTNEED',
+        'OpenGLES.framework/libLLVM.dylib',
+        'newRenderPSO:vs',
+        'newRenderPSO:fs',
+        'newComputePSO:cs',
+        '[descriptor copy]',
+    ):
+        require(needle in t9_added, f'0009 missing expected token: {needle}')
 
     board = tomllib.loads((ROOT / 'board.toml').read_text(encoding='utf-8'))
     require(board['payload']['runtime'].get('gpu_backend') == 'native',

@@ -109,6 +109,7 @@ typedef struct {
     NuwaSnsConfig cfg;
     int32_t stage, error;
     int up;
+    int display_asleep;                   /* 1 while display off: pause non-wakeup streams */
     uint32_t node, port, instance, generation;
     uint64_t wait_since;
     uint32_t sent, refused, responses, reports, malformed, unexpected, failures, timeouts, stale;
@@ -146,6 +147,8 @@ void nuwa_sns_core_tick(NuwaSnsCore *c);
 uint32_t nuwa_sns_core_idle_ms(const NuwaSnsCore *c);
 /* iOS's request for a sensor (report interval in microseconds; 0 stops; proximity any nonzero). */
 void nuwa_sns_core_demand(NuwaSnsCore *c, unsigned kind, uint32_t interval_us);
+/* Display power transition: 0 pauses non-wakeup streams (keeps demanded proximity); 1 resumes. */
+void nuwa_sns_core_display_power(NuwaSnsCore *c, int on);
 void nuwa_sns_core_stage(NuwaSnsCore *c, int32_t stage, int32_t error);
 
 /* Device orientation from the accelerometer (integer only, same thresholds as the reference). */

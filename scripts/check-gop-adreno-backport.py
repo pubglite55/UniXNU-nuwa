@@ -42,6 +42,9 @@ GOP_PATCH_MARKERS = (
     'fb-logical-w',
     'Hardware VBlank is an exact latch reference',
     'latchCoarseWake=false;',
+    'lastHwVblankTs',
+    'const uint64_t effInt=measuredPeriod?measuredPeriod:vsyncInterval;',
+    'if(latchRequest || bootFlushPending)',
     'gop-fence-missed-global',
     'gopFenceMissedGlobal',
 )

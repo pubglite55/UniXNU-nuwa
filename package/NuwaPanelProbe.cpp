@@ -29,7 +29,7 @@ extern "C" void nuwa_touch_on_display_wake(void) __attribute__((weak_import));
 static const char kVblankAttachLog[] NUWA_PANEL_CONST = "nuwa-vblank: attached GIC SPI %u (DPU 9.0 INTF_1_TEAR RD_PTR)\n";
 static const char kVblankNonMdpLog[] NUWA_PANEL_CONST = "nuwa-vblank: non-MDP MDSS IRQ pending (0x%x), skipping SPI %u attach\n";
 static const char kPanelSleepLog[] NUWA_PANEL_CONST = "nuwa-panel: DSI 0x28+0x10 standby enter rc=%d\n";
-static const char kPanelWakeLog[] NUWA_PANEL_CONST = "nuwa-panel: DSI 0x11+0x29 standby exit rc=%d\n";
+static const char kPanelWakeLog[] NUWA_PANEL_CONST = "nuwa-panel: wake#%u dark=%u try=%u st=%u rc=%d dt=%ums\n";
 
 // Layout:
 //   [0] stage (0 off, 1 surveyed, 2 DCS sent, 3 TE sync adjusted; negative: -1 map fail, -2 DSI0 off, -3 timeout)
@@ -463,15 +463,40 @@ int panelSleepLocked() {
     return rc;
 }
 
-int panelWakeLocked(uint32_t levelHint) {
+volatile uint32_t gPanelWakeSeq = 0;
+
+uint32_t panelElapsedMs(uint64_t beganAbs) {
+    uint64_t ns = 0ull;
+    absolutetime_to_nanoseconds(mach_absolute_time() - beganAbs, &ns);
+    return static_cast<uint32_t>(ns / 1000000ull);
+}
+
+int panelWakeLocked(uint32_t levelHint, bool keepDark) {
     if (__atomic_load_n(&gPanelSleeping, __ATOMIC_ACQUIRE) == 0u) return 0;
     if (!gDsi) return -1;
+    const uint32_t seq = __atomic_add_fetch(&gPanelWakeSeq, 1u, __ATOMIC_RELAXED);
+    const uint64_t t0 = mach_absolute_time();
     const nuwa_panel::DcsCmd out = nuwa_panel::makeShortDcs(nuwa_panel::kDcsSleepOut);
+    const nuwa_panel::DcsCmd cmdZero = nuwa_panel::makeBrightnessCmd(0u);
     const nuwa_panel::DcsCmd on = nuwa_panel::makeShortDcs(nuwa_panel::kDcsDisplayOn);
-    int rc = sendSequence(gDsi, &out, 1) == 0 ? 0 : -3;
-    if (rc == 0) {
-        IOSleep(120);
-        rc = sendSequence(gDsi, &on, 1) == 0 ? 0 : -3;
+    int rc = -1;
+    unsigned stage = 0u;
+    unsigned attempt = 0u;
+    for (; attempt < 3u; ++attempt) {
+        stage = 1u;
+        rc = sendSequence(gDsi, &out, 1) == 0 ? 0 : -3;
+        if (rc == 0) {
+            IOSleep(120);
+            // Force DBV=0 before 0x29 DISPON so the panel never flashes the prior brightness.
+            stage = 2u;
+            rc = sendSequence(gDsi, &cmdZero, 1) == 0 ? 0 : -3;
+        }
+        if (rc == 0) {
+            stage = 3u;
+            rc = sendSequence(gDsi, &on, 1) == 0 ? 0 : -3;
+        }
+        if (rc == 0) break;
+        if (attempt + 1u < 3u) IOSleep(10);
     }
     if (rc == 0) {
         IOSleep(20);
@@ -479,6 +504,7 @@ int panelWakeLocked(uint32_t levelHint) {
         const uint32_t lvl = levelHint ? levelHint
                           : (gLastLevel != 0xffffffffu ? gLastLevel : nuwa_panel::kPanelDefaultLevel);
         if (mode == 120u || mode == 121u || mode == 122u) {
+            stage = 4u;
             const bool high = (mode == 120u || mode == 121u) ? true : nuwa_panel::wantsPeakRefresh(lvl);
             if (high) {
                 rc = sendSequence(gDsi, nuwa_panel::kFixTe120,
@@ -487,14 +513,14 @@ int panelWakeLocked(uint32_t levelHint) {
                 __atomic_store_n(&gFixTeApplied, 0u, __ATOMIC_RELEASE);
             }
             if (rc == 0) {
-                const nuwa_panel::DcsCmd *seq = (mode == 120u) ? nuwa_panel::kManual120
-                                             : (high ? nuwa_panel::kAuto120 : nuwa_panel::kManual60);
-                const size_t count = (seq == nuwa_panel::kManual60)
+                const nuwa_panel::DcsCmd *seqCmd = (mode == 120u) ? nuwa_panel::kManual120
+                                                 : (high ? nuwa_panel::kAuto120 : nuwa_panel::kManual60);
+                const size_t count = (seqCmd == nuwa_panel::kManual60)
                     ? sizeof(nuwa_panel::kManual60) / sizeof(nuwa_panel::kManual60[0])
-                    : (seq == nuwa_panel::kManual120)
+                    : (seqCmd == nuwa_panel::kManual120)
                         ? sizeof(nuwa_panel::kManual120) / sizeof(nuwa_panel::kManual120[0])
                         : sizeof(nuwa_panel::kAuto120) / sizeof(nuwa_panel::kAuto120[0]);
-                rc = sendSequence(gDsi, seq, count) == 0 ? 0 : -3;
+                rc = sendSequence(gDsi, seqCmd, count) == 0 ? 0 : -3;
                 if (rc == 0) __atomic_store_n(&gFixTeApplied, high ? 1u : 0u, __ATOMIC_RELEASE);
             }
             if (rc == 0) {
@@ -503,7 +529,8 @@ int panelWakeLocked(uint32_t levelHint) {
                 (void)updateTeSyncConfig(high);
             }
         }
-        if (rc == 0) {
+        if (rc == 0 && !keepDark) {
+            stage = 5u;
             // Write the wake brightness after 0x29/timing switch and record the EM pulse
             // state that was actually sent so nuwa_panel_level stays consistent.
             const uint32_t wakeLevel = nuwa_panel::sanitizeAwakeDbv(lvl);
@@ -526,10 +553,16 @@ int panelWakeLocked(uint32_t levelHint) {
                 rc = sendSequence(gDsi, &cmd, 1) == 0 ? 0 : -3;
                 if (rc == 0) gEm16PulseState = -1;
             }
+        } else if (rc == 0 && keepDark) {
+            gEm16PulseState = -1;
         }
         if (rc == 0) {
-            gLastLevel = lvl;
-            nuwa_panel_stats[26] = lvl;
+            if (!keepDark) {
+                gLastLevel = lvl;
+                nuwa_panel_stats[26] = lvl;
+            } else {
+                nuwa_panel_stats[26] = 0u;
+            }
             __atomic_store_n(&gPanelSleeping, 0u, __ATOMIC_RELEASE);
             __atomic_store_n(&gVblankSuspended, 0u, __ATOMIC_RELEASE);
             if (__atomic_load_n(&gVblankEnabled, __ATOMIC_ACQUIRE) != 0u) {
@@ -543,7 +576,7 @@ int panelWakeLocked(uint32_t levelHint) {
             if (&nuwa_touch_on_display_wake) nuwa_touch_on_display_wake();
         }
     }
-    IOLog(kPanelWakeLog, rc);
+    IOLog(kPanelWakeLog, seq, keepDark ? 1u : 0u, attempt + 1u, stage, rc, panelElapsedMs(t0));
     return rc;
 }
 
@@ -571,7 +604,7 @@ extern "C" int nuwa_panel_level(uint32_t level) {
     }
     const bool waking = __atomic_load_n(&gPanelSleeping, __ATOMIC_ACQUIRE) != 0u;
     if (waking) {
-        const int wrc = panelWakeLocked(clamped);
+        const int wrc = panelWakeLocked(clamped, false);
         if (wrc != 0) {
             IOLockUnlock(gDsiLock);
             return wrc;
@@ -660,12 +693,26 @@ extern "C" int nuwa_panel_sleep(void) {
     return rc;
 }
 
+extern "C" bool nuwa_panel_is_sleeping(void) {
+    return __atomic_load_n(&gPanelSleeping, __ATOMIC_ACQUIRE) != 0u;
+}
+
+extern "C" int nuwa_panel_prewake(void) {
+    const int err = ensureDsi();
+    if (err != 0) return err;
+    ensureIntf1Map();
+    IOLockLock(gDsiLock);
+    const int rc = panelWakeLocked(gLastLevel != 0xffffffffu ? gLastLevel : nuwa_panel::kPanelDefaultLevel, true);
+    IOLockUnlock(gDsiLock);
+    return rc;
+}
+
 extern "C" int nuwa_panel_wake(void) {
     const int err = ensureDsi();
     if (err != 0) return err;
     ensureIntf1Map();
     IOLockLock(gDsiLock);
-    const int rc = panelWakeLocked(gLastLevel != 0xffffffffu ? gLastLevel : nuwa_panel::kPanelDefaultLevel);
+    const int rc = panelWakeLocked(gLastLevel != 0xffffffffu ? gLastLevel : nuwa_panel::kPanelDefaultLevel, false);
     IOLockUnlock(gDsiLock);
     return rc;
 }

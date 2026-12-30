@@ -179,6 +179,9 @@ void sampleDomains() {
 IOLock *gBoostLock = nullptr;
 IOLock *gBoostSnapLock = nullptr; // Release-published after gBoostLock is initialized and the first sample is published.
 ShengThermalBoostSnapshot gBoostSnap = {};
+volatile uint32_t gThermalDisplayOn = 1u;
+volatile uint32_t gThermalWakeSeq = 0u;
+constexpr uint32_t kThermalSleepPeriodMs = 5000u;
 
 void publishBoostSnapshot(uint32_t sampleCount) {
     if (!gBoostLock) return;
@@ -201,10 +204,21 @@ void publishBoostSnapshot(uint32_t sampleCount) {
 
 void samplerThread(void *, wait_result_t) {
     unsigned tickAccumMs = 500u;
+    uint32_t seenSeq = __atomic_load_n(&gThermalWakeSeq, __ATOMIC_ACQUIRE);
     for (;;) {
-        IOSleep(gPeriodMs);
+        const bool awake = __atomic_load_n(&gThermalDisplayOn, __ATOMIC_ACQUIRE) != 0u;
+        const uint32_t waitMs = awake ? gPeriodMs : (gPeriodMs > kThermalSleepPeriodMs ? gPeriodMs : kThermalSleepPeriodMs);
+        assert_wait_timeout((event_t)&gThermalWakeSeq, THREAD_UNINT, waitMs, kMillisecondScale);
+        const uint32_t curSeq = __atomic_load_n(&gThermalWakeSeq, __ATOMIC_ACQUIRE);
+        if (curSeq != seenSeq) {
+            clear_wait(current_thread(), THREAD_AWAKENED);
+            seenSeq = curSeq;
+        } else {
+            thread_block(THREAD_CONTINUE_NULL);
+            seenSeq = __atomic_load_n(&gThermalWakeSeq, __ATOMIC_ACQUIRE);
+        }
         sheng_thermal_sample();
-        tickAccumMs += gPeriodMs;
+        tickAccumMs += waitMs;
         if (tickAccumMs >= 500u) {
             tickAccumMs = 0u;
             sheng_thermal_level_tick();
@@ -213,6 +227,15 @@ void samplerThread(void *, wait_result_t) {
 }
 
 }  // namespace
+
+extern "C" void nuwa_thermal_display_power(bool on) {
+    const uint32_t want = on ? 1u : 0u;
+    const uint32_t prev = __atomic_exchange_n(&gThermalDisplayOn, want, __ATOMIC_ACQ_REL);
+    if (prev != want) {
+        __atomic_fetch_add(&gThermalWakeSeq, 1u, __ATOMIC_RELEASE);
+        if (on) thread_wakeup((event_t)&gThermalWakeSeq);
+    }
+}
 
 extern "C" bool sheng_thermal_boost_snapshot(ShengThermalBoostSnapshot *out) {
     if (!out) return false;

@@ -1,18 +1,54 @@
 diff --git a/NativeLegacyDisplay.cpp b/NativeLegacyDisplay.cpp
-index 99ff007..19e0b56 100644
+index 10605b9..9bb68de 100644
 --- a/NativeLegacyDisplay.cpp
 +++ b/NativeLegacyDisplay.cpp
-@@ -754,6 +754,9 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
+@@ -743,6 +743,7 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
+     bool directOn=false,directBoot=true;
+     IOInterruptEventSource *vblankWakeSource; // no initializer: zero-allocated by IOKit
+     bool gopHwVblank;                         // no initializer: zero-allocated by IOKit
++    uint64_t lastHwVblankTs;                  // no initializer: zero-allocated by IOKit
+     static void hwVblankCallback(void *ctx) {
+         auto *d=static_cast<NativeLegacyDisplay *>(ctx);
+         if(d && d->vblankWakeSource)d->vblankWakeSource->interruptOccurred(nullptr,nullptr,0);
+@@ -753,12 +754,25 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
+     void hwVblankTick() {
          const uint64_t hwTs=(&sheng_dpu_vblank_last_abs)?sheng_dpu_vblank_last_abs():0;
          const uint64_t now=hwTs?hwTs:mach_absolute_time();
++        // Calibrate real panel TE period (1/8 EMA within +/-10% of nominal) so CoreAnimation
++        // tracks the actual Samsung E6 ~121 Hz TE cadence instead of drifting on nominal 120 Hz.
++        if(hwTs && lastHwVblankTs && hwTs>lastHwVblankTs && vsyncInterval) {
++            const uint64_t dt=hwTs-lastHwVblankTs;
++            if(dt>=(vsyncInterval*9ULL)/10ULL && dt<=(vsyncInterval*11ULL)/10ULL) {
++                measuredPeriod=measuredPeriod?((measuredPeriod*7ULL+dt+4ULL)>>3):dt;
++            }
++        }
++        if(hwTs)lastHwVblankTs=hwTs;
++        const uint64_t effInt=measuredPeriod?measuredPeriod:vsyncInterval;
          if(gopVsyncPll)vsyncPllAnchor=now;
+-        if(latchRequest){if(latchTimer)latchTimer->cancelTimeout();latchTick();}
 +        // Hardware VBlank is an exact latch reference: clear any pending coarse-wake flag so
 +        // finishLatch() re-anchors vsyncPllAnchor to this edge instead of forcing CoarseOvershoot.
 +        latchCoarseWake=false;
-         if(latchRequest){if(latchTimer)latchTimer->cancelTimeout();latchTick();}
++        if(latchRequest || bootFlushPending){if(latchTimer)latchTimer->cancelTimeout();latchTick();}
          if(vsyncArmed && vsyncWanted() && vsyncTimer) {
-             native_legacy_vsync_notify(this,now,mach_continuous_time(),vsyncInterval);
-@@ -1376,7 +1379,7 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
+-            native_legacy_vsync_notify(this,now,mach_continuous_time(),vsyncInterval);
++            native_legacy_vsync_notify(this,now,mach_continuous_time(),effInt);
+             native_legacy_vsync_observed(1,vsyncHz);
+-            vsyncNext=now+vsyncInterval;
++            vsyncNext=now+effInt;
+             // Keep software timer strictly as a 25 ms watchdog fallback while HW VBlank drives vsync.
+             uint64_t wd=0;nanoseconds_to_absolutetime(25000000ull,&wd);
+             vsyncTimer->wakeAtTime(now+wd);
+@@ -768,7 +782,7 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
+             if(vsyncTimer)vsyncTimer->cancelTimeout();
+             native_legacy_vsync_observed(2,vsyncHz);
+         }
+-        if(!vsyncWanted() && !latchRequest && &sheng_dpu_vblank_arm) {
++        if(!vsyncWanted() && !latchRequest && !bootFlushPending && &sheng_dpu_vblank_arm) {
+             sheng_dpu_vblank_arm(false);
+         }
+     }
+@@ -1377,7 +1391,7 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
              const bool useSurf=gopSurfaceFence && e1HaveSurf && !(e1Flags&((1u<<0)|(1u<<4)));
              fenceWatchArmed=true;
              native_adreno_arm_display_watch(e1SurfTarget[0],e1SurfTarget[1],fenceTarget,useSurf);
@@ -21,7 +57,7 @@ index 99ff007..19e0b56 100644
          } else {
              fenceTimer->setTimeoutUS(200);
          }
-@@ -1825,6 +1828,9 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
+@@ -1831,8 +1845,11 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
      }
      void stopVsync() {
          if(gopHwVblank && &sheng_dpu_vblank_arm)sheng_dpu_vblank_arm(false);
@@ -29,14 +65,17 @@ index 99ff007..19e0b56 100644
 +        if(vblankWakeSource){vblankWakeSource->disable();if(IOWorkLoop *loop=getWorkLoop())loop->removeEventSource(vblankWakeSource);OSSafeReleaseNULL(vblankWakeSource);}
 +        gopHwVblank=false;
          if(latchTimer)latchTimer->cancelTimeout();
-         vsyncPllAnchor=0;latchCoarseWake=false;periodEst.reset();measuredPeriod=0;lastConfirmedLatchAbs=0;
+-        vsyncPllAnchor=0;latchCoarseWake=false;periodEst.reset();measuredPeriod=0;lastConfirmedLatchAbs=0;
++        vsyncPllAnchor=0;latchCoarseWake=false;periodEst.reset();measuredPeriod=0;lastConfirmedLatchAbs=0;lastHwVblankTs=0;
          if(!vsyncTimer)return;
-@@ -1855,7 +1861,7 @@ public:
+         vsyncTimer->cancelTimeout();
+         if(IOWorkLoop *loop=getWorkLoop())loop->removeEventSource(vsyncTimer);
+@@ -1861,7 +1878,7 @@ public:
              if(d->latchRequest && d->phase1){Phase1Write update;obsInc(4);}
              d->latchRequest=nullptr;d->pendingSlot=-1;d->pendingScaled=false;d->shownScaled=false;
              d->bootFlushPending=false;d->recoveringBoot=false;d->pendingE1={};
 -            d->vsyncPllAnchor=0;d->latchCoarseWake=false;
-+            d->vsyncPllAnchor=0;d->latchCoarseWake=false;d->periodEst.reset();d->measuredPeriod=0;d->lastConfirmedLatchAbs=0;
++            d->vsyncPllAnchor=0;d->latchCoarseWake=false;d->periodEst.reset();d->measuredPeriod=0;d->lastConfirmedLatchAbs=0;d->lastHwVblankTs=0;
              d->clearStaged();
              for(auto &tk:d->takenSwaps)tk={};
              for(unsigned k=0;k<kDirectSlots;++k) {

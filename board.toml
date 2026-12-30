@@ -134,6 +134,7 @@
   "gpu-owned-coherent=1",
   "vsync=120",
   "vsync-fixed=1",
+  "ca-free-wakeup=1",
   "no-lc=1",
   "fb-logical-w=1284",
   "fb-logical-h=2778",

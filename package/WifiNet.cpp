@@ -367,18 +367,23 @@ void on_connect_done(int result) {
     }
     __atomic_store_n(&gLastAuthLower, __atomic_load_n(&gAuthLower, __ATOMIC_ACQUIRE), __ATOMIC_RELEASE);
     __atomic_store_n(&gLastAuthUpper, __atomic_load_n(&gAuthUpper, __ATOMIC_ACQUIRE), __ATOMIC_RELEASE);
-    gConnectedBssValid = false;
-    gConnectedApPhyCaps = WIFI_PHY_NONE;
+    bool foundBss = false;
     static nw_bss_info matched;
     memset(&matched, 0, sizeof matched);
     for (int i = 0, n = nw_wifi_bss_count(); i < n; ++i) {
       if (!nw_wifi_bss_get(i, &matched) && !memcmp(matched.bssid, snapshot.bssid, 6)) {
         gConnectedBss = matched;
         gConnectedBssValid = true;
-        gConnectedApPhyCaps = wifi_proto_detect_ie_phy_caps(matched.ie, matched.ie_len);
+        foundBss = true;
         break;
       }
     }
+    if (!foundBss && !(gConnectedBssValid && !memcmp(gConnectedBss.bssid, snapshot.bssid, 6))) {
+      gConnectedBssValid = false;
+    }
+    gConnectedApPhyCaps = gConnectedBssValid
+      ? wifi_proto_detect_ie_phy_caps(gConnectedBss.ie, gConnectedBss.ie_len)
+      : WIFI_PHY_NONE;
     liveRssi = snapshot.signal_dbm < 0 ? snapshot.signal_dbm
              : (gConnectedBssValid && gConnectedBss.signal_dbm < 0 ? gConnectedBss.signal_dbm : -60);
     gLastRssiDbm = liveRssi;
@@ -1044,12 +1049,40 @@ int apple80211(bool set, apple80211req &rq) {
       __atomic_store_n(&gAuthLower, authLower ? authLower : 1u, __ATOMIC_RELEASE);
       __atomic_store_n(&gAuthUpper, authUpper ? authUpper : (hasKey ? 0x10u : 0u), __ATOMIC_RELEASE);
       __atomic_store_n(&gJoinPending, true, __ATOMIC_RELEASE);
+      // Snapshot the target AP's BSS (including real RSN/WPA IEs) before join/scan-cache-clear
+      // so kCurrentNetwork preserves exact security IEs even if the live scan cache is cleared.
+      {
+        nw_bss_info cand{};
+        nw_bss_info best{};
+        bool haveBest = false;
+        for (int i = 0, n = nw_wifi_bss_count(); i < n; ++i) {
+          if (nw_wifi_bss_get(i, &cand)) continue;
+          if (hasBssid) {
+            if (!memcmp(cand.bssid, a.bssid, 6)) {
+              best = cand;
+              haveBest = true;
+              break;
+            }
+          } else if (a.ssid_length > 0 && cand.ssid_len == a.ssid_length && !memcmp(cand.ssid, a.ssid, a.ssid_length)) {
+            if (!haveBest || cand.signal_dbm > best.signal_dbm) {
+              best = cand;
+              haveBest = true;
+            }
+          }
+        }
+        if (haveBest) {
+          gConnectedBss = best;
+          gConnectedBssValid = true;
+          gConnectedApPhyCaps = wifi_proto_detect_ie_phy_caps(best.ie, best.ie_len);
+        }
+      }
       log(6, "wifi-net: join: layout %u, ssid length %u, bssid given %d, key length %u cipher %u", rq.req_len, a.ssid_length, hasBssid, a.key_length, a.key_cipher);
       gKeyed = hasKey; int r = nw_wifi_connect(a.ssid, a.ssid_length, hasBssid ? a.bssid : nullptr, hasKey ? pass : nullptr, hasKey ? keyLength : 0);
       if (!r) sheng_wifi_wake();
       else {
         gAssocResult = kAssocFailed; __atomic_store_n(&gJoinPending, false, __ATOMIC_RELEASE);
         __atomic_store_n(&gAuthLower, 0u, __ATOMIC_RELEASE); __atomic_store_n(&gAuthUpper, 0u, __ATOMIC_RELEASE);
+        gConnectedBssValid = false;
         gKeyed = false;
         log(4, "wifi-net: join submission refused: %d", r);
       }
@@ -1062,7 +1095,15 @@ int apple80211(bool set, apple80211req &rq) {
       gScanCursor = 0;
       return 0;
     case kCountryCode: return 0;  // acknowledge the hint; only the driver publishes the effective country
-    case kLocale: case kPowerSave: case kAuthType: case kCipherKey: return 0;
+    case kLocale: case kPowerSave: case kCipherKey: return 0;
+    case kAuthType: {
+      uint32_t at[3] = {0u, 0u, 0u};
+      if (rq.req_len >= sizeof(at) && rq.req_data && !copy_in(rq, at, sizeof(at))) {
+        if (at[1]) __atomic_store_n(&gAuthLower, at[1], __ATOMIC_RELEASE);
+        if (at[2]) __atomic_store_n(&gAuthUpper, at[2], __ATOMIC_RELEASE);
+      }
+      return 0;
+    }
     case kAbortScan: return 0;   // accepted; a running scan still runs to its end (seconds) and reports it
     case kSetProperty: {
       // Apple80211SetProperty (383): wifid sends XML property plists; accept them so its state machine advances.
