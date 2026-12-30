@@ -453,7 +453,7 @@ index 6b98815..f65cfd6 100644
          *error = nm_make_error(NM_V2_ERR_UNSUPPORTED, @"MTLBinaryArchive is unsupported");
      }
 diff --git a/objc/NativeAdrenoMetalV2/NuwaIos18Compat.mm b/objc/NativeAdrenoMetalV2/NuwaIos18Compat.mm
-index 983cd3b..699991b 100644
+index 662790e..694cc8e 100644
 --- a/objc/NativeAdrenoMetalV2/NuwaIos18Compat.mm
 +++ b/objc/NativeAdrenoMetalV2/NuwaIos18Compat.mm
 @@ -1299,6 +1299,452 @@ static void *nuwaScanoutWorker(void *rawArg) {

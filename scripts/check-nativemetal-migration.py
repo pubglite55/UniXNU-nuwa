@@ -10,7 +10,7 @@ import tempfile
 import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
-EXPECTED_NM_REV = '46e522aa14d1ee44737b507b442fb0204e431352'
+EXPECTED_NM_REV = '2ff51c48d99817a3ae586108388e8a3af4cd219b'
 EXPECTED_PATCHES = (
     '0001-ios18-publish-marker-sdk-and-runtime-compat.patch',
     '0002-nuwa-ios18-backboardd-quartzcore-and-backlight.patch',
@@ -426,7 +426,6 @@ def main():
 
     t8 = patch_texts[EXPECTED_PATCHES[7]]
     for required_file in (
-        'cpp/pm4-a740/src/ib_writer.cpp',
         'objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm',
         'objc/NativeAdrenoMetalV2/shaders/scanout_convert.ll',
         'rust/native-metal-v2-ffi/src/lib.rs',
@@ -446,10 +445,6 @@ def main():
         'oglCodeGenServiceInitialize',
         'oglCodeGenServiceGenerateIR',
         'GLIR codegen ios18 fallback unavailable',
-        'NATIVE_METAL_DISABLE_FAST_CLEAR_SYNC',
-        'NATIVE_METAL_DISABLE_CS_TEX_UCHE',
-        'disable_cs_tex_uche',
-        'disable_fast_clear_sync',
         'staging BO; A2D takes the x/y origins',
         '_stagedTiledCopyFromTexture:s',
         'nm_v2_xr10_is_2p_a8',
@@ -503,6 +498,8 @@ def main():
     for name, tokens in zip(EXPECTED_PATCHES[9:11], (
         ('nm_v2_ycbcr_locked_planes', 'nm_v2_ycbcr_upload_cpu', 'nm_v2_ycbcr_combined_request',
          'wrapped->_desc.pixelFormat = rgbViewFmt;', 'ycbcr_import path=',
+         'ycbcrShaderMatrix', 'convertBiPlanarYCbCr',
+         'NMV2YcbcrPath::RawDirect', 'NMV2YcbcrPath::RawShadow',
          'NMV2YcbcrPath::V546Direct', 'NMV2YcbcrPath::V546Shadow'),
         ('nm_v2_short_ubo_grows', '_vsShortUboMask', '_fsShortUboMask',
          'declUboSz, &packedBytes', 'setBlendColorRed:0.0f'),
@@ -533,6 +530,11 @@ def main():
         require(nm_src.is_dir(), f'--nativemetal dir not found: {nm_src}')
         head = subprocess.check_output(['git', '-C', str(nm_src), 'rev-parse', 'HEAD'], text=True).strip()
         require(head == EXPECTED_NM_REV, f'NativeMetal HEAD {head} != {EXPECTED_NM_REV}')
+        pm4_src = (nm_src / 'cpp/pm4-a740/src/ib_writer.cpp').read_text(encoding='utf-8')
+        for token in ('NATIVE_METAL_DISABLE_FAST_CLEAR_SYNC', 'NATIVE_METAL_DISABLE_CS_TEX_UCHE',
+                      'disable_cs_tex_uche', 'disable_fast_clear_sync'):
+            require(token in pm4_src,
+                    f'NativeMetal upstream missing expected A740 coherency token: {token}')
         if args.applied:
             require((nm_src / 'objc/NativeAdrenoMetalV2/NuwaIos18Compat.mm').is_file(),
                     'NuwaIos18Compat.mm missing in applied NativeMetal checkout')

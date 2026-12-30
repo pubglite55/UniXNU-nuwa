@@ -253,7 +253,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: UniXNU/NativeMetal
-          ref: 46e522aa14d1ee44737b507b442fb0204e431352
+          ref: 2ff51c48d99817a3ae586108388e8a3af4cd219b
           path: UniXNU/drivers/NativeMetal
           submodules: false
       - uses: actions/checkout@v4

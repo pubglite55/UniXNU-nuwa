@@ -111,7 +111,7 @@ workflows:
                 cd "$BITRISE_SOURCE_DIR"
                 nm="$(mktemp -d)/NativeMetal"
                 git init -q "$nm"
-                git -C "$nm" fetch --depth 1 https://github.com/UniXNU/NativeMetal.git 46e522aa14d1ee44737b507b442fb0204e431352
+                git -C "$nm" fetch --depth 1 https://github.com/UniXNU/NativeMetal.git 2ff51c48d99817a3ae586108388e8a3af4cd219b
                 git -C "$nm" checkout -q --detach FETCH_HEAD
                 for patch in "$PWD"/patches/nativemetal/*.patch; do
                   git -C "$nm" apply --check "$patch"
@@ -376,7 +376,7 @@ workflows:
                 cd "$BITRISE_SOURCE_DIR"
 
                 UNIXNU_REV="6a8a3639b16b2bae452034e3701b03d8d9a4b111"
-                NATIVEMETAL_REV="46e522aa14d1ee44737b507b442fb0204e431352"
+                NATIVEMETAL_REV="2ff51c48d99817a3ae586108388e8a3af4cd219b"
                 ADRENO740_REV="9bf9160945029173f2c64a688f8caed8d74927c5"
                 AKS_FALLBACK_REV="f08daaacce161c5eb462c5fc29fc3aded248e1a9"
 

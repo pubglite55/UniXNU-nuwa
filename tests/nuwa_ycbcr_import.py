@@ -73,6 +73,10 @@ def extract(src):
     assert wrap.count('nm_v2_init_swizzle_from_channels(desc.swizzle, wrapped->_swizzle)') == 1
     assert 'if (!entry->_hasConverted.load(std::memory_order_acquire)) return nil;' in wrap
     assert 'src.sample(s, uv).gbr' in src
+    assert 'const BOOL ycbcrShaderMatrix = bindBiPlanarYCbCr &&' in src
+    assert 'const BOOL convertBiPlanarYCbCr = bindBiPlanarYCbCr && !ycbcrShaderMatrix;' in src
+    assert 'if (convertBiPlanarYCbCr && !useV546YcbcrDirect)' in src
+    assert 'if (convertBiPlanarYCbCr && !useV546YcbcrShadow)' in src
     for kind in ('Direct', 'Shadow'):
         branch = between('const BOOL useV546Ycbcr' + kind, 'return rgb;')
         assert 'tex->_desc.swizzle = MTLTextureSwizzleChannelsDefault;' in branch
