@@ -83,4 +83,8 @@ Full arm64e packaging requires macOS with Xcode 16.4, `UNIXNU_UNIQUE_CHIP_ID` (n
 
 ## Attribution & Licensing
 
-This board support is derived from and builds on the [UniXNU](https://github.com/UniXNU/UniXNU) project and [UniXNU-sm8550-common](https://github.com/UniXNU/UniXNU-sm8550-common) (pinned in `feeds.toml`), with thanks to the upstream UniXNU contributors. Root license: BSD-2-Clause-Patent (see `LICENSE`). Individual files and subdirectories may carry other licenses (MIT, GPL-2.0, GPL-3.0, APSL-2.0, etc.) as stated in their SPDX headers and per-directory `LICENSE` files; those terms govern those parts. Original copyright notices are retained throughout. Proprietary firmware provenance is recorded in `proprietary-files.txt`.
+This board support is derived from and builds on the [UniXNU](https://github.com/UniXNU/UniXNU) project and [UniXNU-sm8550-common](https://github.com/UniXNU/UniXNU-sm8550-common) (pinned in `feeds.toml`). Root license: BSD-2-Clause-Patent (see `LICENSE`).
+
+Original files by pubglite55 listed in [docs/AGPL-FILES.md](docs/AGPL-FILES.md) are licensed under AGPL-3.0-or-later (full text: [docs/LICENSE-AGPL.txt](docs/LICENSE-AGPL.txt)); their SPDX headers state this. AGPL covers only pubglite55's original work. All other files and subdirectories remain under their original licenses (BSD-2-Clause-Patent, MIT, GPL-2.0, GPL-3.0, APSL-2.0, etc.) as stated in their SPDX headers and per-directory `LICENSE` files; those terms govern those parts. Original copyright and attribution notices are retained throughout. Proprietary firmware provenance is recorded in `proprietary-files.txt`.
+
+Thanks to the upstream UniXNU and UniXNU-sm8550-common contributors, to teammates bluseliu50, rponeawa, rpone, and Jelly10086, and to everyone whose work this port builds on or learned from — including the BC1.2 CDP work in wh1stl3/UniXNU-nuwa (ported in `package/NuwaUsbHotplugCore.h`, attribution retained in its header) and OddlyLabs' fuxi work.
