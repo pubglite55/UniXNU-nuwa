@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: BSD-2-Clause-Patent
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (c) 2026 pubglite55
 // Xiaomi 13 Pro (nuwa, SM8550) thin board adapter for UniXNU/QcomSdx70Baseband (Stage 1B).
 //
 // Strictly opt-in: the baseband= boot argument (absent or 0) is a no-op. With baseband=1:

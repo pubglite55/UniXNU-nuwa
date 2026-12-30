@@ -1,3 +1,6 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<!-- Copyright (c) 2026 pubglite55 -->
+
 # Wi-Fi 与蓝牙（WCN7850 / Ath12k + QCA Bluetooth）
 
 ## 1. 六态状态摘要

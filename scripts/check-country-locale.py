@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (c) 2026 pubglite55
 """Compile and run WifiNet's country_locale() table exactly as written in package/WifiNet.cpp
 
 This host gate tests only the candidate mapping table, including its ROW fallback for \"XX\".

@@ -1,3 +1,6 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<!-- Copyright (c) 2026 pubglite55 -->
+
 # 电源管理、电池充电、温控、RTC 与整机休眠
 
 ## 1. 六态状态摘要

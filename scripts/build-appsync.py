@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (c) 2026 pubglite55
 """Build the nuwa AppSync adapter (iOS 18.6.2 22G100 / iOS 27) for all user applications.
 
 Reuses UniXNU/scripts/appsync/{Signing.m,Signing.h,appinst.m,macho.py,signer.py}

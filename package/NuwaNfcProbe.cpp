@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: BSD-2-Clause-Patent
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (c) 2026 pubglite55
 // Xiaomi 13 Pro (nuwa, SM8550) NXP SN-NCI NFC diagnostic probe.
 // Hardware: qcom,sn-nci at i2c@a80000@0x28 (QUP1 SE0, 1 MHz, GIC SPI 353),
 // TLMM GPIO55 IRQ, GPIO30 VEN, GPIO12 FIRM, GPIO31 CLKREQ, GPIO28/29 I2C,

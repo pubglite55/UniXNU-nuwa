@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (c) 2026 pubglite55
 # Copy to local.toml (ignored by Git) to point whole categories at local checkouts.
 # Each subdirectory is one module (for example drivers/NativeMetal or drivers/NativeIOA2Audio).
 # Command-line flags (--local, --local-drivers, --local-module) take precedence.

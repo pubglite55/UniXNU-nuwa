@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (c) 2026 pubglite55
 #import <Foundation/Foundation.h>
 #include <arpa/inet.h>
 #include <dlfcn.h>

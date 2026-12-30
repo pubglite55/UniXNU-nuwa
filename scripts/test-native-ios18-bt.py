@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (c) 2026 pubglite55
 """Host unit tests for scripts/native_ios18_bt.py (no external Apple binary required)."""
 import argparse
 import ctypes

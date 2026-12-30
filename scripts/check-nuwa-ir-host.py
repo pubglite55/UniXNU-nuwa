@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (c) 2026 pubglite55
 """Host tests of the nuwa IR blaster core (package/NuwaIrCore.h) and GENI SPI FIFO integration
 (package/tests/nuwa_ir_host.c + drivers/QcomGeniSpi/GeniSpi.c). Model tests only."""
 import os

@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (c) 2026 pubglite55
 """Host checks for the opt-in SM8550 X70 baseband stage 1.
 
 Compiles with clang/gcc -Wall -Wextra -Werror and runs the stage-1 suite plus

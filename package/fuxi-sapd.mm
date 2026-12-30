@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (c) 2026 pubglite55
 // fuxi-sapd.mm — On-device FairPlay SAP (Mescal) signing daemon for fuxi iOS 27.
 //
 // Runs Apple Music arm64-v8a libstoreapi.so + libCoreFP.so inside a pure arm64

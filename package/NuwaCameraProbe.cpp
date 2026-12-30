@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: BSD-2-Clause-Patent
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (c) 2026 pubglite55
 // Registers and publishes AppleH16CamIn (NuwaCameraService.cpp) for iOS 18.6.2
 // (22G100 / D64AP) cameracaptured / CMCapture.framework. The service's UserClient
 // opens SM8550 CAMSS through qcom_camera_probe / qcom_camera_phase2_open.

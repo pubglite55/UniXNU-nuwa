@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (c) 2026 pubglite55
 """Static and host-harness checks for AdrenoMetal's YCbCr matrix default.
 
 Reconstructs `defaultSurfaceYCbCrMatrix` and `surfaceYCbCrMatrix` from the added hunk of

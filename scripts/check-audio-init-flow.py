@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (c) 2026 pubglite55
 """Execute production audioThread/waitUp with substituted hardware dependencies.
 
 This verifies initialization control flow, not DSP firmware or audible output.

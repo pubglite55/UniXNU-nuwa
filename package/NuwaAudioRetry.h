@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (c) 2026 pubglite55
 #ifndef NUWA_AUDIO_RETRY_H
 #define NUWA_AUDIO_RETRY_H
 #include <stdint.h>

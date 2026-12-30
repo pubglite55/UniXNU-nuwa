@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent */
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* Copyright (c) 2026 pubglite55 */
 /* Host ASan+UBSan unit test for Nuwa Camera Phase 1 pixel fill helpers and CMBase/FigCapture vtable offsets. */
 #include <assert.h>
 #include <stddef.h>

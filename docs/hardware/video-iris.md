@@ -1,3 +1,6 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<!-- Copyright (c) 2026 pubglite55 -->
+
 # 硬件视频编解码子系统（QcomIris VPU30）
 
 ## 1. 六态状态摘要

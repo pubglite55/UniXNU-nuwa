@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (c) 2026 pubglite55
 """Finish the SHNGROOT v2 root image for the `unixnu` partition.
 
 Input is the version 1 raw image written by `unixnu build userdata` (manifest

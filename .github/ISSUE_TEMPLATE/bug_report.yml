@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (c) 2026 pubglite55
 name: Bug report
 description: Report a reproducible issue in a specific nuwa profile or build.
 title: "[bug] "

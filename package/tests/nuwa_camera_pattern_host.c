@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent */
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* Copyright (c) 2026 pubglite55 */
 /* Host ASan+UBSan unit test for camera/NuwaCameraPattern.h,
  * camera/NuwaCameraTiming.h and camera/NuwaCameraLive.h (Phase 2A mock test
  * pattern engine, scaler/mirror, pixel formats/strides/odd dimensions, Bayer

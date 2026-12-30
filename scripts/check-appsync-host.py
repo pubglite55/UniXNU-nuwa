@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (c) 2026 pubglite55
 """Host checks for the 22G100 AppSync verifier hook and repair fallback.
 
 The ObjC adapter cannot be compiled on Windows. This gate pins the verified

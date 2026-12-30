@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent */
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* Copyright (c) 2026 pubglite55 */
 /* Host-testable WCD938x AMIC1/AMIC5 register and SoundWire capture contract.
  *
  * Mode 0 mirrors the current production AMIC1 path in AudioProbe::micStream()

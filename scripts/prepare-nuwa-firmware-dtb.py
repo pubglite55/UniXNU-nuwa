@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (c) 2026 pubglite55
 """Stage uefi-nuwa's stock ABL FDT blob for the unixnu bootimg step."""
 import os
 from pathlib import Path

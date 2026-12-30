@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (c) 2026 pubglite55
 """Negative tests for the read-only 22G100 site validator. Never writes an image."""
 import argparse
 import copy

@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (c) 2026 pubglite55
 """Host gate for the nuwa MiniMAC policy header.
 
 Compiles package/tests/nuwa_minimac_host.c with gcc -std=c11 -Wall -Wextra -Werror

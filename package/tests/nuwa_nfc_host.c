@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent */
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* Copyright (c) 2026 pubglite55 */
 /* Host tests of package/NuwaNfcCore.h (pure nuwa SN-NCI core). Model tests only. */
 #include <stdio.h>
 #include <stdlib.h>

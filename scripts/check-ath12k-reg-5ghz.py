@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (c) 2026 pubglite55
 """Verify the merged Ath12kWifi per-radio reg.c ranges and BSS IE TLV clipping."""
 import argparse
 import ast

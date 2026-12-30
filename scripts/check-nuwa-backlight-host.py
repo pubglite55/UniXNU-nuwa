@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (c) 2026 pubglite55
 """Host tests of the linear backlight slider curve and hook consistency.
 
 Compiles package/tests/nuwa_backlight_host.cpp against package/NuwaBacklightMath.h

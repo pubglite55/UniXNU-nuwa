@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (c) 2026 pubglite55
 """Host tests for the Batch18 audio scaffolds (mic route, amp route, host-only headset core)."""
 import argparse
 import re

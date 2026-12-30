@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: BSD-2-Clause-Patent
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (c) 2026 pubglite55
 // PMK8550 RTC wall-clock persistence for nuwa (22G100): the PMIC's seconds counter is read strictly
 // through the SPMI v7 observer channel (PPID 0x061, control 0x46 bit 7, counter 0x48..0x4b), exactly
 // like BoardClock.h, and is never written. Wall time is counter + offset; the offset is persisted in

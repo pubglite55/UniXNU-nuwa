@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: BSD-2-Clause-Patent
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (c) 2026 pubglite55
 // Host unit tests for NuwaTapToWakeCore.h (nuwa ST FTM5 tap-to-wake state machine, 1440x3200
 // native panel coordinates) and the NuwaFtm5Core.h raw panel coordinate mapping.
 #include <assert.h>

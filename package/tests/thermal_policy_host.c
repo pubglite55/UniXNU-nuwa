@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent */
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* Copyright (c) 2026 pubglite55 */
 /* Host ASan/UBSan test for ThermalPolicy.h (CPU E-first thermal shedding, ACK high-temp curves,
  * DDR mem-thermal hysteresis, GPU DCVS activeFloor/thermal-ceiling precedence, and idle framing/mem tier). */
 #include <assert.h>

@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (c) 2026 pubglite55
 """Compile WifiNet's actual regulatory reader, filter and 207 serializer without XNU or RF."""
 import argparse
 import ast

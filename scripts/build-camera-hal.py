@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (c) 2026 pubglite55
 """Build /System/Library/MediaCapture/H16ISP.mediacapture for nuwa iOS 18.6.2 (22G100 / D64AP).
 
 Staged into gpuaddon.bin under camera/MediaCapture/H16ISP.mediacapture and camera/D64/<plists>

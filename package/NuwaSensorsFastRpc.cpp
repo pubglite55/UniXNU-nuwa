@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: BSD-2-Clause-Patent
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (c) 2026 pubglite55
 // ADSP sensor protection domain (msm/adsp/sensor_pd) FastRPC reverse file service for the nuwa SM8550 port (S1.2).
 // This is the kernel glue around drivers/QcomQshSensors/SensorsRpc.c + SensorsPack.c (UniXNU/QcomQshSensors c6d6e7a):
 // the sensor PD reads its registry, configs, calibration and /sys/devices/soc0 from the AP through the GLINK channel

@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (c) 2026 pubglite55
 """Cross-compile MbedTLS v3.6.2 + apple-auth v0.1.6 (+ store-v1-md patch) and fuxi-anisetted for arm64e iOS."""
 import argparse
 import concurrent.futures

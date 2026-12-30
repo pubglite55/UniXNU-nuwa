@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (c) 2026 pubglite55
 """Cross-compile Redwood redwood_nacd (iOS 18 arm64) against Unicorn 2.1.1 and the WindySha/iOSStore NAC subset."""
 import argparse
 import hashlib

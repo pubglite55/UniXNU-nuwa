@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent */
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* Copyright (c) 2026 pubglite55 */
 /* Pure C11 core for PMK8550 RTC wall-clock offset persistence (/private/var/db/unixnu-rtc-offset).
  * The PMK8550 SPMI hardware RTC stays strictly read-only; offset = wall_sec - raw_sec is persisted
  * in a 32-byte record with magic + version + saved raw counter + IEEE CRC32 and plausible wall-clock

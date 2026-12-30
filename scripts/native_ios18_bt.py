@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: BSD-2-Clause-Patent
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (c) 2026 pubglite55
 """Version-locked native iOS 18.6.2 (22G100, D64AP) Bluetooth routing and capability adapter.
 
 Targets the original arm64e bluetoothd from iPhone14,3 22G100 without touching

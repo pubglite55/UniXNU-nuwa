@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent */
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* Copyright (c) 2026 pubglite55 */
 /* Host ASan+UBSan unit test suite for package/NuwaHapticsCore.h (nuwa PM8550B 130 Hz / 2200 mV HAP525_HV). */
 #include <stdio.h>
 #include <stdlib.h>

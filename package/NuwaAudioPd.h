@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent */
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* Copyright (c) 2026 pubglite55 */
 /* SM8550 FastRPC static audiopd request, based on the reviewed fuxi transport.
  * The caller supplies an owned, retained DMA page; no physical address is baked in.
  * Pure wire helpers are host-tested independently from GLINK and MMIO. */

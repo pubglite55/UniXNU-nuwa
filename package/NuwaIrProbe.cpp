@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: BSD-2-Clause-Patent
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (c) 2026 pubglite55
 // Xiaomi 13 Pro (nuwa, SM8550) IR blaster kernel driver: pure-kernel GENI SPI (drivers/QcomGeniSpi)
 // plus the carrier/pulse encoder core (NuwaIrCore.h). No vendor blob or GPI DMA is used.
 //

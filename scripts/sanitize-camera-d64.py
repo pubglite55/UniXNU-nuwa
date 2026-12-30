@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (c) 2026 pubglite55
 """Sanitize D64 (iPhone 14 Pro, iOS 18.6.2 22G100) CMCapture.framework/D64 plists for nuwa Path B1.
 
 Modeled on fuxi's V57 sanitizer (iola1999/hackios-xnu-userland mkcameraresources.py + Redwood Path B1):

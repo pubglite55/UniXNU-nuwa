@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: BSD-2-Clause-Patent
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (c) 2026 pubglite55
 // Pure-C live-frame / QcomCamera SM8550 UserClient adapter scaffolding for the
 // nuwa camera HAL (camera/NuwaIspCapture.m) and host tests.
 //

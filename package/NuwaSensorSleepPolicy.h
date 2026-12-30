@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent
+/* SPDX-License-Identifier: AGPL-3.0-or-later
+/* Copyright (c) 2026 pubglite55 */
  * Pure C11 sleep/resume state machine for nuwa SM8550 ADSP QSH sensors.
  *
  * Keeps non-wakeup sensors (accel/gyro/als/mag/rotv/magcal) stopped while the display is off

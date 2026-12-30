@@ -1,3 +1,6 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<!-- Copyright (c) 2026 pubglite55 -->
+
 # 构建体系、启动参数预算、CI 与刷机红线
 
 ## 1. 启动参数预算体系（关键约束）

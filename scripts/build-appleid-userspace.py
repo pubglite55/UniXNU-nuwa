@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (c) 2026 pubglite55
 """Build and stage libFuxiAppleID.dylib (+ Redwood fuxi-anisetted / optional Absinthe relay) for nuwa iOS."""
 import argparse
 import hashlib

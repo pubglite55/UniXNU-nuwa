@@ -1,3 +1,6 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<!-- Copyright (c) 2026 pubglite55 -->
+
 # 线性马达与双 LED 手电筒（PM8550B HAP525_HV + PM8550 Flash）
 
 ## 1. 六态状态摘要

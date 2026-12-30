@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent */
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* Copyright (c) 2026 pubglite55 */
 /* Clean-room Apple80211 AWDL IOCTL dispatcher, MAC derivation, CN/global social
  * channel policy, infra-only peer traffic gating, Action Frame RX/TX & Service
  * TLV bridge, and synchronous sleep-quiesce logic for macOS 27 awdl0.

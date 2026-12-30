@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent */
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* Copyright (c) 2026 pubglite55 */
 /* Host unit tests for package/NuwaIrCore.h and its integration with drivers/QcomGeniSpi/GeniSpi.c.
  * Model tests only (no hardware). */
 #include <stdio.h>

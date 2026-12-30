@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent */
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* Copyright (c) 2026 pubglite55 */
 /* Freestanding C11 encoder/parser core for the Xiaomi 13 Pro (nuwa, SM8550) IR blaster.
  *
  * Hardware facts (this header touches no registers; package/NuwaIrProbe.cpp owns the MMIO):

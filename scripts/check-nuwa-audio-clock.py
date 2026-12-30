@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (c) 2026 pubglite55
 """Test nuwa clock contract plus the actual AudioProbe setupBus and BootLog row."""
 import argparse
 from pathlib import Path

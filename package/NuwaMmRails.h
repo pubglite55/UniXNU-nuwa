@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent */
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* Copyright (c) 2026 pubglite55 */
 /* Shared refcounted SM8550 multimedia RPMh rail helper (mmcx.lvl, mxc.lvl, MM1) for
  * QcomIris (VideoProbe) and QcomCamera. Pure-C refcount state machine is host-testable;
  * kernel implementation (VideoProbe.cpp) serializes APPS_RSC TCS 2 under AppsSmmuLock. */

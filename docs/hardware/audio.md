@@ -1,3 +1,6 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<!-- Copyright (c) 2026 pubglite55 -->
+
 # 音频子系统（WCD9385 + 双 CS35L41 + AudioReach）
 
 ## 1. 六态状态摘要

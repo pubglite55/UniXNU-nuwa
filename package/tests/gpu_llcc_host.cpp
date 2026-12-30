@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: BSD-2-Clause-Patent
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (c) 2026 pubglite55
 // Host ASan/UBSan tests for SM8550 GPU LLCC activation & GBIF routing (package/GpuLlcc.h).
 #include <cstdio>
 #include <cstdlib>

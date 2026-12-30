@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent */
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* Copyright (c) 2026 pubglite55 */
 /* Portable manager for the ADSP sensor protection domain: see NuwaSensorsCore.h. */
 #include <stddef.h>
 #include "NuwaSensorsCore.h"

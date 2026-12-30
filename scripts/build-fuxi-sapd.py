@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (c) 2026 pubglite55
 """Cross-compile Unicorn Engine v2.1.1 (iOS arm64 strict W^X) and fuxi-sapd for fuxi iOS 27."""
 import argparse
 import os

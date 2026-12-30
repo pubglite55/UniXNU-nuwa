@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: BSD-2-Clause-Patent
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (c) 2026 pubglite55
 // Pure-C D64 (iPhone 14 Pro, iOS 18.6.2 22G100) FigCaptureStreamFormats tables
 // for camera/NuwaIspCapture.m and package/tests/nuwa_camera_formats_host.c.
 //

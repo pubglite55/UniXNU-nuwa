@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (c) 2026 pubglite55
 """Build the 2 GiB FAT32 `cust` image for the nuwa dual-system layout.
 
 Layout (all bytes from the start of the cust GPT partition, 2048 MiB):

@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent */
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* Copyright (c) 2026 pubglite55 */
 /* The secure world call lock (ShengScm.h): allocated by its first user, race-free, and never freed. */
 #include <stdbool.h>
 #include <IOKit/IOLib.h>

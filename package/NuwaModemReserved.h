@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent */
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* Copyright (c) 2026 pubglite55 */
 /* GPU-pool punch list. Ends are exclusive. The first row is the stock mpss
  * window; the next five are FDT#2 (vendor_boot) regions the pool used to hand
  * out: low-meta, MPSS DTB, IPA fw, IPA GSI, and cdsp_region (RMTFS share).

@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent */
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* Copyright (c) 2026 pubglite55 */
 /* Host ASan+UBSan unit test for camera/NuwaCameraDictMerge.h (per-output merge semantics
  * for VideoOutputHandlers, VideoOutputsEnabled, and BufferPoolsByOutput, including refcount
  * leak verification and CMCapture sequential setup/teardown replay). */

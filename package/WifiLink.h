@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: BSD-2-Clause-Patent
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (c) 2026 pubglite55
 // Pure C link-metadata and channel helpers for WifiNet.cpp, host-tested by package/tests/wifi_link_host.c.
 // Maps Ath12kWifi's structured nw_wifi_status fields (phy_mode, bw_code, freq_mhz) to Apple80211 PHY mode
 // masks, channel flags, channel numbers, and the supported channel list.

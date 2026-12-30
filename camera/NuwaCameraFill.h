@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: BSD-2-Clause-Patent
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (c) 2026 pubglite55
 // Pixel buffer fill helpers for the Nuwa (Xiaomi 13 Pro, D64AP/22G100) Camera HAL Phase 1:
 //   - Front camera (PortTypeFront): solid pure-white frames in every supported pixel format.
 //   - Rear camera  (PortTypeBack):  vivid royal-blue solid frames.

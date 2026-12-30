@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (c) 2026 pubglite55
 """Build the Redwood FairPlay daemon, decryptor, and arm64e install hooks for nuwa."""
 import argparse
 import hashlib

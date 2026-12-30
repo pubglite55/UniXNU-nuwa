@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent */
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* Copyright (c) 2026 pubglite55 */
 /* Host-only USB-C analog headset / FSA4480 / MBHC / HPH state machine scaffold.
  *
  * Hardware declarations (nuwa.dts / xiaomi-sm8550-common.dtsi):

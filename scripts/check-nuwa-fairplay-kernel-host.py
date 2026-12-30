@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (c) 2026 pubglite55
 """Host regression and patch-integrity gate for nuwa's FairPlay kernel pager."""
 from __future__ import annotations
 

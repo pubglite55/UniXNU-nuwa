@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (c) 2026 pubglite55
 """Host-verify iOS 18 display attribute/color/mode publication and fixture ABI bindings."""
 import argparse
 import json

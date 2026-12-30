@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent */
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* Copyright (c) 2026 pubglite55 */
 /* Integer CMDeviceMotionReport::Compass v2 builder. Algorithm thresholds are unchanged
  * from UniXNU/QcomQshSensors (not a nuwa PCB calibration). Hard-iron bias is only the
  * live ADSP sns_mag_cal sample, or none: has_default_mag_bias stays 0. No stored bias.

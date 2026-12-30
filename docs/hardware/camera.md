@@ -1,3 +1,6 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<!-- Copyright (c) 2026 pubglite55 -->
+
 # 相机子系统（四摄 + SM8550 CAMSS + `H16ISP.mediacapture`）
 
 ## 1. 六态状态摘要

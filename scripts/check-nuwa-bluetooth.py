@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (c) 2026 pubglite55
 """Host-test the nuwa 22G100 Bluetooth controller with the resolved component headers."""
 import argparse
 import hashlib

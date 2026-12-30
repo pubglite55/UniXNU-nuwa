@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (c) 2026 pubglite55
 """Host tests of the nuwa SN-NCI pure core (package/NuwaNfcCore.h) and the raw-read
 extensions of the GENI I2C core (package/tests/geni_i2c_host.c). Model tests only."""
 import argparse

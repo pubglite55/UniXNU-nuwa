@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: BSD-2-Clause-Patent
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (c) 2026 pubglite55
 // Xiaomi 13 Pro (nuwa, SM8550) PM8550B High-Voltage Haptics (qcom,hv-haptics / HAP525_HV) kernel driver.
 // Drives the 130 Hz / 2200 mV X-axis LRA over SM8550 SPMI PMIC Arbiter v7 (spmi@c400000, EE 0, SID 7: PPID 0x7f0/0x7f1/0x7f2).
 // Default boot-arg: haptics=1 (probe + init ready for iOS CoreHaptics/Actuator, silent at boot; haptics=0 disables, haptics=2 runs boot confirmation taps).

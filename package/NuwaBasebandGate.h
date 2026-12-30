@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent */
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* Copyright (c) 2026 pubglite55 */
 /* Opt-in gate for SM8550 X70. baseband= absent or 0 is a strict no-op.
  * D64AP / 22G100 CommCenter (31,113,088 bytes, live pull) contains neither
  * 0x001FE0E1 nor 0x001F30E1 and no Mav16/Mav23/Mav25/D64AP string.

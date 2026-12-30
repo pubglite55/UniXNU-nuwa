@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent */
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* Copyright (c) 2026 pubglite55 */
 /* The iOS side of the nuwa SSC sensors: one IOHIDDevice per sensor kind with the descriptor and report shape the HID event
  * stack parses (accelerometer 0x20/0x73 report 4, gyro 0x20/0x7a report 6, magnetometer 0xff00/0x0a report 7, device
  * orientation 0x20/0x8a report 5 with the 0xff15/2 timestamp child). The keyboard collection comes first so the generic HID

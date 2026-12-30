@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent */
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* Copyright (c) 2026 pubglite55 */
 /* Kernel glue declarations for the nuwa SSC sensor IOHIDDevice (NuwaSensorHid.cpp). The class is compiled against the pinned
  * IOHIDFamily headers with the source API; HidInputProbe registers it before postModLoad and the sensor thread publishes and
  * feeds it. */

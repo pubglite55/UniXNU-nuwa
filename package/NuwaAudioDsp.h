@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent */
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* Copyright (c) 2026 pubglite55 */
 /* Nuwa fixed-point 48 kHz speaker enhancement (dual Cirrus Logic CS35L41 path).
  *
  * Adapted from the sheng fixed-point speaker effects engine (package/ShengSpeakerEffects.h) and

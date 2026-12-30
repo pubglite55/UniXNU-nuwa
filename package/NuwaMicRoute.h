@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent */
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* Copyright (c) 2026 pubglite55 */
 /* Pure C microphone route contract for nuwa (SM8550) WCD938x capture.
  *
  * audio-mic mode map (boot argument audio-mic, opt-in, default 0):

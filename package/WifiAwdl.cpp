@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: BSD-2-Clause-Patent
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (c) 2026 pubglite55
 // Software AWDL (awdl0) kernel glue for iOS 27 / macOS 27: attaches to the
 // awdl0 interface (WifiNet.cpp on iOS, ShengEthernet.cpp on macOS), bridges
 // Apple80211 AWDL IOCTLs & BSD mbuf TX/RX to Ath12kWifi's nw_wifi_awdl_* ABI,

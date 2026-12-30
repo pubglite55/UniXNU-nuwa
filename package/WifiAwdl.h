@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent */
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* Copyright (c) 2026 pubglite55 */
 /* Kernel entry points for software AWDL (awdl0). */
 #ifndef SHENG_WIFI_AWDL_H
 #define SHENG_WIFI_AWDL_H

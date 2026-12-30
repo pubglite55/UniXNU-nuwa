@@ -1,3 +1,6 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<!-- Copyright (c) 2026 pubglite55 -->
+
 # iOS 27.0.1（`24A446` / D94AP）历史覆盖与版本隔离说明
 
 ## 1. 定位与隔离红线

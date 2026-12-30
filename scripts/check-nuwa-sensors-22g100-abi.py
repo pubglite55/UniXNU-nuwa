@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (c) 2026 pubglite55
 """Validate the pinned 22G100 IOHIDEventDriver/IOHIDEvent ABI fixture used by the nuwa sensor HID hooks.
 
 With --kernelcache (and kits/XnuPrelink/kc_image.py, or --kc-image DIR) this also re-qualifies every recorded vtable

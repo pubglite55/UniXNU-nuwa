@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent */
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* Copyright (c) 2026 pubglite55 */
 /* The read-only file pack the sensor PD would read through FastRPC (NuwaSensorsRpc.h): the phone's /vendor/etc/sensors,
  * /odm/etc/sensors, /mnt/vendor/persist/sensors and /sys/devices/soc0 pulled once from stock and packed on the host into one
  * little-endian file (SSCPACK1). The kernel never contains vendor files: without a pack every open fails and the paths the DSP

@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: BSD-2-Clause-Patent
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (c) 2026 pubglite55
 // Host tests for the linear slider/nits mapping shared with package/AppleARMBacklight.cpp.
 #include <cstdint>
 #include <cstdio>

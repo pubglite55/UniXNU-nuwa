@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: BSD-2-Clause-Patent
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (c) 2026 pubglite55
 // Pure C Tap-to-Wake state machine for Xiaomi 13 Pro (nuwa) ST FTM5 touch controller.
 // Supports mode=0 (off), mode=1 (single tap), and mode=2 (double tap, 450 ms / 144x320 gap).
 // Coordinates are native nuwa panel coordinates [0, 1440) x [0, 3200).

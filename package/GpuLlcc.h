@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent */
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* Copyright (c) 2026 pubglite55 */
 /* SM8550 (Kalama) Adreno 740 GPU LLCC system-cache activation & GBIF routing helper.
  *
  * Verified against mainline Linux v7.0.14:

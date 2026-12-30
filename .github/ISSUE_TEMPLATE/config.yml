@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (c) 2026 pubglite55
 blank_issues_enabled: true
 contact_links:
   - name: Private vulnerability report

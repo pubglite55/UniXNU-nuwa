@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent */
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* Copyright (c) 2026 pubglite55 */
 /* Host tests for the nuwa SSC sensor stack: QMI/SSC protobuf codec, integer float conversions, axis maps, orientation,
  * manager state machine against a simulated hub, HID policy/descriptors, SSCPACK1 pack parser, FastRPC metadata/policy and
  * the QRTR/ShengQrtr sensor service discovery and client port. No hardware and no vendor data. */

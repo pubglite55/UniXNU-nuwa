@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent */
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* Copyright (c) 2026 pubglite55 */
 /* Portable manager for the ADSP sensor protection domain (msm/adsp/sensor_pd) sensor client
  * service (QMI 0x190): service up/down, SUID discovery, attributes, streams, sample conversion
  * and the device-orientation state machine. Single threaded: the kernel glue owns the thread

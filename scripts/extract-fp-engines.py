@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (c) 2026 pubglite55
 """Extract and verify Apple Music arm64-v8a FairPlay SAP ELF libraries (libCoreFP.so, libstoreapi.so).
 
 Accepts a .zip, .apk, nested .apks/.xapk, or .tar/.tar.gz/.tgz archive (or a directory).

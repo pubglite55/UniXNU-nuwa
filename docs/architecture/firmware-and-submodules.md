@@ -1,3 +1,6 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<!-- Copyright (c) 2026 pubglite55 -->
+
 # 固件清单、依赖锁定与专有文件隔离边界
 
 ## 1. 固件来源与校验矩阵（`proprietary-files.txt`）

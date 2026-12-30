@@ -1,3 +1,6 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<!-- Copyright (c) 2026 pubglite55 -->
+
 # USB 子系统（SM8550 DWC3）
 
 ## 1. 六态状态摘要

@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent */
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* Copyright (c) 2026 pubglite55 */
 /* Pure-integer CMDeviceMotionReport v2 (100-byte, iOS 18.6.2 22G100) builder for {0xff0c, 8}
  * (locationd CLCompass7), {0xff0c, 4} (CoreMotion CLSensorFusionService9AxisSPU), and {0xff0c, 5}
  * (CoreMotion CLSensorFusionService6AxisSPU).

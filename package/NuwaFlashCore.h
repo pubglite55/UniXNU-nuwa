@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: BSD-2-Clause-Patent
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (c) 2026 pubglite55
 // Freestanding C11 register core for the Xiaomi 13 Pro (nuwa) PM8550 dual-LED flashlight
 // (qcom,pm8350c-flash-led / qcom,spmi-flash-led 4-channel, SPMI SID 1 peripheral 0xee00, PPID 0x1ee).
 // Register layout matches Linux drivers/leds/flash/leds-qcom-flash.c mvflash_4ch_regs and

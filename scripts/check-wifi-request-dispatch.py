@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (c) 2026 pubglite55
 """Exercise the full production Apple80211 dispatcher and reply serialization.
 
 OS copy operations and the Wi-Fi station are substituted. No firmware, RF,

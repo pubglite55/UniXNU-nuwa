@@ -1,3 +1,6 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<!-- Copyright (c) 2026 pubglite55 -->
+
 # 触控、实体按键与息屏轻触唤醒（ST FTM5 / PON·GPIO）
 
 ## 1. 六态状态摘要

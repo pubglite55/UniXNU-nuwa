@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent */
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* Copyright (c) 2026 pubglite55 */
 /* Apple80211 IOUserClient shared-memory event pipe ring writer for awdl0.
  * Pure C/C++ types only so both ShengEthernet.cpp (XNU) and host ASan/UBSan
  * tests compile and verify the exact IO80211.framework wire format. */

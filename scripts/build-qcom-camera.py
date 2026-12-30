@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (c) 2026 pubglite55
 """Build the freestanding C11 core of QcomCamera (SM8550 nuwa/sheng) for the selected native kernel.
 Prints OBJ lines for the board build. Default board profile is NUWA (QcomCamBoard.h)."""
 import argparse, hashlib, json, subprocess

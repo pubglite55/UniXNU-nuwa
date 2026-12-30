@@ -1,3 +1,6 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<!-- Copyright (c) 2026 pubglite55 -->
+
 # Apple ID、iCloud、APNs、App Store 与 FairPlay 兼容栈
 
 ## 1. 六态状态摘要

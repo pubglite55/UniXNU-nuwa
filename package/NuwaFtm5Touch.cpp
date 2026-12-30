@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: BSD-2-Clause-Patent
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (c) 2026 pubglite55
 // STMicroelectronics FTM5 (st,fts / SALIXP) SPI4 touch driver for Xiaomi 13 Pro (nuwa, SM8550).
 // Uses RPMh (ldob12 1.8V + ldom6 3.2V) and narrow TLMM Mode-0 bit-bang SPI on GPIO 44..47 / 24..25
 // (matching hardware-verified B-track nuwa_input.c) and publishes to NativeHidInput via seqlock + sink.

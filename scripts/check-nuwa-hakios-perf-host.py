@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (c) 2026 pubglite55
 """Host checks for Prime BG isolation, GPU thermal slew, and jetsam anti-respring.
 
 Compiles package/tests/nuwa_hakios_perf_host.c, then checks the xnu-11417

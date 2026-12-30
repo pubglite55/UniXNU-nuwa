@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (c) 2026 pubglite55
 """Read-only validation of the version-locked 22G100 Bluetooth site manifest.
 
 No patch generation, signing, device access, or external image distribution.

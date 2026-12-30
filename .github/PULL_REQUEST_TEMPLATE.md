@@ -1,3 +1,6 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<!-- Copyright (c) 2026 pubglite55 -->
+
 ## Change summary
 
 <!-- State what changed and why. Keep one target/profile per pull request when possible. -->

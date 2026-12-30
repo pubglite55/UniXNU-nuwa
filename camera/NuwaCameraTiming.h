@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: BSD-2-Clause-Patent
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (c) 2026 pubglite55
 // Pure-C timing, deterministic mock-3A metadata and lens descriptor helpers for
 // camera/NuwaIspCapture.m and host tests (no CoreMedia/libm dependency).
 #ifndef NUWA_CAMERA_TIMING_H

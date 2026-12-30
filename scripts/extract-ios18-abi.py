@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (c) 2026 pubglite55
 """Extract iOS 18 IPSW binary truths (AEA/UUID/VerifiedRoot/KernelCache/ADT/QuartzCore) on macOS."""
 from __future__ import annotations
 

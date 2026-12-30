@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent */
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* Copyright (c) 2026 pubglite55 */
 /* Fixed-size packet ring between the ADSP callback and the nuwa-sensors thread (NuwaSensorsProbe.cpp).
  * The IPCRTR GLINK channel offers 2048-byte intents, so one QRTR packet fits in 2048 bytes. Each slot also
  * records the local client connection (0 = lookup, 1 + sensor kind). Larger QMI jumbo reports

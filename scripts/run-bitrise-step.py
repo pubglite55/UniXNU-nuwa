@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (c) 2026 pubglite55
 """Extract and execute a script@1 step from the repository bitrise.yml.
 
 Keeps Bitrise Cloud's stored bitrise.yml tiny and permanently synchronized

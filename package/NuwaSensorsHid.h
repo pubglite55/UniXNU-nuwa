@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent */
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* Copyright (c) 2026 pubglite55 */
 /* Portable HID policy for the nuwa SSC sensors: identity each service is published as, report descriptors, report packing,
  * property stamping, IOHIDEvent constructor policy and iOS's demand keys. The descriptor/report shapes for accelerometer,
  * gyroscope and device orientation follow the proven gts7xlwifi sensor HID layout (Sensor page collections with the Apple

@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: BSD-2-Clause-Patent
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (c) 2026 pubglite55
 // Xiaomi 13 Pro (nuwa, SM8550) PM8550 dual-LED flashlight kernel driver.
 // Drives qcom,flash_led@ee00 (SPMI SID 1 page 0xee, PPID 0x1ee, 4-channel PM8350C-compatible
 // flash LED, flash/torch channels 0+1 + switch_2 mask 0x03) through SPMI arbiter v7 (EE 0).

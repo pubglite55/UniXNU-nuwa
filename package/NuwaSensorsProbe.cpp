@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent */
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* Copyright (c) 2026 pubglite55 */
 /* The nuwa SSC sensor probe: one kernel thread owns the sensor client (QMI service 0x190 over ShengQrtr) and feeds the HID
  * devices (NuwaSensorHid). The ADSP thread's callbacks only copy into the ring, record the service state and wake this thread.
  * Nothing here invents data: samples exist only after a hub event. See docs/nuwa-sensors-ssc.md. */

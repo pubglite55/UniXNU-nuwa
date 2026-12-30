@@ -1,3 +1,6 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<!-- Copyright (c) 2026 pubglite55 -->
+
 # 红外发射器与 NFC（GENI SPI + NXP SN-NCI）
 
 ## 1. 六态状态摘要

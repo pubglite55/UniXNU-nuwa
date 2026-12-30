@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: BSD-2-Clause-Patent
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (c) 2026 pubglite55
 // Native iOS 18.6.2 (22G100) /System/Library/MediaCapture/H16ISP.mediacapture HAL plugin for Xiaomi 13 Pro (nuwa).
 //
 // Loaded natively by cameracaptured / CMCapture.framework when the kernel publishes IOKit class

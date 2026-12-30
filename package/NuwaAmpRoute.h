@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent */
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* Copyright (c) 2026 pubglite55 */
 /* Host-testable CS35L41 speaker route contract for nuwa.
  *
  * Default route (0) is the production dual-amplifier stereo path:

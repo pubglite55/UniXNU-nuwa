@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: BSD-2-Clause-Patent
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (c) 2026 pubglite55
 // Portable brightness scale and slider mapping math for package/AppleARMBacklight.cpp.
 // Kept free of IOKit headers so the host tests can compile the exact kernel helpers.
 #pragma once

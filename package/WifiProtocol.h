@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: BSD-2-Clause-Patent
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (c) 2026 pubglite55
 // Apple80211 PHY mode, scan cooldown, and current-network synthesis helpers for WifiNet.cpp.
 // Pure, freestanding C11/C++17 helpers so host tests validate exact logic without kernel headers.
 #ifndef NUWA_WIFI_PROTOCOL_H

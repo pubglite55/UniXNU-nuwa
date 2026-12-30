@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent */
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* Copyright (c) 2026 pubglite55 */
 /* Host unit test for package/NuwaVcpCfgReady.h: absence must never be latched,
  * positive readiness is latched, and repeated polls keep re-probing until ready. */
 #include <assert.h>

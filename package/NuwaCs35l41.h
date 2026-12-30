@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent */
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* Copyright (c) 2026 pubglite55 */
 /* Dual CS35L41 fault policy for the nuwa speaker path.
  *
  * EINT1 status bits (CS35L41 IRQ1_STATUS1, shared mask 0x800281c0):

@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (c) 2026 pubglite55
 """Guard against vnode_put() being called on a vfs_devvp() result.
 
 vfs_devvp(mount_t mp) in stock XNU is a plain accessor (`return

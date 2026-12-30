@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (c) 2026 pubglite55
 """Host test for the nuwa SSC/ADSP sensor stack (no hardware, no vendor data).
 
 Compiles package/tests/nuwa_sensors_host.c with the portable sensor sources (protobuf/QMI codec, manager, HID policy,

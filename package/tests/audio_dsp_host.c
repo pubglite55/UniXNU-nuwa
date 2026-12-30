@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: BSD-2-Clause-Patent
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (c) 2026 pubglite55
 // Host tests for the nuwa fixed-point 48 kHz speaker DSP (package/NuwaAudioDsp.h) and the dual
 // CS35L41 EINT fault step-down policy/program (package/NuwaCs35l41.h, NuwaCs35l41.c).
 #include <assert.h>

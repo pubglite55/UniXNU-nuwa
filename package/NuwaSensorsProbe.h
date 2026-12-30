@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent */
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* Copyright (c) 2026 pubglite55 */
 /* Kernel probe glue for the nuwa SSC sensors (NuwaSensorsProbe.cpp): boots the sensor client thread once HidInputProbe has
  * loaded IOHIDFamily and the sensor HID class is registered. Default off (boot arg sensors=0/absent). */
 #ifndef NUWA_SENSORS_PROBE_H

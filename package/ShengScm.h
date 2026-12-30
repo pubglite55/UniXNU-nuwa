@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent */
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* Copyright (c) 2026 pubglite55 */
 /* One kernel lock for the yielding (standard) secure world calls of every board driver, as Linux holds qcom_scm_lock around each
  * yielding SCM call (qcom_scm-smc.c __scm_smc_do): from the first SMC through its INTERRUPTED resumes and any wait-queue resumes, and
  * released before a busy call's pause. The secure world serves one yielding call at a time; an unserialized second one gets busy

@@ -1,3 +1,6 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<!-- Copyright (c) 2026 pubglite55 -->
+
 # 显示、DPU 扫描输出、120Hz LTPO 与背光
 
 ## 1. 六态状态摘要

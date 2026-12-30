@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent */
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* Copyright (c) 2026 pubglite55 */
 /* Host unit tests for C8 BootLog.c panic_text header snapshot layout and
  * BootDiagExport.c diagnostic sysctl formatting & validation logic.
  * Build: gcc -std=c11 -O1 -Wall -Wextra -Werror package/tests/boot_diag_host.c -o boot_diag_host */

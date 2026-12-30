@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent */
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* Copyright (c) 2026 pubglite55 */
 /* Host unit test for camera/NuwaCameraFormats.h against 22G100 D64AP
  * CMCapture!csu_resolveFormatIndexForNamedStreamFormat resolution rules.
  *

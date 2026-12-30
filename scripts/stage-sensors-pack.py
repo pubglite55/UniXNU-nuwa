@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (c) 2026 pubglite55
 """Stage the nuwa SSCPACK1 sensor registry pack for the Data addon, under the path package/NuwaSensorsFastRpc.cpp reads
 at boot (/private/var/ngpu/firmware/sensors/pack.bin). The pack is the pinned firmware/sensors/pack.bin copy described
 by firmware/sensors/manifest.json (SSCPACK1 built from the nuwa OS3.0.312.0.WMBCNXM super.img odm/etc/sensors/config

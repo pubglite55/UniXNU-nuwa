@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (c) 2026 pubglite55
 """Host gates for the actual nuwa audiopd wire/transport and early service APIs.
 
 GLINK, time, SMMU and allocation are substituted; no device or MMIO is accessed.

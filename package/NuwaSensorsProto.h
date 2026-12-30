@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent */
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* Copyright (c) 2026 pubglite55 */
 /* Qualcomm sensor client service (QMI service 0x190, SSC/QSH "sns_client") wire helpers for nuwa:
  * protobuf wire format, the QMI frames and the sns_client messages, plus integer-only float
  * conversions (the kernel builds with -mgeneral-regs-only). Protocol facts are from the public

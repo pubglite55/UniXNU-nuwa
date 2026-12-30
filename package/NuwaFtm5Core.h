@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: BSD-2-Clause-Patent
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (c) 2026 pubglite55
 // Pure event decoder and HID coordinate scaler for Xiaomi 13 Pro (nuwa) ST FTM5 touch controller.
 #ifndef NUWA_FTM5_CORE_H
 #define NUWA_FTM5_CORE_H

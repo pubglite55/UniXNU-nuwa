@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: BSD-2-Clause-Patent
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (c) 2026 pubglite55
 // Host unit tests for NuwaSensorSleepPolicy.h and NuwaSensorsCore.c display sleep/resume.
 #include <assert.h>
 #include <stdint.h>

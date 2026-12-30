@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (c) 2026 pubglite55
 """Host tests of the ported QcomGeniSpi core (drivers/QcomGeniSpi/Test/geni-spi.c). Model tests only."""
 import os
 import shutil

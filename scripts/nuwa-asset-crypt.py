@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (c) 2026 pubglite55
 """Authenticated symmetric encryption/decryption for release asset archives using Python stdlib only."""
 import argparse
 import hashlib

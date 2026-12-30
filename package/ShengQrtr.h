@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent */
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* Copyright (c) 2026 pubglite55 */
 /* Client side of the ADSP IPC router link (ShengQrtr.c): the sensor client service (QMI service 0x190, msm/adsp/sensor_pd) is
  * discovered from the router's NEW_SERVER/DEL_SERVER announcements and reached over a local client port. Callbacks run on the ADSP
  * thread (the GLINK link callback): copy what you need and wake your own thread; never block there. */

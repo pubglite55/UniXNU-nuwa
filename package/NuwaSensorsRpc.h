@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent */
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* Copyright (c) 2026 pubglite55 */
 /* FastRPC reverse-file-service scaffolding for the ADSP sensor protection domain (msm/adsp/sensor_pd). The sensor PD reads its
  * registry, configs, calibration and /sys/devices/soc0 from the AP through the "fastrpcglink-apps-dsp" GLINK channel (on
  * Android /vendor/bin/sensors.qti, the adsp_default_listener daemon). This header holds the portable wire helpers and policy:

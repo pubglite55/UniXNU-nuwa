@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent */
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* Copyright (c) 2026 pubglite55 */
 /* Dual Cirrus Logic CS35L41 speaker amplifiers on Xiaomi 13 Pro (nuwa):
  * QUP2 SE0 I2C (0x00880000, gpio0/gpio1), 0x40 (bottom, cirrus,right-channel-amp, reset gpio183, slot 1 / right)
  * and 0x42 (top/receiver, reset gpio182, slot 0 / left).

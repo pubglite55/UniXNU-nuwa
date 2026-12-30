@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: BSD-2-Clause-Patent
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (c) 2026 pubglite55
 // Retryable VCPHEVC config presence check shared by camera/NuwaIspCapture.m and
 // package/FuxiAppleID.mm.
 //

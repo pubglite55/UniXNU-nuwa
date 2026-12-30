@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (c) 2026 pubglite55
 """Draft host uploader for the minimal rootless /var/jb bootstrap over unixnu-shd.
 
 Reads `.tmp/jb-bootstrap/FILELIST.tsv` and the matching `jbroot/` tree (produced

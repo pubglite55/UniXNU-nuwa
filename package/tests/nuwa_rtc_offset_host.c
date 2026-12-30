@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent */
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* Copyright (c) 2026 pubglite55 */
 /* Host tests of NuwaRtcOffsetCore.h: record layout, CRC, plausible bounds, PMIC counter reset
  * rejection, save threshold and the boot plan that never moves the calendar backward.
  * cc -std=c11 -Wall -Wextra -Werror -I.. nuwa_rtc_offset_host.c -o nuwa_rtc_offset_host */

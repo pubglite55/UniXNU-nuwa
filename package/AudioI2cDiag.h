@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent */
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* Copyright (c) 2026 pubglite55 */
 #ifndef AUDIO_I2C_DIAG_H
 #define AUDIO_I2C_DIAG_H
 #include "GeniI2c.h"

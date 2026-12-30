@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (c) 2026 pubglite55
 """Build libQcomXnuUsbDebug.a for Xiaomi 13 Pro (nuwa, SM8550) from XNU's real compile record."""
 import hashlib
 import json
