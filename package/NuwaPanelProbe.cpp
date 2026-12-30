@@ -428,6 +428,15 @@ void vblankSuspendForDsi(bool suspend) {
 int panelSleepLocked() {
     if (__atomic_load_n(&gPanelSleeping, __ATOMIC_ACQUIRE) != 0u) return 0;
     if (!gDsi) return -1;
+    if (__atomic_load_n(&gPanelAod, __ATOMIC_ACQUIRE) != 0u) {
+        // Leaving doze-LBM straight to sleep: send the DTBO doze-lbm-nolp exit table first so the
+        // panel returns to normal mode (16-pulse EM) before 0x51 0 / 0x28 / 0x10. Without it the
+        // panel can stay in LBM and keep a purple top row visible while the display is off.
+        (void)sendSequence(gDsi, nuwa_panel::kDozeLbmExit,
+                           sizeof(nuwa_panel::kDozeLbmExit) / sizeof(nuwa_panel::kDozeLbmExit[0]));
+        __atomic_store_n(&gPanelAod, 0u, __ATOMIC_RELEASE);
+        gEm16PulseState = 1;
+    }
     const nuwa_panel::DcsCmd b0 = nuwa_panel::makeBrightnessCmd(0u);
     const nuwa_panel::DcsCmd off = nuwa_panel::makeShortDcs(nuwa_panel::kDcsDisplayOff);
     const nuwa_panel::DcsCmd slp = nuwa_panel::makeShortDcs(nuwa_panel::kDcsSleepIn);

@@ -41,10 +41,10 @@ index d385355..6b98815 100644
              nm_v2_oslog_err("newRenderPSO -> nil (unsupported color[%lu] mtlFmt=%lu vs=%s fs=%s)",
 diff --git a/objc/NativeAdrenoMetalV2/NuwaIos18Compat.mm b/objc/NativeAdrenoMetalV2/NuwaIos18Compat.mm
 new file mode 100644
-index 0000000..662790e
+index 0000000..2bc4fe6
 --- /dev/null
 +++ b/objc/NativeAdrenoMetalV2/NuwaIos18Compat.mm
-@@ -0,0 +1,1326 @@
+@@ -0,0 +1,1530 @@
 +// SPDX-License-Identifier: BSD-2-Clause-Patent
 +// Xiaomi 13 Pro (nuwa, SM8550) iOS 18.6.2 (22G100) / iOS 27 (24A446) backboardd
 +// display compatibility: QuartzCore BGRA/EDR/compression suppression (fb-bgra=1)
@@ -877,6 +877,210 @@ index 0000000..662790e
 +        for (int i = 1; i <= 40; ++i) {
 +            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)i * 250 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
 +                @autoreleasepool { nuwaBacklightRetry(); }
++            });
++        }
++    }
++}
++
++// ---------------------------------------------------------------------------
++// Native AOD capability gates for iOS 18.6.2 22G100:
++//   -[DBSSettingsController shouldShowAlwaysOn] = MGGetBoolAnswer(key) &&
++//   os_feature_enabled_impl("Andromeda", "M31"), key = j8/Omm6s1lsmTDFsXjsBfA.
++// iPhone14,3 answers NO to both, so Settings hides the Always On Display row.
++// Inline-hook both C entry points (plus MGCopyAnswer for the same key) in every
++// Metal process; all other keys/flags fall through to the copied prologue.
++// ---------------------------------------------------------------------------
++static bool (*nuwaOrigMGGetBoolAnswer)(CFStringRef);
++static CFTypeRef (*nuwaOrigMGCopyAnswer)(CFStringRef);
++static bool (*nuwaOrigOsFeatureEnabledImpl)(const char *, const char *);
++
++static bool nuwaAodIsAlwaysOnKey(CFStringRef key) {
++    return key && CFGetTypeID(key) == CFStringGetTypeID() &&
++           CFStringCompare(key, CFSTR("j8/Omm6s1lsmTDFsXjsBfA"), 0) == kCFCompareEqualTo;
++}
++
++static bool nuwaAodMGGetBoolAnswer(CFStringRef key) {
++    if (nuwaAodIsAlwaysOnKey(key)) return true;
++    return nuwaOrigMGGetBoolAnswer ? nuwaOrigMGGetBoolAnswer(key) : false;
++}
++
++static CFTypeRef nuwaAodMGCopyAnswer(CFStringRef key) {
++    if (nuwaAodIsAlwaysOnKey(key)) return CFRetain(kCFBooleanTrue);
++    return nuwaOrigMGCopyAnswer ? nuwaOrigMGCopyAnswer(key) : nullptr;
++}
++
++static bool nuwaAodOsFeatureEnabledImpl(const char *domain, const char *feature) {
++    if (domain && feature && strcmp(domain, "Andromeda") == 0 && strcmp(feature, "M31") == 0) return true;
++    return nuwaOrigOsFeatureEnabledImpl ? nuwaOrigOsFeatureEnabledImpl(domain, feature) : false;
++}
++
++#if defined(__arm64e__) || defined(__arm64__)
++static bool nuwaAodInsnPcRelative(uint32_t w) {
++    if ((w & 0x9F000000u) == 0x10000000u) return true; /* ADR/ADRP */
++    if ((w & 0x7C000000u) == 0x14000000u) return true; /* B/BL */
++    if ((w & 0xFF000010u) == 0x54000000u) return true; /* B.cond */
++    if ((w & 0x7E000000u) == 0x34000000u) return true; /* CBZ/CBNZ */
++    if ((w & 0x7E000000u) == 0x36000000u) return true; /* TBZ/TBNZ */
++    if ((w & 0x3B000000u) == 0x18000000u) return true; /* LDR literal */
++    return false;
++}
++
++static bool nuwaAodWriteCode(uintptr_t address, const void *bytes, size_t size) {
++    if (!address || !bytes || size == 0 || size > vm_page_size) return false;
++    const uintptr_t page = address & ~(uintptr_t)(vm_page_size - 1);
++    if (address + size > page + vm_page_size) return false;
++    if (vm_protect(mach_task_self(), page, vm_page_size, FALSE,
++                   VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY) != KERN_SUCCESS) return false;
++    const bool wrote = nuwaWriteTask(address, bytes, size);
++    const bool restored = vm_protect(mach_task_self(), page, vm_page_size, FALSE,
++                                     VM_PROT_READ | VM_PROT_EXECUTE) == KERN_SUCCESS;
++    sys_icache_invalidate((void *)address, size);
++    return wrote && restored;
++}
++
++static uintptr_t nuwaAodImageTextEnd(uintptr_t base) {
++    uint8_t header[32] = {};
++    if (!nuwaReadTask(base, header, sizeof(header))) return 0;
++    uint32_t ncmds = 0;
++    memcpy(&ncmds, header + 16, 4);
++    if (ncmds == 0 || ncmds > 256) return 0;
++    uintptr_t cursor = base + 32;
++    for (uint32_t i = 0; i < ncmds; ++i) {
++        uint8_t hdr8[8] = {};
++        if (!nuwaReadTask(cursor, hdr8, sizeof(hdr8))) return 0;
++        uint32_t cmd = 0, cmdsize = 0;
++        memcpy(&cmd, hdr8, 4);
++        memcpy(&cmdsize, hdr8 + 4, 4);
++        if (cmdsize < 8) return 0;
++        if (cmd == 0x19u) { /* LC_SEGMENT_64 */
++            uint8_t cmdbuf[72] = {};
++            if (!nuwaReadTask(cursor, cmdbuf, sizeof(cmdbuf))) return 0;
++            char name[17] = {};
++            memcpy(name, cmdbuf + 8, 16);
++            if (strcmp(name, "__TEXT") == 0) {
++                uint64_t vmsize = 0;
++                memcpy(&vmsize, cmdbuf + 32, 8);
++                return base + (uintptr_t)vmsize;
++            }
++        }
++        cursor += cmdsize;
++    }
++    return 0;
++}
++
++typedef struct { uintptr_t base; uintptr_t next; } NuwaAodSlackSlot;
++static NuwaAodSlackSlot nuwaAodSlack[4];
++
++static uintptr_t nuwaAodAllocTramp(void *target) {
++    Dl_info info = {};
++    if (!dladdr(target, &info) || !info.dli_fbase) return 0;
++    const uintptr_t base = (uintptr_t)info.dli_fbase;
++    for (unsigned i = 0; i < 4; ++i) {
++        if (nuwaAodSlack[i].base == base) {
++            const uintptr_t addr = nuwaAodSlack[i].next;
++            if ((addr & (vm_page_size - 1)) + 32u > vm_page_size) return 0;
++            nuwaAodSlack[i].next = addr + 32u;
++            return addr;
++        }
++    }
++    const uintptr_t end = nuwaAodImageTextEnd(base);
++    if (!end) return 0;
++    const uintptr_t addr = (end + 15u) & ~(uintptr_t)15u;
++    if ((addr & (vm_page_size - 1)) + 32u > vm_page_size) return 0;
++    for (unsigned i = 0; i < 4; ++i) {
++        if (!nuwaAodSlack[i].base) {
++            nuwaAodSlack[i].base = base;
++            nuwaAodSlack[i].next = addr + 32u;
++            return addr;
++        }
++    }
++    return 0;
++}
++
++static bool nuwaAodHookC(void *target, void *replacement, void **trampolineOut) {
++    if (!target || !replacement || !trampolineOut) return false;
++    uint32_t head[4] = {};
++    if (!nuwaReadTask((uintptr_t)target, head, sizeof(head))) return false;
++    for (int i = 0; i < 4; ++i) {
++        if (nuwaAodInsnPcRelative(head[i])) return false;
++    }
++    const uintptr_t tramp = nuwaAodAllocTramp(target);
++    if (!tramp) return false;
++    uint32_t code[8] = {};
++    memcpy(code, head, 16);
++    code[4] = 0x58000050u; /* ldr x16, #8 */
++    code[5] = 0xd61f0200u; /* br x16 */
++    const uintptr_t back = (uintptr_t)target + 16u;
++    memcpy(&code[6], &back, 8);
++    if (!nuwaAodWriteCode(tramp, code, sizeof(code))) return false;
++    uint32_t patch[4] = {0x58000050u, 0xd61f0200u, 0, 0};
++    const uintptr_t repl = (uintptr_t)replacement;
++    memcpy(&patch[2], &repl, 8);
++    if (!nuwaAodWriteCode((uintptr_t)target, patch, sizeof(patch))) return false;
++    *trampolineOut = (void *)tramp;
++    return true;
++}
++
++static bool nuwaAodInstallOne(const char *symbol, void *replacement, void **origSlot) {
++    void *fn = dlsym(RTLD_DEFAULT, symbol);
++    if (!fn) {
++        void *lib = dlopen("/usr/lib/libMobileGestalt.dylib", RTLD_NOW | RTLD_LOCAL);
++        fn = lib ? dlsym(lib, symbol) : nullptr;
++    }
++    if (!fn) return false;
++    void *tramp = nullptr;
++    if (!nuwaAodHookC(fn, replacement, &tramp)) return false;
++    *origSlot = tramp;
++    return true;
++}
++#endif
++
++static void nuwaInstallAodCapabilityHooks(void) {
++#if defined(__arm64e__) || defined(__arm64__)
++    static bool reported;
++    bool did = false;
++    if (!nuwaOrigMGGetBoolAnswer) {
++        void *repl = (void *)ptrauth_strip((void *)&nuwaAodMGGetBoolAnswer, ptrauth_key_function_pointer);
++        void *slot = nullptr;
++        if (nuwaAodInstallOne("MGGetBoolAnswer", repl, &slot)) {
++            nuwaOrigMGGetBoolAnswer = (bool (*)(CFStringRef))ptrauth_sign_unauthenticated(
++                slot, ptrauth_key_function_pointer, 0);
++            did = true;
++        }
++    }
++    if (!nuwaOrigMGCopyAnswer) {
++        void *repl = (void *)ptrauth_strip((void *)&nuwaAodMGCopyAnswer, ptrauth_key_function_pointer);
++        void *slot = nullptr;
++        if (nuwaAodInstallOne("MGCopyAnswer", repl, &slot)) {
++            nuwaOrigMGCopyAnswer = (CFTypeRef (*)(CFStringRef))ptrauth_sign_unauthenticated(
++                slot, ptrauth_key_function_pointer, 0);
++            did = true;
++        }
++    }
++    if (!nuwaOrigOsFeatureEnabledImpl) {
++        void *repl = (void *)ptrauth_strip((void *)&nuwaAodOsFeatureEnabledImpl, ptrauth_key_function_pointer);
++        void *slot = nullptr;
++        if (nuwaAodInstallOne("os_feature_enabled_impl", repl, &slot)) {
++            nuwaOrigOsFeatureEnabledImpl = (bool (*)(const char *, const char *))ptrauth_sign_unauthenticated(
++                slot, ptrauth_key_function_pointer, 0);
++            did = true;
++        }
++    }
++    if (did && !reported) {
++        reported = true;
++        os_log_error(OS_LOG_DEFAULT, "[nuwa aod] capability hooks: mg=%d mgcopy=%d ff=%d",
++                     nuwaOrigMGGetBoolAnswer != nullptr, nuwaOrigMGCopyAnswer != nullptr,
++                     nuwaOrigOsFeatureEnabledImpl != nullptr);
++    }
++#endif
++}
++
++__attribute__((constructor)) static void nuwaAodCapabilityCtor(void) {
++    @autoreleasepool {
++        nuwaInstallAodCapabilityHooks();
++        for (int i = 1; i <= 20; ++i) {
++            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)i * 250 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
++                @autoreleasepool { nuwaInstallAodCapabilityHooks(); }
 +            });
 +        }
 +    }
