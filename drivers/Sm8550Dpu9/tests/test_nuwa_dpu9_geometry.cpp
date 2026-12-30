@@ -72,6 +72,87 @@ int main() {
     const ScaleGeometry bad = native_dpu_geom::computeScaleGeometry(0u, 2778u, 1440u, 3200u, true);
     CHECK(!native_dpu_geom::geometryValid(bad, 0u, 2778u));
 
+#ifdef NATIVE_DPU_GEOMETRY_SEAM
+    // 0019: one scanout-wide phase recurrence and bounded adjacent source columns.
+    // Nuwa #25 log canvas 1125x2436 covers to 1096x2436 (sx=14, even split 548/548).
+    const ScaleGeometry nuwa1125 = native_dpu_geom::computeScaleGeometry(1125u, 2436u, 1440u, 3200u, true);
+    CHECK(native_dpu_geom::geometryValid(nuwa1125, 1125u, 2436u));
+    CHECK(nuwa1125.srcX == 14u && nuwa1125.srcW == 1096u && nuwa1125.srcH == 2436u);
+    CHECK(nuwa1125.pipeSrcX[0] == 14u && nuwa1125.pipeSrcW[0] == 548u);
+    CHECK(nuwa1125.pipeSrcX[1] == 562u && nuwa1125.pipeSrcW[1] == 548u);
+    CHECK(nuwa1125.pipeFetchX[0] == 14u && nuwa1125.pipeFetchW[0] == 549u);
+    CHECK(nuwa1125.pipeFetchX[1] == 562u && nuwa1125.pipeFetchW[1] == 549u);
+    CHECK(nuwa1125.phaseStepX == uint32_t((1096ull << 21) / 1440u));
+    CHECK(nuwa1125.phaseStepY == uint32_t((2436ull << 21) / 3200u));
+    CHECK(nuwa1125.phaseInitX[0] == 0u && nuwa1125.phaseInitX[1] == 0u);
+    CHECK(nuwa1125.phaseInitY[0] == 0u && nuwa1125.phaseInitY[1] == 0u);
+    CHECK(native_dpu_geom::seamPhaseErrorX(nuwa1125) <= nuwa1125.dstW / 2u);
+    CHECK(nuwa1125.pipeFetchX[0] + nuwa1125.pipeFetchW[0] <= 1125u);
+    CHECK(nuwa1125.pipeFetchX[1] + nuwa1125.pipeFetchW[1] <= 1125u);
+
+    // Same #25 canvas with dpu-aspect=0: odd 1125 split 562/563 must phase-initialise
+    // the right VIG by 0.5 source pixel instead of restarting at zero.
+    const ScaleGeometry raw1125 = native_dpu_geom::computeScaleGeometry(1125u, 2436u, 1440u, 3200u, false);
+    CHECK(native_dpu_geom::geometryValid(raw1125, 1125u, 2436u));
+    CHECK(raw1125.pipeSrcW[0] == 562u && raw1125.pipeSrcW[1] == 563u);
+    CHECK(raw1125.pipeFetchX[0] == 0u && raw1125.pipeFetchW[0] == 563u);
+    CHECK(raw1125.pipeFetchX[1] == 562u && raw1125.pipeFetchW[1] == 563u);
+    CHECK(raw1125.phaseStepX == uint32_t((1125ull << 21) / 1440u));
+    CHECK(raw1125.phaseStepX == 1638400u);
+    CHECK(raw1125.phaseInitX[1] == (1u << 20)); // exact 0.5 px in Q21
+    CHECK(native_dpu_geom::seamPhaseErrorX(raw1125) == 0u);
+    CHECK(native_dpu_geom::phasePositionX(raw1125, 0u, raw1125.dstW / 2u - 1u) + raw1125.phaseStepX ==
+          native_dpu_geom::phasePositionX(raw1125, 1u, 0u));
+
+    // 1284x2778 cover crop and raw canvas, 1242x2760 exact aspect, and native 1440x3200.
+    CHECK(nuwa.phaseStepX == uint32_t((1250ull << 21) / 1440u));
+    CHECK(nuwa.phaseStepY == uint32_t((2778ull << 21) / 3200u));
+    CHECK(nuwa.pipeFetchX[0] == 17u && nuwa.pipeFetchW[0] == 626u);
+    CHECK(nuwa.pipeFetchX[1] == 642u && nuwa.pipeFetchW[1] == 626u);
+    CHECK(native_dpu_geom::seamPhaseErrorX(nuwa) <= nuwa.dstW / 2u);
+    CHECK(legacy.phaseStepX == uint32_t((1284ull << 21) / 1440u));
+    CHECK(legacy.pipeFetchW[0] == 643u && legacy.pipeFetchW[1] == 642u);
+    CHECK(legacy.phaseInitX[1] == 0u);
+    CHECK(native_dpu_geom::seamPhaseErrorX(legacy) <= legacy.dstW / 2u);
+    CHECK(even.phaseStepX == uint32_t((1242ull << 21) / 1440u));
+    CHECK(even.phaseStepY == uint32_t((2760ull << 21) / 3200u));
+    CHECK(even.pipeFetchW[0] == 622u && even.pipeFetchW[1] == 621u);
+    CHECK(even.phaseInitX[1] == 0u);
+    CHECK(native_dpu_geom::seamPhaseErrorX(even) <= even.dstW / 2u);
+    CHECK(panel.phaseStepX == (1u << 21) && panel.phaseStepY == (1u << 21));
+    CHECK(panel.pipeFetchW[0] == 721u && panel.pipeFetchW[1] == 720u);
+    CHECK(panel.phaseInitX[1] == 0u && native_dpu_geom::seamPhaseErrorX(panel) == 0u);
+    CHECK(oddRaw.phaseStepX == uint32_t((1285ull << 21) / 1440u));
+    CHECK(oddRaw.phaseInitX[1] > 0u && oddRaw.phaseInitX[1] < native_dpu_geom::kPhaseUnit);
+    CHECK(oddRaw.pipeFetchW[0] == 643u && oddRaw.pipeFetchW[1] == 643u);
+    CHECK(native_dpu_geom::seamPhaseErrorX(oddRaw) <= oddRaw.dstW / 2u);
+    CHECK(tall.phaseStepY == uint32_t((2853ull << 21) / 3200u));
+    CHECK(tall.pipeFetchW[0] == 643u && tall.pipeFetchW[1] == 642u);
+
+    // Out-of-bounds / unsupported geometry stays invalid so callers keep the existing fallback.
+    const ScaleGeometry huge = native_dpu_geom::computeScaleGeometry(16385u, 100u, 1440u, 3200u, true);
+    CHECK(!native_dpu_geom::geometryValid(huge, 16385u, 100u));
+    const ScaleGeometry oddPanel = native_dpu_geom::computeScaleGeometry(1284u, 2778u, 1439u, 3200u, true);
+    CHECK(!native_dpu_geom::geometryValid(oddPanel, 1284u, 2778u));
+    const ScaleGeometry tooFar = native_dpu_geom::computeScaleGeometry(2u, 2u, 1440u, 3200u, false);
+    CHECK(!native_dpu_geom::geometryValid(tooFar, 2u, 2u));
+    const ScaleGeometry hugeStep = native_dpu_geom::computeScaleGeometry(16384u, 16384u, 2u, 2u, false);
+    CHECK(!native_dpu_geom::geometryValid(hugeStep, 16384u, 16384u));
+    ScaleGeometry badFetch = raw1125;
+    badFetch.pipeFetchW[0] += 2u;
+    CHECK(!native_dpu_geom::geometryValid(badFetch, 1125u, 2436u));
+    badFetch = raw1125;
+    badFetch.pipeFetchX[1] = 1124u;
+    badFetch.pipeFetchW[1] = 563u;
+    CHECK(!native_dpu_geom::geometryValid(badFetch, 1125u, 2436u));
+    badFetch = raw1125;
+    badFetch.phaseInitX[1] = native_dpu_geom::kPhaseUnit;
+    CHECK(!native_dpu_geom::geometryValid(badFetch, 1125u, 2436u));
+    badFetch = raw1125;
+    badFetch.phaseStepX = 0u;
+    CHECK(!native_dpu_geom::geometryValid(badFetch, 1125u, 2436u));
+#endif
+
     std::printf("PASS: nuwa_dpu9_geometry_host (%u checks)\n", checks);
     return 0;
 }

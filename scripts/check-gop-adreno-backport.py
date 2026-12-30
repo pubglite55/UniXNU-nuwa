@@ -16,7 +16,9 @@ Adreno740 to 9bf91609 (upstream IFPC/preempt/SMMU OOB hooks + UBWQ companion). T
 """
 import argparse
 import io
+import os
 from pathlib import Path
+import shutil
 import subprocess
 import tarfile
 import tempfile
@@ -29,6 +31,7 @@ GOP_PATCHES = (
     '0016-nuwa-dpu9-aspect-fit-geometry.patch',
     '0017-120fps-vblank-latch-pacing.patch',
     '0018-surface-fence-unmatched-global-fallback.patch',
+    '0019-nuwa-dual-vig-scaler-continuity.patch',
 )
 GOP_PATCH_MARKERS = (
     'publishDisplayAttributesIOS',
@@ -47,6 +50,11 @@ GOP_PATCH_MARKERS = (
     'if(latchRequest || bootFlushPending)',
     'gop-fence-missed-global',
     'gopFenceMissedGlobal',
+    'NATIVE_DPU_GEOMETRY_SEAM',
+    'pipeFetchW',
+    'phaseInitX',
+    'phaseStepX',
+    'seamPhaseErrorX',
 )
 GOP_UPSTREAM_MARKERS = (
     'NATIVE_LEGACY_PROTECTION_BITS',
@@ -160,6 +168,26 @@ def find_repo(explicit, candidates, expected_rev=None):
     return None
 
 
+def run_geometry_host(patched_root):
+    """Compile and run the real NativeDpuGeometry.h host test on the patched tree."""
+    requested = os.environ.get('CXX')
+    cxx = shutil.which(requested) if requested else None
+    if not cxx:
+        for candidate in ('g++', 'clang++'):
+            cxx = shutil.which(candidate)
+            if cxx:
+                break
+    if not cxx:
+        return False
+    source = ROOT / 'drivers/Sm8550Dpu9/tests/test_nuwa_dpu9_geometry.cpp'
+    exe = Path(patched_root) / 'nuwa_dpu9_geometry_host'
+    subprocess.run([cxx, '-std=c++17', '-O2', '-Wall', '-Wextra', '-Werror',
+                    '-I', str(patched_root), str(source), '-o', str(exe)],
+                   check=True, text=True)
+    subprocess.run([str(exe)], check=True, text=True)
+    return True
+
+
 def verify_sequential_apply(repo, directory, expected, markers):
     archive = subprocess.run(['git', '-C', str(repo), 'archive', 'HEAD'],
                              check=True, stdout=subprocess.PIPE)
@@ -177,6 +205,8 @@ def verify_sequential_apply(repo, directory, expected, markers):
         )
         for marker in markers:
             require(marker in combined, f'{directory} patched tree missing marker {marker!r}')
+        if directory == 'gopframebuffer':
+            run_geometry_host(td)
         if directory == 'adreno740':
             uc = (Path(td) / 'NativeAdrenoUserClient.cpp').read_text(encoding='utf-8')
             fn = uc[uc.index('importRwCoherentEnabled()'):uc.index('importRwCoherentEnabled()') + 320]

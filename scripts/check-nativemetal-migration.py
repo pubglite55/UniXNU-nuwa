@@ -21,6 +21,8 @@ EXPECTED_PATCHES = (
     '0007-nuwa-ios18-wallpaper-guard-optin.patch',
     '0008-ios18-gles-a740-coherency-color-and-bilinear-scanout.patch',
     '0009-nuwa-ios18-ycbcr444-csc-reflect-gles-and-perf.patch',
+    '0010-nuwa-ycbcr-import.patch',
+    '0011-nuwa-compositor.patch',
 )
 
 
@@ -497,6 +499,20 @@ def main():
         '[descriptor copy]',
     ):
         require(needle in t9_added, f'0009 missing expected token: {needle}')
+
+    for name, tokens in zip(EXPECTED_PATCHES[9:11], (
+        ('nm_v2_ycbcr_locked_planes', 'nm_v2_ycbcr_upload_cpu', 'nm_v2_ycbcr_combined_request',
+         'wrapped->_desc.pixelFormat = rgbViewFmt;', 'ycbcr_import path=',
+         'NMV2YcbcrPath::V546Direct', 'NMV2YcbcrPath::V546Shadow'),
+        ('nm_v2_short_ubo_grows', '_vsShortUboMask', '_fsShortUboMask',
+         'declUboSz, &packedBytes', 'setBlendColorRed:0.0f'),
+    )):
+        hunks = parse_unified_hunks(patch_texts[name], name)
+        added = '\n'.join(line[1:] for h in hunks for line in h['body'] if line.startswith('+'))
+        for token in tokens:
+            require(token in added, f'{name} missing {token}')
+        for token in ('@synchronized', '@try', '@catch', '@throw', 'waitUntilCompleted'):
+            require(token not in added, f'{name} adds prohibited operation: {token}')
 
     board = tomllib.loads((ROOT / 'board.toml').read_text(encoding='utf-8'))
     require(board['payload']['runtime'].get('gpu_backend') == 'native',

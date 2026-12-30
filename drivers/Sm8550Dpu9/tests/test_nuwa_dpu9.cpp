@@ -60,6 +60,24 @@ int main() {
     CHECK(computeQseed4Config(562u, 2436u, 720u, 3200u, false, q));
     CHECK(!computeQseed4Config(100u, 100u, 720u, 3200u, false, q));
 
+    // 0019 dual-VIG continuity: both halves share one phase step; odd 1125 raw starts
+    // the right pipe at 0.5 source pixel instead of phase 0, while even 1284/1242 use 0.
+    Qseed4Config q0{}, q1{};
+    CHECK(computeDualPipeQseed4Config(1125u, 2436u, 1440u, 3200u, 0u, false, q0));
+    CHECK(computeDualPipeQseed4Config(1125u, 2436u, 1440u, 3200u, 1u, false, q1));
+    CHECK(q0.phaseStepX == q1.phaseStepX && q0.phaseStepX == uint32_t((1125ull << 21) / 1440u));
+    CHECK(q0.phaseStepY == q1.phaseStepY && q0.phaseStepY == uint32_t((2436ull << 21) / 3200u));
+    CHECK(q0.initPhaseX == 0u && q0.initPhaseY == 0u);
+    CHECK(q1.initPhaseX == (1u << 20) && q1.initPhaseY == 0u);
+    CHECK(computeDualPipeQseed4Config(1284u, 2778u, 1440u, 3200u, 0u, false, q0));
+    CHECK(computeDualPipeQseed4Config(1284u, 2778u, 1440u, 3200u, 1u, false, q1));
+    CHECK(q0.phaseStepX == q1.phaseStepX && q1.initPhaseX == 0u);
+    CHECK(computeDualPipeQseed4Config(1242u, 2760u, 1440u, 3200u, 0u, false, q0));
+    CHECK(computeDualPipeQseed4Config(1242u, 2760u, 1440u, 3200u, 1u, false, q1));
+    CHECK(q0.phaseStepX == q1.phaseStepX && q1.initPhaseX == 0u);
+    CHECK(!computeDualPipeQseed4Config(1125u, 2436u, 1440u, 3200u, 2u, false, q0));
+    CHECK(!computeDualPipeQseed4Config(0u, 2436u, 1440u, 3200u, 0u, false, q0));
+
     // 3) UBWC 4.0 HBB resolution / encode for nuwa display-subsystem properties.
     const UbwcConfig hbb15 = resolveUbwcConfig((2u << 8) | 6u, 15u);
     CHECK(hbb15.highestBankBit == 15u);

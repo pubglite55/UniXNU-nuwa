@@ -499,6 +499,40 @@ void maybeKeepalive(const nuwa_ftm5_state &st) {
     publishContacts(n, ids, xs, ys, gKeepalive.ditherPhase != 0u);
 }
 
+// Publish one tap-to-wake state change. A sleep poll can return several FIFO events (down and up
+// in the same batch); feed each contact transition separately so a short tap is not coalesced away.
+nuwa_ttw_action_t updateSleepTouch(IOSimpleLock *ttwLock, int *ids, int *xs, int *ys,
+                      unsigned &ttwContacts, int &ttwLastX, int &ttwLastY, nuwa_ftm5_state &st) {
+    const unsigned packed = nuwa_ftm5_pack(&st, ids, xs, ys, NUWA_FTM5_MAX_SLOTS);
+    int rx = ttwLastX, ry = ttwLastY;
+    if (packed) {
+        int rawX[NUWA_FTM5_MAX_SLOTS] = {}, rawY[NUWA_FTM5_MAX_SLOTS] = {};
+        (void)nuwa_ftm5_pack_raw(&st, rawX, rawY, NUWA_FTM5_MAX_SLOTS);
+        rx = rawX[0];
+        ry = rawY[0];
+        ttwLastX = rx;
+        ttwLastY = ry;
+    }
+    const IOInterruptState irqState = IOSimpleLockLockDisableInterrupt(ttwLock);
+    const nuwa_ttw_action_t ttwAct = nuwa_ttw_on_touch_xy(&gTtw, ttwContacts, packed, rx, ry, ttwNowNs());
+    const uint32_t wakeCount = gTtw.wake_pulses;
+    native_touch_ttw[2] = gTtw.suppressed_reports;
+    IOSimpleLockUnlockEnableInterrupt(ttwLock, irqState);
+    ttwContacts = packed;
+    if (ttwAct == NUWA_TTW_WAKE) {
+        native_touch_ttw[1] = native_touch_ttw[1] + 1u;
+        native_touch_ttw[3] = (static_cast<uint32_t>(rx) << 16) | (static_cast<uint32_t>(ry) & 0xffffu);
+        IOLog("NuwaFtm5Touch: tap-to-wake #%u at panel=(%d,%d)\n", wakeCount, rx, ry);
+        if (&nuwa_backlight_prewake) nuwa_backlight_prewake();
+        if (&nuwa_cpufreq_display_power) nuwa_cpufreq_display_power(true);
+        if (&nuwa_gpu_display_power) nuwa_gpu_display_power(true);
+        if (&nuwa_thermal_display_power) nuwa_thermal_display_power(true);
+        if (&nuwa_cpufreq_wake) nuwa_cpufreq_wake();
+        if (&nuwa_gpu_dcvs_wake) nuwa_gpu_dcvs_wake();
+    }
+    return ttwAct;
+}
+
 void touchThread(void *, wait_result_t) {
     thread_set_thread_name(current_thread(), "nuwa_touch");
     unsigned delayMs = 2000u, useRpmh = 1u, superRes = 1u, thpOff = 1u, flipX = 0u, flipY = 0u;
@@ -653,12 +687,15 @@ void touchThread(void *, wait_result_t) {
             unsigned rem = fifo[7] & 0x1fu;
             if (rem > NUWA_FTM5_MAX_EVENTS - 1u) rem = NUWA_FTM5_MAX_EVENTS - 1u;
             if (rem > 0u) pins.spiWriteRead(fifoCmd, 1, &fifo[8], rem * 8u, true, nullptr);
-            int needReset = 0, dirty = 0;
+            int needReset = 0;
+            bool wakePulsePending = false;
             for (unsigned i = 0; i < rem + 1u; ++i) {
                 const uint8_t *e = &fifo[i * 8u];
                 if (e[0] == 0x00u || e[0] == 0xffu) break;
                 native_touch_frames = native_touch_frames + 1u;
-                if (nuwa_ftm5_process_event(&st, e, &needReset)) dirty = 1;
+                if (nuwa_ftm5_process_event(&st, e, &needReset) &&
+                    updateSleepTouch(ttwLock, ids, xs, ys, ttwContacts, ttwLastX, ttwLastY, st) == NUWA_TTW_WAKE)
+                    wakePulsePending = true;
             }
             if (needReset) {
                 IOLog("NuwaFtm5Touch: controller reset while asleep, re-arming\n");
@@ -667,36 +704,10 @@ void touchThread(void *, wait_result_t) {
                 nuwa_ttw_on_controller_reset(&gTtw);
                 IOSimpleLockUnlockEnableInterrupt(ttwLock, rstIrq);
             }
-            const unsigned packed = nuwa_ftm5_pack(&st, ids, xs, ys, NUWA_FTM5_MAX_SLOTS);
-            if (dirty || packed != ttwContacts) {
-                int rx = ttwLastX, ry = ttwLastY;
-                if (packed) {
-                    int rawX[NUWA_FTM5_MAX_SLOTS] = {}, rawY[NUWA_FTM5_MAX_SLOTS] = {};
-                    (void)nuwa_ftm5_pack_raw(&st, rawX, rawY, NUWA_FTM5_MAX_SLOTS);
-                    rx = rawX[0];
-                    ry = rawY[0];
-                    ttwLastX = rx;
-                    ttwLastY = ry;
-                }
-                const IOInterruptState irqState = IOSimpleLockLockDisableInterrupt(ttwLock);
-                const nuwa_ttw_action_t ttwAct = nuwa_ttw_on_touch_xy(&gTtw, ttwContacts, packed, rx, ry, ttwNowNs());
-                const uint32_t wakeCount = gTtw.wake_pulses;
-                native_touch_ttw[2] = gTtw.suppressed_reports;
-                IOSimpleLockUnlockEnableInterrupt(ttwLock, irqState);
-                ttwContacts = packed;
-                if (ttwAct == NUWA_TTW_WAKE) {
-                    native_touch_ttw[1] = native_touch_ttw[1] + 1u;
-                    native_touch_ttw[3] = (static_cast<uint32_t>(rx) << 16) | (static_cast<uint32_t>(ry) & 0xffffu);
-                    IOLog("NuwaFtm5Touch: tap-to-wake #%u at panel=(%d,%d)\n", wakeCount, rx, ry);
-                    if (&nuwa_backlight_prewake) nuwa_backlight_prewake();
-                    if (&nuwa_cpufreq_display_power) nuwa_cpufreq_display_power(true);
-                    if (&nuwa_gpu_display_power) nuwa_gpu_display_power(true);
-                    if (&nuwa_thermal_display_power) nuwa_thermal_display_power(true);
-                    if (&nuwa_cpufreq_wake) nuwa_cpufreq_wake();
-                    if (&nuwa_gpu_dcvs_wake) nuwa_gpu_dcvs_wake();
-                    if (&sheng_buttons_press) (void)sheng_buttons_press(kTapWakePowerMask, kTapWakePulseMs);
-                }
-            }
+            // Inject the wake key only after the whole FIFO batch is consumed, so its 25 ms
+            // synchronous hold cannot make the still-sleeping loop miss a later tap or reset.
+            if (wakePulsePending && &sheng_buttons_press)
+                (void)sheng_buttons_press(kTapWakePowerMask, kTapWakePulseMs);
             IOSleep(4u);
             continue;
         }

@@ -260,6 +260,71 @@ static void test_double_tap_and_reset(void) {
     assert(st.had_contacts_at_sleep == 0u);
 }
 
+static void test_short_double_tap_and_minimum_hold(void) {
+    nuwa_ttw_state_t st;
+    nuwa_ttw_init(&st, 2u);
+    nuwa_ttw_on_display_power(&st, 0u, 10u * TTW_SEC, 0u);
+
+    // Two 20 ms taps separated by 110 ms: both release edges must be seen, not coalesced
+    // with their down edge into one idle snapshot. The second lift is the only wake pulse.
+    const uint64_t t = 11u * TTW_SEC;
+    assert(nuwa_ttw_on_touch_xy(&st, 0u, 1u, 720, 1600, t) == NUWA_TTW_SUPPRESS);
+    assert(nuwa_ttw_on_touch_xy(&st, 1u, 0u, 720, 1600, t + 20u * TTW_MS) == NUWA_TTW_SUPPRESS);
+    assert(st.tap1_valid == 1u && st.wake_pulses == 0u);
+    assert(nuwa_ttw_on_touch_xy(&st, 0u, 1u, 720, 1600, t + 130u * TTW_MS) == NUWA_TTW_SUPPRESS);
+    assert(nuwa_ttw_on_touch_xy(&st, 1u, 0u, 720, 1600, t + 150u * TTW_MS) == NUWA_TTW_WAKE);
+    assert(st.wake_pulses == 1u && st.tap1_valid == 0u);
+
+    // A 16 ms double tap also clears the inclusive 15 ms threshold.
+    const uint64_t u = t + 2u * TTW_SEC;
+    assert(nuwa_ttw_on_touch_xy(&st, 0u, 1u, 700, 1500, u) == NUWA_TTW_SUPPRESS);
+    assert(nuwa_ttw_on_touch_xy(&st, 1u, 0u, 700, 1500, u + 16u * TTW_MS) == NUWA_TTW_SUPPRESS);
+    assert(nuwa_ttw_on_touch_xy(&st, 0u, 1u, 700, 1500, u + 100u * TTW_MS) == NUWA_TTW_SUPPRESS);
+    assert(nuwa_ttw_on_touch_xy(&st, 1u, 0u, 700, 1500, u + 116u * TTW_MS) == NUWA_TTW_WAKE);
+    assert(st.wake_pulses == 2u);
+
+    // Gap over 450 ms deliberately does not wake; using stale tap1 twice cannot wake.
+    const uint64_t v = u + 2u * TTW_SEC;
+    assert(nuwa_ttw_on_touch_xy(&st, 0u, 1u, 700, 1500, v) == NUWA_TTW_SUPPRESS);
+    assert(nuwa_ttw_on_touch_xy(&st, 1u, 0u, 700, 1500, v + 25u * TTW_MS) == NUWA_TTW_SUPPRESS);
+    assert(nuwa_ttw_on_touch_xy(&st, 0u, 1u, 700, 1500, v + 480u * TTW_MS) == NUWA_TTW_SUPPRESS);
+    assert(nuwa_ttw_on_touch_xy(&st, 1u, 0u, 700, 1500, v + 505u * TTW_MS) == NUWA_TTW_SUPPRESS);
+    assert(st.wake_pulses == 2u && st.tap1_valid == 1u);
+}
+
+static void test_batched_fifo_double_tap(void) {
+    // Actual FTM5 event decoder + tap-to-wake machine over two FIFO reads. The first read
+    // contains both down and up for tap 1; a caller that only inspects the final idle
+    // snapshot would lose it. Feed each changed event, as touchThread now does.
+    struct nuwa_ftm5_state fs;
+    nuwa_ftm5_init(&fs, 1, 0, 0);
+    int needReset = 0;
+    const uint8_t enter[8] = {0x10u, 0x01u, 0x20u, 0x1cu, 0x80u, 0x3eu, 0x00u, 0x00u};
+    const uint8_t release[8] = {0x30u, 0x01u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u};
+    nuwa_ttw_state_t st;
+    nuwa_ttw_init(&st, 2u);
+    nuwa_ttw_on_display_power(&st, 0u, 10u * TTW_SEC, 0u);
+    uint32_t contacts = 0u;
+    uint32_t pulses = 0u;
+    for (unsigned tap = 0; tap < 2u; ++tap) {
+        const uint64_t down = 11u * TTW_SEC + tap * 130u * TTW_MS;
+        // Down and up are both processed from the same FIFO snapshot/poll interval.
+        if (nuwa_ftm5_process_event(&fs, enter, &needReset)) {
+            int ids[NUWA_FTM5_MAX_SLOTS], xs[NUWA_FTM5_MAX_SLOTS], ys[NUWA_FTM5_MAX_SLOTS];
+            const uint32_t next = nuwa_ftm5_pack(&fs, ids, xs, ys, NUWA_FTM5_MAX_SLOTS);
+            int rx[NUWA_FTM5_MAX_SLOTS] = {}, ry[NUWA_FTM5_MAX_SLOTS] = {};
+            (void)nuwa_ftm5_pack_raw(&fs, rx, ry, NUWA_FTM5_MAX_SLOTS);
+            if (nuwa_ttw_on_touch_xy(&st, contacts, next, rx[0], ry[0], down) == NUWA_TTW_WAKE) ++pulses;
+            contacts = next;
+        }
+        if (nuwa_ftm5_process_event(&fs, release, &needReset)) {
+            if (nuwa_ttw_on_touch_xy(&st, contacts, 0u, 720, 1600, down + 20u * TTW_MS) == NUWA_TTW_WAKE) ++pulses;
+            contacts = 0u;
+        }
+    }
+    assert(pulses == 1u && st.wake_pulses == 1u && needReset == 0);
+}
+
 int main(void) {
     test_awake_pass_through_and_sleep_arming();
     test_tap_wake_debounce_and_grace();
@@ -268,6 +333,8 @@ int main(void) {
     test_disabled_flag();
     test_raw_panel_coordinate_mapping();
     test_double_tap_and_reset();
+    test_short_double_tap_and_minimum_hold();
+    test_batched_fifo_double_tap();
     printf("PASS: nuwa_tap_to_wake_host\n");
     return 0;
 }

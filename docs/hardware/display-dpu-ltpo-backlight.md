@@ -71,6 +71,14 @@
 
 ---
 
+### 6.1 原生息屏显示（AOD）评估 · 2026-12-30
+
+**未适配，保留关闭。** #25（`d7579d0`）使用 D64AP，实机 SpringBoard 报告 `dsao:NO`。`patches/nativemetal/0002-…backlight.patch` 将 CoreBrightness 的 `CBAODState.isAODSupported` 和 `CBAODModule.aodEnabled` 置为否，以避免灭屏后亮度停止下发。这不是原生 AOD 实现。以上 #16 表格仍是历史记录。
+
+- `NuwaPanelCore.h` 与 `NuwaPanelProbe.cpp` 实现常规 60/120 Hz、DCS 休眠与唤醒。短暂 DBV=0 的预唤醒不是 DOZE；不能用保持 60 Hz 低亮替代。
+- 启用前须核对 M2 对应面板版本的 LP/DOZE 进入、低频保持、亮度与退出时序，验证异常回睡、TE 恢复、触摸与正常亮度恢复。还需与系统锁屏低功耗状态、遮挡、温控、低电量及防烧屏策略联调，测量对比关屏待机的功耗与误唤醒。
+- 验收时分别测试普通灭屏与平台深睡。无盖板模式的 `ShengSleep.cpp` 只允许电源键唤醒，FTM5 普通灭屏 FIFO 轮询不等于深睡手势中断。
+
 ## 7. 诊断观测项
 
 - `BootLog` 行：`[nuwa refresh]`、`[swap rejected]`（由 `PE_builtin_boot_args` 中 `log-display=1` 开启）。

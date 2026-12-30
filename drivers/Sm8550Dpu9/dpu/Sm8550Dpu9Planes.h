@@ -262,6 +262,52 @@ inline bool computeQseed4Config(uint32_t sw, uint32_t sh, uint32_t dw, uint32_t 
     return true;
 }
 
+// Two-VIG variant: both pipes share one scanout-wide phase step and the right
+// pipe carries the fractional phase at the panel centre. This mirrors
+// NativeDpuGeometry.h for the host-model tests instead of restarting at phase 0.
+inline bool computeQseed4ConfigWithPhase(uint32_t sw, uint32_t sh, uint32_t dw, uint32_t dh,
+                                         uint32_t phaseStepX, uint32_t phaseStepY,
+                                         uint32_t initPhaseX, uint32_t initPhaseY,
+                                         bool yuv420, Qseed4Config &out) {
+    out = {};
+    if (!sw || !sh || !dw || !dh) return false;
+    if (dw > sw * 4u || sw > dw * 4u || dh > sh * 4u || sh > dh * 4u) return false;
+    const bool scaleX = (sw != dw);
+    const bool scaleY = (sh != dh);
+    if (!scaleX && !scaleY && !yuv420) return true;
+    if (!phaseStepX || !phaseStepY || phaseStepX >= (1u << 24) || phaseStepY >= (1u << 24)) return false;
+    if (initPhaseX >= (1u << 21) || initPhaseY >= (1u << 21)) return false;
+    out.enabled    = true;
+    out.phaseStepX = phaseStepX;
+    out.phaseStepY = phaseStepY;
+    out.initPhaseX = initPhaseX;
+    out.initPhaseY = initPhaseY;
+    out.preloadX   = scaleX ? 0x1bu : 0x1fu;
+    out.preloadY   = scaleY ? 0x1bu : 0x1fu;
+    out.opMode     = 1u | ((scaleX || scaleY) ? (1u << 1) : 0u) | (yuv420 ? (1u << 8) : 0u);
+    return true;
+}
+
+inline bool computeDualPipeQseed4Config(uint32_t srcW, uint32_t srcH, uint32_t panelW, uint32_t panelH,
+                                        unsigned pipe, bool yuv420, Qseed4Config &out) {
+    out = {};
+    if (pipe > 1u || srcW < 2u || !srcH || panelW < 2u || !panelH || (panelW & 1u)) return false;
+    if (srcW > 16384u || srcH > 16384u || panelW > 16384u || panelH > 16384u) return false;
+    const uint32_t leftW = srcW / 2u;
+    const uint32_t rightW = srcW - leftW;
+    const uint32_t dstW = panelW / 2u;
+    const uint32_t stepX = uint32_t((uint64_t(srcW) << 21) / panelW);
+    const uint32_t stepY = uint32_t((uint64_t(srcH) << 21) / panelH);
+    uint32_t initX = 0u;
+    if (pipe == 1u) {
+        const uint64_t half = uint64_t(dstW) * stepX;
+        const uint64_t origin = uint64_t(leftW) << 21;
+        if (half > origin) initX = uint32_t(half - origin);
+    }
+    return computeQseed4ConfigWithPhase(pipe == 0u ? leftW : rightW, srcH, dstW, panelH,
+                                        stepX, stepY, initX, 0u, yuv420, out);
+}
+
 // ---------------------------------------------------------------------------
 // UBWC 4.0 per-pipe programming & error counters
 // ---------------------------------------------------------------------------

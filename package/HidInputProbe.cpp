@@ -10,6 +10,7 @@
 #include <libkern/c++/OSKext.h>
 #include <libkern/c++/OSArray.h>
 #include <libkern/c++/OSString.h>
+#include <libkern/c++/OSDictionary.h>
 #include <libkern/c++/OSUnserialize.h>
 #include <IOKit/IOCatalogue.h>
 #include <kern/thread.h>
@@ -129,8 +130,40 @@ static bool hasDigitizerPair(IORegistryEntry *driver) {
     OSSafeReleaseNULL(pageValue);
     return paired;
 }
+// IOHIDKeyboardFilter delays the built-in Consumer Power down by 150 ms and cancels a release that
+// arrives before the timer. That drops short presses and 25 ms tap-to-wake pulses. Merge the property
+// (rather than replacing other HID settings) on the device before it attaches, so the event service
+// inherits it before the filter opens; the guard below also covers services that appeared in between.
+static bool setLockKeyDelayZero(IORegistryEntry *entry) {
+    if (!entry) return false;
+    OSObject *value = entry->copyProperty("HIDEventServiceProperties");
+    OSDictionary *original = OSDynamicCast(OSDictionary, value);
+    if (original) {
+        OSNumber *old = OSDynamicCast(OSNumber, original->getObject("LockKeyDelay"));
+        if (old && old->unsigned32BitValue() == 0u) {
+            value->release();
+            return false;
+        }
+    }
+    OSDictionary *merged = original ? OSDictionary::withDictionary(original, 0) : OSDictionary::withCapacity(4);
+    if (value) value->release();
+    OSNumber *zero = OSNumber::withNumber((unsigned long long)0, 32);
+    if (!merged || !zero) {
+        if (zero) zero->release();
+        if (merged) merged->release();
+        return false;
+    }
+    merged->setObject("LockKeyDelay", zero);
+    zero->release();
+    const bool published = entry->setProperty("HIDEventServiceProperties", merged);
+    merged->release();
+    return published;
+}
 static void publishDigitizer(IORegistryEntry *driver) {
     driver->setProperty("Built-In",kOSBooleanTrue);driver->setProperty("DisplayIntegrated",kOSBooleanTrue);
+    // Set the wake-key delay before changing the usage pair: hidd may open the keyboard filter as soon as
+    // the service becomes eligible, and the filter cancels short presses made while its 150 ms timer runs.
+    if (setLockKeyDelayZero(driver)) IOLog("[hid] built-in LockKeyDelay=0 published on driver\n");
     // backboardd (-[BKHIDDirectTouchEventProcessor processEvent:sender:dispatcher:], decoded from the target) drops a
     // digitizer event unless the sending service has PrimaryUsagePage 0x0D and PrimaryUsage 1, 4 or 0x20
     // ("ignoring digitizer event ... from unsupported service"). The combined device lists its keyboard collection
@@ -140,6 +173,7 @@ static void publishDigitizer(IORegistryEntry *driver) {
     // backboardd's digitizer filter is {DeviceUsagePage, DeviceUsage, Built-In}; make the flag visible on the
     // interface (the event service's provider) as well, not only on the device two levels down.
     if(IORegistryEntry *interface=driver->getParentEntry(gIOServicePlane)) {
+        if (setLockKeyDelayZero(interface)) IOLog("[hid] built-in LockKeyDelay=0 published on interface\n");
         interface->setProperty("Built-In",kOSBooleanTrue);interface->setProperty("DisplayIntegrated",kOSBooleanTrue);
         interface->setProperty("PrimaryUsagePage",(unsigned long long)0x0d,32);interface->setProperty("PrimaryUsage",(unsigned long long)4,32);
     }
@@ -152,6 +186,10 @@ static void digitizerPairGuard(void *context,wait_result_t) {
     unsigned stopAt=180000;
     for(unsigned ms=0;ms<stopAt;ms+=2) {
         if(IORegistryEntry *driver=findEventDriver(device,4)) {
+            if (setLockKeyDelayZero(driver)) IOLog("[hid] built-in LockKeyDelay=0 published at +%u ms\n",ms);
+            if (IORegistryEntry *interface=driver->getParentEntry(gIOServicePlane)) {
+                if (setLockKeyDelayZero(interface)) IOLog("[hid] built-in LockKeyDelay=0 published on interface at +%u ms\n",ms);
+            }
             if(device->getProperty("Built-In") && !hasDigitizerPair(driver)) {
                 publishDigitizer(driver);
                 IOLog("[hid] digitizer usage pair published at +%u ms\n",ms);
@@ -176,6 +214,8 @@ __attribute__((noinline)) void native_hid_live_checkpoint(IOService *device) {
         if(device->getProperty("Built-In") && (publishedFor!=driver || !hasDigitizerPair(driver))) {
             publishedFor=driver;
             publishDigitizer(driver);
+        } else if(setLockKeyDelayZero(driver)) {
+            IOLog("[hid] built-in LockKeyDelay=0 republished\n");
         }
         // The Digitizer/DebugState dumps (appendProperty) are not read on hardware runs without a photograph and walk
         // driver-internal state from a foreign thread; only the cheap Built-In readback stays.
@@ -241,6 +281,7 @@ void native_hid_input_probe(void) {
                         IOService *device=native_hid_input_allocate();
                         native_hid_input_object=(uintptr_t)device;
                         bool valid=device && device->metaCast("IOHIDDevice") && device->init();
+                        if (valid && setLockKeyDelayZero(device)) IOLog("[hid] built-in LockKeyDelay=0 published on device before start\n");
                         native_hid_input_observed(0,valid?0:kIOReturnError);
                         bool attached=valid && device->attach(resource);
                         native_hid_input_observed(1,attached?0:kIOReturnError);

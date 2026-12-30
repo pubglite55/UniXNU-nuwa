@@ -53,10 +53,12 @@ volatile uint32_t gEvents;
 volatile uint32_t gEdges;
 uint32_t gMissed;
 void (*volatile gSink)(void *, uint32_t);
-// Set by sheng_buttons_sleep_check when the power key woke the system: the thread then reports neither that press nor its release.
+#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
+// macOS: the press that woke the system and its release are consumed by the wake, not sent to HID.
 int gSwallowPower;
-// Set with it: the thread asks the power manager for user activity once, which makes the wake a full one (the press itself is not reported).
+// Set with it: the thread asks the power manager for user activity once.
 int gWakeUserActive;
+#endif
 void *volatile gSinkContext;
 
 bool mapWindow(Window &w, uint64_t base, uint64_t size) {
@@ -220,6 +222,7 @@ void buttonsThread(void *, wait_result_t) {
             if (IOPMrootDomain *root = IOService::getPMRootDomain()) root->requestUserActive(root, "sheng power key");
         }
 #endif
+#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
         int swallow = __atomic_load_n(&gSwallowPower, __ATOMIC_ACQUIRE);
         if (swallow) {
             if (!sheng_sleep_swallow(&swallow, (mask & kReportPower) != 0)) {
@@ -228,6 +231,7 @@ void buttonsThread(void *, wait_result_t) {
             }
             __atomic_store_n(&gSwallowPower, swallow, __ATOMIC_RELEASE);
         }
+#endif
         // A button released before and after but with an interrupt in between was a whole click the level read missed: report it,
         // unless that same button was just released within the contact-bounce window.
         uint32_t missed = edges & ~mask & ~last;
@@ -308,8 +312,14 @@ extern "C" int sheng_buttons_sleep_check(void) {
     }
     __asm__ volatile("dsb sy" ::: "memory");
     if (wake) {
+#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
         __atomic_store_n(&gSwallowPower, 1, __ATOMIC_RELEASE);
         __atomic_store_n(&gWakeUserActive, 1, __ATOMIC_RELEASE);
+#else
+        // iOS: the wake press must reach HID once, not be swallowed as on macOS. Preserve its edge
+        // even when the key was released before this thread resumed (the missed-click path below).
+        __atomic_fetch_or(&gEdges, kReportPower, __ATOMIC_RELEASE);
+#endif
     }
     return wake;
 }
