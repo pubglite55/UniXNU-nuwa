@@ -3130,6 +3130,17 @@ static void writer(void *arg, wait_result_t result) {
   PE_parse_boot_argn("log-bluetooth", &bluetooth_log, sizeof bluetooth_log);
   const size_t hci_reserve = bluetooth_log >= 3 && &sheng_bluetooth_hci_dump ? 16384 : 0;
   boot_log_hci_on = hci_reserve != 0;
+  // log-period-ms lengthens (or shortens) the round; log-sync=1 restores the per-round SYNCHRONIZE CACHE.
+  // By default the periodic sync is skipped: the writes are already issued, the panic flush syncs and a
+  // normal shutdown / reboot path flushes the device cache, while a 2 s sync stall is avoided.
+  uint32_t period_ms = LogPeriodMs, log_sync = 0;
+  if (PE_parse_boot_argn("log-period-ms", &period_ms, sizeof period_ms)) {
+    if (period_ms < 500u) period_ms = 500u;
+    if (period_ms > 60000u) period_ms = 60000u;
+  } else {
+    period_ms = LogPeriodMs;
+  }
+  PE_parse_boot_argn("log-sync", &log_sync, sizeof log_sync);
   for (;;) {
     const uint64_t began = log_ticks();
     const unsigned now = (unsigned)((began - start) / f);
@@ -3208,8 +3219,10 @@ static void writer(void *arg, wait_result_t result) {
     memcpy(boot_log_buffer, &h, sizeof h);
     LOG_AT("ufs header write");
     ok &= native_ufs_log_write(0, 1, boot_log_buffer);
-    LOG_AT("ufs sync");
-    ok &= native_ufs_log_sync();
+    if (log_sync == 1) {
+      LOG_AT("ufs sync");
+      ok &= native_ufs_log_sync();
+    }
     if (ok) hci_committed = hci_next;
     LOG_AT("autoreset");
     if (!ok) {boot_log_errors = ++errors;} else errors = 0;
@@ -3247,7 +3260,7 @@ static void writer(void *arg, wait_result_t result) {
       if (took > 4 * f) ++rounds_slow;
     }
     log_round_began = 0;
-    IOSleep(LogPeriodMs);
+    IOSleep(period_ms);
   }
 }
 

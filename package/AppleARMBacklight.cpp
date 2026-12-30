@@ -53,7 +53,7 @@ extern "C" int nuwa_panel_sleep(void) __attribute__((weak_import));
 extern "C" int nuwa_panel_wake(void) __attribute__((weak_import));
 extern "C" int nuwa_panel_prewake(void) __attribute__((weak_import));
 extern "C" bool nuwa_panel_is_sleeping(void) __attribute__((weak_import));
-extern "C" int nuwa_panel_aod_enter(void) __attribute__((weak_import));
+extern "C" int nuwa_panel_aod_enter(uint32_t) __attribute__((weak_import));
 extern "C" int nuwa_panel_aod_exit(uint32_t) __attribute__((weak_import));
 extern "C" uint64_t mach_continuous_time(void);
 extern "C" void nuwa_cpufreq_display_power(bool on);
@@ -382,9 +382,9 @@ class ShengBacklight : public IOService {
             if (!__atomic_load_n(&gAodEnabled, __ATOMIC_ACQUIRE) || !nuwa_panel_aod_enter || !nuwa_panel_aod_exit) return;
             if (__atomic_load_n(&gAodActive, __ATOMIC_ACQUIRE) != 0u) return;
             if (!__atomic_load_n(&gDisplayPowered, __ATOMIC_ACQUIRE)) return;
-            const int rc = nuwa_panel_aod_enter();
+            const uint32_t dbv = __atomic_load_n(&gAodDbv, __ATOMIC_ACQUIRE);
+            const int rc = nuwa_panel_aod_enter(dbv);
             if (rc == 0) {
-                const uint32_t dbv = __atomic_load_n(&gAodDbv, __ATOMIC_ACQUIRE);
                 __atomic_store_n(&gAodActive, 1u, __ATOMIC_RELEASE);
                 lastSent = dbv;
                 native_backlight_stats[2] = (int32_t)dbv;

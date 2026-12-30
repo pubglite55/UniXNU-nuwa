@@ -72,6 +72,10 @@ def main():
         require(size < 1000, f'22G100 extra_entry {name} cmdline {size} B >= 1000 B')
     require(sizes['xnu-usb-debug'] == 728, f'22G100 xnu-usb-debug changed: {sizes["xnu-usb-debug"]} != 728 B')
     require(sizes['xnu-ids'] == 723, f'22G100 xnu-ids changed: {sizes["xnu-ids"]} != 723 B')
+    require('xnu-daily' in base_extras and 'log' in base_extras['xnu-daily'].get('drop_args', []) and
+            {'log=1', 'log-period-ms=10000'} <= set(base_extras['xnu-daily'].get('add_args', [])),
+            '22G100 xnu-daily must drop log and add log=1 + log-period-ms=10000')
+    require(sizes['xnu-daily'] == 732, f'22G100 xnu-daily changed: {sizes["xnu-daily"]} != 732 B')
 
     # The package.yml usb_debug rewrite swaps the default entry's usb=2 for the two qcom-usb args.
     require(base_args.count('usb=2') == 1, '22G100 default must carry exactly one usb=2 entry')

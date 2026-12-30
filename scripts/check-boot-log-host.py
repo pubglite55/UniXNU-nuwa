@@ -131,8 +131,15 @@ def main():
         h4 = dict(msg_first=1, msg_blocks=32, msg_bytes=100, version=4)
         assert reader.messages(bytes(window), h4) == area[:100]
     writes = sum(1 for r in rounds if r[3])
+    # The daily log switches (package/BootLog.c writer): a configurable round period and an opt-in
+    # per-round SYNCHRONIZE CACHE (log-sync=1); the panic flush still syncs.
+    boot_log_src = (root / 'package/BootLog.c').read_text(encoding='utf-8')
+    for marker in ('PE_parse_boot_argn("log-period-ms"', 'PE_parse_boot_argn("log-sync"', 'IOSleep(period_ms)',
+                   'if (log_sync == 1) {', 'if (period_ms < 500u) period_ms = 500u;', 'if (period_ms > 60000u) period_ms = 60000u;'):
+        assert marker in boot_log_src, f'BootLog.c missing daily log marker {marker!r}'
+    assert 'LOG_AT("ufs sync");\n    ok &= native_ufs_log_sync();' not in boot_log_src, 'BootLog.c still syncs every round unconditionally'
     print(f'PASS: {len(rounds)} rounds, {writes} with writes, {sum(r[3] for r in rounds)} message blocks written for '
-          f'{len(text)} stream bytes; the decoder returns the newest {cap} bytes')
+          f'{len(text)} stream bytes; the decoder returns the newest {cap} bytes; daily log markers present')
 
 
 if __name__ == '__main__':
