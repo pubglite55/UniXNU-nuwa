@@ -11,9 +11,9 @@
 "os_profile" = "ios-18.6.2-22G100"
 
 ["arch"]
-# Explicit 4 KiB CPU page size for the 22G100 D64AP baseline. The official packaging template reads
-# [arch] page_size and otherwise defaults to 16384 (16 KiB); nuwa must never run 16 KiB CPU pages.
-"page_size" = 4096
+# Native 16 KiB CPU page size + 4 KiB GPU/peripheral SMMU (UniXNU hybrid default, same as sheng).
+# The 4 KiB CPU baseline remains on the a-track-ios18 branch.
+"page_size" = 16384
 
 ["userdata"]
 # Dual-system layout: Android userdata 110.000 GiB at the head; the SHNGROOT root image

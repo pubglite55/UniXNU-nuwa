@@ -6,6 +6,7 @@
 本套文档基于本仓库 `a-track-ios18` 分支代码基线（提交 `6e93e6f685d7bd3236bbeffd123dcdebc49dd11a`）、Bitrise `#16` 离线核验结果，以及经核对的历史实机证据编写。
 
 > **写作基准日期**：2026-12-29（项目当前处于暂停状态；`6e93e6f` / `#16` 尚未获得实机启动与功能验收）。
+> **16k 分支（2026-12-31）**：`16k` 分支已把 22G100 迁移到原生 16 KiB CPU 页（`[arch] page_size = 16384`、`CONFIG_XNU_ARM64_16K_PAGES=y`、`CONFIG_XNU_NATIVE_CS_HASH_CACHE=n`）；下文与各篇文档中标注 4 KiB 的历史构建/证据仍属 `a-track-ios18` 基线，16k 构建与实机结果待补。
 > **公开仓入口**：仓库主页见 [README.md](../README.md)，结构化移植记录见 [porting.toml](../porting.toml)，安全披露规则见 [SECURITY.md](../SECURITY.md)，简明速查见 [GitHub Wiki](https://github.com/pubglite55/UniXNU-nuwa/wiki)。
 
 ---
@@ -40,7 +41,7 @@
 - [architecture/build-ci-flash.md](architecture/build-ci-flash.md) — `board.toml` 与 `PE_builtin_boot_args` 参数预算、137 项 XNU 补丁、Bitrise/Actions、prelink 0/0、APFS 1 字节补丁与刷机红线
 - [architecture/firmware-and-submodules.md](architecture/firmware-and-submodules.md) — 固件来源清单（`proprietary-files.txt`）、Git Submodule 与 Feed 锁定、ODM/Vendor Blob 隔离规范
 
-### 3. 硬件子系统（14 篇）
+### 3. 硬件子系统（15 篇）
 
 | 文档 | 覆盖硬件与关键组件 |
 | --- | --- |
@@ -58,6 +59,7 @@
 | [hardware/ir-and-nfc.md](hardware/ir-and-nfc.md) | GENI SPI 红外发射（`nuwa-ir=3`）、NXP SN-NCI NFC 探测（`nuwa-nfc=2`）、与 Apple NFC/SE 边界 |
 | [hardware/video-iris.md](hardware/video-iris.md) | QcomIris VPU30（`vpu30_4v.mbn`）、`VtHost`/`VtParavirt`、与相机共享 MM 电源轨（`NuwaMmRails`） |
 | [hardware/diagnostics.md](hardware/diagnostics.md) | `BootLog`（SHLOG001）、`BootDiagExport`、`NuwaRootShell`（`sysctl -b64`）、`fuxi-logdump` 与故障取证流程 |
+| [hardware/fuxi-ios-xnu-reference.md](hardware/fuxi-ios-xnu-reference.md) | 只读参考：yinli155/fuxi-ios-xnu（iOS 16.5/XNU 8796）基带、OV32C、vdec、GPU/显示做法与证据强弱对照，及与 16 KiB 迁移的关系 |
 
 ### 4. 系统服务与跨硬件兼容层（3 篇）
 

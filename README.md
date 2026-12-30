@@ -8,16 +8,18 @@ Shared SM8550 platform code lives in [UniXNU-sm8550-common](https://github.com/U
 
 | Target OS | Donor Identity | XNU Source | Defconfig | Role & Boundary |
 | --- | --- | --- | --- | --- |
-| **iOS 18.6.2 (`22G100`)** | `iPhone14,3` / `D64AP`, arm64e, 4 KiB pages | `xnu-11417.140.69` | `nuwa_ios18_defconfig` | Active default target on `a-track-ios18` |
+| **iOS 18.6.2 (`22G100`)** | `iPhone14,3` / `D64AP`, arm64e, 16 KiB CPU pages | `xnu-11417.140.69` | `nuwa_ios18_defconfig` | Configured default on `16k` (Bitrise build pending) |
 | iOS 27.0.1 (`24A446`) | `iPhone17,2` / `D94AP`, arm64e | `xnu-12377.121.6` | `nuwa_ios27_defconfig` | Retained explicit OS override (`--os ios-27.0.1-24A446`); historical tag `ios27-24A446-stable` (`7fc961c`) |
 | iOS 16.7.16 | Legacy B-track | Separate tree | See `ios16` | Preserved legacy baseline; do not merge Format 2 changes into `ios16` |
 
 > **Evidence boundary**: Source presence, host test PASS, macOS CI compilation, zero-stub prelink, offline verification, and flashing are distinct stages. None of them substitutes for on-device hardware qualification of the specific revision. Historical iOS 27 or older iOS 18 device results do not qualify newer revisions.
 
-## Current Baseline Snapshot (`a-track-ios18` @ `6e93e6f`)
+## Baseline Snapshot (`a-track-ios18` @ `6e93e6f`) and 16K Migration
+
+> The snapshot below records the inherited `a-track-ios18` / Bitrise `#16` baseline. Its build and flash evidence belongs to the 4 KiB CPU configuration; the `16k` branch changes the CPU page-size config to 16 KiB and has not yet been built or device-qualified.
 
 - **XNU patch stack**: 137 ordered patches (`patches/xnu-11417/series`), `prelink` requirement: `0 unresolved closure references; 0 stubbed functions`.
-- **Page size & memory**: Explicit `[arch] page_size = 4096` (never 16 KiB); 8 GiB software DRAM window (`0x8c0004000`, `0x200000000`) inside the SM8550 12 GiB high bank.
+- **Page size & memory**: Native 16 KiB CPU pages (`[arch] page_size = 16384`, `CONFIG_XNU_ARM64_16K_PAGES=y`, `CONFIG_XNU_NATIVE_CS_HASH_CACHE=n`) with 4 KiB GPU/peripheral SMMU (`ArmSmmu4K`); 8 GiB software DRAM window (`0x8c0004000`, `0x200000000`) inside the SM8550 12 GiB high bank.
 - **Dual-system partition layout**:
   - Android remains untouched on `boot_a`, `super`, `recovery_*`, and Android `userdata`.
   - iOS uses `boot_b` (192 MiB Android v3 boot container: BootShim + UEFI FD + payload ramdisk), `cust` (2 GiB: 2032 MiB 4 KiB FAT32 `NUWAESP` + 16 MiB raw SHLOG001 tail), and `unixnu` (~114 GiB SHNGROOT v2 + SHNGDATA; referenced in `board.toml [userdata]` LBA `31946752..61850618` — **not** Android `userdata`).

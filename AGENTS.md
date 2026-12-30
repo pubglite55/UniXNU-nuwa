@@ -1,8 +1,8 @@
 # Agent instructions
 
-This repository (`a-track-ios18` branch) owns Xiaomi 13 Pro (`nuwa`, SM8550, 4 KiB pages) board configuration, peripherals, firmware selection, partition layout, and packaging for Format 2. The default profile is `ios-18.6.2-22G100` (`iPhone14,3` / `D64AP`, defconfig `nuwa_ios18_defconfig`); `ios-27.0.1-24A446` (`iPhone17,2` / `D94AP`, defconfig `nuwa_ios27_defconfig`) stays available through `[os_overrides."ios-27.0.1-24A446"]`. Shared SM8550 resources belong to `UniXNU-sm8550-common`. Common tools and OS profiles belong to `UniXNU`.
+This repository (`16k` branch) owns Xiaomi 13 Pro (`nuwa`, SM8550, 16 KiB CPU pages) board configuration, peripherals, firmware selection, partition layout, and packaging for Format 2. The default profile is `ios-18.6.2-22G100` (`iPhone14,3` / `D64AP`, defconfig `nuwa_ios18_defconfig`); `ios-27.0.1-24A446` (`iPhone17,2` / `D94AP`, defconfig `nuwa_ios27_defconfig`) stays available through `[os_overrides."ios-27.0.1-24A446"]`. Shared SM8550 resources belong to `UniXNU-sm8550-common`. Common tools and OS profiles belong to `UniXNU`.
 
-`board.toml` sets `[arch] page_size = 4096`. nuwa is a 4 KiB CPU port; never select 16 KiB pages or the `*_16k` packaging options.
+`board.toml` sets `[arch] page_size = 16384` with `CONFIG_XNU_ARM64_16K_PAGES=y` and `CONFIG_XNU_NATIVE_CS_HASH_CACHE=n` (16 KiB CPU + 4 KiB GPU/peripheral SMMU hybrid, same as sheng). The 4 KiB CPU baseline stays on `a-track-ios18`.
 
 Read before editing:
 - [Porting](https://unixnu.com/porting/), [Device repositories](https://unixnu.com/porting/device-repository), [Components](https://unixnu.com/reference/components)

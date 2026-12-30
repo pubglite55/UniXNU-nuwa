@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 pubglite55
-"""Static checks for board.toml boot-argument budgets, the 4 KiB page guard and iOS 27 override alignment.
+"""Static checks for board.toml boot-argument budgets, the 16 KiB CPU page guard and iOS 27 override alignment.
 
 Verifies the 22G100 default kernel_args/extra_entries stay within the 1000 B command-line budget. The 12
 offline-* switches (290 B) moved into PE_builtin_boot_args, so the default command line is 714 B and
@@ -35,7 +35,7 @@ def main():
     text = (ROOT / 'board.toml').read_text(encoding='utf-8')
     board = tomllib.loads(text)
     arch_page = board.get('arch', {}).get('page_size')
-    require(arch_page == 4096, f'[arch] page_size must be the explicit 4 KiB guard, got {arch_page!r}')
+    require(arch_page == 16384, f'[arch] page_size must be the native 16 KiB CPU page size, got {arch_page!r}')
     base_args = board['payload']['kernel_args']
     base_cmdline = ' '.join(base_args)
     require(len(base_cmdline) == 712, f'22G100 default kernel_args changed: {len(base_cmdline)} != 712 B')

@@ -29,7 +29,7 @@ DarwinBoot 命令行存在 **`< 1000 B`** 的硬上限。项目采用**双层参
 
 ### 2.1 内核与 XnuPrelink 流程
 
-- **内核配置**：`configs/nuwa_ios18_defconfig` + `arch:configs/common.config` + `os:configs/ios.config`；`[arch] page_size = 4096`（`nuwa` 绝不能运行 16 KiB CPU 页）。
+- **内核配置**：`configs/nuwa_ios18_defconfig` + `arch:configs/common.config` + `os:configs/ios.config`；`[arch] page_size = 16384`（`CONFIG_XNU_ARM64_16K_PAGES=y`，`CONFIG_XNU_NATIVE_CS_HASH_CACHE=n`；16 KiB CPU + 4 KiB GPU/外设 SMMU 混合）。
 - **XNU 补丁栈**：`patches/xnu-11417/series` 共 **137 个**有序补丁（全列表见 `#16` `package.manifest.json`），所有开发期钩子遵循 `#if DEVELOPMENT || DEBUG` 守卫。
 - **核心归档脚本**：`scripts/build-nuwa-legacy-display-27.py`（历史文件名，实际同时支持 22G100 与 24A446）编译并打包 `libNativeLegacyDisplay.late.a`，并按需校验每个类的 vtable PAC diversity（`NativeLegacyDisplay`、`NativeHidInput`、`NuwaSensorHid`、`QcomDwc3Xdci/Xhci`）及 22G100 符号唯一性。
 - **Prelink 门禁**：`XnuPrelink`（`0ac4483f` + `patches/xnuprelink/0001`）生成 `kernel.macho`（`#16` 为 `95,059,968 B`），必须满足：
