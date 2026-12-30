@@ -221,7 +221,7 @@ workflows:
                 echo "runner hw: ncpu=${NCPU} physicalcpu=${PCPU} memsize=${MEM_BYTES} (${MEM_GIB} GiB) arch=${ARCH_TAG}"
                 echo "effective concurrency: JOBS=${EFF_JOBS} LTO_JOBS=${EFF_LTO_JOBS} CARGO_BUILD_JOBS=${EFF_CARGO_JOBS} UNIXNU_IPSW_JOBS=${EFF_IPSW_JOBS}"
                 echo "profile: OS_PROFILE=${OS_PROFILE} DEFCONFIG_STEM=${DEFCONFIG_STEM} RUNTIME_TARGET=${RUNTIME_TARGET} BUILD_USERDATA=${BUILD_USERDATA}"
-                echo "flags: NUWA_BASEBAND=${NUWA_BASEBAND:-true} NUWA_REDWOOD_NACD=${NUWA_REDWOOD_NACD:-true} NUWA_USB_DEBUG=${NUWA_USB_DEBUG:-false} NUWA_RUN_HOST_TESTS=${NUWA_RUN_HOST_TESTS:-false}"
+                echo "flags: NUWA_BASEBAND=${NUWA_BASEBAND:-true} NUWA_BASEBAND_DATA=${NUWA_BASEBAND_DATA:-false} NUWA_REDWOOD_NACD=${NUWA_REDWOOD_NACD:-true} NUWA_USB_DEBUG=${NUWA_USB_DEBUG:-false} NUWA_RUN_HOST_TESTS=${NUWA_RUN_HOST_TESTS:-false}"
 
                 envman add --key OS_PROFILE --value "$OS_PROFILE"
                 envman add --key DEFCONFIG_STEM --value "$DEFCONFIG_STEM"
@@ -805,6 +805,33 @@ workflows:
                 print(f'baseband enabled: kernel_args={len(cmdline)}/1000 B')
                 if len(cmdline) >= 1000:
                     raise SystemExit(f'kernel_args too long with baseband: {len(cmdline)} >= 1000')
+                PY
+                fi
+
+                if [ "${NUWA_BASEBAND:-true}" = "true" ] && [ "${NUWA_BASEBAND_DATA:-false}" = "true" ]; then
+                  python3 - <<'PY'
+                import pathlib, tomllib
+                p = pathlib.Path('board.toml')
+                text = p.read_text()
+                anchor = '  "baseband=1",\n'
+                if text.count(anchor) != 1:
+                    raise SystemExit(f'Expected exactly one baseband=1 kernel_args entry, found {text.count(anchor)}')
+                if '  "baseband-data=1",\n' in text:
+                    raise SystemExit('baseband-data=1 already present in board.toml')
+                updated = text.replace(anchor, anchor + '  "baseband-data=1",\n', 1)
+                board = tomllib.loads(updated)
+                args = board['payload']['kernel_args']
+                if args.count('baseband-data=1') != 1 or args.count('baseband=1') != 1:
+                    raise SystemExit(f'baseband-data rewrite missed the default kernel_args: {args}')
+                for name, override in board.get('os_overrides', {}).items():
+                    override_args = override.get('payload', {}).get('kernel_args', [])
+                    if 'baseband-data=1' in override_args:
+                        raise SystemExit(f'baseband-data rewrite leaked into os override {name}')
+                p.write_text(updated)
+                cmdline = ' '.join(args)
+                print(f'baseband-data enabled: kernel_args={len(cmdline)}/1000 B')
+                if len(cmdline) >= 1000:
+                    raise SystemExit(f'kernel_args too long with baseband-data: {len(cmdline)} >= 1000')
                 PY
                 fi
 

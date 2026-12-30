@@ -191,6 +191,10 @@ def main():
                    "NUWA_CELLULAR_AGENT_BIN:", "inputs.baseband == true"):
         if needle not in workflow:
             raise SystemExit(f"package.yml missing cellular CI integration or Stage 1B gate {needle}")
+    bitrise = (ROOT / "bitrise.yml").read_text(encoding="utf-8")
+    for needle in ("NUWA_BASEBAND_DATA", "baseband-data=1"):
+        if needle not in bitrise:
+            raise SystemExit(f"bitrise.yml missing baseband-data opt-in wiring: {needle}")
     legacy = (PKG / "LegacyDisplayProbe.cpp").read_text(encoding="utf-8")
     if "nuwa_baseband_probe" not in legacy or "if (nuwa_baseband_probe) nuwa_baseband_probe();" not in legacy:
         raise SystemExit("LegacyDisplayProbe.cpp does not call the weak nuwa_baseband_probe hook")
