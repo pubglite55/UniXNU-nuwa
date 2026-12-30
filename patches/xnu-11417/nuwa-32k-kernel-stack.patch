@@ -6,18 +6,18 @@ diff --git a/osfmk/mach/arm/vm_param.h b/osfmk/mach/arm/vm_param.h
   */
  #ifndef KERNEL_STACK_MULTIPLIER
 +/*
-+ * A native 4 KiB-page DEVELOPMENT/DEBUG kernel defaults to 32 KiB (8 pages)
-+ * kernel stacks so deep mountroot/APFS/UFS chains (~15.7 KiB on 16 KiB
-+ * stacks) have headroom. KERNEL_STACK_SIZE is also the compile-time bound
-+ * used by CHECK_KERNEL_STACK (genassym.c/locore.s) and sleh_invalid_stack
-+ * (sleh.c), so all of them stay in sync with stack_init()'s default.
-+ * RELEASE keeps the 16 KiB default.
++ * A DEVELOPMENT/DEBUG kernel defaults to 32 KiB kernel stacks (8 pages on a
++ * 4 KiB kernel, 2 pages on a 16 KiB kernel) so deep mountroot/APFS/UFS chains
++ * (~15.7 KiB on 16 KiB stacks) have headroom. KERNEL_STACK_SIZE is also the
++ * compile-time bound used by CHECK_KERNEL_STACK (genassym.c/locore.s) and
++ * sleh_invalid_stack (sleh.c), so all of them stay in sync with stack_init()'s
++ * default. RELEASE keeps the 16 KiB default.
 + */
-+#if (DEVELOPMENT || DEBUG) && !__ARM_16K_PG__
++#if (DEVELOPMENT || DEBUG)
 +#define KERNEL_STACK_MULTIPLIER (2)
 +#else
  #define KERNEL_STACK_MULTIPLIER (1)
-+#endif /* (DEVELOPMENT || DEBUG) && !__ARM_16K_PG__ */
++#endif /* (DEVELOPMENT || DEBUG) */
  #endif /* KERNEL_STACK_MULTIPLIER */
  # define KERNEL_STACK_SIZE      (4*4096*KERNEL_STACK_MULTIPLIER)
  #endif /* XNU_KERNEL_PRIVATE */
