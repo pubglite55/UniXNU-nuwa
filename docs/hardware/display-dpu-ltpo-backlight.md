@@ -74,13 +74,15 @@
 
 ---
 
-### 6.1 原生息屏显示（AOD）评估 · 2026-12-30
+### 6.1 原生息屏显示（AOD）实现 · 2026-12-30（宿主通过，待实机验证）
 
-**未适配，保留关闭。** #25（`d7579d0`）使用 D64AP，实机 SpringBoard 报告 `dsao:NO`。`patches/nativemetal/0002-…backlight.patch` 将 CoreBrightness 的 `CBAODState.isAODSupported` 和 `CBAODModule.aodEnabled` 置为否，以避免灭屏后亮度停止下发。这不是原生 AOD 实现。以上 #16 表格仍是历史记录。
+**已实现并接入系统状态机；宿主门禁通过，实机未验证。**
 
-- `NuwaPanelCore.h` 与 `NuwaPanelProbe.cpp` 实现常规 60/120 Hz、DCS 休眠与唤醒。短暂 DBV=0 的预唤醒不是 DOZE；不能用保持 60 Hz 低亮替代。
-- 启用前须核对 M2 对应面板版本的 LP/DOZE 进入、低频保持、亮度与退出时序，验证异常回睡、TE 恢复、触摸与正常亮度恢复。还需与系统锁屏低功耗状态、遮挡、温控、低电量及防烧屏策略联调，测量对比关屏待机的功耗与误唤醒。
-- 验收时分别测试普通灭屏与平台深睡。无盖板模式的 `ShengSleep.cpp` 只允许电源键唤醒，FTM5 普通灭屏 FIFO 轮询不等于深睡手势中断。
+- 面板侧：`NuwaPanelCore.h` 新增从手机 Android DTBO（`m2_38_0c_0a_dsc_cmd`，`timing@wqhd_120hz_index_01`）逐字节复制的真 doze-LBM 表：`kDozeLbmEnter`（57 B，6 条 DCS，含 `51 07 0A` 过渡 DBV、`BB 31`/`F7 0F`/`53 24` 低功耗设置）与 `kDozeLbmExit`（141 B，13 条 DCS，即 `mi,mdss-dsi-doze-lbm-nolp-command`，退出并恢复 16-pulse EM），AOD 亮度 `kDozeLbmDbv = 0x14`（20，≈5 nit，来自 `mi,doze-lbm-dbv-level`）。这些表只在面板已唤醒时可用，与常规 60/120 Hz 时序表互不替代。
+- 内核侧：`NuwaPanelProbe.cpp` 新增 `nuwa_panel_aod_enter()` / `nuwa_panel_aod_exit(restore)`（`gDsiLock` 串行、失败回退到退出表；AOD 期间忽略普通亮度写，真灭屏仍走 `0x51 0` + `0x28` + `0x10`）；`AppleARMBacklight.cpp` 解析启动参数 `nuwa-aod`（默认 1）与 `nuwa-aod-dbv`（默认 20），发布 `nuwa-aod-enabled`，新增 IOKit 属性 `fuxi-aod-state`（CBAODState 0..4）驱动进入/退出并保留/恢复 `gLastLit`。
+- 用户侧：`patches/nativemetal/0002-…backlight.patch` 的 `NuwaIos18Compat.mm` 在 `nuwa-aod-enabled=1` 时把 `CBAODState.isAODSupported` / `CBAODModule.aodEnabled` 改为 YES，写入 BLSH 的 `com.apple.BacklightServices` 两个 override（`deviceSupportsAlwaysOnOverride`、`deviceSupportsAlwaysOnFlipbookOverride`）与 `CBSupportsAlwaysOnOverride`，并 hook `CBAODState setAODState:` / `setAODStateExternal:` 转发到 `fuxi-aod-state`；`nuwa-aod=0` 恢复旧的强制关闭行为。
+- 尚未验证：iOS 18 的实际 AOD 状态机（BLSH `dsao`、SpringBoard 锁屏常显界面、1 Hz 刷新）、低功耗实际功耗、误唤醒、烧屏与温控策略；AOD 期间仍按 120 Hz 时序工作（未切 1/10 Hz timing 表）。宿主：`nuwa_panel_vblank_host` 215 项、`check-nuwa-backlight-host` 16951 项、`check-nativemetal-migration` 11 补丁均 PASS。
+- 启用前仍须实测：AOD 进入/退出后 TE 与亮度恢复、触摸与正常唤醒、普通灭屏与平台深睡（无盖板模式的 `ShengSleep.cpp` 只允许电源键唤醒）、以及 5 nit 下的功耗与防烧屏。
 
 ## 7. 诊断观测项
 

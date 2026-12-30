@@ -31,6 +31,7 @@
 #include "LidClamshell.h"
 #include "NuwaBacklightMath.h"
 #include "NuwaBacklightCurve.h"
+#include "NuwaPanelCore.h"
 #if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
 #include <IOKit/IOMessage.h>
 #include <IOKit/pwr_mgt/RootDomain.h>
@@ -52,6 +53,8 @@ extern "C" int nuwa_panel_sleep(void) __attribute__((weak_import));
 extern "C" int nuwa_panel_wake(void) __attribute__((weak_import));
 extern "C" int nuwa_panel_prewake(void) __attribute__((weak_import));
 extern "C" bool nuwa_panel_is_sleeping(void) __attribute__((weak_import));
+extern "C" int nuwa_panel_aod_enter(void) __attribute__((weak_import));
+extern "C" int nuwa_panel_aod_exit(uint32_t) __attribute__((weak_import));
 extern "C" uint64_t mach_continuous_time(void);
 extern "C" void nuwa_cpufreq_display_power(bool on);
 extern "C" void nuwa_gpu_display_power(bool on);
@@ -81,6 +84,12 @@ static const char kFuxiSliderKey[] SHENG_BACKLIGHT_RO_CONST = "fuxi-slider";
 #undef SHENG_BACKLIGHT_RO_CONST
 bool gPanel = false;
 volatile bool gDisplayPowered = true;
+// Native AOD (Samsung E6 M2 doze LBM). gAodEnabled is the nuwa-aod boot argument (default on),
+// gAodDbv the steady AOD DBV (nuwa-aod-dbv, default NuwaPanelCore.h kDozeLbmDbv = 20, ~5 nits),
+// gAodActive is set while the panel is actually in doze-LBM mode.
+volatile uint32_t gAodEnabled = 1;
+volatile uint32_t gAodDbv = nuwa_panel::kDozeLbmDbv;
+volatile uint32_t gAodActive = 0;
 volatile bool gForceSend = false;
 volatile bool gReqScheduled = false;
 volatile uint64_t gSliderAuthorityUntil = 0;
@@ -360,6 +369,41 @@ class ShengBacklight : public IOService {
             if (&nuwa_panel_sleep) (void)nuwa_panel_sleep();
         }
     }
+    // Native AOD state from backboardd's CBAODState hook (fuxi-aod-state). CBAODState enum:
+    // 0 OFF, 1 ON, 2 prepare to enter, 3 entering, 4 exiting.
+    // Enter: the panel switches to Samsung E6 doze-LBM (mi,mdss-dsi-doze-lbm-command) at the
+    // AOD DBV while backlight power stays on; gLastLit is preserved for the exit restore.
+    // Exit: the vendor nolp table returns to normal timing + 16-pulse EM, then the user's
+    // pre-AOD brightness is restored through nuwa_panel_level().
+    void handleAodState(uint32_t state) {
+        if (!gPanel) return;
+        const bool wantOn = (state == 1u || state == 3u);
+        if (wantOn) {
+            if (!__atomic_load_n(&gAodEnabled, __ATOMIC_ACQUIRE) || !nuwa_panel_aod_enter || !nuwa_panel_aod_exit) return;
+            if (__atomic_load_n(&gAodActive, __ATOMIC_ACQUIRE) != 0u) return;
+            if (!__atomic_load_n(&gDisplayPowered, __ATOMIC_ACQUIRE)) return;
+            const int rc = nuwa_panel_aod_enter();
+            if (rc == 0) {
+                const uint32_t dbv = __atomic_load_n(&gAodDbv, __ATOMIC_ACQUIRE);
+                __atomic_store_n(&gAodActive, 1u, __ATOMIC_RELEASE);
+                lastSent = dbv;
+                native_backlight_stats[2] = (int32_t)dbv;
+                IOLog("nuwa-aod: CBAODState=%u enter LBM dbv=%u\n", state, dbv);
+            } else {
+                IOLog("nuwa-aod: CBAODState=%u enter failed rc=%d (panel stays normal)\n", state, rc);
+            }
+            return;
+        }
+        if (state == 0u || state == 4u) {
+            if (__atomic_exchange_n(&gAodActive, 0u, __ATOMIC_ACQ_REL) == 0u) return;
+            uint32_t restore = __atomic_load_n(&gLastLit, __ATOMIC_ACQUIRE);
+            if (restore < kPanelMinLevel) restore = kPanelDefaultLevel;
+            restore = nuwa_bl_curve_map(restore, gCurveMode);
+            const int rc = nuwa_panel_aod_exit ? nuwa_panel_aod_exit(restore) : -1;
+            IOLog("nuwa-aod: CBAODState=%u exit rc=%d restore=%u\n", state, rc, restore);
+            lastSent = restore; /* aod_exit already re-applied restore through nuwa_panel_level() */
+        }
+    }
     // Display power transitions from backboardd's CoreBrightness hook (fuxi-display-power): keep the fuxi semantics —
     // OFF hands brightness to dark only after the display is truly off and arms a delayed CPU/GPU downclock; ON restores
     // gLastLit with a forced DCS write even when the value matches lastSent.
@@ -376,6 +420,11 @@ class ShengBacklight : public IOService {
             if (&nuwa_sensors_display_power) nuwa_sensors_display_power(1);
             uint32_t restore = __atomic_load_n(&gLastLit, __ATOMIC_ACQUIRE);
             if (restore < kPanelMinLevel) restore = kPanelDefaultLevel;
+            if (__atomic_exchange_n(&gAodActive, 0u, __ATOMIC_ACQ_REL) != 0u && nuwa_panel_aod_exit) {
+                // Waking straight out of AOD (a missed CBAODState exiting): leave the panel's
+                // doze-LBM mode before the normal brightness path runs.
+                (void)nuwa_panel_aod_exit(nuwa_bl_curve_map(restore, gCurveMode));
+            }
             if (!wasOn || !__atomic_load_n(&gDisplayOnTs, __ATOMIC_ACQUIRE)) {
                 const uint64_t wakeTs = mach_continuous_time();
                 __atomic_store_n(&gDisplayOnTs, wakeTs, __ATOMIC_RELEASE);
@@ -387,6 +436,7 @@ class ShengBacklight : public IOService {
             __atomic_store_n(&gReqScheduled, true, __ATOMIC_RELEASE);
             if (request) request->setTimeoutUS(1);
         } else {
+            __atomic_store_n(&gAodActive, 0u, __ATOMIC_RELEASE);
             if (wasOn && &nuwa_sensors_display_power) nuwa_sensors_display_power(0);
             if (sleepPower) sleepPower->setTimeoutMS(kSleepPowerDelayMs);
             const uint32_t fadeMs = wasOn ? kDisplayOffFadeMs : 0u;
@@ -398,6 +448,15 @@ class ShengBacklight : public IOService {
     }
     void setLevel(uint32_t value) {
         if (gPanel) {
+            if (__atomic_load_n(&gAodActive, __ATOMIC_ACQUIRE) != 0u) {
+                if (value != 0u) {
+                    // Keep the panel in Samsung E6 doze-LBM at the AOD DBV; the normal slider must
+                    // not overwrite it until nuwa_panel_aod_exit() restores the pre-AOD brightness.
+                    return;
+                }
+                // A real display-off request from AOD: fall through to the normal sleep path.
+                __atomic_store_n(&gAodActive, 0u, __ATOMIC_RELEASE);
+            }
             const bool powered = __atomic_load_n(&gDisplayPowered, __ATOMIC_ACQUIRE);
             value = (!value && !powered) ? 0u : (value < kPanelMinLevel ? kPanelMinLevel : value > kPanelMaxLevel ? kPanelMaxLevel : value);
             // Apply perceptual brightness curve (default gamma 2.2, nuwa-bl-curve=0 for linear)
@@ -624,6 +683,16 @@ public:
         unsigned rawCurve = NUWA_BL_CURVE_DEFAULT;
         PE_parse_boot_argn("nuwa-bl-curve", &rawCurve, sizeof rawCurve);
         gCurveMode = nuwa_bl_curve_sanitize_mode(rawCurve);
+        // Native AOD (Samsung E6 M2 doze LBM). nuwa-aod=0 keeps the old force-off behaviour;
+        // nuwa-aod-dbv overrides the AOD DBV (default kDozeLbmDbv = 20, ~5 nits).
+        uint32_t aodEnable = 1, aodDbv = nuwa_panel::kDozeLbmDbv;
+        PE_parse_boot_argn("nuwa-aod", &aodEnable, sizeof aodEnable);
+        PE_parse_boot_argn("nuwa-aod-dbv", &aodDbv, sizeof aodDbv);
+        if (aodDbv < kPanelMinLevel) aodDbv = kPanelMinLevel;
+        if (aodDbv > kPanelMaxLevel) aodDbv = kPanelMaxLevel;
+        __atomic_store_n(&gAodEnabled, aodEnable != 0 ? 1u : 0u, __ATOMIC_RELEASE);
+        __atomic_store_n(&gAodDbv, aodDbv, __ATOMIC_RELEASE);
+        setProperty("nuwa-aod-enabled", (unsigned long long)gAodEnabled, 32);
         loop = IOWorkLoop::workLoop();
         fade = IOTimerEventSource::timerEventSource(this, &ShengBacklight::fadeStep);
         request = IOTimerEventSource::timerEventSource(this, &ShengBacklight::requestFired);
@@ -702,6 +771,11 @@ public:
         OSDictionary *dictionary = OSDynamicCast(OSDictionary, properties);
         if (!dictionary) return kIOReturnBadArgument;
         if (gPanel) {
+            OSNumber *aodState = OSDynamicCast(OSNumber, dictionary->getObject("fuxi-aod-state"));
+            if (aodState) {
+                handleAodState(aodState->unsigned32BitValue());
+                return kIOReturnSuccess;
+            }
             OSNumber *power = OSDynamicCast(OSNumber, dictionary->getObject(kFuxiDisplayPowerKey));
             if (!power) power = OSDynamicCast(OSNumber, dictionary->getObject(kNuwaDisplayPowerKey));
             if (power) {

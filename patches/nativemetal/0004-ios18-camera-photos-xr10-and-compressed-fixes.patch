@@ -456,7 +456,7 @@ diff --git a/objc/NativeAdrenoMetalV2/NuwaIos18Compat.mm b/objc/NativeAdrenoMeta
 index 983cd3b..699991b 100644
 --- a/objc/NativeAdrenoMetalV2/NuwaIos18Compat.mm
 +++ b/objc/NativeAdrenoMetalV2/NuwaIos18Compat.mm
-@@ -1223,6 +1223,452 @@ static void *nuwaScanoutWorker(void *rawArg) {
+@@ -1299,6 +1299,452 @@ static void *nuwaScanoutWorker(void *rawArg) {
      return nullptr;
  }
  

@@ -261,6 +261,43 @@ inline constexpr DcsCmd kManual60[] = {
     {0x39, 3, {0xF0, 0xA5, 0xA5}},
 };
 
+// Samsung E6 M2 genuine AOD low-power ("doze LBM") sequences, copied byte-for-byte from the
+// phone's Android DTBO (m2_38_0c_0a_dsc_cmd, timing@wqhd_120hz_index_01):
+//   mi,mdss-dsi-doze-lbm-command       (57 B, 6 DCS commands)
+//   mi,mdss-dsi-doze-lbm-nolp-command  (141 B, 13 DCS commands)
+// The 0x51 0x07 0x0A write is mi,normal-to-aod-doze-51reg-update-value (0x70A) and the
+// steady AOD brightness is mi,doze-lbm-dbv-level = 0x14 (20, ~5 nits). The exit table
+// also restores the 16-pulse EM pattern for low DBV. Do not alias these with the normal
+// 120Hz timing tables above; they are only valid while the panel is already awake.
+constexpr uint32_t kNormalToAodTransitionDbv = 0x70Au;
+constexpr uint32_t kDozeLbmDbv = 0x14u;
+constexpr uint32_t kDozeHbmDbv = 0xF5u;
+
+inline constexpr DcsCmd kDozeLbmEnter[] = {
+    {0x39u, 3u, {0x51u, 0x07u, 0x0Au}},
+    {0x39u, 3u, {0xF0u, 0x5Au, 0x5Au}},
+    {0x39u, 2u, {0xBBu, 0x31u}},
+    {0x39u, 2u, {0xF7u, 0x0Fu}},
+    {0x39u, 2u, {0x53u, 0x24u}},
+    {0x39u, 3u, {0x51u, 0x00u, 0xF6u}},
+};
+
+inline constexpr DcsCmd kDozeLbmExit[] = {
+    {0x39u, 2u, {0x53u, 0x20u}},
+    {0x39u, 3u, {0x51u, 0x00u, 0x14u}},
+    {0x39u, 3u, {0xF0u, 0x5Au, 0x5Au}},
+    {0x39u, 4u, {0xB0u, 0x03u, 0x37u, 0x65u}},
+    {0x15u, 2u, {0x65u, 0x04u}},
+    {0x39u, 3u, {0xBDu, 0x21u, 0x8Fu}},
+    {0x39u, 4u, {0xB0u, 0x00u, 0x21u, 0xBDu}},
+    {0x39u, 15u, {0xBDu, 0x10u, 0x00u, 0x20u, 0x00u, 0x30u, 0x00u, 0x40u, 0x00u, 0x05u, 0x00u, 0x70u, 0x00u, 0xB0u, 0x00u}},
+    {0x39u, 4u, {0xB0u, 0x00u, 0x0Cu, 0x63u}},
+    {0x39u, 2u, {0x63u, 0x20u}},
+    {0x39u, 3u, {0xBDu, 0x21u, 0x8Fu}},
+    {0x15u, 2u, {0xF7u, 0x0Fu}},
+    {0x39u, 3u, {0xF0u, 0xA5u, 0xA5u}},
+};
+
 // nuwa-sm8550-sde-display-mtp.dtsi mi,panel-1920pwm-dbv-threshold = <328> (80 nit):
 // below this DBV the panel uses the 16-pulse gamma / 1920 Hz PWM path, so peak refresh is
 // gated down to 60Hz to avoid low-brightness flicker (matches FrameworkResOverlayNuwa).

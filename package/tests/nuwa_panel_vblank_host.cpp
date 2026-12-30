@@ -214,12 +214,53 @@ static void test_dsi_int_w1c(void)
     CHECK((dsiIntW1cAck(withError) & kDsiIntStatusBits) == (kDsiIntError | kDsiIntDmaDone));
 }
 
+static void test_aod_sequences(void)
+{
+    using namespace nuwa_panel;
+    constexpr size_t kEnterCount = sizeof(kDozeLbmEnter) / sizeof(kDozeLbmEnter[0]);
+    constexpr size_t kExitCount = sizeof(kDozeLbmExit) / sizeof(kDozeLbmExit[0]);
+    CHECK(kEnterCount == 6u);
+    CHECK(kExitCount == 13u);
+    CHECK(kDozeLbmDbv == 0x14u);
+    CHECK(kDozeLbmDbv >= kPanelMinLevel && kDozeLbmDbv <= kPanelMaxLevel);
+    CHECK(sanitizeDbv(kDozeLbmDbv) == kDozeLbmDbv);
+    CHECK(kNormalToAodTransitionDbv == 0x70Au);
+    CHECK(kDozeHbmDbv == 0xF5u);
+
+    // Enter table is the DTBO mi,mdss-dsi-doze-lbm-command: 0x51 07 0A transition write,
+    // BB 31 / F7 0F / 53 24 low-power setup, 0x51 00 F6 final DBV.
+    CHECK(kDozeLbmEnter[0].dt == 0x39u && kDozeLbmEnter[0].len == 3u);
+    CHECK(kDozeLbmEnter[0].data[0] == 0x51u && kDozeLbmEnter[0].data[1] == 0x07u && kDozeLbmEnter[0].data[2] == 0x0Au);
+    CHECK(kDozeLbmEnter[1].data[0] == 0xF0u && kDozeLbmEnter[1].data[1] == 0x5Au && kDozeLbmEnter[1].data[2] == 0x5Au);
+    CHECK(kDozeLbmEnter[2].data[0] == 0xBBu && kDozeLbmEnter[2].data[1] == 0x31u);
+    CHECK(kDozeLbmEnter[3].data[0] == 0xF7u && kDozeLbmEnter[3].data[1] == 0x0Fu);
+    CHECK(kDozeLbmEnter[4].data[0] == 0x53u && kDozeLbmEnter[4].data[1] == 0x24u);
+    CHECK(kDozeLbmEnter[5].data[0] == 0x51u && kDozeLbmEnter[5].data[1] == 0x00u && kDozeLbmEnter[5].data[2] == 0xF6u);
+
+    // Exit table is the DTBO mi,mdss-dsi-doze-lbm-nolp-command (141 B): WRCTRLD 0x20,
+    // DBV 0x14, the 16-pulse BD 10 00 20 ... pattern and the closing F0 A5 A5.
+    CHECK(kDozeLbmExit[0].data[0] == 0x53u && kDozeLbmExit[0].data[1] == 0x20u);
+    CHECK(kDozeLbmExit[1].data[0] == 0x51u && kDozeLbmExit[1].data[1] == 0x00u && kDozeLbmExit[1].data[2] == 0x14u);
+    CHECK(kDozeLbmExit[7].len == 15u && kDozeLbmExit[7].data[0] == 0xBDu && kDozeLbmExit[7].data[1] == 0x10u);
+    CHECK(kDozeLbmExit[12].data[0] == 0xF0u && kDozeLbmExit[12].data[1] == 0xA5u && kDozeLbmExit[12].data[2] == 0xA5u);
+
+    // Every AOD command must encode into the DSI TPG FIFO word limit used by sendSequence.
+    uint32_t words[8] = {};
+    for (size_t i = 0; i < kEnterCount; ++i) CHECK(packDcsWords(kDozeLbmEnter[i], words, 8u) >= 1u);
+    for (size_t i = 0; i < kExitCount; ++i) CHECK(packDcsWords(kDozeLbmExit[i], words, 8u) >= 1u);
+    // The 0x51 0x14 AOD brightness command itself is a normal 3-byte 0x39 write.
+    const DcsCmd aodDbv = makeBrightnessCmd(kDozeLbmDbv);
+    CHECK(aodDbv.dt == 0x39u && aodDbv.len == 3u && aodDbv.data[0] == 0x51u && aodDbv.data[1] == 0x00u &&
+          aodDbv.data[2] == 0x14u);
+}
+
 int main(void)
 {
     test_registers();
     test_irq_helpers();
     test_dcs_standby();
     test_dsi_int_w1c();
+    test_aod_sequences();
     std::printf("PASS: nuwa_panel_vblank_host (%u checks)\n", checks);
     return 0;
 }

@@ -30,6 +30,7 @@ static const char kVblankAttachLog[] NUWA_PANEL_CONST = "nuwa-vblank: attached G
 static const char kVblankNonMdpLog[] NUWA_PANEL_CONST = "nuwa-vblank: non-MDP MDSS IRQ pending (0x%x), skipping SPI %u attach\n";
 static const char kPanelSleepLog[] NUWA_PANEL_CONST = "nuwa-panel: DSI 0x28+0x10 standby enter rc=%d\n";
 static const char kPanelWakeLog[] NUWA_PANEL_CONST = "nuwa-panel: wake#%u dark=%u try=%u st=%u rc=%d dt=%ums\n";
+static const char kPanelAodLog[] NUWA_PANEL_CONST = "nuwa-panel: aod-%s rc=%d dbv=%u\n";
 
 // Layout:
 //   [0] stage (0 off, 1 surveyed, 2 DCS sent, 3 TE sync adjusted; negative: -1 map fail, -2 DSI0 off, -3 timeout)
@@ -236,6 +237,7 @@ volatile uint64_t gLastVblankAbs = 0;
 void (*volatile gVblankCb)(void *) = nullptr;
 void *volatile gVblankCtx = nullptr;
 volatile uint32_t gPanelSleeping = 0;
+volatile uint32_t gPanelAod = 0; /* Samsung E6 doze-LBM AOD active (panel awake, low-power mode) */
 volatile uint32_t gFixTeApplied = 0;
 int gEm16PulseState = -1; /* protected by gDsiLock: -1 unknown, 0 = 3-pulse, 1 = 16-pulse */
 volatile uint32_t gRequestedPanelMode = 0; /* nuwa-panel-hz after vsync gate; retried until applied */
@@ -456,6 +458,7 @@ int panelSleepLocked() {
         nuwa_panel_stats[26] = 0u;
         __atomic_store_n(&gFixTeApplied, 0u, __ATOMIC_RELEASE);
         gEm16PulseState = -1;
+        __atomic_store_n(&gPanelAod, 0u, __ATOMIC_RELEASE);
         __atomic_store_n(&gPanelSleeping, 1u, __ATOMIC_RELEASE);
         if (&nuwa_touch_on_display_sleep) nuwa_touch_on_display_sleep();
     }
@@ -564,6 +567,7 @@ int panelWakeLocked(uint32_t levelHint, bool keepDark) {
                 nuwa_panel_stats[26] = 0u;
             }
             __atomic_store_n(&gPanelSleeping, 0u, __ATOMIC_RELEASE);
+            __atomic_store_n(&gPanelAod, 0u, __ATOMIC_RELEASE);
             __atomic_store_n(&gVblankSuspended, 0u, __ATOMIC_RELEASE);
             if (__atomic_load_n(&gVblankEnabled, __ATOMIC_ACQUIRE) != 0u) {
                 if (gIntf1) mmioWr(gIntf1, nuwa_panel::kIntf1TearIntrClear, nuwa_panel::kIntf1TearRdPtrBit);
@@ -597,6 +601,13 @@ extern "C" int nuwa_panel_level(uint32_t level) {
     const uint32_t clamped = nuwa_panel::sanitizeDbv(level);
     ensureIntf1Map();
     IOLockLock(gDsiLock);
+    if (clamped != 0u && __atomic_load_n(&gPanelAod, __ATOMIC_ACQUIRE) != 0u) {
+        // Native AOD active: the panel is in Samsung E6 doze-LBM low-power mode at
+        // kDozeLbmDbv. AppleARMBacklight owns the AOD exit restore; keep the panel here
+        // until nuwa_panel_aod_exit() (or a real sleep) arrives.
+        IOLockUnlock(gDsiLock);
+        return 0;
+    }
     if (clamped == 0u) {
         const int rc = panelSleepLocked();
         IOLockUnlock(gDsiLock);
@@ -714,6 +725,67 @@ extern "C" int nuwa_panel_wake(void) {
     IOLockLock(gDsiLock);
     const int rc = panelWakeLocked(gLastLevel != 0xffffffffu ? gLastLevel : nuwa_panel::kPanelDefaultLevel, false);
     IOLockUnlock(gDsiLock);
+    return rc;
+}
+
+// Native AOD (Samsung E6 M2 doze LBM, DTBO timing@wqhd_120hz_index_01).
+// Enter: send the 57-byte mi,mdss-dsi-doze-lbm-command table, then program the AOD
+// brightness (mi,doze-lbm-dbv-level = 20, ~5 nits). Refuses while the panel is asleep;
+// on a mid-sequence failure it sends the exit table so the panel is left in normal mode.
+extern "C" int nuwa_panel_aod_enter(void) {
+    const int err = ensureDsi();
+    if (err != 0) return err;
+    IOLockLock(gDsiLock);
+    if (__atomic_load_n(&gPanelSleeping, __ATOMIC_ACQUIRE) != 0u) {
+        IOLockUnlock(gDsiLock);
+        return -2;
+    }
+    if (__atomic_load_n(&gPanelAod, __ATOMIC_ACQUIRE) != 0u) {
+        IOLockUnlock(gDsiLock);
+        return 0;
+    }
+    int rc = sendSequence(gDsi, nuwa_panel::kDozeLbmEnter,
+                          sizeof(nuwa_panel::kDozeLbmEnter) / sizeof(nuwa_panel::kDozeLbmEnter[0])) == 0 ? 0 : -3;
+    if (rc == 0) {
+        const nuwa_panel::DcsCmd dbv = nuwa_panel::makeBrightnessCmd(nuwa_panel::kDozeLbmDbv);
+        rc = sendSequence(gDsi, &dbv, 1) == 0 ? 0 : -3;
+    }
+    if (rc == 0) {
+        __atomic_store_n(&gPanelAod, 1u, __ATOMIC_RELEASE);
+        gLastLevel = nuwa_panel::kDozeLbmDbv;
+        nuwa_panel_stats[26] = nuwa_panel::kDozeLbmDbv;
+    } else {
+        (void)sendSequence(gDsi, nuwa_panel::kDozeLbmExit,
+                           sizeof(nuwa_panel::kDozeLbmExit) / sizeof(nuwa_panel::kDozeLbmExit[0]));
+    }
+    IOLockUnlock(gDsiLock);
+    IOLog(kPanelAodLog, "enter", rc, nuwa_panel::kDozeLbmDbv);
+    return rc;
+}
+
+// Exit: send the 141-byte mi,mdss-dsi-doze-lbm-nolp-command table (which returns the
+// panel to normal mode and restores the 16-pulse EM pattern for low DBV), then re-apply
+// restoreLevel through the normal brightness path (EM16 hysteresis / timing retry).
+extern "C" int nuwa_panel_aod_exit(uint32_t restoreLevel) {
+    const int err = ensureDsi();
+    if (err != 0) return err;
+    ensureIntf1Map();
+    IOLockLock(gDsiLock);
+    if (__atomic_load_n(&gPanelAod, __ATOMIC_ACQUIRE) == 0u) {
+        IOLockUnlock(gDsiLock);
+        return 0;
+    }
+    int rc = sendSequence(gDsi, nuwa_panel::kDozeLbmExit,
+                          sizeof(nuwa_panel::kDozeLbmExit) / sizeof(nuwa_panel::kDozeLbmExit[0])) == 0 ? 0 : -3;
+    if (rc == 0) {
+        __atomic_store_n(&gPanelAod, 0u, __ATOMIC_RELEASE);
+        gEm16PulseState = 1; /* the exit table leaves the 16-pulse EM pattern at DBV 20 */
+        gLastLevel = nuwa_panel::kDozeLbmDbv;
+        nuwa_panel_stats[26] = nuwa_panel::kDozeLbmDbv;
+    }
+    IOLockUnlock(gDsiLock);
+    if (rc == 0 && restoreLevel != 0u) rc = nuwa_panel_level(restoreLevel);
+    IOLog(kPanelAodLog, "exit", rc, restoreLevel);
     return rc;
 }
 

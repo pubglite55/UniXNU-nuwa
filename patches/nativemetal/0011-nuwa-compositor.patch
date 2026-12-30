@@ -1,4 +1,5 @@
 diff --git a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+index 24b13b1..f83757e 100644
 --- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
 +++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
 @@ -15219,6 +15219,8 @@ struct NMV2SingleSampleResolveCopy {
@@ -10,7 +11,7 @@ diff --git a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm b/objc/NativeAdreno
      std::unique_ptr<NMV2BindlessRefStorage[]> _parallelBlRefs;
      uint32_t _vsBufMask;
      uint32_t _vsDirtyBufMask;
-@@ -22655,6 +22657,22 @@ static BOOL nm_v2_cb_has_unsatisfied_event_wait(NMV2CommandBuffer *cb) {
+@@ -22649,6 +22651,22 @@ static BOOL nm_v2_cb_has_unsatisfied_event_wait(NMV2CommandBuffer *cb) {
      return NO;
  }
  
@@ -33,7 +34,7 @@ diff --git a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm b/objc/NativeAdreno
  // D2-P0.2 / #354 #1: Metal allows 4B/8B-aligned constant buffer offsets (e.g. QuartzCore/AppKit
  // sub-allocated uniform rings), while Adreno 740 bindless UBO descriptors require 16B alignment.
  // When `(va & 15) != 0` and the buffer is CPU-mapped, stage into a 16B-aligned CB data arena slice!
-@@ -22682,10 +22700,7 @@ static NmEmitStatus nm_v2_pack_ubo_or_stage(NMV2CommandBuffer *cmdBuf,
+@@ -22676,10 +22694,7 @@ static NmEmitStatus nm_v2_pack_ubo_or_stage(NMV2CommandBuffer *cmdBuf,
      // Bound single UBO staging size: when shader AIR metadata declares an exact constant-struct
      // byte size (`air.buffer_size > 0`), stage only that exact range (16B-aligned) instead of
      // copying 256 KiB from a multi-MiB uniform ring buffer on every unaligned draw!
@@ -45,7 +46,7 @@ diff --git a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm b/objc/NativeAdreno
      const size_t copyBytes = (size_t)std::min<uint64_t>(sz, uboCapBytes);
      const size_t allocBytes = (copyBytes + 63u) & ~((size_t)63u);
      NMV2DeviceState *st = nm_v2_cb_device_state(cmdBuf);
-@@ -41013,6 +41028,7 @@ destinationBytesPerImage:(NSUInteger)destinationBytesPerImage {
+@@ -41007,6 +41022,7 @@ destinationBytesPerImage:(NSUInteger)destinationBytesPerImage {
      // FB-fetch mask, or desc-set isolation actually differ from the last emitted stage PSO, or whose
      // shader reads a higher slot than the slice emitted for that PSO covers.
      if (!_hasEmittedVsBindless || !_lastVsBindlessPso ||
@@ -53,7 +54,7 @@ diff --git a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm b/objc/NativeAdreno
          (_lastVsBindlessPso->_vsBindlessSig != pso->_vsBindlessSig && (
          _lastVsBindlessPso->_fsUsesDescSet1 != pso->_fsUsesDescSet1 ||
          _lastVsBindlessPso->_vsUsesArgbufSlots != pso->_vsUsesArgbufSlots ||
-@@ -41046,6 +41062,7 @@ destinationBytesPerImage:(NSUInteger)destinationBytesPerImage {
+@@ -41040,6 +41056,7 @@ destinationBytesPerImage:(NSUInteger)destinationBytesPerImage {
          _vsBindlessDirty = YES;
      }
      if (!_hasEmittedFsBindless || !_lastFsBindlessPso ||
@@ -61,7 +62,7 @@ diff --git a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm b/objc/NativeAdreno
          (_lastFsBindlessPso->_fsBindlessSig != pso->_fsBindlessSig && (
          _lastFsBindlessPso->_fsUsesDescSet1 != pso->_fsUsesDescSet1 ||
          _lastFsBindlessPso->_fsUsesArgbufSlots != pso->_fsUsesArgbufSlots ||
-@@ -42027,6 +42044,7 @@ destinationBytesPerImage:(NSUInteger)destinationBytesPerImage {
+@@ -42021,6 +42038,7 @@ destinationBytesPerImage:(NSUInteger)destinationBytesPerImage {
          (nm_v2_disable_bindless_skip() || _fsBindlessDirty || !_hasEmittedFsBindless || ((_fsDirtyBufMask & fsReflBufMask) != 0u));
      BOOL preparedVsBindless = NO;
      BOOL preparedFsBindless = NO;
@@ -69,7 +70,7 @@ diff --git a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm b/objc/NativeAdreno
      if (needVsBindless || needFsBindless) {
          auto prepareStageBindless = [&](uint32_t bindlessSlot,
                                          BOOL usesArgbuf,
-@@ -42288,10 +42306,11 @@ destinationBytesPerImage:(NSUInteger)destinationBytesPerImage {
+@@ -42282,10 +42300,11 @@ destinationBytesPerImage:(NSUInteger)destinationBytesPerImage {
                      if (packBufSlot) {
                          const uint32_t declUboSz = (uboSlotSizes && slot < kNMV2MaxComputeBufferSlots)
                              ? uboSlotSizes[slot] : 0u;
@@ -82,7 +83,7 @@ diff --git a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm b/objc/NativeAdreno
                              : (isUbo
                                  ? nm_a740_pack_ubo_descriptor(va, sz, slotPtr(NM_A740_SLOT_BUFFER_BASE + slot))
                                  : nm_a740_pack_buffer_descriptor(va, sz, slotPtr(NM_A740_SLOT_BUFFER_BASE + slot)));
-@@ -42301,6 +42320,9 @@ destinationBytesPerImage:(NSUInteger)destinationBytesPerImage {
+@@ -42295,6 +42314,9 @@ destinationBytesPerImage:(NSUInteger)destinationBytesPerImage {
                                                                            bindlessSlot, slot, (int)pst, (unsigned long long)va, (unsigned long long)sz]];
                              return NO;
                          }
@@ -92,7 +93,7 @@ diff --git a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm b/objc/NativeAdreno
                          markWritten(NM_A740_SLOT_BUFFER_BASE + slot);
                      }
                      if (slot < 31u) {
-@@ -43039,12 +43061,14 @@ destinationBytesPerImage:(NSUInteger)destinationBytesPerImage {
+@@ -43033,12 +43055,14 @@ destinationBytesPerImage:(NSUInteger)destinationBytesPerImage {
          _vsDirtyBufMask &= ~vsReflBufMask;
          _hasEmittedVsBindless = YES;
          _lastVsBindlessPso = _pipeline;
@@ -107,7 +108,7 @@ diff --git a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm b/objc/NativeAdreno
      }
      if (preparedVsDirectUbos) {
          _vsDirectUboDirtyBufMask &= ~_pipeline->_vsDirectUboRefBufMask;
-@@ -44153,6 +44177,8 @@ regularIndexed:
+@@ -44147,6 +44171,8 @@ regularIndexed:
      _fillMode = 0u;
      _stencilFrontRef = 0;
      _stencilBackRef = 0;
@@ -116,7 +117,7 @@ diff --git a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm b/objc/NativeAdreno
      _depthBias = 0.0f;
      _depthSlopeScale = 0.0f;
      _depthBiasClamp = 0.0f;
-@@ -44174,6 +44200,8 @@ regularIndexed:
+@@ -44168,6 +44194,8 @@ regularIndexed:
      _fsDirectUboDirtyBufMask = 0u;
      _lastVsBindlessPso = nil;
      _lastFsBindlessPso = nil;

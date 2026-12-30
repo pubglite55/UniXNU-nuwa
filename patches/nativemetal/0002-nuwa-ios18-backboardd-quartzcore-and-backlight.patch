@@ -41,10 +41,10 @@ index d385355..6b98815 100644
              nm_v2_oslog_err("newRenderPSO -> nil (unsupported color[%lu] mtlFmt=%lu vs=%s fs=%s)",
 diff --git a/objc/NativeAdrenoMetalV2/NuwaIos18Compat.mm b/objc/NativeAdrenoMetalV2/NuwaIos18Compat.mm
 new file mode 100644
-index 0000000..983cd3b
+index 0000000..662790e
 --- /dev/null
 +++ b/objc/NativeAdrenoMetalV2/NuwaIos18Compat.mm
-@@ -0,0 +1,1250 @@
+@@ -0,0 +1,1326 @@
 +// SPDX-License-Identifier: BSD-2-Clause-Patent
 +// Xiaomi 13 Pro (nuwa, SM8550) iOS 18.6.2 (22G100) / iOS 27 (24A446) backboardd
 +// display compatibility: QuartzCore BGRA/EDR/compression suppression (fb-bgra=1)
@@ -282,10 +282,14 @@ index 0000000..983cd3b
 +// Backlight/AOD fix for iOS 18.6.2 22G100 (nuwa) and iOS 27: CoreBrightness in backboardd treats this board
 +// as an always-on display and can stop sending brightness-nits to AppleARMBacklight after the screen sleeps.
 +// Forward CoreBrightness property writes to AppleARMBacklight via IOKit (fuxi-display-power / fuxi-dim-factor /
-+// fuxi-slider) and answer NO for AOD support so the physical brightness path stays active; kernel side is
-+// package/AppleARMBacklight.cpp.
++// fuxi-slider). Native AOD follows AppleARMBacklight's nuwa-aod boot argument (default on): when on, the
++// CBAODState/CBAODModule capability getters answer YES, BLSH's always-on defaults overrides are written, and
++// CBAODState setAODState:/setAODStateExternal: are forwarded as fuxi-aod-state so the kernel switches the
++// Samsung E6 panel into its real doze-LBM mode; nuwa-aod=0 restores the legacy force-off hooks. Kernel side is
++// package/AppleARMBacklight.cpp + package/NuwaPanelProbe.cpp.
 +static unsigned nuwaBlService;
 +static int (*nuwaBlSetCFProp)(unsigned, void *, void *);
++static CFTypeRef (*nuwaBlCopyCFProp)(unsigned, CFStringRef, CFAllocatorRef, uint32_t);
 +static int nuwaBlDiagCount;
 +
 +static void nuwaBlDiag(NSString *msg) {
@@ -299,6 +303,7 @@ index 0000000..983cd3b
 +    if (!iokit) iokit = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_NOW | RTLD_LOCAL);
 +    if (!iokit) return;
 +    if (!nuwaBlSetCFProp) nuwaBlSetCFProp = (int (*)(unsigned, void *, void *))dlsym(iokit, "IORegistryEntrySetCFProperty");
++    if (!nuwaBlCopyCFProp) nuwaBlCopyCFProp = (CFTypeRef (*)(unsigned, CFStringRef, CFAllocatorRef, uint32_t))dlsym(iokit, "IORegistryEntryCreateCFProperty");
 +    auto matching = (void *(*)(const char *))dlsym(iokit, "IOServiceMatching");
 +    auto getService = (unsigned (*)(unsigned, void *))dlsym(iokit, "IOServiceGetMatchingService");
 +    if (!nuwaBlSetCFProp || !matching || !getService) return;
@@ -311,6 +316,25 @@ index 0000000..983cd3b
 +    if (!nuwaBlService || !nuwaBlSetCFProp) return;
 +    NSNumber *num = [NSNumber numberWithUnsignedInt:value];
 +    nuwaBlSetCFProp(nuwaBlService, (__bridge void *)key, (__bridge void *)num);
++}
++
++// Native AOD capability from the kernel driver (AppleARMBacklight boot arg nuwa-aod, default
++// on). Returns -1 until the service has published nuwa-aod-enabled so the retry loop can ask
++// again instead of permanently latching a stale NO. 0 keeps the legacy force-off hooks.
++static int nuwaAodEnabled(void) {
++    nuwaEnsureBacklightService();
++    if (!nuwaBlService || !nuwaBlCopyCFProp) return -1;
++    CFTypeRef v = nuwaBlCopyCFProp(nuwaBlService, CFSTR("nuwa-aod-enabled"), kCFAllocatorDefault, 0);
++    if (!v) return -1;
++    int on = -1;
++    if (CFGetTypeID(v) == CFBooleanGetTypeID()) {
++        on = CFBooleanGetValue((CFBooleanRef)v) ? 1 : 0;
++    } else if (CFGetTypeID(v) == CFNumberGetTypeID()) {
++        int n = 0;
++        if (CFNumberGetValue((CFNumberRef)v, kCFNumberIntType, &n)) on = n != 0 ? 1 : 0;
++    }
++    CFRelease(v);
++    return on;
 +}
 +
 +static BOOL nuwaIsBrightnessKey(id keyObj) {
@@ -547,7 +571,7 @@ index 0000000..983cd3b
 +    }
 +}
 +
-+static void nuwaHookBoolGetter(const char *cls, const char *name) {
++static void nuwaHookBoolGetter(const char *cls, const char *name, BOOL result) {
 +    Class c = objc_getClass(cls);
 +    SEL sel = sel_registerName(name);
 +    Method m = c ? class_getInstanceMethod(c, sel) : nullptr;
@@ -555,9 +579,9 @@ index 0000000..983cd3b
 +    __block BOOL (*original)(id, SEL) = (BOOL (*)(id, SEL))method_getImplementation(m);
 +    method_setImplementation(m, imp_implementationWithBlock(^BOOL(id selfObj) {
 +        (void)original(selfObj, sel);
-+        return NO;
++        return result;
 +    }));
-+    nuwaBlDiag([NSString stringWithFormat:@"hooked %s.%s -> NO", cls, name]);
++    nuwaBlDiag([NSString stringWithFormat:@"hooked %s.%s -> %s", cls, name, result ? "YES" : "NO"]);
 +}
 +
 +static void nuwaHookNotifyMethods(Class cls, const char *clsName) {
@@ -733,17 +757,69 @@ index 0000000..983cd3b
 +    }
 +}
 +
-+static BOOL nuwaAodStateHooked, nuwaAodModuleHooked;
++static BOOL nuwaAodStateHooked, nuwaAodModuleHooked, nuwaAodPrefsApplied;
++static uint32_t nuwaAodForwardedState = 0xffffffffu;
++
++static void nuwaForwardAodState(unsigned long long state) {
++    const uint32_t s = (uint32_t)state;
++    if (s == nuwaAodForwardedState) return;
++    nuwaAodForwardedState = s;
++    nuwaBlDiag([NSString stringWithFormat:@"CBAODState -> %u", s]);
++    nuwaSendBacklightU32(@"fuxi-aod-state", s);
++}
++
++// CBAODState -setAODState: / -setAODStateExternal: store the AOD state machine value
++// (0 OFF, 1 ON, 2 prepare to enter, 3 entering, 4 exiting). Forward it to AppleARMBacklight
++// so the kernel can switch the Samsung E6 panel into its real doze-LBM low-power mode.
++static void nuwaHookAodStateSetter(const char *name) {
++    Class c = objc_getClass("CBAODState");
++    SEL sel = sel_registerName(name);
++    Method m = c ? class_getInstanceMethod(c, sel) : nullptr;
++    if (!m || method_getNumberOfArguments(m) != 3) return;
++    __block void (*orig)(id, SEL, unsigned long long) =
++        (void (*)(id, SEL, unsigned long long))method_getImplementation(m);
++    method_setImplementation(m, imp_implementationWithBlock(^void(id selfObj, unsigned long long state) {
++        orig(selfObj, sel, state);
++        nuwaForwardAodState(state);
++    }));
++    nuwaBlDiag([NSString stringWithFormat:@"hooked CBAODState.%s", name]);
++}
 +
 +static void nuwaHookAod(void) {
 +    nuwaHookBrightnessProps();
++    const int aodOn = nuwaAodEnabled();
++    if (aodOn < 0) {
++        // AppleARMBacklight has not published nuwa-aod-enabled yet; leave the stock getters
++        // alone and let the 250 ms retry loop install the hooks once the service exists.
++        return;
++    }
++    if (aodOn && !nuwaAodPrefsApplied) {
++        nuwaAodPrefsApplied = YES;
++        // BacklightServicesHost reads these two defaults overrides directly (its own log
++        // message names com.apple.BacklightServices and both keys); CFPreferences makes the
++        // in-process BLSH adopt the always-on capability without patching its internals.
++        CFPreferencesSetAppValue(CFSTR("deviceSupportsAlwaysOnOverride"), kCFBooleanTrue,
++                                 CFSTR("com.apple.BacklightServices"));
++        CFPreferencesSetAppValue(CFSTR("deviceSupportsAlwaysOnFlipbookOverride"), kCFBooleanTrue,
++                                 CFSTR("com.apple.BacklightServices"));
++        CFPreferencesAppSynchronize(CFSTR("com.apple.BacklightServices"));
++        CFPreferencesSetAppValue(CFSTR("CBSupportsAlwaysOnOverride"), kCFBooleanTrue,
++                                 CFSTR("com.apple.CoreBrightness"));
++        CFPreferencesAppSynchronize(CFSTR("com.apple.CoreBrightness"));
++    }
 +    if (!nuwaAodStateHooked && objc_getClass("CBAODState")) {
 +        nuwaAodStateHooked = YES;
-+        nuwaHookBoolGetter("CBAODState", "isAODSupported");
++        nuwaHookBoolGetter("CBAODState", "isAODSupported", aodOn != 0);
++        if (aodOn) {
++            nuwaHookAodStateSetter("setAODState:");
++            nuwaHookAodStateSetter("setAODStateExternal:");
++        }
++        nuwaBlDiag(aodOn ? @"native AOD enabled (CBAODState + BLSH override)"
++                         : @"AOD disabled (nuwa-aod=0): force-off hooks");
 +    }
 +    if (!nuwaAodModuleHooked && objc_getClass("CBAODModule")) {
 +        nuwaAodModuleHooked = YES;
-+        nuwaHookBoolGetter("CBAODModule", "aodEnabled");
++        nuwaHookBoolGetter("CBAODModule", "aodEnabled", aodOn != 0);
 +    }
 +}
 +
