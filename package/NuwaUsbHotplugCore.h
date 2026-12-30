@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent */
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* Copyright (c) 2026 pubglite55 */
 /* Pure state machine for SM8550 PM8550B USBIN/APSD detection (PPID 0x729,
  * registers 0x06/0x0A/0x0B, read-only) and DWC3 D+ pull-up gating.
  *

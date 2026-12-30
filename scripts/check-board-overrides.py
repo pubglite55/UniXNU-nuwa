@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (c) 2026 pubglite55
 """Static checks for board.toml boot-argument budgets, the 4 KiB page guard and iOS 27 override alignment.
 
 Verifies the 22G100 default kernel_args/extra_entries stay within the 1000 B command-line budget. The 12

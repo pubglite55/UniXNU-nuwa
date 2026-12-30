@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent */
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* Copyright (c) 2026 pubglite55 */
 /* Freestanding pure-C11/C++17 Qualcomm PM8550B High-Voltage Haptics (HAP525_HV) register core for Xiaomi 13 Pro (nuwa).
  * Register map verified against Qualcomm SM8550 (kalama) qcom-hv-haptics.c and Xiaomi 13 Pro (nuwa-sm8550.dtsi):
  *   SID 7, PPID 0x7f0 = HAPTICS_CFG (0xf000), PPID 0x7f1 = HAPTICS_PATTERN (0xf100), PPID 0x7f2 = HAPTICS_HBOOST (0xf200).

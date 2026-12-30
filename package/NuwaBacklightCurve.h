@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: BSD-2-Clause-Patent
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (c) 2026 pubglite55
 // Pure C perceptual brightness curve for Xiaomi 13 Pro (nuwa) Samsung E6 OLED.
 // Integer-only (no float, safe under -mgeneral-regs-only in XNU kernel and ASan+UBSan on host).
 //
