@@ -11,7 +11,7 @@ license declaration.
 
 AGPL covers only pubglite55's original work. All other code in this
 repository — including upstream UniXNU / UniXNU-sm8550-common code and
-contributions by bluseliu50, rponeawa, rpone, and Jelly10086 — remains
+code by upstream authors bluseliu50, rponeawa, rpone, and Jelly10086 (synced in from upstream) — remains
 under its original license (root BSD-2-Clause-Patent, or the SPDX header /
 per-directory LICENSE stated in each file), with original copyright and
 attribution notices retained. Thanks to the upstream UniXNU contributors
