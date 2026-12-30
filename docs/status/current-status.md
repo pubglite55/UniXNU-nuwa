@@ -5,7 +5,7 @@
 
 > **暂停声明**：截至 2026-12-29，开发、编译、CI 派发、Git 推送与实机操作全部暂停。最后一次实机写入为 Bitrise `#16`（`6e93e6f`），**仅确认写入与槽位回读成功，尚无进入 iOS、USB 枚举或任何硬件/功能的实机验收证据**。
 
-> **16k 分支注记（2026-12-31）**：`16k` 分支已把 22G100 迁移为原生 16 KiB CPU 页（`[arch] page_size = 16384`、`CONFIG_XNU_ARM64_16K_PAGES=y`、`CONFIG_XNU_NATIVE_CS_HASH_CACHE=n`，4 KiB GPU/外设 SMMU 不变）；本页其余内容仍为 2026-12-29 `a-track-ios18`（4 KiB CPU 页）快照，16k 的构建与实机结果待后续补记。
+> **16k 分支注记（2026-12-31）**：`16k` 分支已把 22G100 迁移为原生 16 KiB CPU 页（`[arch] page_size = 16384`、`CONFIG_XNU_ARM64_16K_PAGES=y`、`CONFIG_XNU_NATIVE_CS_HASH_CACHE=n`，4 KiB GPU/外设 SMMU 不变）；本页其余内容仍为 2026-12-29 `a-track-ios18`（4 KiB CPU 页）快照。16k 原生 16 KiB 构建已由 Bitrise #32（`8e7075a`）产出并通过离线门禁（prelink 0 unresolved / 0 stubbed、12 份产物哈希一致、成对 FAT 与 1 字节 APFS 补丁复验）；尚无实机启动或功能验收。
 
 ---
 

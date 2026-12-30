@@ -6,7 +6,7 @@
 本套文档基于本仓库 `a-track-ios18` 分支代码基线（提交 `6e93e6f685d7bd3236bbeffd123dcdebc49dd11a`）、Bitrise `#16` 离线核验结果，以及经核对的历史实机证据编写。
 
 > **写作基准日期**：2026-12-29（项目当前处于暂停状态；`6e93e6f` / `#16` 尚未获得实机启动与功能验收）。
-> **16k 分支（2026-12-31）**：`16k` 分支已把 22G100 迁移到原生 16 KiB CPU 页（`[arch] page_size = 16384`、`CONFIG_XNU_ARM64_16K_PAGES=y`、`CONFIG_XNU_NATIVE_CS_HASH_CACHE=n`）；下文与各篇文档中标注 4 KiB 的历史构建/证据仍属 `a-track-ios18` 基线，16k 构建与实机结果待补。
+> **16k 分支（2026-12-31）**：`16k` 分支已把 22G100 迁移到原生 16 KiB CPU 页（`[arch] page_size = 16384`、`CONFIG_XNU_ARM64_16K_PAGES=y`、`CONFIG_XNU_NATIVE_CS_HASH_CACHE=n`）；下文与各篇文档中标注 4 KiB 的历史构建/证据仍属 `a-track-ios18` 基线，16k 原生 16 KiB 构建已由 Bitrise #32（`8e7075a`）产出并通过离线门禁，实机结果仍待补。
 > **公开仓入口**：仓库主页见 [README.md](../README.md)，结构化移植记录见 [porting.toml](../porting.toml)，安全披露规则见 [SECURITY.md](../SECURITY.md)，简明速查见 [GitHub Wiki](https://github.com/pubglite55/UniXNU-nuwa/wiki)。
 
 ---
