@@ -62,6 +62,17 @@ P1 宿主复测：GCC 16 下两系列共 18 项，D93AP 单独入口 9 项，单
 
 P2 在 D64AP 与 D93AP 中各引用一次同一 [kmem 修正](../../patches/xnu-11417/nuwa-16k-kmem-fronts.patch)。四组宿主组合分别通过 [8 GiB 起止、启动表池和元数据边界](../architecture/memory-cpu-scheduling.md) 检查。未改变 DTS、内存上限或 jetsam 策略。
 
+## 启动遥测：缺行不等于通过
+
+[BootLog](../../package/BootLog.c) 只在系统日志开启、现有槽位末块能放下完整行和结尾 NUL 时追加 `[pages]`。不增加写入次数或调整日志周期。`compiled_cpu_page` 取 `ARM_PGBYTES`；`PAGE_SIZE` 是宏值，可能是常量；`runtime_cpu_page` 取启动后独立的 `page_size`；`kernel_map_page` 仅在 `kernel_map` 非空时读取。若未采到完整行、值为 `unknown` 或目标页值不一致，不能据此通过硬件验收。`user_page=unknown` 是预期行为，内核记录不能代替进程测量。
+
+```sh
+python3 -B scripts/check-boot-log-host.py
+python3 -B scripts/check-boot-log-prev-host.py
+```
+
+以上检查使用模拟页值和日志槽；没有实际设备样本。
+
 ## 只读复核
 
 从设备仓执行，使用同次 CI 的原始文件。`OUT` 指向新的报告目录，不覆盖历史产物。`--expect` 单位为字节。

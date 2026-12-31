@@ -75,6 +75,91 @@ int main(int argc, char **argv) {
 '''
 
 
+def page_samples(tmp, compiler, flags):
+    """Run the actual SHLOG row code with independent compile, runtime and map inputs, not an XNU build."""
+    body = source.split('static const char *boot_log_page_value', 1)[1].split('// diag=1: the kernel messages', 1)[0]
+    code = r'''
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+enum {LogSys = 7};
+static uint32_t log_group_on;
+#define ARM_PGBYTES (1u << HOST_SHIFT)
+#if HOST_SHIFT == 14
+#define PAGE_SHIFT HOST_SHIFT
+#else
+static int PAGE_SHIFT_CONST = HOST_SHIFT;
+#define PAGE_SHIFT PAGE_SHIFT_CONST
+#endif
+#define PAGE_SIZE (1 << PAGE_SHIFT)
+static uint64_t page_size;
+typedef int *vm_map_t;
+static vm_map_t kernel_map;
+static int vm_map_page_size(vm_map_t map) {assert(map); return *map;}
+static const char *boot_log_page_value''' + body + r'''
+int main(void) {
+  char slot[4096 + 1];
+  int mapped = ARM_PGBYTES;
+  page_size = ARM_PGBYTES;
+  kernel_map = &mapped;
+  memset(slot, '!', sizeof slot);
+  const char first[] = "#slot 0 t=0s tag=host\n[page]\nrow\n";
+  const size_t before = sizeof first - 1;
+  memcpy(slot, first, sizeof first);
+  boot_log_pages(slot, before, 4096);
+  assert(slot[before] == 0);  // log-sys disabled
+  log_group_on = 1u << LogSys;
+  boot_log_pages(slot, before, 4096);
+  assert(!memcmp(slot, first, before));
+  const size_t n = strlen(slot + before);
+  assert(n > 0 && n < 256 && slot[before + n - 1] == '\n');
+  fputs(slot + before, stdout);
+  // Slot boundary: one byte short must preserve all bytes; exact fit includes the terminating NUL.
+  memset(slot, '!', sizeof slot);
+  size_t used = 4096 - n;
+  memcpy(slot, first, before);
+  slot[used - 1] = '\n';
+  slot[used] = 0;
+  boot_log_pages(slot, used, 4096);
+  assert(slot[used] == 0 && !strstr(slot, "[pages]"));
+  for (size_t i = used + 1; i < sizeof slot; ++i) assert(slot[i] == '!');
+  --used;
+  slot[used - 1] = '\n';
+  boot_log_pages(slot, used, 4096);
+  assert(slot[used - 1] == '\n' && slot[4094] == '\n' && slot[4095] == 0 && slot[4096] == '!');
+  slot[0] = '\n';
+  page_size = 0;
+  kernel_map = NULL;
+  boot_log_pages(slot, 1, 4096);
+  fputs(slot + 1, stdout);
+  page_size = 8192;  // deliberate conflict: no source may be substituted for another
+  mapped = 4096;
+  kernel_map = &mapped;
+#if HOST_SHIFT == 12
+  PAGE_SHIFT_CONST = 14;
+#endif
+  boot_log_pages(slot, 1, 4096);
+  fputs(slot + 1, stdout);
+}
+'''
+    (tmp / 'pages.c').write_text(code)
+    exe = tmp / ('pages.exe' if os.name == 'nt' else 'pages')
+    rows = []
+    for shift in (12, 14):
+        subprocess.run([compiler, '-std=c11', '-O1', '-Wall', '-Wextra', '-Werror', *flags, f'-DHOST_SHIFT={shift}',
+                        str(tmp / 'pages.c'), '-o', str(exe)], check=True)
+        lines = subprocess.check_output([str(exe)], cwd=tmp, text=True).splitlines()
+        size = 1 << shift
+        expected = [f'[pages] compiled_cpu_page={size} PAGE_SIZE={macro} runtime_cpu_page={runtime} '
+                    f'kernel_map_page={mapping} user_page=unknown' for macro, runtime, mapping in
+                    [(size, size, size), (size, 'unknown', 'unknown'), (16384, 8192, 4096)]]
+        if lines != expected:
+            raise AssertionError((shift, lines, expected))
+        rows.append(lines[0])
+    return rows
+
+
 def main():
     spec = importlib.util.spec_from_file_location('reader', root / 'scripts/read-sheng-log.py')
     reader = importlib.util.module_from_spec(spec)
@@ -128,7 +213,8 @@ def main():
         blob[at:at + 8] = reader.DIAG4.pack(0, 0); at += 8
         blob[at:at + 16] = reader.MSG5.pack(1, 1, head & 0xffffffff, head >> 32)
         blob[4096:4096 * 33] = area
-        slots = ['#slot 0 t=0s tag=host\n[page]\nrow\n', '#slot 1 t=2s tag=host\n[page]\nrow\n']
+        slots = [f'#slot {n} t={2 * n}s tag=host\n[page]\nrow\n{line}\n'
+                 for n, line in enumerate(page_samples(tmp, compiler, flags))]
         for n, slot in enumerate(slots):
             start = (33 + n * 16) * 4096
             blob[start:start + 16 * 4096] = b'stale older text' * 4096   # a partly written slot keeps older bytes behind the NUL
@@ -136,7 +222,16 @@ def main():
         run = reader.decode(bytes(blob), tmp / 'out')
         assert (run / 'msgbuf.txt').read_bytes() == decoded
         assert (run / 'slots.txt').read_text() == '\n'.join(slots)
+        assert (run / 'latest.txt').read_text() == slots[-1]
         assert 'msg_mode=1' in (run / 'header.txt').read_text()
+        # An unsampled first slot must not adopt a stale 16K row behind its NUL, even if a later slot has one.
+        missing = '#slot 0 t=0s tag=host\n[page]\nrow\n'
+        start = 33 * 4096
+        blob[start:start + len(missing) + 1] = missing.encode() + b'\0'
+        blob[start + 4096:start + 4096 + len(slots[-1])] = slots[-1].encode()
+        run_missing = reader.decode(bytes(blob), tmp / 'missing')
+        if (run_missing / 'slots.txt').read_text() != missing + '\n' + slots[-1]:
+            raise AssertionError('the first slot must remain unsampled')
         # The linear form (version 4 and the panic flush) still decodes.
         h4 = dict(msg_first=1, msg_blocks=32, msg_bytes=100, version=4)
         assert reader.messages(bytes(window), h4) == area[:100]
@@ -148,6 +243,12 @@ def main():
                    'if (log_sync == 1) {', 'if (period_ms < 500u) period_ms = 500u;', 'if (period_ms > 60000u) period_ms = 60000u;'):
         assert marker in boot_log_src, f'BootLog.c missing daily log marker {marker!r}'
     assert 'LOG_AT("ufs sync");\n    ok &= native_ufs_log_sync();' not in boot_log_src, 'BootLog.c still syncs every round unconditionally'
+    placement = ('if (slot_used > LogSlotBlocks) slot_used = LogSlotBlocks;\n'
+                 '    boot_log_pages((char *)boot_log_buffer, text, (size_t)slot_used * LogBlock);\n'
+                 '    ok &= native_ufs_log_write(LogSlotFirst')
+    if placement not in boot_log_src:
+        raise AssertionError('SHLOG pages must fit inside the already selected slot blocks')
+    print('PASS: simulated 4K/16K, missing and conflicting SHLOG page inputs, exact fit and no-space cases')
     print(f'PASS: {len(rounds)} rounds, {writes} with writes, {sum(r[3] for r in rounds)} message blocks written for '
           f'{len(text)} stream bytes; the decoder returns the newest {cap} bytes; daily log markers present')
 

@@ -18,6 +18,9 @@
 #include <kern/thread.h>
 #include <kern/clock.h>
 #include <mach/mach_time.h>
+#include <mach/vm_param.h>
+#include <vm/vm_kern.h>
+#include <vm/vm_map.h>
 #include <machine/machine_routines.h>
 #include <string.h>
 #include <stdarg.h>
@@ -2935,6 +2938,29 @@ static size_t log_groups_filter(char *text, size_t length) {
   return out;
 }
 
+// The SHLOG page sample. ARM_PGBYTES is the compiled granule; PAGE_SIZE may be a constant or use
+// PAGE_SHIFT_CONST. Read XNU's boot-initialized page_size separately. No process map is sampled here.
+static const char *boot_log_page_value(char buf[24], uint64_t bytes) {
+  if (!bytes) return "unknown";
+  snprintf(buf, 24, "%llu", (unsigned long long)bytes);
+  return buf;
+}
+static void boot_log_pages(char *slot, size_t used, size_t capacity) {
+  if (!(log_group_on & (1u << LogSys)) || !used || used >= capacity || slot[used - 1] != '\n') return;
+  // The XNU accessor substitutes PAGE_SHIFT for a NULL map. That is not a map observation.
+  vm_map_t map = kernel_map;
+  const int mapped = map ? vm_map_page_size(map) : 0;
+  const int shift = PAGE_SHIFT;
+  const unsigned macro_page = shift > 0 && shift < 31 ? (unsigned)PAGE_SIZE : 0;
+  char row[192], macro[24], runtime[24], mapping[24];
+  const int n = snprintf(row, sizeof row,
+      "[pages] compiled_cpu_page=%u PAGE_SIZE=%s runtime_cpu_page=%s kernel_map_page=%s user_page=unknown\n",
+      (unsigned)ARM_PGBYTES, boot_log_page_value(macro, macro_page), boot_log_page_value(runtime, page_size),
+      boot_log_page_value(mapping, mapped > 0 ? (unsigned)mapped : 0));
+  // The writer has already selected its blocks. Only use slack; never truncate another row or split this one.
+  if (n > 0 && (size_t)n < sizeof row && (size_t)n < capacity - used) memcpy(slot + used, row, (size_t)n + 1);
+}
+
 // diag=1: the kernel messages a latency analysis needs (bl_latency_message) are copied into the slot of the round that saw them,
 // under "[diag msgs]". The message area keeps only the newest 128 KiB of the stream (a run fills it: run61 to run68), while the
 // slot ring holds slot_count rounds, longer than a run, so these lines survive a full message area. Taken from the stream ring
@@ -3176,6 +3202,7 @@ static void writer(void *arg, wait_result_t result) {
     // The used blocks and the one holding the terminating NUL; the slot's later blocks keep an older text behind that NUL.
     uint32_t slot_used = (uint32_t)(text / LogBlock + 1);
     if (slot_used > LogSlotBlocks) slot_used = LogSlotBlocks;
+    boot_log_pages((char *)boot_log_buffer, text, (size_t)slot_used * LogBlock);
     ok &= native_ufs_log_write(LogSlotFirst + (uint64_t)(h.slots_written % slot_count) * LogSlotBlocks, slot_used, boot_log_buffer);
     if (!boot_log_msg_ring) {
       // Without the stream ring the message area is linear and written whole.
