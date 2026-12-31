@@ -1,0 +1,65 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<!-- Copyright (c) 2026 pubglite55 -->
+# iPhone 16 Pro donor: 18.6.2 / 22G100 / D93AP
+
+This is a **host preflight**, not a bootable package. Select the exact profile `ios-18.6.2-22G100-d93ap`. The default and the short selector `ios-18` still resolve to D64AP. D94AP is the 16 Pro **Max** on a different OS. The three outputs are separate; use a dedicated `--out` for D93 because UniXNU also has an IPSW cache keyed only by build number.
+
+## What is pinned
+
+- The [device profile](../../os-profiles/ios-18.6.2-22G100-d93ap/profile.toml) identifies the Apple **Customer Erase Install (IPSW)** manifest entry for `iPhone17,1`, `0x8140/0x0c`. Original member SHA-256 pins are for the four IM4Ps. Decoded KC SHA-256 is for the arm64e fileset, not the archive. No retail model, regulatory identifier or region is taken from D64AP. The board's synthetic test serials are unchanged.
+- Original KC: XNU `11417.140.69`, 295 fileset entries. The 41 positive roots exist, with two exclusions. `IOHIDEventDriver` is not a standalone D93AP fileset entry. Presence of `IOHIDFamily` is not a test of event delivery. v2 static/system trust modules: 3276/95 records. This checks structure and file identity, not signing or runtime qualification.
+- The [board](../../board.toml) retains 8 GiB, native 16 KiB CPU pages, and 4 KiB peripheral SMMU / UFS blocks. D93AP uses the shared 22G100 defconfig **after** the profile fragments. No 12 GiB change. The [series](../../os-profiles/ios-18.6.2-22G100-d93ap/patches/xnu/series) is an initial ten-patch build/CPU subset only, not the 137-patch D64AP runtime stack. The stack test compiles the actual patched macros, not a running kernel.
+- Stock DT: `mav24`, `baseband,n41`, AID8016, artwork subtype 2622, scale 3, island location 144, large-format 0 and `aod-max-mem=300`. The five selected baseband and three haptics properties match the shared values. The 1206×2622 canvas uses a 1180×2622 center crop at x=13 on the 1440×3200 physical panel. Color and corners use nuwa's sRGB policy and physical radius scaled to 39 points. The mode/geometry tests do not certify a D93AP framebuffer ABI, AOD, HID, radio, speaker or haptics.
+
+## Reproduce without a device
+
+From this repository with Python 3.11+, point `U` at UniXNU `6a8a3639b16b2bae452034e3701b03d8d9a4b111` with this repository's `unixnu-patches` applied, `SOC` at `69cbd21c3b1172c7f5263ac5720302331170791c` and `XNU` at the XNU revision in the profile. `SAMPLES` is the directory containing `BuildManifest.plist` and the four original IM4Ps named by `[ipsw.sha256]`, flattened by basename. Only the sample check requires the Python `lzfse` module.
+
+```sh
+python3 -B scripts/check-board-overrides.py
+python3 -B -m unittest discover -s scripts -p 'test*d93*.py' -v
+python3 -B scripts/check-d93-xnu.py --xnu "$XNU"
+mkdir -p "$U/out-d93"
+dtc -I dts -O dtb -i "$SOC/dts" dts/nuwa.dts -o "$U/out-d93/hardware.dtb"
+python3 -B scripts/d93_profile.py --unixnu "$U" --soc "$SOC" --samples "$SAMPLES" --dtb "$U/out-d93/hardware.dtb"
+OS=ios-18.6.2-22G100-d93ap
+python3 -B "$U/unixnu" defconfig nuwa_ios18_defconfig -D . --os "$OS" --out "$U/out-d93" --local-module "soc:sm8550=$SOC"
+python3 -B "$U/unixnu" status --json -D . --os "$OS" --out "$U/out-d93" --local-module "soc:sm8550=$SOC"
+```
+
+The optional `--dtb` check uses the compiled **hardware** tree, not the different FDT appended to the Android boot image. It builds a test-only ADT in memory and reads it back: donor + hardware compatibility, 3E/5P, DRAM base `0x8c0004000`, 8 GiB size/ownership, synthetic board serials, chip/board IDs, AID, display and AOD settings. No generated ADT is saved or packaged. Omitted sample or archive checks are reported as null.
+
+### Optional complete restore validation
+
+```sh
+python3 -B scripts/d93_profile.py --unixnu "$U" --soc "$SOC" --samples "$SAMPLES" \
+  --dtb "$U/out-d93/hardware.dtb" --ipsw "$RESTORE_IPSW" --archives "$ARCHIVES"
+```
+
+The [public IPSW catalog](https://api.ipsw.me/v4/ipsw/iPhone17,1/22G100) identifies the original Apple CDN file by length and SHA-256. For the two `.aea` files the SHA-384 of the entire ZIP member **does not equal** the corresponding BuildManifest `Digest`. Keep those manifest fields as separately checked metadata; do not infer the byte range they cover. `--ipsw` first checks the entire file against the catalog pin and the embedded manifest against its pin. `--archives` additionally compares each extracted file to the byte stream in that validated ZIP. Neither test decrypts the members or authenticates their APFS contents.
+
+A configured status is expected; `board.example = true` on the D93AP override instructs the upstream build and release commands to stop. The CI package selectors also reject this profile rather than selecting the D64AP seed and root policy. The two old profiles keep their own menus. D93AP inherits the three extra entries: default 678 B, confirm 691 B, USB debug 694 B, IDS 689 B, daily 698 B.
+
+## Remaining evidence
+
+1. Both system archives **and** both trustcache digests differ from D64AP's same-build Customer Erase identity. The hashes of the two original members are not raw APFS SHA-256 values. The two volume UUIDs, policies, verified root header and whole image hashes, and 32 sparse pieces must come from a matching D93AP build. The installation seed is not a system image.
+2. Qualify the D93AP kernel interfaces (display/HID, USB and accelerator), initialization, complete patch series, camera data, audio routing and memory pressure on their own evidence. There is no inherited D64AP private address, binary fixup list or camera mount patch here. A D64AP CI success cannot release this guard.
+3. Require an independent prelink 0/0, final boot/runtime/ADT validation and hardware regression before treating the new target as usable. No device write is part of these checks.
+
+### Read-only raw volume handoff
+
+`python3 -B scripts/check-d93-root.py DIR` expects two **regular files** `OS.raw.dmg`, `SystemOS.raw.dmg` (raw APFS, not stock archives or block devices), one `apfs-list.plist` from the same read-only capture and an independently recorded `capture.json` in that directory. Example schema; device identifiers are illustrative only:
+
+```json
+{
+  "manifest_sha256": "f757c62b79b1440bdbccfbe2f2af616638b3b9e9483320da1baf2cc4324994f8",
+  "read_only": true,
+  "apfs_list_sha256": "<capture-time SHA-256 of the APFS listing>",
+  "windows": {
+    "OS": {"member": "043-19259-102.dmg.aea", "store": "disk4", "volume": "disk5s1", "image_sha256": "<OS raw SHA-256>"},
+    "SystemOS": {"member": "043-19349-102.dmg.aea", "store": "disk40", "volume": "disk41s1", "image_sha256": "<SystemOS raw SHA-256>"}
+  }
+}
+```
+
+Only explicitly selected System or role-less volumes in distinct single-store containers are accepted. The tool checks the full raw hashes, NXSB geometry, container UUIDs and the selected volumes in the listing. It does not infer volume UUIDs from container or trustcache UUIDs. A successful result means **candidate-only**: internal agreement does not independently authenticate the capture, verify APFS contents, or establish a root policy.

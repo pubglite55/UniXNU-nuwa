@@ -320,6 +320,9 @@ int main() {
         d.dimW = 1284; d.dimH = 2778;
         assert(d.setDigitalOutMode(0xdeadbeefu, 0xcafebabeu) == kIOReturnSuccess);
         assert(asNum(d.get("DisplayWidth")) == 1284 && asNum(d.get("DisplayHeight")) == 2778);
+        d.dimW = 1206; d.dimH = 2622;
+        assert(d.setDigitalOutMode(0, 0) == kIOReturnSuccess);
+        assert(asNum(d.get("DisplayWidth")) == 1206 && asNum(d.get("DisplayHeight")) == 2622);
     }
     {
         Display d;

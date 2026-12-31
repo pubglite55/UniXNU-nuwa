@@ -71,8 +71,14 @@ jobs:
     steps:
       - name: target variables
         id: vars
+        env:
+          OS_PROFILE: ${{ inputs.os || 'ios-18.6.2-22G100' }}
         run: |
-          OS_PROFILE="${{ inputs.os || 'ios-18.6.2-22G100' }}"
+          case "$OS_PROFILE" in
+            ios-18.6.2-22G100|ios-27.0.1-24A446) ;;
+            ios-18.6.2-22G100-d93ap) echo 'D93AP: host preflight only; missing raw root and ABI pins' >&2; exit 1 ;;
+            *) echo 'Unknown package OS profile' >&2; exit 1 ;;
+          esac
           if [ "$OS_PROFILE" = "ios-27.0.1-24A446" ]; then
             DEFCONFIG="nuwa_ios27"
             SEED_PREFIX="nuwa-ios27-data-seed-v2"

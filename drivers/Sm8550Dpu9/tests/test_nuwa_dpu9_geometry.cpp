@@ -31,6 +31,18 @@ int main() {
     CHECK(crossDiff * 1000000u < crossBase * 200u);      // < 200 ppm anisotropic error (actual ~80 ppm)
     CHECK(oldCrossDiff * 1000000u > crossBase * 20000u); // old full-canvas stretch was ~2.6%
 
+    // D93AP: 1206x2622 becomes a 1180x2622 crop. Verify both edges and the mixer seam.
+    const ScaleGeometry pro = native_dpu_geom::computeScaleGeometry(1206u, 2622u, 1440u, 3200u, true);
+    CHECK(native_dpu_geom::geometryValid(pro, 1206u, 2622u));
+    CHECK(pro.srcX == 13u && pro.srcY == 0u && pro.srcW == 1180u && pro.srcH == 2622u);
+    CHECK(pro.pipeSrcX[0] == 13u && pro.pipeSrcW[0] == 590u);
+    CHECK(pro.pipeSrcX[1] == 603u && pro.pipeSrcW[1] == 590u);
+#ifdef NATIVE_DPU_GEOMETRY_SEAM
+    CHECK(pro.pipeFetchX[0] == 13u && pro.pipeFetchW[0] == 591u);
+    CHECK(pro.pipeFetchX[1] == 603u && pro.pipeFetchW[1] == 591u);
+    CHECK(native_dpu_geom::seamPhaseErrorX(pro) <= pro.dstW / 2u);
+#endif
+
     // 1242x2760 has the exact 0.45 panel aspect: no crop, equal pipe widths, uniform scale.
     const ScaleGeometry even = native_dpu_geom::computeScaleGeometry(1242u, 2760u, 1440u, 3200u, true);
     CHECK(native_dpu_geom::geometryValid(even, 1242u, 2760u));

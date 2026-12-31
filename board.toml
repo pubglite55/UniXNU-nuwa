@@ -331,6 +331,7 @@ trust_components = ["StaticTrustCache", "Cryptex1,SystemTrustCache"]
 
 ["package"."defconfig"]
 "ios-18.6.2-22G100" = "nuwa_ios18_defconfig"
+"ios-18.6.2-22G100-d93ap" = "nuwa_ios18_defconfig"
 "ios-27.0.1-24A446" = "nuwa_ios27_defconfig"
 
 # Explicit OS overrides so both --os ios-18.6.2-22G100 and --os ios-27.0.1-24A446 remain self-contained.
@@ -428,6 +429,83 @@ QcaBluetooth = "build-nuwa-legacy-display-27.py"
   "!com.apple.driver.AppleOnboardSerial",
   "!com.apple.driver.AppleSMC",
 ]
+
+# D93AP is a separate iOS 18 donor, not a D64 identity edit. Set the upstream
+# build/release guard only on this profile until both raw volumes and ABI are pinned.
+[os_overrides."ios-18.6.2-22G100-d93ap"]
+remove = [
+  "adt.root.string.model-number", "adt.root.string.regulatory-model-number", "adt.root.string.region-info",
+  "payload.runtime.audio_tool", "payload.runtime.audio_target", "payload.runtime.audio_system_plugins",
+  "payload.skip_setup_tool", "payload.runtime.skip_setup",
+]
+
+[os_overrides."ios-18.6.2-22G100-d93ap".board]
+example = true
+
+[os_overrides."ios-18.6.2-22G100-d93ap".kernel]
+# Only reviewed source/CPU changes are part of the D93AP host bring-up.
+patch_series = ["os:patches/xnu/series"]
+# Arrays replace the base table. Never read the D64AP storage policy on this path.
+archives = [
+  "build-corecrypto-14.py", "build-corecrypto-14.py --namespace",
+  "component:ArmDTPlatform", "component:ArmCpu", "build-libpthread-kernel.py",
+  "build-sheng-source-storage.py --policy-dir scripts/policies/ios-18.6.2-22G100-d93ap",
+  "component:RamBlock", "component:Adreno740", "fetch-sheng-dts.py", "fetch-adreno-inputs.py",
+  "prepare-sheng-gmu.py", "prepare-sheng-gpu-smmu.py", "prepare-sheng-gmu-votes.py",
+  "build-adreno740-kits.py", "build-adreno740-accelerator.py", "build-nuwa-usb-debug.py",
+  "component:AppleKeyStoreState", "build-nuwa-legacy-display-27.py",
+  "build-fileset-release-reference.py --tree . --lto",
+]
+
+[os_overrides."ios-18.6.2-22G100-d93ap".kernel.embedded_components]
+ShengUfs = "build-sheng-source-storage.py --policy-dir scripts/policies/ios-18.6.2-22G100-d93ap"
+QcaBluetooth = "build-nuwa-legacy-display-27.py"
+
+[os_overrides."ios-18.6.2-22G100-d93ap".components]
+include = ["ArmDTPlatform", "ArmCpu", "XnuPrelink", "DarwinBoot", "ShengUfs", "RamBlock", "GopFramebuffer", "AppleKeyStoreState", "Adreno740", "NativeMetal", "Ath12kWifi", "QcaBluetooth"]
+
+[os_overrides."ios-18.6.2-22G100-d93ap".payload]
+# Keep SM8550 memory, power, USB and the inherited boot menu. Do not opt into
+# unqualified camera/audio routes, radio tests or D64AP binary fixups.
+kernel_args = [
+  "debug=0x14e", "kt_fixed_zones=120", "-no_slto_panic", "use_contiguous_hint=0",
+  "native-source-storage=1", "native-ufs-root=1", "aks=1", "aks-sls=3",
+  "sensors=1011", "sensors-prox-on=1", "touch=4", "touch-hid=1", "buttons=1",
+  "cpufreq=4", "thermal=1", "lite=1", "log=1", "log-gpu=1", "log-sys=1",
+  "smp=1", "armcpu-spi-ipi=1", "armcpu-self-ipi=1", "data-persist=2", "disable-watchdogd=1",
+  "gpu-power=9", "gpu-metal=1", "fb-gpu=1", "fb-bgra=1", "gpu-dcvs=1", "gpu-addon=1",
+  "gpu-owned-coherent=1", "vsync=120", "vsync-fixed=1", "ca-free-wakeup=1", "no-lc=1",
+  "fb-logical-w=1206", "fb-logical-h=2622", "dpu-scanout=2",
+  "adsp=2", "backlight=2", "platform-sleep=1", "wifi=5", "bluetooth=1",
+  "armcpu-edge=1", "edge-prime-cpu=7", "cpufreq-boost=1", "cpufreq-boost-ms=350",
+  "cpufreq-frame-ms=180", "tu-autotune=0", "m2v-inline=0", "usb=2",
+]
+
+[os_overrides."ios-18.6.2-22G100-d93ap".payload.runtime]
+bluetooth_tool = "scripts/build-bluetooth-userspace.py"
+bluetooth_target = "ios18"
+firmware_tools = ["scripts/stage-video-firmware.py", "scripts/stage-sensors-pack.py"]
+
+[os_overrides."ios-18.6.2-22G100-d93ap".payload.adt]
+chip_id = "8140"
+
+# D93AP /baseband n41 (5 properties) and haptics (3) match the shared board
+# values byte-for-byte. The /product chipset, display subtype and audio ID do not.
+[os_overrides."ios-18.6.2-22G100-d93ap".adt.product.string]
+baseband-chipset = "mav24"
+
+[os_overrides."ios-18.6.2-22G100-d93ap".adt.product.u32]
+artwork-device-subtype = 2622
+
+[os_overrides."ios-18.6.2-22G100-d93ap".adt.product.audio.u32]
+acoustic-id = 8016
+
+[os_overrides."ios-18.6.2-22G100-d93ap".adt.product.bytes]
+# Physical nuwa panel, not the donor glass: round(140 * 1206 / 1440 / 3) points.
+display-corner-radius = "2700000001000000"
+
+[os_overrides."ios-18.6.2-22G100-d93ap".adt.defaults.u32]
+aod-max-mem = 300
 
 ["os_overrides"."ios-27.0.1-24A446"."kernel"]
 "defconfig" = "nuwa_ios27_defconfig"

@@ -4,8 +4,8 @@
 """Static checks for board.toml boot-argument budgets, the 16 KiB CPU page guard and iOS 27 override alignment.
 
 Verifies the 22G100 default kernel_args/extra_entries stay within the 1000 B command-line budget. The 12
-offline-* switches (290 B) moved into PE_builtin_boot_args, so the default command line is 714 B and
-default+confirm_args is 727 B (the default carries sensors=1011, 0x3f3: 0x73 streams + orientation + light +
+offline-* switches (290 B) moved into PE_builtin_boot_args, so the default command line is 712 B and
+default+confirm_args is 725 B (the default carries sensors=1011, 0x3f3: 0x73 streams + orientation + light +
 proximity, 0x80 sensor-only descriptor, 0x100 sensor-PD FastRPC reverse file service and 0x200 compass/device
 motion, plus sensors-prox-on=1). The iOS 27 24A446 override
 aligns GPU scheduling with the GpuPowerProbe defaults (gpu-preempt=2, gpu-dcvs-min=1) while retaining its
@@ -80,6 +80,7 @@ def main():
     # The package.yml usb_debug rewrite swaps the default entry's usb=2 for the two qcom-usb args.
     require(base_args.count('usb=2') == 1, '22G100 default must carry exactly one usb=2 entry')
     require(text.count('  "usb=2",\n') == 1, 'board.toml must have exactly one "usb=2" line for package.yml usb_debug rewrite')
+    require(text.count('  "sensors=1011",\n') == 1, 'CI baseband rewrite needs one unambiguous default anchor')
     usb_debug_args = []
     for arg in base_args:
         if arg == 'usb=2':
@@ -106,18 +107,27 @@ def main():
         if args is None:
             continue
         cmdline = ' '.join(args)
-        require(len(cmdline) < 1000, f'{name} override kernel_args {len(cmdline)} B >= 1000 B')
-        sizes[name] = len(cmdline)
+        sizes[name] = len(cmdline.encode('utf-8'))
+        require(sizes[name] < 1000, f'{name} override kernel_args {sizes[name]} B >= 1000 B')
         override_confirm = payload.get('install', {}).get('confirm_args', confirm_args)
         override_confirm_cmdline = ' '.join(args + override_confirm)
-        require(len(override_confirm_cmdline) < 1000,
-                f'{name} override+confirm kernel_args {len(override_confirm_cmdline)} B >= 1000 B')
-        sizes[f'{name}+confirm'] = len(override_confirm_cmdline)
-        for extra in payload.get('extra_entries', []):
+        confirm_bytes = len(override_confirm_cmdline.encode('utf-8'))
+        require(confirm_bytes < 1000, f'{name} override+confirm kernel_args {confirm_bytes} B >= 1000 B')
+        sizes[f'{name}+confirm'] = confirm_bytes
+        # UniXNU replaces arrays, but an absent menu inherits every base entry.
+        menu = payload.get('extra_entries', board['payload'].get('extra_entries', []))
+        for extra in menu:
             merged = merged_cmdline(args, extra)
-            require(len(merged) < 1000,
-                    f'{name} extra_entry {extra.get("id")} cmdline {len(merged)} B >= 1000 B')
-            sizes[f'{name}/{extra.get("id")}'] = len(merged)
+            size = len(merged.encode('utf-8'))
+            require(size < 1000, f'{name} extra_entry {extra["id"]} cmdline {size} B >= 1000 B')
+            sizes[f'{name}/{extra["id"]}'] = size
+
+    from d93_profile import check_overlay
+    check_overlay(board)
+    pro = 'ios-18.6.2-22G100-d93ap'
+    for suffix, size in {'': 678, '+confirm': 691, '/xnu-usb-debug': 694,
+                         '/xnu-ids': 689, '/xnu-daily': 698}.items():
+        require(sizes.get(pro + suffix) == size, f'{pro}{suffix} budget/entry changed')
 
     ios27 = overrides.get('ios-27.0.1-24A446', {}).get('payload', {})
     args27 = ios27.get('kernel_args', [])
@@ -144,7 +154,7 @@ def main():
             'ios-27.0.1-24A446 must keep only offline-mobile-graphics-client=1 on the command line')
 
     summary = ', '.join(f'{k}={v}' for k, v in sizes.items())
-    print(f'PASS: board.toml boot-arg budgets and iOS 27 override alignment ({summary} B)')
+    print(f'PASS: board.toml boot-arg budgets, D93AP isolation and iOS 27 override alignment ({summary} B)')
 
 
 if __name__ == '__main__':

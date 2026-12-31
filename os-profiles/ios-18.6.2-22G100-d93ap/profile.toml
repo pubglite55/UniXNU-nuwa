@@ -1,0 +1,191 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (c) 2026 pubglite55
+# 22G100 source pins shared with the iPhone14,3 profile from unixnu-patches/0003.
+# Device-owned iPhone17,1 donor for status/defconfig only; see docs/status/d93ap.md.
+[os]
+name = "ios-18.6.2-22G100-d93ap"
+arch = "arm64e"
+darwin = "24.6.0"
+xnu_version = "11417.140.69"
+xnu_revision = "43a90889846e00bfb5cf1d255cdc0a701a1e05a4"
+driverkit_tag = "xnu-11417.140.69"
+trustcache_tag = "xnu-8796.101.5"
+ios_version = "18.6"
+abi = []
+
+# BuildIdentities[0], Customer Erase Install (IPSW). No Recovery identity or other board is accepted.
+[ipsw]
+url = "https://updates.cdn-apple.com/2025SummerFCS/fullrestores/093-21361/F0033AA8-4016-4030-BA3A-5C6E3E1FE7D4/iPhone17,1_18.6.2_22G100_Restore.ipsw"
+product = "iPhone17,1"
+version = "18.6.2"
+build = "22G100"
+device_class = "d93ap"
+chip_id = 33088
+board_id = 12
+fetch = ["KernelCache", "DeviceTree", "StaticTrustCache", "Cryptex1,SystemTrustCache"]
+
+# Raw IM4P basenames, not decoded payloads. Each outer SHA-384 equals its manifest Digest.
+[ipsw.sha256]
+"kernelcache.release.iphone17" = "bfc40c904c497cb1bd18764d760de32a9c46889b8d2ecfee3ff568ed0c4ef295"
+"DeviceTree.d93ap.im4p" = "b5314690eb17bc0ac9c5be3fd97ca62946900c79862173114d562ce22a12e04c"
+"043-19259-102.dmg.aea.trustcache" = "692a5be64b5d0a5a4cf4d80df1e9c997478659ef8dfce047e483c15d89b65cf4"
+"043-19349-102.dmg.aea.trustcache" = "e006ca9e41422d102e07710832cadebe51ab3ef40d477c557e33d8a81b08dc1c"
+
+[kernel.prelink]
+tool = "kits/XnuPrelink/emit_prelink.py"
+kernel = "build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/mach.development.bcm2837.unstripped.noctf"
+# arm64e MH_FILESET, 295 entries, 68419584 bytes. No D64 or D94 initializer address.
+kernelcache_sha256 = "f9be85ea9e2e6d802e767067037b1504e15460aa0d0b777b932559f0be7c59fa"
+# Require the actual D93AP fileset: no D64AP initializer address or missing-root fallback.
+extra_args = ["--fileset-reference", "build/xnu/fileset-reference/mach.release.bcm2837.unstripped.noctf"]
+# IOHIDFamily is present; IOHIDEventDriver is not an independent D93AP fileset entry.
+roots = [
+  "com.apple.AppleFSCompression.AppleFSCompressionTypeZlib",
+  "com.apple.driver.AppleARMPlatform",
+  "com.apple.driver.AppleARMWatchdogTimer",
+  "com.apple.driver.AppleAudioClockLibs",
+  "com.apple.driver.AppleEffaceableStorage",
+  "com.apple.driver.AppleIISController",
+  "com.apple.driver.AppleM2ScalerCSCDriver",
+  "com.apple.driver.AppleMobileFileIntegrity",
+  "com.apple.driver.ApplePMGR",
+  "com.apple.driver.IODARTFamily",
+  "com.apple.filesystems.apfs",
+  "com.apple.iokit.CoreAnalyticsFamily",
+  "com.apple.iokit.IOAVFamily",
+  "com.apple.iokit.IOAudio2Family",
+  "com.apple.iokit.IOCECFamily",
+  "com.apple.iokit.IOCryptoAcceleratorFamily",
+  "com.apple.iokit.IOGPUFamily",
+  "com.apple.iokit.IOHDCPFamily",
+  "com.apple.iokit.IOMobileGraphicsFamily",
+  "com.apple.iokit.IOReportFamily",
+  "com.apple.iokit.IOSlowAdaptiveClockingFamily",
+  "com.apple.iokit.IOStorageFamily",
+  "com.apple.iokit.IOSurface",
+  "com.apple.kec.Libm",
+  "com.apple.kec.corecrypto",
+  "com.apple.kext.AppleMatch",
+  "com.apple.kext.CoreTrust",
+  "com.apple.security.AppleImage4",
+  "com.apple.security.sandbox",
+  "com.apple.iokit.IOHIDFamily",
+  "com.apple.iokit.IOUSBDeviceFamily",
+  "com.apple.driver.AppleUSBXDCI",
+  "com.apple.driver.AppleUSBDeviceMux",
+  "com.apple.iokit.IOUSBHostFamily",
+  "com.apple.driver.usb.AppleUSBXHCI",
+  "com.apple.driver.usb.AppleUSBHub",
+  "com.apple.driver.usb.AppleUSBHostCompositeDevice",
+  "com.apple.driver.usb.IOUSBHostHIDDevice",
+  "com.apple.iokit.IOUSBMassStorageDriver",
+  "com.apple.iokit.IOSCSIArchitectureModelFamily",
+  "com.apple.iokit.IOSCSIBlockCommandsDevice",
+  "!com.apple.driver.AppleOnboardSerial",
+  "!com.apple.driver.AppleSMC",
+]
+
+[adt.root.string]
+model = "iPhone17,1"
+target-type = "D93"
+target-sub-type = "D93AP"
+# First compatible only: devicetree.generate appends the board DTS list.
+compatible = "D93AP"
+
+[adt.chosen.string]
+# 'main' is project policy, not a value read from the unpopulated osenvironment slot.
+osenvironment = "main"
+crypto-hash-method = "sha2-384"
+
+[adt.chosen.u32]
+# Manifest values; the raw DT is not a live /chosen snapshot.
+board-id = 12
+security-domain = 1
+
+[adt.product.string]
+product-name = "iPhone 16 Pro"
+product-description = "iPhone 16 Pro"
+# Format-2 identity aliases from manifest Ap,Target / Ap,ProductType (not raw DT keys).
+unique-model = "D93AP"
+sub-product-type = "iPhone17,1"
+fdr-product-type = "iPhone17,1"
+# Remaining values read directly from the stock D93AP /product node.
+compatible-device-fallback = "iPhone16,1"
+partition-style = "iOS"
+app-macho-architecture = "arm64e"
+artwork-device-idiom = "phone"
+artwork-dynamic-displaymode = "0"
+chrome-identifier = "com.apple.dt.devicekit.chrome.phone11"
+graphics-featureset-class = "APPLE9"
+graphics-featureset-fallbacks = "APPLE8:APPLE7:APPLE6:APPLE5:APPLE4:APPLE3:APPLE3v1:APPLE2:APPLE1:GLES2,0"
+
+[adt.product.u32]
+artwork-device-subtype = 2622
+artwork-scale-factor = 3
+island-notch-location = 144
+oled-display = 1
+thin-bezel = 1
+large-format-phone = 0
+ui-reachability = 1
+
+[adt.product.bytes]
+display-corner-radius = "3e00000001000000"
+product-id = "a351ffa1679865574bc0d49e674d563e3b996948"
+
+# Shared 22G100 source pins (unixnu-patches/0003).
+[[source]]
+name = "IOStorageFamily"
+kind = "refer"
+git = "https://github.com/apple-oss-distributions/IOStorageFamily.git"
+ref = "IOStorageFamily-323"
+commit = "1b96f8f04b9dff4dc0277ac43625bf694e62c5aa"
+
+[[source]]
+name = "IOHIDFamily"
+kind = "refer"
+git = "https://github.com/apple-oss-distributions/IOHIDFamily.git"
+ref = "IOHIDFamily-2115.140.4"
+commit = "b454d0f15744b4aa28f5f4edbd51b18bb2e4aa21"
+
+[[source]]
+name = "libplatform"
+kind = "refer"
+git = "https://github.com/apple-oss-distributions/libplatform.git"
+ref = "libplatform-349.140.6"
+commit = "8b02fc711d41a40477bfe857dd39755f250d1d7e"
+
+[[source]]
+name = "libdispatch"
+kind = "refer"
+git = "https://github.com/apple-oss-distributions/libdispatch.git"
+ref = "libdispatch-1521.140.2"
+commit = "934ff27e48ab7a6ee799442c5f19ebbb990567e8"
+
+[[source]]
+name = "AvailabilityVersions"
+kind = "refer"
+git = "https://github.com/apple-oss-distributions/AvailabilityVersions.git"
+ref = "AvailabilityVersions-151"
+commit = "80d3cf03b6e9a9eebe90be15bea964dfa10c476e"
+
+[[source]]
+name = "libpthread"
+kind = "refer"
+git = "https://github.com/apple-oss-distributions/libpthread.git"
+ref = "libpthread-536"
+commit = "1ebf56b3a702df53213c2996e5e128a535d2577e"
+
+# Component names only, matching BuildIdentities[0]. No disk was processed.
+[userdata]
+windows = [{ name = "OS", component = "OS" }, { name = "SystemOS", component = "Cryptex1,SystemOS" }]
+
+# No [root] or root_match_volume_uuid until both raw windows are independently measured.
+# Archive metadata from the manifest, NOT full AEA-file checksums or raw volume pins.
+[donor]
+# Published IPSW identity: https://api.ipsw.me/v4/ipsw/iPhone17,1/22G100
+ipsw_bytes = 9850511772
+ipsw_sha256 = "561850526fccc92ecb49bf95aadb652425a0709c5d4e927807bb7a98fda68c73"
+manifest_sha256 = "f757c62b79b1440bdbccfbe2f2af616638b3b9e9483320da1baf2cc4324994f8"
+[donor.manifest_digests]
+"043-19259-102.dmg.aea" = "6822feae2f1cdb48878fe1bb8dd13e81dda804b02529aab9201cb1948626a875b15eba5daa89fa90dc01ef77ababf4d7"
+"043-19349-102.dmg.aea" = "3a68b19a481bfd3d059b18f9d76ec6ed63e35994643722cdc9be5818c17482e68589c89c040efbb7a2b5e3d416578f97"

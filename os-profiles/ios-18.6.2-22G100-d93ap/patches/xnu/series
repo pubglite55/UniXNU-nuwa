@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (c) 2026 pubglite55
+# Initial 22G100 CPU/build subset only. Never load the D64AP runtime/camera stack by default.
+device:patches/xnu-11417/bcm2837-machine-config.patch
+device:patches/xnu-11417/local-availability.patch
+device:patches/xnu-11417/cxx-flag-dependencies.patch
+device:patches/xnu-11417/external-archive-dependencies.patch
+device:patches/xnu-11417/apple-only-cpu-tunables.patch
+device:patches/xnu-11417/non-apple-cache-monitor.patch
+device:patches/xnu-11417/native-dt-panic-region.patch
+device:patches/xnu-11417/arm64-pmap-remove-batch.patch
+device:patches/xnu-11417/arm64-ccidx-cache-info.patch
+device:patches/xnu-11417/nuwa-32k-kernel-stack.patch

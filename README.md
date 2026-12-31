@@ -8,7 +8,8 @@ Shared SM8550 platform code lives in [UniXNU-sm8550-common](https://github.com/U
 
 | Target OS | Donor Identity | XNU Source | Defconfig | Role & Boundary |
 | --- | --- | --- | --- | --- |
-| **iOS 18.6.2 (`22G100`)** | `iPhone14,3` / `D64AP`, arm64e, 16 KiB CPU pages | `xnu-11417.140.69` | `nuwa_ios18_defconfig` | Configured default on `16k` (Bitrise #32 built; offline gate passed; device pending) |
+| **iOS 18.6.2 (`22G100`)** | `iPhone14,3` / `D64AP`, arm64e, 16 KiB CPU pages | `xnu-11417.140.69` | `nuwa_ios18_defconfig` | Configured default on `16k` (Bitrise #35 `ec507dd` merge, component checks passed; no matching root or device verification) |
+| iOS 18.6.2 (`22G100`) — [D93AP preflight](docs/status/d93ap.md) | `iPhone17,1` / `D93AP`, arm64e, 16 KiB CPU pages | `xnu-11417.140.69` | `nuwa_ios18_defconfig` | Separate device profile `--os ios-18.6.2-22G100-d93ap`; host checks only, not a release or flash target |
 | iOS 27.0.1 (`24A446`) | `iPhone17,2` / `D94AP`, arm64e | `xnu-12377.121.6` | `nuwa_ios27_defconfig` | Retained explicit OS override (`--os ios-27.0.1-24A446`); historical tag `ios27-24A446-stable` (`7fc961c`) |
 | iOS 16.7.16 | Legacy B-track | Separate tree | See `ios16` | Preserved legacy baseline; do not merge Format 2 changes into `ios16` |
 
