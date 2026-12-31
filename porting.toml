@@ -19,6 +19,7 @@ procedure = [
   "Run python3 scripts/porting-record.py check --device ../UniXNU-nuwa; on Windows invoke the available Python interpreter explicitly.",
 ]
 findings = [
+  "2027-01-01 P1: D64AP and guarded D93AP each select the same BCM2837 CPU-page adapter for XNU 11417.140.69, based on the BSD-2-Clause-Patent UniXNU 6a8a363 design. At this stage the lists contained 138 and 14 patches respectively; D93AP also gained the generic 4 KiB capacity and user ABI dependencies. The iOS 27 series and default donor remain unchanged.",
   "2027-01-01 P0 correction: 16k is a branch and a request, not a measured page size. D64AP Bitrise #32 through #35 each requested 16384 but selected 4096-byte native and user tables; the old literal cpu_page, cache-mode log, stack size, fixup pages and prelink counts cannot supply CPU-page evidence. See docs/status/native-pages.md. D93AP remains a separate guarded target.",
   "2027-01-01 D93AP host verification: DTC 1.6.1 compiled dts/nuwa.dts with SM8550 69cbd21. A 15908-byte in-memory ADT round-trip using UniXNU 6a8a363 returned EEEPPPPP, 0x8c0004000 base, 8 GiB and the expected D93AP identity. Four original IM4P hashes, 34 ADT properties and 41 positive roots out of 295 fileset entries passed. Ten synthetic profile/root tests cover wrong donor, raw-window metadata and full-restore mismatch. Both legacy CI rewrite matrices and old board values checked; no root UUID, kernel build or on-device result for D93AP.",
   "2026-12-31 D93AP preflight: separate ios-18.6.2-22G100-d93ap device profile, iPhone17,1 Customer Erase (0x8140/0x0c), requested 16 KiB CPU and 4 KiB UFS, shared nuwa_ios18_defconfig and 8 GiB window. The two system archive digests, both trust caches, DT and kernel differ from D64AP; raw root UUIDs, verified policies and D93AP-specific ABI are not available. Keep board.example local to D93AP and reject packaging. See docs/status/d93ap.md. Default D64AP and iOS 27 D94AP remain separate.",
@@ -189,32 +190,35 @@ next_action = ["Build firmware and boot.img via package.yml on macos-26."]
 id = "cpu"
 status = "device-verified"
 components = ["ArmDTPlatform", "ArmCpu"]
-paths = ["dts/nuwa.dts"]
+paths = ["dts/nuwa.dts", "patches/xnu-11417/arm64-bcm2837-16k-option.patch"]
 inputs = ["SM8550 GICv3, architectural timers, and cpu0..cpu7 topology (3 E-cores + 5 P-cores in mainline DT)."]
 configuration = ["dts/nuwa.dts includes sm8550.dtsi and sets smp=1, armcpu-spi-ipi=1, armcpu-self-ipi=1."]
 procedure = ["Include ArmDTPlatform and ArmCpu from components.toml and verify SMP bring-up in Stage 1 logs."]
 findings = [
+  "2027-01-01 P1: XNU_ARM64_16K_PAGES=1 now selects TG0/TG1 2/1 on BCM2837, 47/39-bit TTBR0/1 and distinct 2048/8-entry L1 roots. C, genassym and startup assembly must agree. Unset/0 keeps 4 KiB, with D64AP retaining its old user switch. GCC host evidence does not establish a linked kernel or on-device transition.",
   "2026-12-16 dts/nuwa.dts moves the memory window to the 8 GiB high DRAM bank (reg = <0x8 0xc0004000 0x2 0x00000000>); CPU/GIC nodes unchanged. Host DTB compile check skipped locally (no dtc); CI dtc and device verification pending.",
   "Inherited SM8550 CPU/GICv3 configuration from UniXNU-sm8550-common.",
   "Moved board.toml path ownership solely to configuration area; ShengUfs is now bound via [kernel.embedded_components] in board.toml.",
   "2026-11-28 hardware boot of cea9aa7 ran 8-core SMP cleanly for 284s (ios27-log-2) to iOS 27.0.1 Lock Screen with zero panics or stalls.",
 ]
 evidence = [
+  { kind = "source", reference = "patches/xnu-11417/arm64-bcm2837-16k-option.patch", result = "One XNU 11417 page-table implementation for both 22G100 profiles, including TTBR0 identity-map indexing, kernel root and assembler guards." },
   { kind = "device", reference = "https://github.com/pubglite55/UniXNU-nuwa/actions/runs/46107285654", command = "fastboot flash boot_a boot.img && fastboot flash boot_b payload.img && fastboot reboot (serial 3705933)", revision = "cea9aa76d2b45778899328924c2f83a5857910c8", result = "284s uptime (rounds=143, 8 cores idle/scheduling active, write_errors=0) reaching iOS 27.0.1 Lock Screen" },
 ]
 completion = ["All CPU cores initialize cleanly without early PANIC or IPI stalls on nuwa hardware."]
-limits = ["CPUFreq/Thermal enabled next in Phase 1."]
+limits = ["Device verification is historical SMP evidence only. The 22G100 native CPU-page transition still requires an arm64e build, packaged fileset verification and independent runtime measurements."]
 next_action = ["Verify cpufreq=4 and thermal=1 telemetry in Phase 1 hardware boot."]
 
 [[area]]
 id = "memory"
 status = "device-verified"
 components = ["RamBlock"]
-paths = ["dts/nuwa.dts", "configs/nuwa_ios27_defconfig", "patches/xnu-11417/nuwa-8gib-bootstrap-tables.patch", "scripts/check-d93-xnu.py"]
+paths = ["dts/nuwa.dts", "configs/nuwa_ios27_defconfig", "patches/xnu-11417/nuwa-8gib-bootstrap-tables.patch", "scripts/check-d93-xnu.py", "scripts/check-xnu-pages.py", "scripts/xnu_pages.py", "tests/test_xnu_pages.py"]
 inputs = ["12 GiB physical DRAM, MMU-safe framebuffer region 0xb8000000+0x2b00000, and packed Data RAM disk."]
 configuration = ["Current 22G100: payload.dram_size = payload.adt.owned_memory_size = 0x200000000; data_gib = 100. Older 0x130000000 / 180 GiB settings are historical only."]
 procedure = ["Build RamBlock and boot with panic_screen=true and packed Data RAM disk."]
 findings = [
+  "2027-01-01 P1 host-only: scripts/check-xnu-pages.py consumed XNU 43a9088 git blobs plus applicable D64AP hunks and the complete D93AP subset. GCC 16 passed 18 mode cases and the D93AP-only compatibility entry passed 9; tests/test_xnu_pages.py passed 7 cases in normal and optimized Python. Replaying C constants and startup preprocessing does not replace either target assym.s or a runtime test.",
   "D93AP historical preflight at f5bef93: scripts/check-d93-xnu.py applies the initial ten build/CPU patches in order to original XNU 43a9088 blobs in a temporary tree. Its C11 header probes assert RELEASE 16 KiB, DEVELOPMENT/DEBUG 32 KiB and KASAN 64 KiB under manually supplied page macros. This does not measure the board-selected page size or a runtime high-water mark. The current 22G100 board retains its 8 GiB software window, not 12 GiB.",
   "2026-12-20 RamBlock zero-buffer consolidation (host-verified; CI and device pending): patches/ramblock/0002-consolidate-zero-buffers-to-data-const.patch merges the six 4 KiB static const zero[4096] arrays (24,579 B in __TEXT,__const of d202b9c) into one SparseDisk.h ramZeroPage() array placed in (__DATA_CONST,__const) on __APPLE__, freeing ~24.6 KB of the __PRELINK_TEXT hole with no change to NativeRamBlock or PersistOverlay behaviour; 0003 aligns Test/persist.cpp with the blank-window auto-init added by 0001.",
   "2026-12-16 8 GiB window implemented in source (uncommitted, host-verified only): dts/nuwa.dts memory@80000000 = <0x8 0xc0004000 0x2 0x00000000>, board.toml dram_size/owned_memory_size=0x200000000, payload.size_mib=185, and nuwa-8gib-bootstrap-tables.patch grows BOOTSTRAP_TABLE_SIZE to ARM_PGBYTES*34; stock DTB parse confirmed adspslpi-region@9ea00000 size 0x4880000 and gpio-reserved-ranges <32 8>. High-DRAM Device-GRE copy/zero paths were updated in AdspProbe.cpp and VideoProbe.cpp. CI and device verification pending.",
@@ -224,6 +228,7 @@ findings = [
   "Phase 2: retained owned_memory_size=0x130000000, RamBlock, and data_gib=180 configuration in configs/nuwa_ios27_defconfig across Adreno 740 integration.",
 ]
 evidence = [
+  { kind = "source", reference = "scripts/xnu_pages.py", result = "Check board-selected C and assembly modes, genassym constants, root geometry, stack and early table bounds; no injected ARM page selection." },
   { kind = "device", reference = "https://github.com/pubglite55/UniXNU-nuwa/actions/runs/46107285654", command = "Boot cea9aa7 on 3705933 with data-reset=1 and inspect SHLOG001 slot 142 via TWRP", revision = "cea9aa76d2b45778899328924c2f83a5857910c8", result = "RamBlock SHNGDATA write-back initialized cleanly (st=3 er=0, 275268 persistent pages)" },
 ]
 completion = ["arm_vm_init completes and RamBlock exposes packed Data disk cleanly."]

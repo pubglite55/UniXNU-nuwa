@@ -40,6 +40,25 @@
 
 未知值保持未知，不能用配置回填；某阶段缺少必要证据或有冲突，就停在该阶段。静态通过并不要求伪造运行记录。32 KiB 内核栈、链接时 fixup 分页、CodeDirectory 签名分块均不等同于 CPU 页。GPU / 外设 SMMU 与 UFS LBA 仍为 4096 字节；DRAM 软件窗口仍为 8 GiB。
 
+## XNU 11417 架构与双模式宿主验证
+
+D64AP 与 D93AP 引用同一份 [BCM2837 页表补丁](../../patches/xnu-11417/arm64-bcm2837-16k-option.patch)。它基于 [UniXNU 6a8a363 的 12377 方案](https://github.com/UniXNU/UniXNU/blob/6a8a3639b16b2bae452034e3701b03d8d9a4b111/patches/xnu-12377/arm64-bcm2837-16k-option.patch)，按 XNU 11417 的逐级掩码、原有 4 KiB 用户切换和启动映射改写，保留 BSD-2-Clause-Patent 许可及署名。未设或关闭开关仍走 4 KiB。打开时，BCM2837 的 C 和汇编使用相同模式；启动汇编遇到与 `genassym` 不同的移位或字节数会报错。
+
+| 模式 | 移位 / 字节 | 启动 TG0/TG1 | 启动 TTBR0/1 地址位数 | 用户 / 内核根项数 |
+| --- | --- | --- | --- | --- |
+| D64AP 4 KiB | 12 / 4096 | 0 / 2 | 38 / 38 | 512 / 256（原有用户切换，非完整 47 位空间覆盖证明） |
+| D93AP 4 KiB | 12 / 4096 | 0 / 2 | 38 / 38 | 256 / 256（预检） |
+| 两者 16 KiB | 14 / 16384 | 2 / 1 | 47 / 39 | 2048 / 8（TTBR0 长根与 TTBR1 短根） |
+
+`XNU` 指向本地 Git 检出 `43a90889846e00bfb5cf1d255cdc0a701a1e05a4`。脚本按清单顺序在临时目录重放 D64AP 的相关文件改动，D93AP 则重放整个预检子集；不在原始 XNU 工作树应用补丁。
+
+```sh
+python3 -B tests/test_xnu_pages.py
+python3 -B scripts/check-xnu-pages.py --xnu "$XNU" --cc gcc
+```
+
+P1 宿主复测：GCC 16 下两系列共 18 项，D93AP 单独入口 9 项，单测普通和优化模式各 7 项。测试提取真实 `genassym` 片段和汇编预处理结果；它不等于目标编译器生成并用于链接的两份 `assym.s`，也不能证明实际内核把所需符号保留到了最终 fileset。DEVELOPMENT/DEBUG 栈为 32768 字节、RELEASE 为 16384 字节，两个页模式下相同。
+
 ## 只读复核
 
 从设备仓执行，使用同次 CI 的原始文件。`OUT` 指向新的报告目录，不覆盖历史产物。`--expect` 单位为字节。

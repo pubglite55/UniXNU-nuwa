@@ -1,0 +1,240 @@
+BCM2837: optional native 16 KiB CPU pages for XNU 11417.140.69
+
+SPDX-License-Identifier: BSD-2-Clause-Patent
+Copyright (c) 2026, UniXNU contributors. All rights reserved.
+Copyright (c) 2026 pubglite55 (11417 adaptation)
+See LICENSE at the repository root for the full terms and disclaimer.
+
+Adapted from UniXNU/UniXNU 6a8a3639b16b2bae452034e3701b03d8d9a4b111,
+patches/xnu-12377/arm64-bcm2837-16k-option.patch (itself adapted from
+UniXNU-caihong opd2404-native-16k.patch and opd2404-user-va.patch).
+
+Both XNU builds supply -DXNU_ARM64_16K_PAGES=1 in CFLAGS_EXTRA. genassym
+already uses CFLAGS; pass just the page option to assembly as well. Leave
+4 KiB and its optional post-bootstrap TTBR0 switch alone. In 16 KiB mode
+TTBR0 uses a full L1 from reset, TTBR1 only eight slots. Unlike 12377,
+11417 indexes and sizes roots from per-level masks, not a VA mask field.
+
+diff --git a/makedefs/MakeInc.def b/makedefs/MakeInc.def
+--- a/makedefs/MakeInc.def
++++ b/makedefs/MakeInc.def
+@@ -756,7 +756,8 @@
+ #
+ # Default SFLAGS
+ #
+-SFLAGS_GEN = -D__ASSEMBLER__ -DASSEMBLER $(OTHER_CFLAGS)
++SFLAGS_GEN = -D__ASSEMBLER__ -DASSEMBLER $(OTHER_CFLAGS) \
++	     $(filter -DXNU_ARM64_16K_PAGES=1,$(CFLAGS_EXTRA))
+ 
+ SFLAGS_RELEASE	=
+ SFLAGS_DEVELOPMENT	=
+diff --git a/pexpert/pexpert/arm64/BCM2837.h b/pexpert/pexpert/arm64/BCM2837.h
+--- a/pexpert/pexpert/arm64/BCM2837.h
++++ b/pexpert/pexpert/arm64/BCM2837.h
+@@ -49,3 +49,11 @@
+ #endif /* ! ASSEMBLER */
+ 
++#if defined(XNU_ARM64_16K_PAGES) && XNU_ARM64_16K_PAGES
++/* Full 47-bit TTBR0 and a short 39-bit TTBR1; neither uses a 4 KiB granule. */
++#undef __ARM64_PMAP_SUBPAGE_L1__
++#define __ARM_16K_PG__                 1
++#define __ARM64_PMAP_KERN_SUBPAGE_L1__ 1
++#define ARM_PARAMETERIZED_PMAP         1
++#endif
++
+ #endif /* ! _PEXPERT_ARM_BCM2837_H */
+diff --git a/osfmk/arm64/proc_reg.h b/osfmk/arm64/proc_reg.h
+--- a/osfmk/arm64/proc_reg.h
++++ b/osfmk/arm64/proc_reg.h
+@@ -1054,11 +1054,11 @@
+ #define T1SZ_BOOT T0SZ_BOOT
+ #else /* defined(APPLE_ARM64_ARCH_FAMILY) */
+ #ifdef __ARM_16K_PG__
+-#if __ARM64_PMAP_SUBPAGE_L1__
++#if __ARM64_PMAP_SUBPAGE_L1__ || defined(__ARM64_PMAP_KERN_SUBPAGE_L1__)
+ #define T1SZ_BOOT 25ULL
+-#else /* !__ARM64_PMAP_SUBPAGE_L1__ */
++#else
+ #define T1SZ_BOOT 17ULL
+-#endif /* !__ARM64_PMAP_SUBPAGE_L1__ */
++#endif
+ #else /* __ARM_16K_PG__ */
+ #if __ARM64_PMAP_SUBPAGE_L1__
+ #define T1SZ_BOOT 26ULL
+@@ -1388,6 +1388,12 @@
+ 
+ /* some sugar for getting pointers to page tables and entries */
+ 
++#if defined(__ARM64_PMAP_KERN_SUBPAGE_L1__)
++#define ARM_TT_L1_T0_INDEX_MASK ARM_16K_TT_L1_INDEX_MASK
++#else
++#define ARM_TT_L1_T0_INDEX_MASK ARM_TT_L1_INDEX_MASK
++#endif
++#define L1_TABLE_INDEX_TTBR0(va) (((va) & ARM_TT_L1_T0_INDEX_MASK) >> ARM_TT_L1_SHIFT)
+ #define L1_TABLE_INDEX(va) (((va) & ARM_TT_L1_INDEX_MASK) >> ARM_TT_L1_SHIFT)
+ #define L2_TABLE_INDEX(va) (((va) & ARM_TT_L2_INDEX_MASK) >> ARM_TT_L2_SHIFT)
+ #define L3_TABLE_INDEX(va) (((va) & ARM_TT_L3_INDEX_MASK) >> ARM_TT_L3_SHIFT)
+@@ -1459,7 +1465,12 @@
+ #define ARM_TT_L1_SIZE       ARM_16K_TT_L1_SIZE
+ #define ARM_TT_L1_OFFMASK    ARM_16K_TT_L1_OFFMASK
+ #define ARM_TT_L1_SHIFT      ARM_16K_TT_L1_SHIFT
++#if defined(__ARM64_PMAP_KERN_SUBPAGE_L1__)
++/* Static kernel mappings index TTBR1. Keep ARM_16K_TT_L1_INDEX_MASK full for TTBR0. */
++#define ARM_TT_L1_INDEX_MASK (ARM_16K_TT_L1_INDEX_MASK & ((1ULL << (64 - T1SZ_BOOT)) - 1ULL))
++#else
+ #define ARM_TT_L1_INDEX_MASK ARM_16K_TT_L1_INDEX_MASK
++#endif
+ 
+ /* Native L2 defines */
+ #define ARM_TT_L2_SIZE       ARM_16K_TT_L2_SIZE
+diff --git a/osfmk/arm64/arm_vm_init.c b/osfmk/arm64/arm_vm_init.c
+--- a/osfmk/arm64/arm_vm_init.c
++++ b/osfmk/arm64/arm_vm_init.c
+@@ -860,7 +860,7 @@
+ 	 */
+ 	l1_ptp_phys = kvtophys((vm_offset_t)&bootstrap_pagetables);
+ 	l1_ptp_virt = (tt_entry_t *)phystokv(l1_ptp_phys);
+-	tte1 = &l1_ptp_virt[L1_TABLE_INDEX(paddr)];
++	tte1 = &l1_ptp_virt[L1_TABLE_INDEX_TTBR0(paddr)];
+ 
+ 	l2_ptp_virt = L2_TABLE_VA(tte1);
+ 	l2_ptp_phys = (*tte1) & ARM_TTE_TABLE_MASK;
+diff --git a/osfmk/arm64/start.s b/osfmk/arm64/start.s
+--- a/osfmk/arm64/start.s
++++ b/osfmk/arm64/start.s
+@@ -38,6 +38,10 @@
+ #endif
+ #include <arm64/exception_asm.h>
+ 
++#if defined(BCM2837) && ((PGSHIFT_NUM != ARM_PGSHIFT) || (PGBYTES_NUM != ARM_PGBYTES))
++#error BCM2837 page geometry differs between genassym and startup assembly
++#endif
++
+ #if __ARM_KERNEL_PROTECT__
+ #include <arm/pmap.h>
+ #endif /* __ARM_KERNEL_PROTECT__ */
+@@ -373,6 +377,12 @@
+  */
+ .macro create_l1_table_entry
+ 	and		$3,	$0, #(ARM_TT_L1_INDEX_MASK)
++#if defined(__ARM64_PMAP_KERN_SUBPAGE_L1__)
++	// The physical identity mapping goes through the full TTBR0 L1.
++	and		$4, $0, #(ARM_TT_L1_T0_INDEX_MASK)
++	tst		$0, #TTBR_SELECTOR
++	csel		$3, $4, $3, eq
++#endif
+ 	lsr		$3, $3, #(ARM_TT_L1_SHIFT)			// Get index in L1 table for L2 table
+ 	lsl		$3, $3, #(TTE_SHIFT)				// Convert index into pointer offset
+ 	add		$3, $1, $3							// Get L1 entry pointer
+@@ -436,7 +446,7 @@
+ 	/* allocate an L2 table */
+ 3:	add	$4, $4, PGBYTES
+ 	/* Refuse before a new table can overwrite adjacent kernel globals. */
+-	add $6, x25, #(BOOTSTRAP_TABLE_BYTES >> 12), lsl #12
++	add $6, x25, #(BOOTSTRAP_TABLE_BYTES_NUM >> 12), lsl #12
+ 	cmp $4, $6
+ 	b.hs Lbootstrap_tables_exhausted
+ 
+@@ -541,7 +551,7 @@
+ 	// Invalidate all entries in the bootstrap page tables
+ 	mov		x0, #(ARM_TTE_EMPTY)				// Load invalid entry template
+ 	mov		x1, x25								// Start at V=P pagetable root
+-	mov		x2, #(BOOTSTRAP_TABLE_BYTES / ARM_PGBYTES)
++	mov		x2, #(BOOTSTRAP_TABLE_BYTES_NUM / ARM_PGBYTES)
+ 	lsl		x2, x2, #(ARM_PGSHIFT - TTE_SHIFT) // Clear the whole reserved pool
+ 
+ Linvalidate_bootstrap:							// do {
+diff --git a/osfmk/arm/pmap/pmap.c b/osfmk/arm/pmap/pmap.c
+--- a/osfmk/arm/pmap/pmap.c
++++ b/osfmk/arm/pmap/pmap.c
+@@ -319,13 +319,66 @@
+ 	.ap_rwna = ARM_PTE_AP(AP_RWNA),
+ 	.ap_xn = ARM_PTE_PNX | ARM_PTE_NX,
+ 	.ap_x = ARM_PTE_PNX,
+-#if __ARM_MIXED_PAGE_SIZE__
++#if __ARM_MIXED_PAGE_SIZE__ || defined(__ARM64_PMAP_KERN_SUBPAGE_L1__)
+ 	.pta_tcr_value  = TCR_EL1_16KB,
+-#endif /* __ARM_MIXED_PAGE_SIZE__ */
++#endif
+ 	.pta_page_size  = 16384,
+ 	.pta_pagezero_size = 16384,
+ 	.pta_page_shift = 14,
+ };
++
++#if defined(__ARM64_PMAP_KERN_SUBPAGE_L1__)
++/*
++ * Dynamic roots (TTBR0) occupy one full page. The bootstrap code reserves
++ * a separate page for TTBR1 but only its first eight slots are addressable.
++ * pmap_root_alloc_size() and ttn_index() both use the level's index_mask.
++ */
++_Static_assert(T0SZ_BOOT == 17 && T1SZ_BOOT == 25, "unexpected 16 KiB TTBR widths");
++_Static_assert(ARM_TT_L1_T0_INDEX_MASK + ARM_TT_L1_SIZE == (1ULL << (64 - T0SZ_BOOT)),
++    "TTBR0 L1 mask must cover the user VA range");
++_Static_assert(ARM_TT_L1_INDEX_MASK + ARM_TT_L1_SIZE == (1ULL << (64 - T1SZ_BOOT)),
++    "TTBR1 L1 mask must cover the kernel VA range");
++_Static_assert(((ARM_TT_L1_T0_INDEX_MASK >> ARM_TT_L1_SHIFT) + 1) * sizeof(tt_entry_t) == PMAP_ROOT_ALLOC_SIZE,
++    "the full user L1 must match the root allocator unit");
++
++/* Use the same native masks as arm_vm_init, including the shorter L1. */
++#define BCM2837_KERNEL_LEVEL(n, valid, block) \
++	[PMAP_TT_L##n##_LEVEL] = { \
++		.size       = ARM_TT_L##n##_SIZE, \
++		.offmask    = ARM_TT_L##n##_OFFMASK, \
++		.shift      = ARM_TT_L##n##_SHIFT, \
++		.index_mask = ARM_TT_L##n##_INDEX_MASK, \
++		.valid_mask = (valid), \
++		.type_mask  = ARM_TTE_TYPE_MASK, \
++		.type_block = (block) \
++	}
++static const struct page_table_level_info bcm2837_16k_kernel_levels[] = {
++	BCM2837_KERNEL_LEVEL(0, ARM_TTE_VALID, ARM_TTE_TYPE_BLOCK),
++	BCM2837_KERNEL_LEVEL(1, ARM_TTE_VALID, ARM_TTE_TYPE_BLOCK),
++	BCM2837_KERNEL_LEVEL(2, ARM_TTE_VALID, ARM_TTE_TYPE_BLOCK),
++	BCM2837_KERNEL_LEVEL(3, ARM_PTE_TYPE_VALID, ARM_TTE_TYPE_L3BLOCK),
++};
++#undef BCM2837_KERNEL_LEVEL
++
++static const struct page_table_attr bcm2837_16k_kernel_pt_attr = {
++	.pta_level_info = bcm2837_16k_kernel_levels,
++	.pta_root_level = PMAP_TT_L1_LEVEL,
++	.pta_commpage_level = PMAP_TT_L2_LEVEL,
++	.pta_max_level = PMAP_TT_L3_LEVEL,
++	.pta_ops = &native_pt_ops,
++	.ap_ro = ARM_PTE_AP(AP_RORO),
++	.ap_rw = ARM_PTE_AP(AP_RWRW),
++	.ap_rona = ARM_PTE_AP(AP_RONA),
++	.ap_rwna = ARM_PTE_AP(AP_RWNA),
++	.ap_xn = ARM_PTE_PNX | ARM_PTE_NX,
++	.ap_x = ARM_PTE_PNX,
++	.pta_tcr_value = TCR_EL1_16KB,
++	.pta_page_size = ARM_PGBYTES,
++	.pta_pagezero_size = ARM_PGBYTES,
++	.pta_page_shift = ARM_PGSHIFT,
++};
++const struct page_table_attr * const kernel_pt_attr = &bcm2837_16k_kernel_pt_attr;
++#endif
+ 
+ #if __ARM_16K_PG__
+ const struct page_table_attr * const native_pt_attr = &pmap_pt_attr_16k;
+@@ -2316,5 +2369,9 @@
+ #if ARM_PARAMETERIZED_PMAP
++#if defined(__ARM64_PMAP_KERN_SUBPAGE_L1__)
++	kernel_pmap->pmap_pt_attr = kernel_pt_attr;
++#else
+ 	kernel_pmap->pmap_pt_attr = native_pt_attr;
++#endif
+ #endif /* ARM_PARAMETERIZED_PMAP */
+ #if HAS_APPLE_PAC
+ 	kernel_pmap->disable_jop = 0;
+@@ -2338,7 +2395,11 @@
+ #endif
+ 
+ #if ARM_PARAMETERIZED_PMAP
++#if defined(__ARM64_PMAP_KERN_SUBPAGE_L1__)
++	kernel_pmap->pmap_pt_attr = kernel_pt_attr;
++#else
+ 	kernel_pmap->pmap_pt_attr = native_pt_attr;
++#endif
+ #endif /* ARM_PARAMETERIZED_PMAP */
+ 
+ 	kernel_pmap->nested_region_addr = 0x0ULL;
