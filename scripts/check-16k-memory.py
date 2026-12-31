@@ -197,10 +197,14 @@ def sources(src, pristine):
         f'#define CONFIG_ZONE_MAP_MIN {minimum[1]}',
         'static vm_map_size_t' + body(zone, 'zone_submap_left_guard_size'),
         'static vm_map_size_t' + body(zone, 'zone_submap_right_guard_size'),
+        # Match kern/assert.h's single-argument form in zalloc.c. C11 requires a diagnostic string.
+        '#undef static_assert',
+        '#define static_assert(expr) _Static_assert((expr), #expr)',
         # The one printf uses an LP64 format string; a clipped iOS zone is a test failure on any host.
         '#define printf(...) CHECK(false)',
         fragment(zone, 'static uint16_t submap_ratios[', 'STARTUP(KMEM, STARTUP_RANK_FIRST, zone_set_map_sizes);'),
         '#undef printf',
+        '#undef static_assert',
         TESTS,
     ))
 
