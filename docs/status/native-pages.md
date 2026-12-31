@@ -95,6 +95,10 @@ xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=18.0 -std=c11 -Wal
 
 ## D64AP 构建与发布条件
 
+[Bitrise #36](https://app.bitrise.io/app/a7d56baf-d421-46bc-9c94-d90bc0f541e8/build/545b2050-c238-4ab4-901c-75a0d27a8cd3)（`04b5535`）**未通过**。正式 DEVELOPMENT 内核和 RELEASE 参考内核已链接，`prelink.log` 记录 94,961,664 字节、0 未解析、0 桩，运行验证仍待做。诊断包 SHA-256 为 `7ae513063d48130b988c400cce790e5599bb4e43b757887fb664577d513629cb`。其中 31 个日志没有页证据目录，发布清单也没有候选内核、两份镜像或打包清单。构建日志中的 `GENASSYM` 只说明运行过生成步骤，并未给出生成常量。**本次 CPU 页大小未知**。
+
+云端保存的 26 步工作流按[精确标题](../../scripts/run-bitrise-step.py)取出仓内脚本正文；在仓内新增独立步骤并不能让云端自动调用它。#36 在打包后直接进入原发布步骤，因缺少验收结果而拒发。修复保留旧步骤标题，并在归档步骤内调用一次原检查。须同时满足前序构建成功、检查返回成功、当次摘要有效且六个证据文件齐全。失败时查看 `logs/page-gate.log` 和已有诊断，不能把旧报告或 `unqualified-*` 当作有效证据。
+
 对干净的 D64AP 构建，Bitrise 和 GitHub Actions 都在打包后执行以下检查。`BUILT` 是本次构建输出根目录（包含 `tree`、`kernel`、`boot`、`payload`、`runtime` 和 `logs`）。命令只执行一次，同一目录已有证据时拒绝覆盖。
 
 ```sh

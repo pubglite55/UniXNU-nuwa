@@ -233,6 +233,11 @@ workflows:
                 envman add --key SEED_PREFIX --value "$SEED_PREFIX"
                 envman add --key RUNTIME_TARGET --value "$RUNTIME_TARGET"
                 envman add --key BUILD_USERDATA --value "$BUILD_USERDATA"
+                # The cloud wrapper owns cache step conditions. Default closed,
+                # including failures before the always-run staging script.
+                for key in NUWA_SAVE_FILESET_CACHE NUWA_SAVE_RUNTIME_CACHE NUWA_SAVE_UEFI_CACHE; do
+                  envman add --key "$key" --value no
+                done
                 envman add --key NUWA_TEMP --value "$NUWA_TEMP"
                 envman add --key ARCH_TAG --value "$ARCH_TAG"
                 envman add --key JOBS --value "$EFF_JOBS"
@@ -547,6 +552,13 @@ workflows:
                     "NUWA_RUNTIME_CACHE_KEY": f"runtime-v2-{os_prof}-macos-{arch}-{xcode_key}-{unixnu_sha}-{nm_sha}-{rt_hash}",
                     "NUWA_UEFI_CACHE_KEY": f"uefi-v1-macos-{arch}-{xcode_key}-{uefi_sha}-{uefi_hash}",
                 }
+                # The stored Cloud graph can still invoke all three restores
+                # regardless of this file's run_if. Use a per-run namespace
+                # that is never saved. Do not change seed or Rust keys.
+                if os_prof == 'ios-18.6.2-22G100':
+                    run = os.environ.get('BITRISE_BUILD_SLUG') or os.environ['NUWA_TEMP']
+                    nonce = hashlib.sha256(run.encode()).hexdigest()[:24]
+                    pairs = {key: f'nuwa-d64-cold-{nonce}-{key.split("_")[1].lower()}' for key in pairs}
                 for k, v in pairs.items():
                     subprocess.run(["envman", "add", "--key", k, "--value", v], check=True)
                     print(f"{k}={v}")
@@ -892,17 +904,17 @@ workflows:
                 if [ "${NUWA_INIT_DATA:-false}" = "true" ] && [ ! -f "$seed" ]; then
                   args+=(--init-data)
                 fi
-                tree_dir="../UniXNU/out/nuwa/${OS_PROFILE}/${DEFCONFIG_STEM}/tree"
-                if [ -d "$tree_dir/build/mesa-tu-${RUNTIME_TARGET}" ] && [ ! -f "$tree_dir/build/mesa-tu-${RUNTIME_TARGET}.cross" ]; then
-                  echo "Removing cached mesa-tu-${RUNTIME_TARGET} missing .cross file"
-                  rm -rf "$tree_dir/build/mesa-tu-${RUNTIME_TARGET}"
-                fi
-
                 built="../UniXNU/out/nuwa/${OS_PROFILE}/${DEFCONFIG_STEM}"
+                tree_dir="$built/tree"
                 if [ "$OS_PROFILE" = "ios-18.6.2-22G100" ]; then
-                  for rel in tree/build/xnu tree/.cache/xnu-work kernel payload boot logs package.manifest.json; do
+                  for rel in tree/build tree/.cache kernel payload boot logs package.manifest.json runtime/request.json; do
                     if [ -e "$built/$rel" ]; then echo "D64: refuse stale output $rel" >&2; exit 1; fi
                   done
+                  if [ -e ../uefi-nuwa/Build ]; then echo 'D64: refuse stale UEFI output' >&2; exit 1; fi
+                  echo 'D64: confirmed cold XNU, runtime compiler and UEFI outputs'
+                elif [ -d "$tree_dir/build/mesa-tu-${RUNTIME_TARGET}" ] && [ ! -f "$tree_dir/build/mesa-tu-${RUNTIME_TARGET}.cross" ]; then
+                  echo "Removing cached mesa-tu-${RUNTIME_TARGET} missing .cross file"
+                  rm -rf "$tree_dir/build/mesa-tu-${RUNTIME_TARGET}"
                 fi
                 echo "== package.sh start $(date -u +%Y-%m-%dT%H:%M:%SZ) =="
                 scripts/package.sh "${args[@]}"
@@ -968,19 +980,8 @@ workflows:
                 PY
                 fi
 
-      - script@1:
-          title: Verify D64 generated and packaged CPU pages
-          is_always_run: true
-          run_if: '{{eq (getenv "OS_PROFILE") "ios-18.6.2-22G100"}}'
-          inputs:
-            - content: |-
-                #!/usr/bin/env bash
-                set -euo pipefail
-                cd "$BITRISE_SOURCE_DIR/device"
-                built="../UniXNU/out/nuwa/${OS_PROFILE}/${DEFCONFIG_STEM}"
-                python3 -B scripts/check-build-pages.py --built "$built" --expect 16384 --cc clang
-                envman add --key NUWA_PAGES_VERIFIED --value yes
-
+      # Cloud calls the script body by this exact title; it does not automatically
+      # adopt a new step, run_if or is_always_run from the checked-out YAML.
       - script@1:
           title: Check cache size caps and stage artifacts into BITRISE_DEPLOY_DIR
           is_always_run: true
@@ -989,8 +990,48 @@ workflows:
                 #!/usr/bin/env bash
                 set -euo pipefail
 
+                case "${OS_PROFILE:-}/${DEFCONFIG_STEM:-}" in
+                  ios-18.6.2-22G100/nuwa_ios18|ios-27.0.1-24A446/nuwa_ios27) ;;
+                  *) echo 'No validated package profile; refusing to stage' >&2; exit 1 ;;
+                esac
                 BUILT="$BITRISE_SOURCE_DIR/UniXNU/out/nuwa/${OS_PROFILE}/${DEFCONFIG_STEM}"
                 TREE="$BUILT/tree"
+                publish_images=no
+                if [ "$OS_PROFILE" = "ios-27.0.1-24A446" ]; then
+                  publish_images=yes
+                else
+                  # Always collect the original gate's evidence, even after a
+                  # failed compile. No previous run or environment flag can qualify it.
+                  cd "$BITRISE_SOURCE_DIR/device"
+                  mkdir -p "$BUILT/logs"
+                  evidence="$BUILT/logs/page-evidence"
+                  gate_log="$BUILT/logs/page-gate.log"
+                  gate_rc=0
+                  if [ -e "$evidence" ] || [ -e "$gate_log" ]; then
+                    echo 'D64: stale page evidence, not replacing or publishing it' >&2
+                    gate_rc=1
+                  else
+                    echo 'D64: checking compiled and packaged native CPU pages'
+                    python3 -B scripts/check-build-pages.py --built "$BUILT" --expect 16384 --cc clang 2>&1 | tee "$gate_log" || gate_rc=$?
+                    if [ "$gate_rc" = 0 ]; then
+                      python3 - "$evidence" <<'PY' 2>&1 | tee -a "$gate_log" || gate_rc=$?
+                import json, pathlib, sys
+                folder = pathlib.Path(sys.argv[1])
+                proof = json.loads((folder / 'summary.json').read_bytes())
+                if (proof.get('ok') is not True or proof.get('errors') != [] or
+                        any(proof.get(k) != 16384 for k in ('expected_cpu_page', 'requested_cpu_page',
+                                                           'compiled_cpu_page', 'binary_cpu_page'))):
+                    raise SystemExit('D64: invalid page gate receipt')
+                for name in ('binary.json', 'DEVELOPMENT-assym.s', 'RELEASE-assym.s',
+                             'check-xnu-pages.log', 'check-16k-memory.log'):
+                    if not (folder / name).is_file() or not (folder / name).stat().st_size:
+                        raise SystemExit('D64: missing page evidence ' + name)
+                PY
+                    fi
+                    if [ "$gate_rc" = 0 ] && [ "${BITRISE_BUILD_STATUS:-1}" = 0 ]; then publish_images=yes; fi
+                    echo "D64: gate_exit=$gate_rc publish_images=$publish_images" | tee -a "$gate_log"
+                  fi
+                fi
 
                 rt_kb="$( (du -sk \
                   "$TREE/.cache/mesa-work" \
@@ -1002,7 +1043,7 @@ workflows:
                   "$TREE/build/native-metal-plugin-${RUNTIME_TARGET}/rust-source-stamp.json" \
                   "$HOME/.cargo/registry/cache" 2>/dev/null || true) | awk '{s+=$1} END {print s+0}' )"
                 echo "runtime-cache-kib=${rt_kb} (cap=1572864 KiB / 1536 MiB)"
-                if [ "$rt_kb" -gt 0 ] && [ "$rt_kb" -le 1572864 ]; then
+                if [ "$OS_PROFILE" = "ios-27.0.1-24A446" ] && [ "$rt_kb" -gt 0 ] && [ "$rt_kb" -le 1572864 ]; then
                   envman add --key NUWA_SAVE_RUNTIME_CACHE --value "yes"
                 else
                   envman add --key NUWA_SAVE_RUNTIME_CACHE --value "no"
@@ -1014,7 +1055,7 @@ workflows:
                   envman add --key NUWA_SAVE_DATA_CACHE --value "no"
                 fi
 
-                if [ -f "$TREE/build/xnu/fileset-reference/mach.release.bcm2837.unstripped.noctf" ]; then
+                if [ "$OS_PROFILE" = "ios-27.0.1-24A446" ] && [ -f "$TREE/build/xnu/fileset-reference/mach.release.bcm2837.unstripped.noctf" ]; then
                   envman add --key NUWA_SAVE_FILESET_CACHE --value "yes"
                 else
                   envman add --key NUWA_SAVE_FILESET_CACHE --value "no"
@@ -1022,7 +1063,7 @@ workflows:
 
                 uefi_kb="$( (du -sk "$BITRISE_SOURCE_DIR/uefi-nuwa/Build" 2>/dev/null || true) | awk '{s+=$1} END {print s+0}' )"
                 echo "uefi-cache-kib=${uefi_kb} (cap=1572864 KiB / 1536 MiB)"
-                if [ "$uefi_kb" -gt 0 ] && [ "$uefi_kb" -le 1572864 ]; then
+                if [ "$OS_PROFILE" = "ios-27.0.1-24A446" ] && [ "$uefi_kb" -gt 0 ] && [ "$uefi_kb" -le 1572864 ]; then
                   envman add --key NUWA_SAVE_UEFI_CACHE --value "yes"
                 else
                   envman add --key NUWA_SAVE_UEFI_CACHE --value "no"
@@ -1039,10 +1080,12 @@ workflows:
                   fi
                 }
 
-                publish_images=no
-                if [ "$OS_PROFILE" = "ios-27.0.1-24A446" ] ||
-                   { [ "$OS_PROFILE" = "ios-18.6.2-22G100" ] && [ "${BITRISE_BUILD_STATUS:-1}" = 0 ] && [ "${NUWA_PAGES_VERIFIED:-no}" = yes ]; }; then
-                  publish_images=yes
+                if [ -d "$BUILT/logs" ]; then
+                  tar -C "$BUILT" -czf "$BITRISE_DEPLOY_DIR/logs-${OS_PROFILE}.tar.gz" logs
+                  echo "staged: $BITRISE_DEPLOY_DIR/logs-${OS_PROFILE}.tar.gz"
+                fi
+
+                if [ "$publish_images" = yes ]; then
                   copy_if_exists "$BUILT/boot/boot.img" "$BITRISE_DEPLOY_DIR/boot.img"
                   copy_if_exists "$BUILT/payload/cust.img" "$BITRISE_DEPLOY_DIR/cust.img"
                   copy_if_exists "$BUILT/payload/cust.json" "$BITRISE_DEPLOY_DIR/cust.json"
@@ -1062,11 +1105,6 @@ workflows:
                   copy_if_exists "$NUWA_TEMP/nuwa-cellular.report.json" "$BITRISE_DEPLOY_DIR/nuwa-cellular.report.json"
                 fi
 
-                if [ -d "$BUILT/logs" ]; then
-                  tar -C "$BUILT" -czf "$BITRISE_DEPLOY_DIR/logs-${OS_PROFILE}.tar.gz" logs
-                  echo "staged: $BITRISE_DEPLOY_DIR/logs-${OS_PROFILE}.tar.gz"
-                fi
-
                 if [ "$publish_images" = yes ] && [ "${BUILD_USERDATA:-false}" = "true" ]; then
                   if [ -d "$BUILT/userdata/sparse-a" ]; then
                     tar -C "$BUILT/userdata" -cf "$BITRISE_DEPLOY_DIR/unixnu-pieces-a-${OS_PROFILE}.tar" sparse-a
@@ -1076,7 +1114,7 @@ workflows:
                   fi
                 fi
 
-                if [ "${BITRISE_BUILD_STATUS:-0}" != "0" ]; then
+                if [ "${BITRISE_BUILD_STATUS:-0}" != "0" ] || [ "$publish_images" != yes ]; then
                   PRELINK_STAGE="$NUWA_TEMP/prelink-inputs"
                   mkdir -p "$PRELINK_STAGE"
                   for f in \

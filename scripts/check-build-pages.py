@@ -80,7 +80,7 @@ def assym(path, evidence_dir, variant):
     return {**{k: values[k] for k in fields}, 'assym_sha256': hashlib.sha256(data).hexdigest()}
 
 
-def reference(xnu, evidence_dir):
+def reference(xnu, evidence_dir, locations):
     # Resolve the precise LTO build from the pinned reference builder's own
     # content key. Never follow an arbitrary metadata path or pick the newest.
     folder = xnu / 'fileset-reference'
@@ -91,7 +91,9 @@ def reference(xnu, evidence_dir):
     build = folder / ('lto-' + key[:16])
     require(Path(record['build']).resolve() == build.resolve(), 'RELEASE build path/key mismatch')
     obj = build / 'lto-obj/RELEASE_ARM64_BCM2837'
-    values = assym(obj / 'osfmk/RELEASE/assym.s', evidence_dir, 'RELEASE')
+    path = obj / 'osfmk/RELEASE/assym.s'
+    locations['RELEASE'] = path.relative_to(evidence_dir.parent.parent).as_posix()
+    values = assym(path, evidence_dir, 'RELEASE')
     require(inputs == document(build / 'inputs.json') and inputs['mode'] == 'lto'
             and inputs['target'] == 'ios' and inputs['versions']['UNIXNU_XNU_VERSION'] == '11417.140.69',
             'RELEASE inputs/mode or XNU version mismatch')
@@ -144,8 +146,16 @@ def inspect_images(built, expected, evidence_dir, result):
         cmd.append('--require-split')
     for name, relative in IMAGES.items():
         cmd.extend(('--' + name, str(built / relative)))
+    result.update(binary_inputs=IMAGES, binary_report='missing', binary_exit=None)
     proc = subprocess.run(cmd, stdout=subprocess.DEVNULL)
+    result['binary_exit'] = proc.returncode
+    if binary_path.is_file():
+        result['binary_report'] = 'invalid'
     report = document(binary_path)
+    result['binary_report'] = 'failed'
+    result['binary_failed_roles'] = [
+        role for role in IMAGES if report.get('images', {}).get(role, {}).get('binary_cpu_page') != expected
+        or any(message.startswith(role + ':') for message in report.get('errors', []))]
     measured = report.get('binary_cpu_page')
     if measured in (4096, 16384):
         result['binary_cpu_page'] = measured
@@ -166,6 +176,29 @@ def inspect_images(built, expected, evidence_dir, result):
         require(re.fullmatch('[0-9a-f]{64}', digest) and image['kernel_sha256'] == digest
                 and image['binary_cpu_page'] == expected, f'{name}: kernel digest or CPU page mismatch')
     result['embedded_kernel_sha256'] = payload['payload_kernel_sha256']
+    result['binary_report'] = 'pass'
+
+
+def source_checkout(built):
+    # Both clones are created by build-xnu-4k-baseline.sh. Only use pristine
+    # git blobs; both source checks reject a wrong HEAD without a fallback.
+    for name in ('tree/refer/xnu', 'tree/.cache/xnu-work'):
+        if (built / name / '.git').exists():
+            return name
+    raise InvalidEvidence('no tree/refer/xnu/.git or tree/.cache/xnu-work/.git')
+
+
+def host_compiler(cc):
+    if sys.platform == 'darwin' and cc == 'clang':
+        # Homebrew LLVM can precede the Xcode shim in Bitrise's PATH.
+        found = subprocess.run(['xcrun', '--sdk', 'macosx', '--find', 'clang'], capture_output=True, text=True)
+        cc = found.stdout.strip()
+        require(found.returncode == 0 and Path(cc).is_absolute() and Path(cc).is_file(), 'macOS clang not found')
+        proc = subprocess.run([cc, '--version'], capture_output=True, text=True)
+        version = re.match(r'Apple clang version [0-9.]+', proc.stdout)
+        require(proc.returncode == 0 and version, 'could not identify Apple clang')
+        return cc, version.group()
+    return cc, Path(cc).name
 
 
 def check_build(built, expected, cc):
@@ -183,7 +216,11 @@ def check_build(built, expected, cc):
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
             reason = str(exc) if isinstance(exc, InvalidEvidence) else type(exc).__name__
             if isinstance(exc, OSError) and exc.filename:
-                reason += ' ' + Path(exc.filename).name
+                path = Path(exc.filename)
+                if path.is_relative_to(built):
+                    reason += ' ' + path.relative_to(built).as_posix()
+            if isinstance(exc, KeyError) and re.fullmatch('[A-Za-z0-9_.-]{1,64}', str(exc.args[0])):
+                reason += ' missing field ' + str(exc.args[0])
             result['errors'].append(f'{label}: {reason}')
             return None
 
@@ -196,13 +233,25 @@ def check_build(built, expected, cc):
         result['errors'].append('runtime build request is missing or inconsistent')
     xnu = built / 'tree/build/xnu'
     dev = xnu / 'ios-obj/DEVELOPMENT_ARM64_BCM2837/osfmk/DEVELOPMENT/assym.s'
+    result['assym_sources'] = {'DEVELOPMENT': dev.relative_to(built).as_posix()}
     result['DEVELOPMENT'] = collect('DEVELOPMENT', assym, dev, evidence, 'DEVELOPMENT')
-    result['RELEASE'] = collect('RELEASE', reference, xnu, evidence)
+    result['RELEASE'] = collect('RELEASE', reference, xnu, evidence, result['assym_sources'])
+    if result['RELEASE'] is None and not (evidence / 'RELEASE-assym.s').exists():
+        # A failed LTO link may still have generated assym.s. Preserve the
+        # numeric evidence separately, NEVER as a substitute for a linked record.
+        paths = xnu.glob('fileset-reference/lto-*/lto-obj/RELEASE_ARM64_BCM2837/osfmk/RELEASE/assym.s')
+        for path in paths:
+            folder = path.relative_to(xnu).parts[1]
+            if re.fullmatch(r'lto-[0-9a-f]{16}', folder) and path.resolve().is_relative_to(xnu.resolve()):
+                label = 'unqualified-' + folder
+                result['assym_sources'][label] = path.relative_to(built).as_posix()
+                collect(label, assym, path, evidence, label)
     for variant, stack in STACK.items():
         values = result[variant]
         if values and (values['PGSHIFT'] != expected.bit_length() - 1 or values['PGBYTES'] != expected
                        or values['KERNEL_STACK_SIZE'] != stack):
-            result['errors'].append(f'{variant}: wrong PGSHIFT, PGBYTES or KERNEL_STACK_SIZE')
+            result['errors'].append(f'{variant}: expected PGSHIFT={expected.bit_length() - 1}, '
+                                    f'PGBYTES={expected}, KERNEL_STACK_SIZE={stack}; see observed fields')
     dev_values, rel_values = result['DEVELOPMENT'], result['RELEASE']
     if rel_values and rel_values['requested_cpu_page'] != expected:
         result['errors'].append('RELEASE command did not request the expected CPU page')
@@ -212,12 +261,20 @@ def check_build(built, expected, cc):
     result['prelink'] = collect('prelink', prelink, built)
     result['image_sha256'] = collect('package', package, built)
     collect('binary', inspect_images, built, expected, evidence, result)
+    source = collect('XNU checkout', source_checkout, built)
+    compiler = collect('host compiler', host_compiler, cc)
+    result.update(xnu_checkout=source, host_compiler=compiler[1] if compiler else None, source_exits={})
     for script in ('check-xnu-pages.py', 'check-16k-memory.py'):
-        cmd = [sys.executable, '-B', str(SCRIPTS / script), '--xnu', str(built / 'tree/refer/xnu'), '--cc', cc]
+        result['source_exits'][script] = None
+        if not source or not compiler:
+            continue
+        cmd = [sys.executable, '-B', str(SCRIPTS / script), '--xnu', str(built / source), '--cc', compiler[0]]
         with (evidence / (Path(script).stem + '.log')).open('xb') as log:
             status = collect(script, subprocess.run, cmd, stdout=log, stderr=subprocess.STDOUT)
+        if status:
+            result['source_exits'][script] = status.returncode
         if not status or status.returncode != 0:
-            result['errors'].append(f'{script}: source/host gate failed')
+            result['errors'].append(f'{script}: source/host gate failed (see {Path(script).stem}.log)')
     result['ok'] = not result['errors']
     (evidence / 'summary.json').write_text(json.dumps(result, indent=2) + '\n', encoding='utf-8')
     return result

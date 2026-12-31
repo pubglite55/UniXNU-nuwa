@@ -59,6 +59,8 @@ DarwinBoot 命令行存在 **`< 1000 B`** 的硬上限。项目采用**双层参
 
 **22G100 D64AP 原生页候选**：Bitrise 与 Actions 都要求干净的 XNU 输出和两套实际编译记录；不恢复仅有 RELEASE 成品而无生成对象的缓存，不改变安装种子策略。构建后的 [check-build-pages.py](../../scripts/check-build-pages.py) 必须成功才能发布镜像；失败时按[诊断记录](../status/native-pages.md) 追查缺失、冲突或旧产物。不能仅靠 CI 构建号、启动命令行或预链接 0/0 判为原生 16 KiB。D93AP 仍禁止打包，D94AP 使用独立流程。
 
+**Bitrise Cloud 的调度边界**：云端决定步骤图、标题和 `run_if`，仓内 [run-bitrise-step.py](../../scripts/run-bitrise-step.py) 只同步指定标题中的脚本。D64AP 在旧的发布步骤中执行页检查，不能再依赖仓内单独新增的标题。构建恢复键按本次运行隔离，XNU 参考、运行时工具链输出和 UEFI 构建缓存禁止回存，不影响安装种子和 Rust。运行 `python3 -B tests/test_build_pages.py` 验证旧标题、冷构建和发布条件。
+
 **安装种子（Data Seed）铁律**：
 - 现有 22G100 安装必须保留原始安装对应的 `data_volume_uuid`、`data.dbr` 与 `inputs.json`（均存于私有 CI 缓存与本地离线备份，不写入公开文档）。
 - 日常更新**严禁**勾选 `init_data=true` 或重造 `data.dbr`，否则会导致已有持久数据卷身份失配。

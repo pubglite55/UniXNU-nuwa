@@ -3,8 +3,9 @@
 # Copyright (c) 2026 pubglite55
 """Extract and execute a script@1 step from the repository bitrise.yml.
 
-Keeps Bitrise Cloud's stored bitrise.yml tiny and permanently synchronized
-with device/bitrise.yml while preserving all native Bitrise cache/deploy steps.
+Only the requested script body is synchronized. Bitrise Cloud owns the step
+graph, titles, run_if and cache/deploy settings. Keep required gates inside an
+existing Cloud-dispatched title unless both workflow definitions are updated.
 """
 import argparse
 import os
