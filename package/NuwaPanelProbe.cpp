@@ -238,6 +238,7 @@ void (*volatile gVblankCb)(void *) = nullptr;
 void *volatile gVblankCtx = nullptr;
 volatile uint32_t gPanelSleeping = 0;
 volatile uint32_t gPanelAod = 0; /* Samsung E6 doze-LBM AOD active (panel awake, low-power mode) */
+volatile uint32_t gPanelAodDbv = nuwa_panel::kDozeLbmDbv; /* DBV last sent by nuwa_panel_aod_enter (under gDsiLock) */
 volatile uint32_t gFixTeApplied = 0;
 int gEm16PulseState = -1; /* protected by gDsiLock: -1 unknown, 0 = 3-pulse, 1 = 16-pulse */
 volatile uint32_t gRequestedPanelMode = 0; /* nuwa-panel-hz after vsync gate; retried until applied */
@@ -741,7 +742,8 @@ extern "C" int nuwa_panel_wake(void) {
 // Enter: send the 57-byte mi,mdss-dsi-doze-lbm-command table, then program the AOD
 // brightness (mi,doze-lbm-dbv-level = 20, ~5 nits). Refuses while the panel is asleep;
 // on a mid-sequence failure it sends the exit table so the panel is left in normal mode.
-extern "C" int nuwa_panel_aod_enter(void) {
+extern "C" int nuwa_panel_aod_enter(uint32_t dbv) {
+    const uint32_t level = nuwa_panel::sanitizeDbv(dbv);
     const int err = ensureDsi();
     if (err != 0) return err;
     IOLockLock(gDsiLock);
@@ -756,19 +758,20 @@ extern "C" int nuwa_panel_aod_enter(void) {
     int rc = sendSequence(gDsi, nuwa_panel::kDozeLbmEnter,
                           sizeof(nuwa_panel::kDozeLbmEnter) / sizeof(nuwa_panel::kDozeLbmEnter[0])) == 0 ? 0 : -3;
     if (rc == 0) {
-        const nuwa_panel::DcsCmd dbv = nuwa_panel::makeBrightnessCmd(nuwa_panel::kDozeLbmDbv);
-        rc = sendSequence(gDsi, &dbv, 1) == 0 ? 0 : -3;
+        const nuwa_panel::DcsCmd cmd = nuwa_panel::makeBrightnessCmd(level);
+        rc = sendSequence(gDsi, &cmd, 1) == 0 ? 0 : -3;
     }
     if (rc == 0) {
         __atomic_store_n(&gPanelAod, 1u, __ATOMIC_RELEASE);
-        gLastLevel = nuwa_panel::kDozeLbmDbv;
-        nuwa_panel_stats[26] = nuwa_panel::kDozeLbmDbv;
+        gPanelAodDbv = level;
+        gLastLevel = level;
+        nuwa_panel_stats[26] = level;
     } else {
         (void)sendSequence(gDsi, nuwa_panel::kDozeLbmExit,
                            sizeof(nuwa_panel::kDozeLbmExit) / sizeof(nuwa_panel::kDozeLbmExit[0]));
     }
     IOLockUnlock(gDsiLock);
-    IOLog(kPanelAodLog, "enter", rc, nuwa_panel::kDozeLbmDbv);
+    IOLog(kPanelAodLog, "enter", rc, level);
     return rc;
 }
 
@@ -788,9 +791,10 @@ extern "C" int nuwa_panel_aod_exit(uint32_t restoreLevel) {
                           sizeof(nuwa_panel::kDozeLbmExit) / sizeof(nuwa_panel::kDozeLbmExit[0])) == 0 ? 0 : -3;
     if (rc == 0) {
         __atomic_store_n(&gPanelAod, 0u, __ATOMIC_RELEASE);
-        gEm16PulseState = 1; /* the exit table leaves the 16-pulse EM pattern at DBV 20 */
-        gLastLevel = nuwa_panel::kDozeLbmDbv;
-        nuwa_panel_stats[26] = nuwa_panel::kDozeLbmDbv;
+        gEm16PulseState = 1; /* the exit table leaves the 16-pulse EM pattern at the AOD DBV */
+        const uint32_t aodDbv = gPanelAodDbv;
+        gLastLevel = aodDbv;
+        nuwa_panel_stats[26] = aodDbv;
     }
     IOLockUnlock(gDsiLock);
     if (rc == 0 && restoreLevel != 0u) rc = nuwa_panel_level(restoreLevel);

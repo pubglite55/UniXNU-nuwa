@@ -20,9 +20,7 @@ import select
 import shlex
 import struct
 import sys
-import termios
 import time
-import tty
 import zlib
 from pathlib import Path
 
@@ -194,6 +192,11 @@ def decode(blob, out, expected_tag=None):
 
 class Port:
     def __init__(self, path, deadline=None):
+        # Offline decoding does not require a serial device or POSIX tty APIs.
+        if os.name != 'posix':
+            raise SystemExit('Serial capture requires a POSIX host; use a saved SHLOG window for offline decoding.')
+        import termios
+        import tty
         self.deadline = deadline
         self.fd = os.open(path, os.O_RDWR | os.O_NOCTTY)
         tty.setraw(self.fd)

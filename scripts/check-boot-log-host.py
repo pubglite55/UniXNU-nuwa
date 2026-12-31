@@ -6,6 +6,7 @@ messages of varying size, a full wrap of the ring between rounds, a replaced rin
 decoder turns back into the newest bytes of the stream, while each round writes only the blocks its new bytes reached."""
 from pathlib import Path
 import importlib.util
+import os
 import random
 import struct
 import subprocess
@@ -13,7 +14,7 @@ import sys
 import tempfile
 
 root = Path(__file__).resolve().parents[1]
-source = (root / 'package/BootLog.c').read_text()
+source = (root / 'package/BootLog.c').read_text(encoding='utf-8')
 body = '// The message stream (msg_mode 1).' + source.split('// The message stream (msg_mode 1).', 1)[1].split('\n// Log groups (boot arguments', 1)[0]
 harness = r'''
 #include <assert.h>
@@ -50,6 +51,7 @@ int main(int argc, char **argv) {
     if (step > n - at) step = n - at;
     if (round == 11) {   // the kernel's ring is replaced by a larger one (log_setsize)
       char *bigger = calloc(1, 262144);
+      free(kernel_ring.msg_bufc);
       kernel_ring.msg_bufc = bigger; kernel_ring.msg_size = 262144; kernel_ring.msg_bufx = 0;
     }
     for (size_t i = 0; i < step; ++i) kputc(text[at + i]);
@@ -66,6 +68,8 @@ int main(int argc, char **argv) {
   char area[256]; snprintf(area, sizeof area, "%s.area", out);
   FILE *a = fopen(area, "wb"); assert(a);
   fwrite(window + LogMsgFirst * LogBlock, 1, (size_t)LogMsgBlocks * LogBlock, a); fclose(a);
+  free(kernel_ring.msg_bufc);
+  free(boot_log_msg_ring);
   return 0;
 }
 '''
@@ -82,9 +86,15 @@ def main():
         text = ''.join(lines).encode()
         (tmp / 'stream.txt').write_bytes(text)
         (tmp / 'stream.c').write_text(harness)
-        subprocess.run(['cc', '-std=c11', '-O1', '-Wall', '-Werror', '-fsanitize=address,undefined', str(tmp / 'stream.c'),
-                        '-o', str(tmp / 'stream')], check=True)
-        subprocess.run([str(tmp / 'stream'), str(tmp / 'stream.txt'), str(tmp / 'rounds')], check=True)
+        win = os.name == 'nt'
+        compiler = os.environ.get('CC', 'gcc' if win else 'cc')
+        flags = [] if win else ['-fsanitize=address,undefined']
+        if win:
+            print('NOTE: Windows functional test only; ASan/UBSan required on POSIX')
+        exe = tmp / ('stream.exe' if win else 'stream')
+        subprocess.run([compiler, '-std=c11', '-O1', '-Wall', '-Werror', *flags, str(tmp / 'stream.c'),
+                        '-o', str(exe)], check=True)
+        subprocess.run([str(exe), 'stream.txt', 'rounds'], cwd=tmp, check=True)
         rounds = [list(map(int, line.split())) for line in (tmp / 'rounds').read_text().splitlines()]
         area = (tmp / 'rounds.area').read_bytes()
         cap = len(area)
@@ -131,8 +141,15 @@ def main():
         h4 = dict(msg_first=1, msg_blocks=32, msg_bytes=100, version=4)
         assert reader.messages(bytes(window), h4) == area[:100]
     writes = sum(1 for r in rounds if r[3])
+    # The daily log switches (package/BootLog.c writer): a configurable round period and an opt-in
+    # per-round SYNCHRONIZE CACHE (log-sync=1); the panic flush still syncs.
+    boot_log_src = (root / 'package/BootLog.c').read_text(encoding='utf-8')
+    for marker in ('PE_parse_boot_argn("log-period-ms"', 'PE_parse_boot_argn("log-sync"', 'IOSleep(period_ms)',
+                   'if (log_sync == 1) {', 'if (period_ms < 500u) period_ms = 500u;', 'if (period_ms > 60000u) period_ms = 60000u;'):
+        assert marker in boot_log_src, f'BootLog.c missing daily log marker {marker!r}'
+    assert 'LOG_AT("ufs sync");\n    ok &= native_ufs_log_sync();' not in boot_log_src, 'BootLog.c still syncs every round unconditionally'
     print(f'PASS: {len(rounds)} rounds, {writes} with writes, {sum(r[3] for r in rounds)} message blocks written for '
-          f'{len(text)} stream bytes; the decoder returns the newest {cap} bytes')
+          f'{len(text)} stream bytes; the decoder returns the newest {cap} bytes; daily log markers present')
 
 
 if __name__ == '__main__':

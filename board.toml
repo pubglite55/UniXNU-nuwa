@@ -171,6 +171,15 @@ title = "Boot (Isolate IDS Daemon)"
 drop_args = []
 add_args = ["nuwa-ids=0"]
 
+# Daily-driver log entry: keep the SHLOG writer but with a 10 s round (log-period-ms=10000).
+# The periodic SYNCHRONIZE CACHE is off by default; add log-sync=1 to restore it. The panic
+# flush always syncs. Rollback: boot the default xnu entry (log=1, 2 s rounds).
+[[payload.extra_entries]]
+id = "xnu-daily"
+title = "Boot (Daily 10 s log)"
+drop_args = ["log"]
+add_args = ["log=1", "log-period-ms=10000"]
+
 ["payload"."install"]
 "title" = "Install and boot"
 "confirm" = "ERASE all iOS user data and install again?"

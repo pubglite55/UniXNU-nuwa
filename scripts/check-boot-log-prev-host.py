@@ -7,17 +7,23 @@ header, message area, newest slots and startup checkpoints; read-sheng-log.py pu
 the same newest slot as a full window. A window the header does not describe, a run with few slots and a failed read are covered."""
 from pathlib import Path
 import importlib.util
+import os
 import re
 import struct
 import subprocess
 import tempfile
 
 root = Path(__file__).resolve().parents[1]
-source = (root / 'package/BootLog.c').read_text()
+source = (root / 'package/BootLog.c').read_text(encoding='utf-8')
 section = source.split('// The previous run\'s log (kern.unixnu_prev_log', 1)[1].split('// End of the previous run\'s log.', 1)[0]
 section = '// The previous run\'s log (kern.unixnu_prev_log' + section
 header_struct = re.search(r'struct boot_log_header \{.*?\n\};', source, re.S).group(0)
 harness = r'''
+#ifndef _WIN32
+#define _POSIX_C_SOURCE 200112L
+#else
+#include <malloc.h>
+#endif
 #include <assert.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -35,8 +41,13 @@ static int fake_read(uint64_t rel, uint32_t n, void *dst) {
   return 1;
 }
 static size_t live;
+#ifdef _WIN32
+static void *fake_alloc(size_t n) {void *p = _aligned_malloc(n, LogBlock); if (p) live += n; return p;}
+static void fake_release(void *p, size_t n) {live -= n; _aligned_free(p);}
+#else
 static void *fake_alloc(size_t n) {void *p = NULL; if (posix_memalign(&p, LogBlock, n)) return NULL; live += n; return p;}
 static void fake_release(void *p, size_t n) {live -= n; free(p);}
+#endif
 static void put(const char *path, const void *data, size_t size) {FILE *f = fopen(path, "wb"); assert(f); fwrite(data, 1, size, f); fclose(f);}
 static uint8_t *copy(uint32_t *bytes) {reads = 0; return prev_log_copy(0x3d00000, Blocks, fake_read, fake_alloc, fake_release, bytes);}
 int main(int argc, char **argv) {
@@ -72,6 +83,7 @@ int main(int argc, char **argv) {
   assert(!copy(&bytes));
   fail_at = -1;
   assert(live == 0);
+  free(medium);
   return 0;
 }
 '''
@@ -110,9 +122,15 @@ def main():
         full = window(reader, written)
         (tmp / 'window.bin').write_bytes(full)
         (tmp / 'prev.c').write_text(harness)
-        subprocess.run(['cc', '-std=c11', '-O1', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined', str(tmp / 'prev.c'),
-                        '-o', str(tmp / 'prev')], check=True)
-        subprocess.run([str(tmp / 'prev'), str(tmp)], check=True)
+        win = os.name == 'nt'
+        compiler = os.environ.get('CC', 'gcc' if win else 'cc')
+        flags = [] if win else ['-fsanitize=address,undefined']
+        if win:
+            print('NOTE: Windows functional test only; ASan/UBSan required on POSIX')
+        exe = tmp / ('prev.exe' if win else 'prev')
+        subprocess.run([compiler, '-std=c11', '-O1', '-Wall', '-Wextra', '-Werror', *flags, str(tmp / 'prev.c'),
+                        '-o', str(exe)], check=True)
+        subprocess.run([str(exe), '.'], cwd=tmp, check=True)
         prev = (tmp / 'prev.bin').read_bytes()
         assert len(prev) == 4096 + (33 + 64 * 16 + 15) * 4096, len(prev)
         rebuilt = reader.prev_window(prev)

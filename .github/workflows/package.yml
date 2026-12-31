@@ -7,6 +7,9 @@ name: package
 on:
   push:
     branches: [a-track-ios18]
+    paths-ignore:
+      - 'docs/**'
+      - '**/*.md'
   workflow_dispatch:
     inputs:
       os:
@@ -79,7 +82,7 @@ jobs:
             SEED_PREFIX="nuwa-ios18-data-seed-v2"
             RUNTIME_TARGET="ios18"
           fi
-          if [ "${{ inputs.build_userdata_root }}" = "true" ] || [ "${{ inputs.init_data }}" = "true" ] || [ "${{ github.event_name }}" = "push" ]; then
+          if [ "${{ inputs.build_userdata_root }}" = "true" ] || [ "${{ inputs.init_data }}" = "true" ]; then
             BUILD_USERDATA="true"
           else
             BUILD_USERDATA="false"
@@ -560,7 +563,9 @@ jobs:
             UniXNU/out/nuwa/${{ steps.vars.outputs.os_profile }}/${{ steps.vars.outputs.defconfig }}/tree/build/native-metal-plugin-${{ steps.vars.outputs.runtime_target }}/cargo-target
             UniXNU/out/nuwa/${{ steps.vars.outputs.os_profile }}/${{ steps.vars.outputs.defconfig }}/tree/build/native-metal-plugin-${{ steps.vars.outputs.runtime_target }}/rust-source-stamp.json
             ~/.cargo/registry/cache
-          key: runtime-v2-${{ steps.vars.outputs.os_profile }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode.outputs.id }}-${{ steps.pins.outputs.unixnu_sha }}-${{ steps.pins.outputs.nativemetal_sha }}-${{ hashFiles('device/board.toml', 'device/patches/nativemetal/**', 'device/unixnu-patches/0003-*.patch', 'device/unixnu-patches/0014-*.patch', 'UniXNU/scripts/build-native-metal-plugin.py', 'UniXNU/scripts/build-turnip-darwin.py', 'UniXNU/scripts/data/adreno-compiler-inputs.json') }}
+          key: runtime-v2-${{ steps.vars.outputs.os_profile }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode.outputs.id }}-${{ steps.pins.outputs.unixnu_sha }}-${{ steps.pins.outputs.nativemetal_sha }}-${{ hashFiles('device/patches/nativemetal/**', 'device/unixnu-patches/0003-*.patch', 'device/unixnu-patches/0014-*.patch', 'UniXNU/scripts/build-native-metal-plugin.py', 'UniXNU/scripts/build-turnip-darwin.py', 'UniXNU/scripts/data/adreno-compiler-inputs.json') }}
+          restore-keys: |
+            runtime-v2-${{ steps.vars.outputs.os_profile }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode.outputs.id }}-${{ steps.pins.outputs.unixnu_sha }}-${{ steps.pins.outputs.nativemetal_sha }}-
       - name: restore uefi build cache
         id: uefi-cache
         uses: actions/cache/restore@v4
