@@ -17,11 +17,13 @@
 ## 2. 内存布局与 8 GiB 软件窗口
 
 1. **物理与软件窗口边界**（依据 `dts/nuwa.dts` 与 `board.toml`）：
-   - SM8550 高位 DRAM 区间为 `0x8c0000000..0xb00000000`（12 GiB bank）。
+   - DTS 注释列出的高位地址区间 `[0x8c0000000, 0xb00000000)` 算术跨度为 **9 GiB**，不是 12 GiB。地址跨度不等于整机物理内存，也不说明区间内每个地址都可分配。
    - 当前配置采用 **8 GiB 软件内存窗口**：起始地址 `0x8c0004000`（`+0x4000` 偏移），长度 `0x200000000`（结束于 `0xac0004000`），与 `board.toml` 中 `payload.dram_size = "0x200000000"` 及 `payload.adt.owned_memory_size = "0x200000000"` 一致。
    - **口径区分**：`8 GiB` 是当前软件授权窗口，**不等于手机物理 RAM 容量**。
 2. **关键内核补丁与驱动配合**：
-   - `patches/xnu-11417/nuwa-8gib-bootstrap-tables.patch`：扩大 4 KiB 页表的早期引导页表容量（`BOOTSTRAP_TABLE_SIZE = ARM_PGBYTES * 34`）。
+   - `patches/xnu-11417/nuwa-8gib-bootstrap-tables.patch`：扩大 4 KiB 模式的引导表池。固定 8 GiB 软件窗口时，按物理、虚拟两份启动映射估算，4 KiB 模式最坏需 20 页、提供 34 页；16 KiB 模式最坏需 6 页、提供 8 页。两种模式的页数不能直接当字节数比较。
+   - [kmem 元数据补丁](../../patches/xnu-11417/nuwa-16k-kmem-fronts.patch)：仅在 BCM2837 的 16 KiB 路径，左右端元数据落在同一页时略过第二次填页，仍设置两端标记和水位；跨页时各填一次。宿主用 681 / 682 个块验证边界，未证明实机启动时必然命中。
+   - [内存检查](../../scripts/check-16k-memory.py) 从固定 XNU 源码提取实际分配逻辑。以 8 GiB 内存、关闭 PGZ 和标签的模型得到 24 GiB zone 虚拟地址预算；这不是 DRAM 扩容或实机 VA 测量。重放命令见[页表验证](../status/native-pages.md)。
    - `patches/xnu-11417/native-4k-bootstrap-capacity.patch`、`native-4k-user-abi.patch`、`nuwa-shared-region-slide-clamp.patch`、`nuwa-32k-kernel-stack.patch`、`native-rodata-segment.patch`（将 XnuPrelink 拆出的 `__NATIVE_RODATA` 映射为 RNX，修复 FairPlay/MiniMAC 合入后切换 `cpu_tte` 阶段挂死）。
    - **高位窗口下的 Device-GRE 安全写入**：ADSP PIL 与 VPU30 carveout 位于 `gDramBase` 以下的 Device-GRE 映射区，`AdspProbe.cpp` 与 `VideoProbe.cpp` 对固件拷贝统一使用对齐的 volatile 8 字节存储与清零，避免非对齐 `memcpy`/`bzero` 触发数据异常。
    - **GPU 内存池挖孔（`package/NuwaModemReserved.h` + `GpuMemoryPool.cpp`）**：显式保留 stock MPSS（`0x8a800000..0x9b000000`）与 5 段 FDT#2 区域（约 `32.6 MiB`：`0x81480000+0x5000`、`0x9b000000+0x80000`、`0x9b080000+0x10000`、`0x9b090000+0xa000`、`0x9c900000+0x2000000`）及多段高址保留区，避免与基带/IPA/RMTFS 冲突。

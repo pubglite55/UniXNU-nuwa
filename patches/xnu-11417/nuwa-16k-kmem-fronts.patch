@@ -1,0 +1,32 @@
+SPDX-License-Identifier: AGPL-3.0-or-later
+Copyright (c) 2026 pubglite55
+
+A short pointer range can place both kmem sentinels on a single 16 KiB
+page.  The left front is always initialized first.  Do not populate that
+page again, but still initialize the right marker and its high-water mark.
+
+This change is local to BCM2837 native 16 KiB startup.  The regular metadata
+population path, allocation limits and the 4 KiB path are unchanged.
+
+diff --git a/osfmk/vm/vm_kern.c b/osfmk/vm/vm_kern.c
+--- a/osfmk/vm/vm_kern.c
++++ b/osfmk/vm/vm_kern.c
+@@ -2720,8 +2720,16 @@ kmem_init_meta_front(
+ 	kmem_range_id_t         range_id,
+ 	bool                    from_right)
+ {
+-	kernel_memory_populate(trunc_page((vm_map_offset_t) meta), PAGE_SIZE,
+-	    KMA_KOBJECT | KMA_ZERO | KMA_NOFAIL, VM_KERN_MEMORY_OSFMK);
++	vm_map_offset_t page = trunc_page((vm_map_offset_t)meta);
++
++#if defined(BCM2837) && __ARM_16K_PG__
++	/* The left sentinel already owns the first metadata page. */
++	if (!from_right || page != trunc_page(kmem_meta_range[range_id].min_address))
++#endif
++	{
++		kernel_memory_populate(page, PAGE_SIZE,
++		    KMA_KOBJECT | KMA_ZERO | KMA_NOFAIL, VM_KERN_MEMORY_OSFMK);
++	}
+ 	meta->km_page_marker = KMEM_META_START;
+ 	if (!from_right) {
+ 		meta++;

@@ -19,7 +19,7 @@ and to everyone whose work this port builds on, including the BC1.2 CDP
 work in wh1stl3/UniXNU-nuwa that `package/NuwaUsbHotplugCore.h` was
 ported from (attribution retained in that file's header).
 
-## Files (244)
+## Files (246)
 
 - `.github/CODEOWNERS`
 - `.github/ISSUE_TEMPLATE/bug_report.yml`
@@ -180,6 +180,7 @@ ported from (attribution retained in that file's header).
 - `package/tests/thermal_policy_host.c`
 - `package/tests/usb_hotplug_host.c`
 - `package/tests/wifi_protocol_host.c`
+- `patches/xnu-11417/nuwa-16k-kmem-fronts.patch`
 - `scripts/build-appleid-userspace.py`
 - `scripts/build-appsync.py`
 - `scripts/build-camera-hal.py`
@@ -193,6 +194,7 @@ ported from (attribution retained in that file's header).
 - `scripts/build-redwood-fp.py`
 - `scripts/build-redwood-nacd.py`
 - `scripts/build-unixnu-root-image.py`
+- `scripts/check-16k-memory.py`
 - `scripts/check-appsync-host.py`
 - `scripts/check-ath12k-reg-5ghz.py`
 - `scripts/check-audio-dsp-host.py`

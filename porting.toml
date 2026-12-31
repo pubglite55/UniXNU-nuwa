@@ -19,6 +19,7 @@ procedure = [
   "Run python3 scripts/porting-record.py check --device ../UniXNU-nuwa; on Windows invoke the available Python interpreter explicitly.",
 ]
 findings = [
+  "2027-01-01 P2 memory: a single nuwa-16k-kmem-fronts.patch appears once in each 22G100 series, giving D64AP 139 and D93AP 15 entries at this stage. The guarded D93AP preflight is not a release. No DTS, DRAM limit, jetsam or iOS 27 change.",
   "2027-01-01 P1: D64AP and guarded D93AP each select the same BCM2837 CPU-page adapter for XNU 11417.140.69, based on the BSD-2-Clause-Patent UniXNU 6a8a363 design. At this stage the lists contained 138 and 14 patches respectively; D93AP also gained the generic 4 KiB capacity and user ABI dependencies. The iOS 27 series and default donor remain unchanged.",
   "2027-01-01 P0 correction: 16k is a branch and a request, not a measured page size. D64AP Bitrise #32 through #35 each requested 16384 but selected 4096-byte native and user tables; the old literal cpu_page, cache-mode log, stack size, fixup pages and prelink counts cannot supply CPU-page evidence. See docs/status/native-pages.md. D93AP remains a separate guarded target.",
   "2027-01-01 D93AP host verification: DTC 1.6.1 compiled dts/nuwa.dts with SM8550 69cbd21. A 15908-byte in-memory ADT round-trip using UniXNU 6a8a363 returned EEEPPPPP, 0x8c0004000 base, 8 GiB and the expected D93AP identity. Four original IM4P hashes, 34 ADT properties and 41 positive roots out of 295 fileset entries passed. Ten synthetic profile/root tests cover wrong donor, raw-window metadata and full-restore mismatch. Both legacy CI rewrite matrices and old board values checked; no root UUID, kernel build or on-device result for D93AP.",
@@ -213,11 +214,12 @@ next_action = ["Verify cpufreq=4 and thermal=1 telemetry in Phase 1 hardware boo
 id = "memory"
 status = "device-verified"
 components = ["RamBlock"]
-paths = ["dts/nuwa.dts", "configs/nuwa_ios27_defconfig", "patches/xnu-11417/nuwa-8gib-bootstrap-tables.patch", "scripts/check-d93-xnu.py", "scripts/check-xnu-pages.py", "scripts/xnu_pages.py", "tests/test_xnu_pages.py"]
+paths = ["dts/nuwa.dts", "configs/nuwa_ios27_defconfig", "patches/xnu-11417/nuwa-8gib-bootstrap-tables.patch", "scripts/check-d93-xnu.py", "scripts/check-xnu-pages.py", "scripts/xnu_pages.py", "tests/test_xnu_pages.py", "scripts/check-16k-memory.py", "patches/xnu-11417/nuwa-16k-kmem-fronts.patch"]
 inputs = ["12 GiB physical DRAM, MMU-safe framebuffer region 0xb8000000+0x2b00000, and packed Data RAM disk."]
 configuration = ["Current 22G100: payload.dram_size = payload.adt.owned_memory_size = 0x200000000; data_gib = 100. Older 0x130000000 / 180 GiB settings are historical only."]
 procedure = ["Build RamBlock and boot with panic_screen=true and packed Data RAM disk."]
 findings = [
+  "2027-01-01 P2 / 8 GiB: Windows GCC 16 tested XNU 43a9088 kmem metadata handling for D64AP and D93AP with 4 KiB and 16 KiB pages. The BCM2837 16 KiB path populates the same page only once at 681 chunks, both pages at 682, keeping both markers and watermarks. Worst-case startup dual maps need 20/34 pages at 4 KiB and 6/8 at 16 KiB. The 24 GiB zone VA budget is a host model, not installed RAM, free VA or a measured device outcome.",
   "2027-01-01 P1 host-only: scripts/check-xnu-pages.py consumed XNU 43a9088 git blobs plus applicable D64AP hunks and the complete D93AP subset. GCC 16 passed 18 mode cases and the D93AP-only compatibility entry passed 9; tests/test_xnu_pages.py passed 7 cases in normal and optimized Python. Replaying C constants and startup preprocessing does not replace either target assym.s or a runtime test.",
   "D93AP historical preflight at f5bef93: scripts/check-d93-xnu.py applies the initial ten build/CPU patches in order to original XNU 43a9088 blobs in a temporary tree. Its C11 header probes assert RELEASE 16 KiB, DEVELOPMENT/DEBUG 32 KiB and KASAN 64 KiB under manually supplied page macros. This does not measure the board-selected page size or a runtime high-water mark. The current 22G100 board retains its 8 GiB software window, not 12 GiB.",
   "2026-12-20 RamBlock zero-buffer consolidation (host-verified; CI and device pending): patches/ramblock/0002-consolidate-zero-buffers-to-data-const.patch merges the six 4 KiB static const zero[4096] arrays (24,579 B in __TEXT,__const of d202b9c) into one SparseDisk.h ramZeroPage() array placed in (__DATA_CONST,__const) on __APPLE__, freeing ~24.6 KB of the __PRELINK_TEXT hole with no change to NativeRamBlock or PersistOverlay behaviour; 0003 aligns Test/persist.cpp with the blank-window auto-init added by 0001.",
@@ -228,11 +230,12 @@ findings = [
   "Phase 2: retained owned_memory_size=0x130000000, RamBlock, and data_gib=180 configuration in configs/nuwa_ios27_defconfig across Adreno 740 integration.",
 ]
 evidence = [
+  { kind = "source", reference = "scripts/check-16k-memory.py", result = "Replays real source fragments and checks the configured [0x8c0004000, 0xac0004000) window, boot table capacity and coincident versus separate metadata fronts." },
   { kind = "source", reference = "scripts/xnu_pages.py", result = "Check board-selected C and assembly modes, genassym constants, root geometry, stack and early table bounds; no injected ARM page selection." },
   { kind = "device", reference = "https://github.com/pubglite55/UniXNU-nuwa/actions/runs/46107285654", command = "Boot cea9aa7 on 3705933 with data-reset=1 and inspect SHLOG001 slot 142 via TWRP", revision = "cea9aa76d2b45778899328924c2f83a5857910c8", result = "RamBlock SHNGDATA write-back initialized cleanly (st=3 er=0, 275268 persistent pages)" },
 ]
 completion = ["arm_vm_init completes and RamBlock exposes packed Data disk cleanly."]
-limits = ["First-boot data-reset=1 migration validated; subsequent normal boots rely on matching data.dbr cache."]
+limits = ["Historical first-boot migration evidence does not qualify a 16 KiB kernel. Actual slide, VA pressure and device page sizes remain unmeasured. Retain the matching data.dbr cache."]
 next_action = ["Confirm PersistentOverlay Resumed (st=2) on Phase 1 normal boot."]
 
 [[area]]

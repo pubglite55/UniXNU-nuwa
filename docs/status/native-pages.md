@@ -55,9 +55,12 @@ D64AP 与 D93AP 引用同一份 [BCM2837 页表补丁](../../patches/xnu-11417/a
 ```sh
 python3 -B tests/test_xnu_pages.py
 python3 -B scripts/check-xnu-pages.py --xnu "$XNU" --cc gcc
+python3 -B scripts/check-16k-memory.py --xnu "$XNU" --cc gcc
 ```
 
 P1 宿主复测：GCC 16 下两系列共 18 项，D93AP 单独入口 9 项，单测普通和优化模式各 7 项。测试提取真实 `genassym` 片段和汇编预处理结果；它不等于目标编译器生成并用于链接的两份 `assym.s`，也不能证明实际内核把所需符号保留到了最终 fileset。DEVELOPMENT/DEBUG 栈为 32768 字节、RELEASE 为 16384 字节，两个页模式下相同。
+
+P2 在 D64AP 与 D93AP 中各引用一次同一 [kmem 修正](../../patches/xnu-11417/nuwa-16k-kmem-fronts.patch)。四组宿主组合分别通过 [8 GiB 起止、启动表池和元数据边界](../architecture/memory-cpu-scheduling.md) 检查。未改变 DTS、内存上限或 jetsam 策略。
 
 ## 只读复核
 
