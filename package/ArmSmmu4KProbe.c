@@ -5,6 +5,12 @@
 #include <pexpert/pexpert.h>
 #include <vm/vm_kern.h>
 #include <vm/vm_map.h>
+#if __has_include(<vm/vm_kern_xnu.h>)
+#include <vm/vm_kern_xnu.h>
+#endif
+#if __has_include(<vm/vm_map_xnu.h>)
+#include <vm/vm_map_xnu.h>
+#endif
 #include <string.h>
 #if DEVELOPMENT || DEBUG
 #define POOL_PAGES 6
@@ -42,7 +48,10 @@ void native_smmu4k_probe(void)
     if (!PE_parse_boot_argn("offline-smmu4k", &enabled, sizeof(enabled)) || !enabled) return;
     vm_offset_t pool_va = 0, data_va = 0;
     native_smmu4k_status = 1;
-    if (PAGE_SIZE != 4096 || page_size != 4096 || VM_MAP_PAGE_SIZE(kernel_map) != 4096) goto done;
+    /* This offline checkpoint requires 4K CPU leaves as well as inactive 4K SMMU tables.
+     * A 16K CPU or an absent kernel map is unsupported, not a passing 4K allocation. */
+    if (!kernel_map || ARM_PGBYTES != 4096 || PAGE_SIZE != 4096 ||
+        page_size != 4096 || VM_MAP_PAGE_SIZE(kernel_map) != 4096) goto done;
     __asm__ volatile("mrs %0, mair_el1" : "=r"(native_smmu4k_cpu_mair));
     /* The real allocator is bounded by KMA_NOPAGEWAIT; no physical addresses
      * are invented. No allocation is published as an active SMMU table. */

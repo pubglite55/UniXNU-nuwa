@@ -214,11 +214,12 @@ next_action = ["Verify cpufreq=4 and thermal=1 telemetry in Phase 1 hardware boo
 id = "memory"
 status = "device-verified"
 components = ["RamBlock"]
-paths = ["dts/nuwa.dts", "configs/nuwa_ios27_defconfig", "patches/xnu-11417/nuwa-8gib-bootstrap-tables.patch", "scripts/check-d93-xnu.py", "scripts/check-xnu-pages.py", "scripts/xnu_pages.py", "tests/test_xnu_pages.py", "scripts/check-16k-memory.py", "patches/xnu-11417/nuwa-16k-kmem-fronts.patch"]
+paths = ["dts/nuwa.dts", "configs/nuwa_ios27_defconfig", "patches/xnu-11417/nuwa-8gib-bootstrap-tables.patch", "scripts/check-d93-xnu.py", "scripts/check-xnu-pages.py", "scripts/xnu_pages.py", "tests/test_xnu_pages.py", "scripts/check-16k-memory.py", "patches/xnu-11417/nuwa-16k-kmem-fronts.patch", "package/ArmSmmu4KProbe.c", "package/ConstantUploadsProbe.c", "tests/test_probe_pages.py"]
 inputs = ["12 GiB physical DRAM, MMU-safe framebuffer region 0xb8000000+0x2b00000, and packed Data RAM disk."]
 configuration = ["Current 22G100: payload.dram_size = payload.adt.owned_memory_size = 0x200000000; data_gib = 100. Older 0x130000000 / 180 GiB settings are historical only."]
 procedure = ["Build RamBlock and boot with panic_screen=true and packed Data RAM disk."]
 findings = [
+  "2027-01-01 P3 offline diagnostics: ArmSmmu4KProbe and ConstantUploadsProbe require actual 4 KiB CPU backing and a non-null map. Do not treat a 4 KiB SMMU leaf as proof of CPU granularity. Host tests used both CPU modes, subpage offsets and cross-page tails. Production DMA mappings and upstream 4 KiB-only checkpoint contracts are unchanged.",
   "2027-01-01 P2 / 8 GiB: Windows GCC 16 tested XNU 43a9088 kmem metadata handling for D64AP and D93AP with 4 KiB and 16 KiB pages. The BCM2837 16 KiB path populates the same page only once at 681 chunks, both pages at 682, keeping both markers and watermarks. Worst-case startup dual maps need 20/34 pages at 4 KiB and 6/8 at 16 KiB. The 24 GiB zone VA budget is a host model, not installed RAM, free VA or a measured device outcome.",
   "2027-01-01 P1 host-only: scripts/check-xnu-pages.py consumed XNU 43a9088 git blobs plus applicable D64AP hunks and the complete D93AP subset. GCC 16 passed 18 mode cases and the D93AP-only compatibility entry passed 9; tests/test_xnu_pages.py passed 7 cases in normal and optimized Python. Replaying C constants and startup preprocessing does not replace either target assym.s or a runtime test.",
   "D93AP historical preflight at f5bef93: scripts/check-d93-xnu.py applies the initial ten build/CPU patches in order to original XNU 43a9088 blobs in a temporary tree. Its C11 header probes assert RELEASE 16 KiB, DEVELOPMENT/DEBUG 32 KiB and KASAN 64 KiB under manually supplied page macros. This does not measure the board-selected page size or a runtime high-water mark. The current 22G100 board retains its 8 GiB software window, not 12 GiB.",
@@ -230,6 +231,7 @@ findings = [
   "Phase 2: retained owned_memory_size=0x130000000, RamBlock, and data_gib=180 configuration in configs/nuwa_ios27_defconfig across Adreno 740 integration.",
 ]
 evidence = [
+  { kind = "source", reference = "tests/test_probe_pages.py", result = "Check inactive diagnostic guards, CPU backing versus 4 KiB peripheral leaves, and independent user-process measurements on host fixtures." },
   { kind = "source", reference = "scripts/check-16k-memory.py", result = "Replays real source fragments and checks the configured [0x8c0004000, 0xac0004000) window, boot table capacity and coincident versus separate metadata fronts." },
   { kind = "source", reference = "scripts/xnu_pages.py", result = "Check board-selected C and assembly modes, genassym constants, root geometry, stack and early table bounds; no injected ARM page selection." },
   { kind = "device", reference = "https://github.com/pubglite55/UniXNU-nuwa/actions/runs/46107285654", command = "Boot cea9aa7 on 3705933 with data-reset=1 and inspect SHLOG001 slot 142 via TWRP", revision = "cea9aa76d2b45778899328924c2f83a5857910c8", result = "RamBlock SHNGDATA write-back initialized cleanly (st=3 er=0, 275268 persistent pages)" },
@@ -750,11 +752,12 @@ next_action = ["Validate one clean D64AP build: archive both assym variants, req
 id = "diagnostics"
 status = "device-verified"
 components = []
-paths = ["configs/nuwa_ios27_defconfig", "package/NuwaStage1Stubs.cpp", "package/BootLog.c", "scripts/check-boot-log-host.py", "scripts/check-boot-log-prev-host.py", "scripts/read-sheng-log.py", "scripts/check-usb-audio-0004.py", "package/fuxi-logdump.m", "scripts/pre-push-check.py", ".github/workflows/symbolicate.yml", "scripts/build-wifi-userspace.py", "scripts/check-nuwa-psci-idle-host.py", "scripts/check-union-root-checkdirs-host.py", "scripts/check-audio-dsp-host.py", "scripts/check-nuwa-audio-gaps-host.py", "scripts/check-offline-owner-devvp-put.py", "package/BootDiagExport.c", "package/tests/boot_diag_host.c"]
+paths = ["package/NuwaUserPageProbe.c", "tests/test_probe_pages.py", "configs/nuwa_ios27_defconfig", "package/NuwaStage1Stubs.cpp", "package/BootLog.c", "scripts/check-boot-log-host.py", "scripts/check-boot-log-prev-host.py", "scripts/read-sheng-log.py", "scripts/check-usb-audio-0004.py", "package/fuxi-logdump.m", "scripts/pre-push-check.py", ".github/workflows/symbolicate.yml", "scripts/build-wifi-userspace.py", "scripts/check-nuwa-psci-idle-host.py", "scripts/check-union-root-checkdirs-host.py", "scripts/check-audio-dsp-host.py", "scripts/check-nuwa-audio-gaps-host.py", "scripts/check-offline-owner-devvp-put.py", "package/BootDiagExport.c", "package/tests/boot_diag_host.c"]
 inputs = ["panic_screen=true framebuffer text and kernel boot-args (debug=0x14e, log=1)."]
 configuration = ["panic_screen = true, serial=3 omitted because nuwa exposes no wired UART."]
 procedure = ["Inspect on-screen panic output or persistent logs during Stage 1 bring-up."]
 findings = [
+  "2027-01-01 P3: NuwaUserPageProbe is an optional standalone Darwin process tool, not packaged. Compare getpagesize(), sysconf(_SC_PAGESIZE) and the task-specific hw.pagesize; disagreement or missing values produce null, an unexpected but coherent measurement is retained and rejected. Windows normal and optimized host tests passed; no Darwin or target runtime observations.",
   "2027-01-01 P2 telemetry: BootLog appends a whole [pages] line and NUL only in spare space of previously selected SHLOG blocks with system logging enabled. Record ARM_PGBYTES, PAGE_SIZE, the page_size global and a non-null kernel map independently. Missing space means no sample; missing values remain unknown. The line never measures a user process, changes the slot layout, or requests another write. No hardware sample yet.",
   "2027-01-01 The shared pre-push host suite now requires both D93AP configuration and APFS capture unit-test scripts, without requiring real firmware, volumes or devices. Explicit paths avoid an empty discovery succeeding. Firmware matching and generated ADT tests remain separate input-driven checks.",
   "2026-12-31 16K merge: saved SHLOG streams now decode without POSIX tty modules on Windows. The two C harnesses release their buffers, use aligned allocation on Windows for previous windows, and retain ASan/UBSan on POSIX. Windows functional checks: 151 stream rounds, 600 previous slots retaining 64, invalid windows and failed reads passed. No serial or hardware result; sanitizer runs still require POSIX.",
@@ -818,6 +821,7 @@ findings = [
   "2026-12-22 Batch18 BootLog [nfc] and [ir] persistence (host-verified only; ARM CI/device pending): package/BootLog.c weak-imports native_nfc_stats[16] and emits a [nfc] row (stage/mode/state/error/lastrx/tx/rx/frag/tmo/i2c/proto/pins/clk/scl/rail/cnt) when non-zero, next to the existing [ir] row; package/NuwaIrProbe.cpp fail() now snapshots native_ir_stats before cleanup and [ir] includes src/dfs, so init failures still appear in SHLOG even if the unified log ring evicts early boot messages (user 212e711 boot.jsonl only retained the last ~2.4 s of kernel entries).",
 ]
 evidence = [
+  { kind = "source", reference = "package/NuwaUserPageProbe.c", result = "Require concordant measurements for the calling process; neither a kernel nor a device-wide observation." },
   { kind = "source", reference = "scripts/check-boot-log-host.py", result = "Simulate 4 KiB and 16 KiB SHLOG samples, missing and contradictory values and exact-fit boundaries without accessing a phone." },
   { kind = "device", reference = "configs/nuwa_ios27_defconfig", command = "Dump final 8192 blocks of userdata in TWRP after booting cea9aa7 with log-display=1 log-sys=1 log-input=1", revision = "cea9aa76d2b45778899328924c2f83a5857910c8", result = "SHLOG001 v5 captured 143 slots + 128 KiB msgbuf with zero write errors" },
 ]

@@ -73,6 +73,24 @@ python3 -B scripts/check-boot-log-prev-host.py
 
 以上检查使用模拟页值和日志槽；没有实际设备样本。
 
+## 用户进程与外设边界
+
+[NuwaUserPageProbe](../../package/NuwaUserPageProbe.c) 只测运行它的 Darwin 进程，不自动打包。宿主可以运行 `python3 -B tests/test_probe_pages.py`；实际设备上的三值仍未测。以下为可选的独立编译与调用接口，第二条命令在目标环境执行：
+
+```sh
+xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=18.0 -std=c11 -Wall -Wextra -Werror package/NuwaUserPageProbe.c -o NuwaUserPageProbe
+./NuwaUserPageProbe --expect 16384
+```
+
+`getpagesize()`、`sysconf(_SC_PAGESIZE)` 与当前任务的 `hw.pagesize` 必须一致且符合期望。三者一致但不符合预期时保留 `runtime_user_page` 并失败；缺失或矛盾时它为 `null`。4 KiB 对照显式传 `--expect 4096`。`ArmSmmu4KProbe` 和 `ConstantUploadsProbe` 的离线场景要求 4 KiB CPU 页和非空内核映射；它们不是 16 KiB 验收工具，不放宽旧断言。
+
+### 兼容性检查范围
+
+- `f5bef93` 的 24 个固定 `--pagesize 4096` 脚本中，6 个来自 D64 的运行时构建，3 个来自 CI，14 个为独立工具、样例或诊断，1 个仅做宿主断言。这是签名分块而非 CPU 页。另有 17 个 4 KiB 专用用户态诊断，不能用于 16 KiB 通过判定。
+- #35 GPU 附加包的 26 个单架构 Mach-O 共 127 段，起始、虚拟地址和取整检查未发现 16 KiB 对齐冲突；25 个签名按 4 KiB、1 个按 16 KiB 分块。这不等同于实际装载，更不能证明新包的格式。
+- 用固定 Adreno740 `9bf9160` 和 ArmSmmu4K `caa70b0` 的宿主模拟，在 C++17 / GNU++2b、4 KiB / 16 KiB CPU 页组合下，每组检验 128 个映射和 288 个边界拒绝用例。GPU 页仍为 4 KiB。DPU、Iris、USB 和 UFS 的测试覆盖部分实际循环与跨页边界，不等于整链硬件验证。
+- **独立未通过项**：ShengUfs `d9cdb02` 的 `tests/SmmuTakeover.cpp:25` 在既有板级接管补丁下失败。相关实现与 #30、#35 相同，不能归为本次 16 KiB 回归。暖启时若 UFS 或 Wi-Fi 保留并启用最高 bank 的地址转换，传感器 FastRPC 可能申请失败；需在硬件验收前核定。未改变该驱动或原测试，未证实实机冲突。
+
 ## 只读复核
 
 从设备仓执行，使用同次 CI 的原始文件。`OUT` 指向新的报告目录，不覆盖历史产物。`--expect` 单位为字节。

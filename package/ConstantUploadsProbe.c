@@ -5,6 +5,12 @@
 #include <pexpert/pexpert.h>
 #include <vm/vm_kern.h>
 #include <vm/vm_map.h>
+#if __has_include(<vm/vm_kern_xnu.h>)
+#include <vm/vm_kern_xnu.h>
+#endif
+#if __has_include(<vm/vm_map_xnu.h>)
+#include <vm/vm_map_xnu.h>
+#endif
 #include <string.h>
 #if DEVELOPMENT || DEBUG
 volatile int native_constants_status = -1;
@@ -33,7 +39,10 @@ void native_constants_probe(void)
     if (!PE_parse_boot_argn("offline-constants", &enabled, sizeof(enabled)) || !enabled) return;
     vm_offset_t allocations[3] = {0};
     native_constants_status = 1;
-    if (PAGE_SIZE != 4096 || page_size != 4096 || VM_MAP_PAGE_SIZE(kernel_map) != 4096) goto done;
+    /* The offline checker expects a real unmapped CPU guard at +4096. A 16K subpage
+     * cannot supply that guard. A NULL kernel map would make the XNU macro fall back. */
+    if (!kernel_map || ARM_PGBYTES != 4096 || PAGE_SIZE != 4096 ||
+        page_size != 4096 || VM_MAP_PAGE_SIZE(kernel_map) != 4096) goto done;
     for (unsigned i = 0; i < 3; ++i) {
         /* Size includes a real final guard page, never a logical mapped tail. */
         if (kernel_memory_allocate(kernel_map, &allocations[i], 8192, 4095,
