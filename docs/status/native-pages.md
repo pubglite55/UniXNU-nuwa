@@ -114,6 +114,21 @@ python3 -B scripts/check-build-pages.py --built "$BUILT" --expect 16384 --cc cla
 
 失败日志可能缺少未生成的文件，任何必要证据缺失均不能放行。宿主合成正例只验证检查器；本地离线包还须核对提交、清单、安装种子、ADT、FAT 成员、启动菜单和签名相关格式。硬件和根卷资格不由此脚本授予。
 
+## #37：编译和构建机成品通过页检查，整次构建失败
+
+[Bitrise #37](https://app.bitrise.io/app/a7d56baf-d421-46bc-9c94-d90bc0f541e8/build/56ab72d4-9e76-4610-beb5-b2d6a7f438cb) 使用 `74d26ff` / D64AP。两份诊断归档经发布清单核对：`logs` SHA-256 `db05cbb4b4156b88a291532715744a31cf795200d919bcd4334d0be9feba3885`、`prelink-inputs` SHA-256 `9447b915768b3a35e77530da2813b22cf6cceb5911946e8aab51abd8bf277597`。以下分别列出可直接复核的材料和仅由构建机记录的结果。
+
+| 证据 | 结果 | 边界 |
+| --- | --- | --- |
+| 两份 `assym.s` | 14 / 16384；表池 131072 字节，DEVELOPMENT / RELEASE 栈分别为 32768 / 16384 | 归档中主值与 `_NUM` 一致，全文摘要匹配 |
+| 两个自编 `MH_EXECUTE` 输入 | DEVELOPMENT `7aab733e…`、RELEASE `632ed36d…`，两者的 `arm_init` 写 14，启动 TCR 与 2048 / 8 项双根一致 | 本地独立读取的是预链接输入。RELEASE 经 LTO 需核对实际引用；输入的 fixup 分页为 4096，并非 CPU 页 |
+| 最终内核的 CI `binary.json` | 独立内核 `418a5e35…` 与 `boot` / `payload` / `cust` 中的 `51dba89f…` 全部通过 16 KiB 双根检查，TG0/TG1 为 2/1，T0SZ/T1SZ 为 17/25 | 本地核对了构建机报告和预链接元数据，未获上述四个文件，不能独立重测打包结果 |
+| `prelink.log` | 94,961,664 字节，0 未解析 / 0 桩，运行资格待测 | 没有运行时或用户态页值，不放行设备 |
+
+**失败发生在宿主测试，不在目标内核的页检查。** Apple Clang 17 的 XNU 源码测试 18 项通过；编译内存测试的第一个 4 KiB 对照时，`check-16k-memory.log` 报 `fatal error: 'assert.h' file not found`。定位 Clang 可执行文件不会给后续进程自动设置 SDK 根。该测试返回 2，`page-gate.log` 记录 `gate_exit=1 publish_images=no`，没有镜像或打包清单发布。
+
+修复只在 Darwin 上为[内存宿主测试](../../scripts/check-16k-memory.py)选择 macOS SDK，对编译和链接显式传 `-isysroot`，不借用 iPhoneOS 头，不改内核、检查表达式、`-Werror` 或发布条件。`python3 -B tests/test_memory_sdk.py` 单独检查 SDK 选择和错误路径。真实 macOS SDK 的编链和运行仍须下一次构建确认。
+
 ## 只读复核
 
 从设备仓执行，使用同次 CI 的原始文件。`OUT` 指向新的报告目录，不覆盖历史产物。`--expect` 单位为字节。

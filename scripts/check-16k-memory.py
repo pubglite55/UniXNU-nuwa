@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 import tomllib
 
@@ -299,8 +300,29 @@ def capacity(base, size, l1, block, pages):
     return physical, needed
 
 
+def host_compiler(cc):
+    """The memory probe compiles *and links* against the host C library, not the iOS SDK."""
+    if sys.platform != 'darwin':
+        return [cc], None
+    # xcrun --find clang resolves a tool path, but does not set its SDK for a later process.
+    env = os.environ.copy()
+    for key in ('SDKROOT', 'CPATH', 'C_INCLUDE_PATH', 'LIBRARY_PATH', 'IPHONEOS_DEPLOYMENT_TARGET',
+                'TVOS_DEPLOYMENT_TARGET', 'WATCHOS_DEPLOYMENT_TARGET', 'XROS_DEPLOYMENT_TARGET'):
+        env.pop(key, None)
+    root = subprocess.check_output(['xcrun', '--sdk', 'macosx', '--show-sdk-path'], env=env, text=True).strip()
+    sdk = Path(root)
+    require(sdk.is_absolute() and re.fullmatch(r'MacOSX(?:[0-9]+(?:\.[0-9]+)*)?\.sdk', sdk.name) and sdk.is_dir(),
+            'xcrun did not select an installed macOS SDK for the host memory probe')
+    # limits/stdint/stdbool may come from Clang's resource headers rather than the SDK.
+    for header in ('assert.h', 'stdio.h', 'stdlib.h'):
+        require((sdk / 'usr/include' / header).is_file(), f'{sdk.name}: missing host header {header}')
+    print(f'Host memory probe SDK: {sdk.name}', flush=True)
+    return [cc, '-isysroot', str(sdk)], env
+
+
 def run(args):
     base, size = window(args.device)
+    compiler, host_env = host_compiler(args.cc)
     print(f'nuwa DTS/ADT window [{base:#x}, {base + size:#x}), {size // GIB} GiB')
     env = dict(os.environ, GIT_NO_REPLACE_OBJECTS='1', GIT_NO_LAZY_FETCH='1')
     for key in ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR'):
@@ -316,10 +338,10 @@ def run(args):
             source = sources(src, original.decode('utf-8'))
             for page in (4096, 16384):
                 flags, _ = page_flags(src['make'], src['template'], int(page == 16384))
-                command = [args.cc, '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-O2', '-x', 'c', '-',
+                command = [*compiler, '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-O2', '-x', 'c', '-',
                            *flags, f'-DWINDOW_BYTES={size}ULL', f'-DEXPECT_PAGE={page}']
                 exe = work / f'probe-{page}{".exe" if os.name == "nt" else ""}'
-                subprocess.run([*command, '-o', exe], cwd=work, input=source.encode(), check=True)
+                subprocess.run([*command, '-o', exe], cwd=work, env=host_env, input=source.encode(), check=True)
                 result = subprocess.check_output([exe], cwd=work, text=True)
                 l1, block, pages, edge, meta, bits = map(int, result.split())
                 require((l1, block) == ((GIB, 2 << 20) if page == 4096 else (64 * GIB, 32 << 20)),

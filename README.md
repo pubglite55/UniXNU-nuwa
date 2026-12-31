@@ -8,7 +8,7 @@ Shared SM8550 platform code lives in [UniXNU-sm8550-common](https://github.com/U
 
 | Target OS | Donor Identity | XNU Source | Defconfig | Role & Boundary |
 | --- | --- | --- | --- | --- |
-| **iOS 18.6.2 (`22G100`)** | `iPhone14,3` / `D64AP`, arm64e | `xnu-11417.140.69` | `nuwa_ios18_defconfig` | Default build path on `16k`. Bitrise #32–35 requested 16 KiB but shipped **4 KiB** kernels. Not a native 16 KiB candidate. |
+| **iOS 18.6.2 (`22G100`)** | `iPhone14,3` / `D64AP`, arm64e | `xnu-11417.140.69` | `nuwa_ios18_defconfig` | Default build path on `16k`. Bitrise #32–35 requested 16 KiB but shipped **4 KiB** kernels. #37 passed the build-side 16 KiB page checks, but a host test blocked publication; no device result. |
 | iOS 18.6.2 (`22G100`) — [D93AP preflight](docs/status/d93ap.md) | `iPhone17,1` / `D93AP`, arm64e, 16 KiB target | `xnu-11417.140.69` | `nuwa_ios18_defconfig` | Separate device profile `--os ios-18.6.2-22G100-d93ap`; host checks only, not a release or flash target |
 | iOS 27.0.1 (`24A446`) | `iPhone17,2` / `D94AP`, arm64e | `xnu-12377.121.6` | `nuwa_ios27_defconfig` | Retained explicit OS override (`--os ios-27.0.1-24A446`); historical tag `ios27-24A446-stable` (`7fc961c`) |
 | iOS 16.7.16 | Legacy B-track | Separate tree | See `ios16` | Preserved legacy baseline; do not merge Format 2 changes into `ios16` |
@@ -71,11 +71,12 @@ All on-device items below reflect **historical 22G100 evidence**; revision `6e93
 
 Run local host verification before pushing (validates patches, Python scripts, host C/C++ tests, boot-arg budgets, and `porting.toml` — does not compile arm64e or qualify hardware):
 
-Set `U` to the pinned, patched UniXNU checkout, `BASE` to the comparison commit and `XNU` to the XNU `43a9088` Git checkout. Run the standalone process-probe suite separately:
+Set `U` to the pinned, patched UniXNU checkout, `BASE` to the comparison commit and `XNU` to the XNU `43a9088` Git checkout. Run the standalone process-probe and memory SDK suites separately:
 
 ```sh
 python3 -B scripts/pre-push-check.py --unixnu "$U" --base "$BASE" --xnu "$XNU"
 python3 -B tests/test_probe_pages.py
+python3 -B tests/test_memory_sdk.py
 ```
 
 If no XNU checkout is found, the generic host suite can report the source checks as **NOT RUN**. That is not validation of a native-page candidate. For D64AP the build must also pass [the generated and packaged page gate](docs/status/native-pages.md) before publishing images. D93AP remains preflight-only.
