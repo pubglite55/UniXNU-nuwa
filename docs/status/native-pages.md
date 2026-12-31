@@ -91,6 +91,23 @@ xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=18.0 -std=c11 -Wal
 - 用固定 Adreno740 `9bf9160` 和 ArmSmmu4K `caa70b0` 的宿主模拟，在 C++17 / GNU++2b、4 KiB / 16 KiB CPU 页组合下，每组检验 128 个映射和 288 个边界拒绝用例。GPU 页仍为 4 KiB。DPU、Iris、USB 和 UFS 的测试覆盖部分实际循环与跨页边界，不等于整链硬件验证。
 - **独立未通过项**：ShengUfs `d9cdb02` 的 `tests/SmmuTakeover.cpp:25` 在既有板级接管补丁下失败。相关实现与 #30、#35 相同，不能归为本次 16 KiB 回归。暖启时若 UFS 或 Wi-Fi 保留并启用最高 bank 的地址转换，传感器 FastRPC 可能申请失败；需在硬件验收前核定。未改变该驱动或原测试，未证实实机冲突。
 
+## D64AP 构建与发布条件
+
+对干净的 D64AP 构建，Bitrise 和 GitHub Actions 都在打包后执行以下检查。`BUILT` 是本次构建输出根目录（包含 `tree`、`kernel`、`boot`、`payload`、`runtime` 和 `logs`）。命令只执行一次，同一目录已有证据时拒绝覆盖。
+
+```sh
+python3 -B scripts/check-build-pages.py --built "$BUILT" --expect 16384 --cc clang
+```
+
+在日志归档的 `logs/page-evidence/` 中核对：
+
+- `summary.json`：有效配置、运行时构建请求、DEVELOPMENT 与 RELEASE 参考构建、预链接 0/0 和四份输出摘要。`runtime_request_page` 是构建输入，不是手机运行值。
+- `DEVELOPMENT-assym.s` 和 `RELEASE-assym.s`：分别核对 `PGSHIFT`、`PGBYTES`、`KERNEL_STACK_SIZE` 及其 `_NUM` 值。目标版期望 14、16384、32768，参考版期望 14、16384、16384。还需在构建机核实 RELEASE 输入和实际链接文件的关系。
+- `binary.json`：要求独立、`boot`、`cust`、`payload` 内核的真实页证据一致，区分独立和打包后的摘要，验证完整 ramdisk 与 `payload.img` 一致。
+- `check-xnu-pages.log` 和 `check-16k-memory.log`：查看该构建机针对固定 XNU 的两项宿主检查。
+
+失败日志可能缺少未生成的文件，任何必要证据缺失均不能放行。宿主合成正例只验证检查器；本地离线包还须核对提交、清单、安装种子、ADT、FAT 成员、启动菜单和签名相关格式。硬件和根卷资格不由此脚本授予。
+
 ## 只读复核
 
 从设备仓执行，使用同次 CI 的原始文件。`OUT` 指向新的报告目录，不覆盖历史产物。`--expect` 单位为字节。

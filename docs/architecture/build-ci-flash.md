@@ -57,6 +57,8 @@ DarwinBoot 命令行存在 **`< 1000 B`** 的硬上限。项目采用**双层参
 | **Bitrise（当前主用）** | `bitrise.yml`（`build_nuwa`、`extract_ios_sdk`、`verify_nuwa_poster`） | `osx-xcode-16.4.x`；`#16` 在 `g2.mac.large` 约 12m13s 完成；默认 `NUWA_BASEBAND=true`、`NUWA_REDWOOD_NACD=true`、`NUWA_BUILD_USERDATA_ROOT=false`、`NUWA_INIT_DATA=false` | 内存感知并发限流（防 6–8 GiB 机型 OOM）；按需使用 `BITRISEIO_DATA_DBR_URL` / 加密 `NUWAENC1` 保留 Data Seed |
 | **GitHub Actions（备选）** | `.github/workflows/package.yml`、`porting-record.yml`、`extract-ios18-abi.yml`、`symbolicate.yml` | `#351`/`#352` 因托管 macOS runner 未分配取消（非代码问题） | 推送必须带 `[skip ci]`；仅单次 `workflow_dispatch` + 单 watcher；保护 `data.dbr` 缓存不被 10 GiB 上限淘汰 |
 
+**22G100 D64AP 原生页候选**：Bitrise 与 Actions 都要求干净的 XNU 输出和两套实际编译记录；不恢复仅有 RELEASE 成品而无生成对象的缓存，不改变安装种子策略。构建后的 [check-build-pages.py](../../scripts/check-build-pages.py) 必须成功才能发布镜像；失败时按[诊断记录](../status/native-pages.md) 追查缺失、冲突或旧产物。不能仅靠 CI 构建号、启动命令行或预链接 0/0 判为原生 16 KiB。D93AP 仍禁止打包，D94AP 使用独立流程。
+
 **安装种子（Data Seed）铁律**：
 - 现有 22G100 安装必须保留原始安装对应的 `data_volume_uuid`、`data.dbr` 与 `inputs.json`（均存于私有 CI 缓存与本地离线备份，不写入公开文档）。
 - 日常更新**严禁**勾选 `init_data=true` 或重造 `data.dbr`，否则会导致已有持久数据卷身份失配。

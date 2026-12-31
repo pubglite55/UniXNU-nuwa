@@ -546,7 +546,10 @@ jobs:
           if not path.is_file() and os.environ.get('INIT_DATA') != 'true':
               raise SystemExit('No saved 100 GiB Data seed in cache. Select init_data=true for the first dual-system build, or supply data_seed_url/data_seed_sha256')
           PY
+      # A D64 candidate needs both genuine assym.s files, not a cached
+      # RELEASE binary without its generating object tree. Keep the seed.
       - name: restore fileset-reference cache
+        if: steps.vars.outputs.os_profile == 'ios-27.0.1-24A446'
         id: fileset-ref-cache
         uses: actions/cache/restore@v4
         with:
@@ -557,6 +560,7 @@ jobs:
             UniXNU/out/nuwa/${{ steps.vars.outputs.os_profile }}/${{ steps.vars.outputs.defconfig }}/tree/build/xnu/fileset-reference/*/source-sha256.json
           key: fileset-ref-v1-${{ steps.vars.outputs.os_profile }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode.outputs.id }}-${{ steps.pins.outputs.unixnu_sha }}-${{ hashFiles('device/patches/xnu-11417/**', 'device/unixnu-patches/**', 'device/configs/*_defconfig', 'device/feeds.toml') }}
       - name: restore runtime compiler cache
+        if: steps.vars.outputs.os_profile == 'ios-27.0.1-24A446'
         id: runtime-cache
         uses: actions/cache/restore@v4
         with:
@@ -573,6 +577,7 @@ jobs:
           restore-keys: |
             runtime-v2-${{ steps.vars.outputs.os_profile }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode.outputs.id }}-${{ steps.pins.outputs.unixnu_sha }}-${{ steps.pins.outputs.nativemetal_sha }}-
       - name: restore uefi build cache
+        if: steps.vars.outputs.os_profile == 'ios-27.0.1-24A446'
         id: uefi-cache
         uses: actions/cache/restore@v4
         with:
@@ -726,6 +731,7 @@ jobs:
               raise SystemExit(f'kernel_args too long with baseband: {len(cmdline)} >= 1000')
           PY
       - name: package
+        id: package-images
         working-directory: device
         env:
           UNIXNU_UNIQUE_CHIP_ID: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
@@ -751,10 +757,15 @@ jobs:
           if [ "$INIT_DATA" = true ] && [ ! -f "$seed" ]; then
             args+=(--init-data)
           fi
+          built="../UniXNU/out/nuwa/${OS_PROFILE}/${DEFCONFIG_STEM}"
+          if [ "$OS_PROFILE" = "ios-18.6.2-22G100" ]; then
+            for rel in tree/build/xnu tree/.cache/xnu-work kernel payload boot logs package.manifest.json; do
+              if [ -e "$built/$rel" ]; then echo "D64: refuse stale output $rel" >&2; exit 1; fi
+            done
+          fi
           echo "== package.sh start $(date -u +%Y-%m-%dT%H:%M:%SZ) =="
           scripts/package.sh "${args[@]}"
           echo "== package.sh done  $(date -u +%Y-%m-%dT%H:%M:%SZ) =="
-          built="../UniXNU/out/nuwa/${OS_PROFILE}/${DEFCONFIG_STEM}"
           if [ "$BUILD_USERDATA" = true ]; then
             echo "== userdata start $(date -u +%Y-%m-%dT%H:%M:%SZ) =="
             python3 ../UniXNU/unixnu build userdata --os "$OS_PROFILE" -D "$PWD"
@@ -785,6 +796,13 @@ jobs:
             python3 scripts/build-cust-image.py --payload "$built/payload/payload.img" --output "$built/payload/cust.img"
             echo "== skipped userdata/sparse pieces (build_userdata_root=false) =="
           fi
+      - name: Verify D64 generated and packaged CPU pages
+        id: page-evidence
+        if: ${{ !cancelled() && steps.vars.outputs.os_profile == 'ios-18.6.2-22G100' && steps.package-images.outcome != 'skipped' }}
+        working-directory: device
+        run: |
+          built="../UniXNU/out/nuwa/${{ steps.vars.outputs.os_profile }}/${{ steps.vars.outputs.defconfig }}"
+          python3 -B scripts/check-build-pages.py --built "$built" --expect 16384 --cc clang
       - name: test 22G100 Bluetooth controller, packed firmware and native services
         if: steps.vars.outputs.os_profile == 'ios-18.6.2-22G100'
         working-directory: device
@@ -818,7 +836,7 @@ jobs:
             UniXNU/out/nuwa/${{ steps.vars.outputs.os_profile }}/${{ steps.vars.outputs.defconfig }}/runtime/inputs.json
           key: ${{ steps.seed-key.outputs.key }}-${{ steps.vars.outputs.os_profile }}
       - name: save fileset-reference cache
-        if: always() && steps.fileset-ref-cache.outputs.cache-hit != 'true' && hashFiles(format('UniXNU/out/nuwa/{0}/{1}/tree/build/xnu/fileset-reference/mach.release.bcm2837.unstripped.noctf', steps.vars.outputs.os_profile, steps.vars.outputs.defconfig)) != ''
+        if: always() && steps.vars.outputs.os_profile == 'ios-27.0.1-24A446' && steps.fileset-ref-cache.outputs.cache-hit != 'true' && hashFiles(format('UniXNU/out/nuwa/{0}/{1}/tree/build/xnu/fileset-reference/mach.release.bcm2837.unstripped.noctf', steps.vars.outputs.os_profile, steps.vars.outputs.defconfig)) != ''
         uses: actions/cache/save@v4
         with:
           path: |
@@ -829,7 +847,7 @@ jobs:
           key: ${{ steps.fileset-ref-cache.outputs.cache-primary-key }}
       - name: check runtime compiler cache size cap
         id: runtime-cache-cap
-        if: steps.runtime-cache.outputs.cache-hit != 'true'
+        if: steps.runtime-cache.outcome == 'success' && steps.runtime-cache.outputs.cache-hit != 'true'
         run: |
           tree="UniXNU/out/nuwa/${{ steps.vars.outputs.os_profile }}/${{ steps.vars.outputs.defconfig }}/tree"
           rt="${{ steps.vars.outputs.runtime_target }}"
@@ -856,7 +874,7 @@ jobs:
           key: ${{ steps.runtime-cache.outputs.cache-primary-key }}
       - name: check uefi build cache size cap
         id: uefi-cache-cap
-        if: steps.uefi-cache.outputs.cache-hit != 'true'
+        if: steps.uefi-cache.outcome == 'success' && steps.uefi-cache.outputs.cache-hit != 'true'
         run: |
           kb=$(du -sk uefi-nuwa/Build 2>/dev/null | awk '{s+=$1} END {print s+0}')
           echo "uefi-cache-kib=$kb (cap=1572864 KiB / 1536 MiB)"
@@ -889,6 +907,7 @@ jobs:
           retention-days: 3
           path: |
             UniXNU/out/nuwa/*/*/logs/*.log
+            UniXNU/out/nuwa/*/*/logs/page-evidence/*
       - name: prelink inputs
         if: failure()
         uses: actions/upload-artifact@v4
@@ -902,6 +921,7 @@ jobs:
             UniXNU/out/nuwa/*/*/tree/build/xnu/fileset-reference/mach.release.bcm2837.unstripped.noctf
             UniXNU/out/nuwa/*/*/kernel/.prelink-*/*.json
       - name: images
+        if: success() && (steps.vars.outputs.os_profile == 'ios-27.0.1-24A446' || steps.page-evidence.outcome == 'success')
         uses: actions/upload-artifact@v4
         with:
           name: images-${{ steps.vars.outputs.os_profile }}${{ inputs.usb_debug && '-usb-debug' || '' }}
@@ -916,7 +936,7 @@ jobs:
             UniXNU/out/nuwa/*/*/userdata/userdata-root.json
             UniXNU/out/nuwa/*/*/userdata/unixnu-root-v2.json
       - name: unixnu root pieces a
-        if: steps.vars.outputs.build_userdata == 'true'
+        if: success() && steps.vars.outputs.build_userdata == 'true' && (steps.vars.outputs.os_profile == 'ios-27.0.1-24A446' || steps.page-evidence.outcome == 'success')
         uses: actions/upload-artifact@v4
         with:
           name: unixnu-pieces-a-${{ steps.vars.outputs.os_profile }}
@@ -926,7 +946,7 @@ jobs:
           path: |
             UniXNU/out/nuwa/*/*/userdata/sparse-a/*
       - name: unixnu root pieces b
-        if: steps.vars.outputs.build_userdata == 'true'
+        if: success() && steps.vars.outputs.build_userdata == 'true' && (steps.vars.outputs.os_profile == 'ios-27.0.1-24A446' || steps.page-evidence.outcome == 'success')
         uses: actions/upload-artifact@v4
         with:
           name: unixnu-pieces-b-${{ steps.vars.outputs.os_profile }}

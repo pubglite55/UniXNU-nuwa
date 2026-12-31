@@ -5,6 +5,7 @@ Checks:
   1. board.toml / feeds.toml / firmware manifests / HAL plist sanity (kernel_args < 1000 B, text_fixups, ADT audio/haptics)
   2. Patch stack stat & syntax validation (unixnu-patches/*.patch, patches/xnu-11417/*.patch)
   3. Python scripts syntax (`py_compile`) + AST undefined-name & CI-pitfall scanner
+  3a. CPU page verifier unit tests; both XNU modes from a pinned checkout when available
   4. Device tree compilation (`dtc` on dts/nuwa.dts, when dtc + sm8550 feed exist)
   5. Host C/C++ unit tests (thermal, haptics, battery, USB hotplug, anisetted HTTP, wifi_scan, TouchBoard, AudioI2cDiag, audio DSP/fault)
   6. Cross-archive symbol hygiene, package/ source references, and XNU printf/IOLog specifier limit (<= 32)
@@ -420,6 +421,29 @@ def find_cxx_compiler():
     return None, None
 
 
+def check_pages(unixnu, xnu):
+    step('3a. Page gates: unit tests and pinned XNU source (not built or runtime evidence)')
+    for suite in ('test_kernel_pages.py', 'test_xnu_pages.py', 'test_build_pages.py'):
+        run_cmd([sys.executable, '-B', str(DEVICE / 'tests' / suite)])
+        print(f'  PASS: {suite}')
+    if xnu is None:
+        candidates = (DEVICE.parent.parent / '.tmp/xnu-11417-src',
+                      unixnu / 'out/nuwa/ios-18.6.2-22G100/nuwa_ios18/tree/refer/xnu')
+        xnu = next((p for p in candidates if (p / '.git').exists()), None)
+        if xnu is None:
+            print('  NOT RUN: no local XNU checkout. Pass --xnu <43a9088 checkout> for source/geometry tests.')
+            return False
+    if not (xnu / '.git').exists():
+        raise CheckFailure('--xnu must name a local XNU git checkout at 43a9088')
+    _, cc = find_c_compiler()
+    if not cc:
+        raise CheckFailure('pinned XNU page checks need clang or gcc')
+    for script in ('check-xnu-pages.py', 'check-16k-memory.py'):
+        run_cmd([sys.executable, '-B', str(DEVICE / 'scripts' / script),
+                 '--xnu', str(xnu.resolve()), '--cc', cc], capture=False)
+    return True
+
+
 def check_host_tests():
     step('5. Host C unit tests')
     cc_name, cc = find_c_compiler()
@@ -619,6 +643,8 @@ def check_host_tests():
             print(f'  {run_cmd(wifi_power_cmd).strip().splitlines()[-1]}')
         else:
             print('  WARN: drivers/Ath12kWifi not checked out; skipping Wi-Fi power host test')
+    for script in ('check-boot-log-host.py', 'check-boot-log-prev-host.py'):
+        run_cmd([sys.executable, '-B', str(DEVICE / 'scripts' / script)], capture=False)
     checkdirs = run_cmd([sys.executable, str(DEVICE / 'scripts/check-union-root-checkdirs-host.py')]).strip().splitlines()[-1]
     print(f'  {checkdirs}')
     for suite in ('test_d93_profile.py', 'test_check_d93_root.py'):
@@ -698,6 +724,7 @@ def check_porting_record(unixnu, base):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--unixnu', type=Path, default=DEFAULT_UNIXNU)
+    parser.add_argument('--xnu', type=Path, help='require source page checks against this local 43a9088 checkout')
     parser.add_argument('--base', default='HEAD~1', help='Git base ref for porting-record.py check')
     parser.add_argument('--skip-porting-record', action='store_true')
     args = parser.parse_args()
@@ -708,6 +735,7 @@ def main():
         check_configs()
         check_patches()
         check_python_scripts()
+        source_checked = check_pages(unixnu, args.xnu)
         check_dts(unixnu)
         check_host_tests()
         check_symbol_hygiene()
@@ -717,7 +745,8 @@ def main():
         print(f'\nFAIL: {exc}', file=sys.stderr)
         raise SystemExit(1)
 
-    print(f'\nALL PRE-PUSH CHECKS PASSED in {time.monotonic() - t0:.2f}s')
+    coverage = 'XNU source checked' if source_checked else 'XNU source NOT checked'
+    print(f'\nLOCAL CHECKS COMPLETED in {time.monotonic() - t0:.2f}s ({coverage}; no image or runtime qualification)')
 
 
 if __name__ == '__main__':

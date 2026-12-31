@@ -564,20 +564,25 @@ workflows:
           inputs:
             - key: "$NUWA_DATA_CACHE_KEY"
 
+      # D64 must generate both assym.s files and fresh products. The seed
+      # and Rust toolchain are independent of kernel object cache eligibility.
       - restore-cache@2:
           title: Restore fileset-reference cache
+          run_if: '{{eq (getenv "OS_PROFILE") "ios-27.0.1-24A446"}}'
           is_skippable: true
           inputs:
             - key: "$NUWA_FILESET_CACHE_KEY"
 
       - restore-cache@2:
           title: Restore runtime compiler cache
+          run_if: '{{eq (getenv "OS_PROFILE") "ios-27.0.1-24A446"}}'
           is_skippable: true
           inputs:
             - key: "$NUWA_RUNTIME_CACHE_KEY"
 
       - restore-cache@2:
           title: Restore uefi build cache
+          run_if: '{{eq (getenv "OS_PROFILE") "ios-27.0.1-24A446"}}'
           is_skippable: true
           inputs:
             - key: "$NUWA_UEFI_CACHE_KEY"
@@ -893,11 +898,16 @@ workflows:
                   rm -rf "$tree_dir/build/mesa-tu-${RUNTIME_TARGET}"
                 fi
 
+                built="../UniXNU/out/nuwa/${OS_PROFILE}/${DEFCONFIG_STEM}"
+                if [ "$OS_PROFILE" = "ios-18.6.2-22G100" ]; then
+                  for rel in tree/build/xnu tree/.cache/xnu-work kernel payload boot logs package.manifest.json; do
+                    if [ -e "$built/$rel" ]; then echo "D64: refuse stale output $rel" >&2; exit 1; fi
+                  done
+                fi
                 echo "== package.sh start $(date -u +%Y-%m-%dT%H:%M:%SZ) =="
                 scripts/package.sh "${args[@]}"
                 echo "== package.sh done  $(date -u +%Y-%m-%dT%H:%M:%SZ) =="
 
-                built="../UniXNU/out/nuwa/${OS_PROFILE}/${DEFCONFIG_STEM}"
                 if [ "${BUILD_USERDATA:-false}" = "true" ]; then
                   echo "== userdata start $(date -u +%Y-%m-%dT%H:%M:%SZ) =="
                   python3 ../UniXNU/unixnu build userdata --os "$OS_PROFILE" -D "$PWD"
@@ -959,6 +969,19 @@ workflows:
                 fi
 
       - script@1:
+          title: Verify D64 generated and packaged CPU pages
+          is_always_run: true
+          run_if: '{{eq (getenv "OS_PROFILE") "ios-18.6.2-22G100"}}'
+          inputs:
+            - content: |-
+                #!/usr/bin/env bash
+                set -euo pipefail
+                cd "$BITRISE_SOURCE_DIR/device"
+                built="../UniXNU/out/nuwa/${OS_PROFILE}/${DEFCONFIG_STEM}"
+                python3 -B scripts/check-build-pages.py --built "$built" --expect 16384 --cc clang
+                envman add --key NUWA_PAGES_VERIFIED --value yes
+
+      - script@1:
           title: Check cache size caps and stage artifacts into BITRISE_DEPLOY_DIR
           is_always_run: true
           inputs:
@@ -1016,13 +1039,20 @@ workflows:
                   fi
                 }
 
-                copy_if_exists "$BUILT/boot/boot.img" "$BITRISE_DEPLOY_DIR/boot.img"
-                copy_if_exists "$BUILT/payload/cust.img" "$BITRISE_DEPLOY_DIR/cust.img"
-                copy_if_exists "$BUILT/payload/cust.json" "$BITRISE_DEPLOY_DIR/cust.json"
-                copy_if_exists "$BUILT/kernel/kernel.macho" "$BITRISE_DEPLOY_DIR/kernel.macho"
-                copy_if_exists "$BUILT/package.manifest.json" "$BITRISE_DEPLOY_DIR/package.manifest.json"
-                copy_if_exists "$BUILT/userdata/userdata-root.json" "$BITRISE_DEPLOY_DIR/userdata-root.json"
-                copy_if_exists "$BUILT/userdata/unixnu-root-v2.json" "$BITRISE_DEPLOY_DIR/unixnu-root-v2.json"
+                publish_images=no
+                if [ "$OS_PROFILE" = "ios-27.0.1-24A446" ] ||
+                   { [ "$OS_PROFILE" = "ios-18.6.2-22G100" ] && [ "${BITRISE_BUILD_STATUS:-1}" = 0 ] && [ "${NUWA_PAGES_VERIFIED:-no}" = yes ]; }; then
+                  publish_images=yes
+                  copy_if_exists "$BUILT/boot/boot.img" "$BITRISE_DEPLOY_DIR/boot.img"
+                  copy_if_exists "$BUILT/payload/cust.img" "$BITRISE_DEPLOY_DIR/cust.img"
+                  copy_if_exists "$BUILT/payload/cust.json" "$BITRISE_DEPLOY_DIR/cust.json"
+                  copy_if_exists "$BUILT/kernel/kernel.macho" "$BITRISE_DEPLOY_DIR/kernel.macho"
+                  copy_if_exists "$BUILT/package.manifest.json" "$BITRISE_DEPLOY_DIR/package.manifest.json"
+                  copy_if_exists "$BUILT/userdata/userdata-root.json" "$BITRISE_DEPLOY_DIR/userdata-root.json"
+                  copy_if_exists "$BUILT/userdata/unixnu-root-v2.json" "$BITRISE_DEPLOY_DIR/unixnu-root-v2.json"
+                else
+                  echo 'Withholding candidate images: D64 page gate or previous build step did not pass.' >&2
+                fi
                 copy_if_exists "$BUILT/runtime/data.dbr" "$BITRISE_DEPLOY_DIR/data.dbr"
                 copy_if_exists "$BUILT/runtime/inputs.json" "$BITRISE_DEPLOY_DIR/data-seed-inputs.json"
 
@@ -1037,7 +1067,7 @@ workflows:
                   echo "staged: $BITRISE_DEPLOY_DIR/logs-${OS_PROFILE}.tar.gz"
                 fi
 
-                if [ "${BUILD_USERDATA:-false}" = "true" ]; then
+                if [ "$publish_images" = yes ] && [ "${BUILD_USERDATA:-false}" = "true" ]; then
                   if [ -d "$BUILT/userdata/sparse-a" ]; then
                     tar -C "$BUILT/userdata" -cf "$BITRISE_DEPLOY_DIR/unixnu-pieces-a-${OS_PROFILE}.tar" sparse-a
                   fi
@@ -1071,6 +1101,7 @@ workflows:
                     cat SHA256SUMS.txt
                   fi
                 )
+                [ "$publish_images" = yes ] || exit 1
 
       - save-cache@1:
           title: Save rustup 1.98.0 cache
@@ -1098,7 +1129,7 @@ workflows:
           title: Save fileset-reference cache
           is_always_run: true
           is_skippable: true
-          run_if: '{{eq (getenv "NUWA_SAVE_FILESET_CACHE") "yes"}}'
+          run_if: '{{and (eq (getenv "OS_PROFILE") "ios-27.0.1-24A446") (eq (getenv "NUWA_SAVE_FILESET_CACHE") "yes")}}'
           inputs:
             - key: "$NUWA_FILESET_CACHE_KEY"
             - paths: |-
@@ -1110,7 +1141,7 @@ workflows:
       - save-cache@1:
           title: Save runtime compiler cache
           is_skippable: true
-          run_if: '{{eq (getenv "NUWA_SAVE_RUNTIME_CACHE") "yes"}}'
+          run_if: '{{and (eq (getenv "OS_PROFILE") "ios-27.0.1-24A446") (eq (getenv "NUWA_SAVE_RUNTIME_CACHE") "yes")}}'
           inputs:
             - key: "$NUWA_RUNTIME_CACHE_KEY"
             - paths: |-
@@ -1126,7 +1157,7 @@ workflows:
       - save-cache@1:
           title: Save uefi build cache
           is_skippable: true
-          run_if: '{{eq (getenv "NUWA_SAVE_UEFI_CACHE") "yes"}}'
+          run_if: '{{and (eq (getenv "OS_PROFILE") "ios-27.0.1-24A446") (eq (getenv "NUWA_SAVE_UEFI_CACHE") "yes")}}'
           inputs:
             - key: "$NUWA_UEFI_CACHE_KEY"
             - paths: |-

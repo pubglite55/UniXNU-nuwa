@@ -25,7 +25,7 @@ Shared SM8550 platform code lives in [UniXNU-sm8550-common](https://github.com/U
   - Android remains untouched on `boot_a`, `super`, `recovery_*`, and Android `userdata`.
   - iOS uses `boot_b` (192 MiB Android v3 boot container: BootShim + UEFI FD + payload ramdisk), `cust` (2 GiB: 2032 MiB 4 KiB FAT32 `NUWAESP` + 16 MiB raw SHLOG001 tail), and `unixnu` (~114 GiB SHNGROOT v2 + SHNGDATA; referenced in `board.toml [userdata]` LBA `31946752..61850618` — **not** Android `userdata`).
 - **Kernel boot-arg budget (`< 1000 B`)**:
-  - `board.toml` default `kernel_args` = `714 B` (`baseband=1` is CI opt-in only, `725 B`; never commit `baseband=1` into default `board.toml`).
+  - The #16 baseline had `714 B` by default and `725 B` with `baseband=1`. Current D64AP defaults are `712 B` in the board file and `723 B` with Bitrise's usual `baseband=1` override. Do not commit that override to the board defaults.
   - Always-on kernel-only switches live in `package/BootWatchdogPolicy.c` (`PE_builtin_boot_args[]`, `< 1024 B`), including `nuwa-panel-hz=120`, `nuwa-te-sync=1`, `gpu-dcvs-display-wake=2`, `gpu-coherent=0`, `gop-fence-missed-global=1`, `armcpu-psci-idle=1`, `nuwa-ir=3`, `nuwa-nfc=2`, and the 12 `offline-*` flags.
 
 ## Hardware Adaptation Overview (`6e93e6f`)
@@ -71,9 +71,14 @@ All on-device items below reflect **historical 22G100 evidence**; revision `6e93
 
 Run local host verification before pushing (validates patches, Python scripts, host C/C++ tests, boot-arg budgets, and `porting.toml` — does not compile arm64e or qualify hardware):
 
+Set `U` to the pinned, patched UniXNU checkout, `BASE` to the comparison commit and `XNU` to the XNU `43a9088` Git checkout. Run the standalone process-probe suite separately:
+
 ```sh
-python3 scripts/pre-push-check.py --unixnu <pinned-UniXNU-checkout> --base <base-commit>
+python3 -B scripts/pre-push-check.py --unixnu "$U" --base "$BASE" --xnu "$XNU"
+python3 -B tests/test_probe_pages.py
 ```
+
+If no XNU checkout is found, the generic host suite can report the source checks as **NOT RUN**. That is not validation of a native-page candidate. For D64AP the build must also pass [the generated and packaged page gate](docs/status/native-pages.md) before publishing images. D93AP remains preflight-only.
 
 Full arm64e packaging requires macOS with Xcode 16.4, `UNIXNU_UNIQUE_CHIP_ID` (never committed), and the installation's preserved Data seed (`data.dbr` + `inputs.json`; do **not** use `--init-data` on an existing installation). Push commits with `[skip ci]` and trigger a single manual workflow run (`bitrise.yml` `build_nuwa` or `.github/workflows/package.yml`).
 
