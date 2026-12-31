@@ -19,7 +19,7 @@ and to everyone whose work this port builds on, including the BC1.2 CDP
 work in wh1stl3/UniXNU-nuwa that `package/NuwaUsbHotplugCore.h` was
 ported from (attribution retained in that file's header).
 
-## Files (225)
+## Files (241)
 
 - `.github/CODEOWNERS`
 - `.github/ISSUE_TEMPLATE/bug_report.yml`
@@ -52,6 +52,7 @@ ported from (attribution retained in that file's header).
 - `docs/hardware/camera.md`
 - `docs/hardware/diagnostics.md`
 - `docs/hardware/display-dpu-ltpo-backlight.md`
+- `docs/hardware/fuxi-ios-xnu-reference.md`
 - `docs/hardware/gpu-native-metal.md`
 - `docs/hardware/haptics-flash.md`
 - `docs/hardware/ir-and-nfc.md`
@@ -62,12 +63,17 @@ ported from (attribution retained in that file's header).
 - `docs/hardware/video-iris.md`
 - `docs/hardware/wifi-and-bluetooth.md`
 - `docs/status/current-status.md`
+- `docs/status/d93ap.md`
 - `docs/status/evidence-index.md`
 - `docs/status/hardware-matrix.md`
+- `docs/status/native-pages.md`
 - `docs/system/appleid-icloud-appstore.md`
 - `docs/system/ios27-override-history.md`
 - `docs/system/sandbox-security-compat.md`
 - `local.toml.example`
+- `os-profiles/ios-18.6.2-22G100-d93ap/configs/ios.config`
+- `os-profiles/ios-18.6.2-22G100-d93ap/patches/xnu/series`
+- `os-profiles/ios-18.6.2-22G100-d93ap/profile.toml`
 - `package/AudioI2cDiag.h`
 - `package/AudioI2cDiagTests.c`
 - `package/CpuFreqSnapshot.h`
@@ -195,8 +201,11 @@ ported from (attribution retained in that file's header).
 - `scripts/check-bluetooth-22G100-sites.py`
 - `scripts/check-board-overrides.py`
 - `scripts/check-country-locale.py`
+- `scripts/check-d93-root.py`
+- `scripts/check-d93-xnu.py`
 - `scripts/check-geni-spi-host.py`
 - `scripts/check-ios-display-attrs.py`
+- `scripts/check-kernel-pages.py`
 - `scripts/check-nuwa-audio-clock.py`
 - `scripts/check-nuwa-audio-gaps-host.py`
 - `scripts/check-nuwa-audio-pd.py`
@@ -219,6 +228,8 @@ ported from (attribution retained in that file's header).
 - `scripts/check-wifi-reg-snapshot-host.py`
 - `scripts/check-wifi-request-dispatch.py`
 - `scripts/check-ycbcr-matrix.py`
+- `scripts/d93_profile.py`
+- `scripts/d93_samples.py`
 - `scripts/data/bluetooth-22G100-sites.json`
 - `scripts/data/ioaccelerator-base-abi-22G100.json`
 - `scripts/data/ioaccelerator-base-abi-24A446.json`
@@ -230,6 +241,8 @@ ported from (attribution retained in that file's header).
 - `scripts/hid-device-24A446-d94ap.json`
 - `scripts/hid-event-22G100-d64ap.json`
 - `scripts/jb-bootstrap-deploy.py`
+- `scripts/kernel_fat.py`
+- `scripts/kernel_pages.py`
 - `scripts/legacy-display-22G100-d64ap.json`
 - `scripts/legacy-display-24A446-d94ap.json`
 - `scripts/native_ios18_bt.py`
@@ -244,5 +257,8 @@ ported from (attribution retained in that file's header).
 - `scripts/stage-sensors-pack.py`
 - `scripts/test-bluetooth-22G100-sites.py`
 - `scripts/test-native-ios18-bt.py`
+- `scripts/test_check_d93_root.py`
+- `scripts/test_d93_profile.py`
 - `scripts/usb-xdci-22G100.json`
 - `scripts/usb-xhci-22G100.json`
+- `tests/test_kernel_pages.py`

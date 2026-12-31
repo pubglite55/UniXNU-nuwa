@@ -21,7 +21,7 @@ Xiaomi 13 Pro（`nuwa` / SM8550）的 Qualcomm ABL 要求 Android boot header **
    - UEFI 工程位于 `work/uefi-nuwa`（`Platforms/Xiaomi/nuwaPkg/nuwa.dsc` → `SILICIUM_UEFI.fd`），前置脚本 `scripts/prepare-nuwa-firmware-dtb.py` 准备板级 DTB，并注入 `/reserved-memory/splash_region`（`cont_splash_region`, `0xb8000000`, `0x2b00000`）。
    - 编译定义：`ENABLE_SECUREBOOT=1`、`DEVICE_MODEL=nuwa`、`MEMORY_PROTECTION=TRUE`、`SHIP_MODE=FALSE`、`BUILDID_STRING=nuwa-research`。
 2. **DarwinBoot 与 `EFI\UniXNU\unixnu.toml`**：
-   - `DarwinBoot`（`#16` 锁定 `28bf7aea`）从 FAT32 载荷卷（`NUWAESP`）读取 `EFI\UniXNU\unixnu.toml`、`EFI\UniXNU\Payloads\kernel.macho`、`kernel.macho.adt`、`kernel.macho.gpuaddon`、`kernel.macho.trustcache` 与 `root-policies.bin`，随后加载 XNU `11417.140.69`（16 KiB 页，arm64e）。
+   - `DarwinBoot`（`#16` 锁定 `28bf7aea`）从 FAT32 载荷卷（`NUWAESP`）读取 `EFI\UniXNU\unixnu.toml`、`EFI\UniXNU\Payloads\kernel.macho`、`kernel.macho.adt`、`kernel.macho.gpuaddon`、`kernel.macho.trustcache` 与 `root-policies.bin`，随后加载 XNU `11417.140.69`（arm64e，`#16` 为 4 KiB 配置）。其他构建的页大小须[逐包验证](../status/native-pages.md)。
    - 启动菜单支持默认 `xnu`、调试项 `xnu-usb-debug`（去 `usb`/`log-gpu`/`wallpaper-freeze`，加 `qcom-usb-debug=1 qcom-usb-ctl=1`）、隔离项 `xnu-ids`（加 `nuwa-ids=0`）以及带确认提示的 `install`（`data-reset=1`，**切勿在已有安装上误选**）。
 
 ---

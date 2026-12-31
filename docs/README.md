@@ -5,8 +5,8 @@
 
 本套文档基于本仓库 `a-track-ios18` 分支代码基线（提交 `6e93e6f685d7bd3236bbeffd123dcdebc49dd11a`）、Bitrise `#16` 离线核验结果，以及经核对的历史实机证据编写。
 
-> **写作基准日期**：2026-12-29（项目当前处于暂停状态；`6e93e6f` / `#16` 尚未获得实机启动与功能验收）。
-> **16k 分支（2026-12-31）**：`16k` 分支已把 22G100 迁移到原生 16 KiB CPU 页（`[arch] page_size = 16384`、`CONFIG_XNU_ARM64_16K_PAGES=y`、`CONFIG_XNU_NATIVE_CS_HASH_CACHE=n`）；下文与各篇文档中标注 4 KiB 的历史构建/证据仍属 `a-track-ios18` 基线，16k 原生 16 KiB 构建已由 Bitrise #32（`8e7075a`）产出并通过离线门禁，实机结果仍待补。
+> **2027-01-01 更正**：D64AP #32–35 请求 16 KiB，但独立与打包内核均为 **4 KiB**。配置、组件摘要、预链接和栈大小不证明原生页模式。见[五包页表复核](status/native-pages.md)。
+> **历史快照**：其余硬件文档以 2026-12-29 的 `6e93e6f` / `#16` 为基准；当时的 4 KiB 证据不能用于 16 KiB 验收。
 > **公开仓入口**：仓库主页见 [README.md](../README.md)，结构化移植记录见 [porting.toml](../porting.toml)，安全披露规则见 [SECURITY.md](../SECURITY.md)，简明速查见 [GitHub Wiki](https://github.com/pubglite55/UniXNU-nuwa/wiki)。
 
 ---
@@ -30,6 +30,8 @@
 
 ### 1. 状态与验收（先读这里）
 
+- [status/native-pages.md](status/native-pages.md) — 22G100 请求、编译、成品与运行时证据；#30 对照和 #32–35 反例
+- [status/d93ap.md](status/d93ap.md) — iPhone17,1 独立预检与仍缺的卷、驱动及实机证据
 - [status/current-status.md](status/current-status.md) — 当前代码、Bitrise `#16` 构建、刷机边界、系统级开放问题与恢复接手顺序
 - [status/hardware-matrix.md](status/hardware-matrix.md) — 整机 27 项硬件六态总览矩阵、明确未适配清单与恢复后实机验收空表
 - [status/evidence-index.md](status/evidence-index.md) — 构建栈回溯（`#11`–`#16`）与按时间排序的历史实机证据索引
@@ -38,7 +40,7 @@
 
 - [architecture/boot-and-storage.md](architecture/boot-and-storage.md) — ABL v3、UEFI、DarwinBoot、双系统分区布局（`boot_b`+`cust`+`unixnu`）、SHNGROOT v2 与 UFS
 - [architecture/memory-cpu-scheduling.md](architecture/memory-cpu-scheduling.md) — 8 GiB 软件内存窗口、Device-GRE、SM8550 3E+5P 拓扑、CPUFreq、Prime 隔离、PSCI 空闲与 Jetsam
-- [architecture/build-ci-flash.md](architecture/build-ci-flash.md) — `board.toml` 与 `PE_builtin_boot_args` 参数预算、137 项 XNU 补丁、Bitrise/Actions、prelink 0/0、APFS 1 字节补丁与刷机红线
+- [architecture/build-ci-flash.md](architecture/build-ci-flash.md) — `board.toml` 与 `PE_builtin_boot_args` 参数预算、XNU 补丁顺序、Bitrise/Actions、prelink 0/0、APFS 1 字节补丁与刷机红线
 - [architecture/firmware-and-submodules.md](architecture/firmware-and-submodules.md) — 固件来源清单（`proprietary-files.txt`）、Git Submodule 与 Feed 锁定、ODM/Vendor Blob 隔离规范
 
 ### 3. 硬件子系统（15 篇）

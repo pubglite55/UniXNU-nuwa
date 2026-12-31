@@ -8,8 +8,8 @@ Shared SM8550 platform code lives in [UniXNU-sm8550-common](https://github.com/U
 
 | Target OS | Donor Identity | XNU Source | Defconfig | Role & Boundary |
 | --- | --- | --- | --- | --- |
-| **iOS 18.6.2 (`22G100`)** | `iPhone14,3` / `D64AP`, arm64e, 16 KiB CPU pages | `xnu-11417.140.69` | `nuwa_ios18_defconfig` | Configured default on `16k` (Bitrise #35 `ec507dd` merge, component checks passed; no matching root or device verification) |
-| iOS 18.6.2 (`22G100`) — [D93AP preflight](docs/status/d93ap.md) | `iPhone17,1` / `D93AP`, arm64e, 16 KiB CPU pages | `xnu-11417.140.69` | `nuwa_ios18_defconfig` | Separate device profile `--os ios-18.6.2-22G100-d93ap`; host checks only, not a release or flash target |
+| **iOS 18.6.2 (`22G100`)** | `iPhone14,3` / `D64AP`, arm64e | `xnu-11417.140.69` | `nuwa_ios18_defconfig` | Default build path on `16k`. Bitrise #32–35 requested 16 KiB but shipped **4 KiB** kernels. Not a native 16 KiB candidate. |
+| iOS 18.6.2 (`22G100`) — [D93AP preflight](docs/status/d93ap.md) | `iPhone17,1` / `D93AP`, arm64e, 16 KiB target | `xnu-11417.140.69` | `nuwa_ios18_defconfig` | Separate device profile `--os ios-18.6.2-22G100-d93ap`; host checks only, not a release or flash target |
 | iOS 27.0.1 (`24A446`) | `iPhone17,2` / `D94AP`, arm64e | `xnu-12377.121.6` | `nuwa_ios27_defconfig` | Retained explicit OS override (`--os ios-27.0.1-24A446`); historical tag `ios27-24A446-stable` (`7fc961c`) |
 | iOS 16.7.16 | Legacy B-track | Separate tree | See `ios16` | Preserved legacy baseline; do not merge Format 2 changes into `ios16` |
 
@@ -17,10 +17,10 @@ Shared SM8550 platform code lives in [UniXNU-sm8550-common](https://github.com/U
 
 ## Baseline Snapshot (`a-track-ios18` @ `6e93e6f`) and 16K Migration
 
-> The snapshot below records the inherited `a-track-ios18` / Bitrise `#16` baseline. Its build and flash evidence belongs to the 4 KiB CPU configuration; the `16k` branch changes the CPU page-size config to 16 KiB and has been built by Bitrise #32 with a passed offline gate; device qualification is still pending.
+> **[CPU-page evidence and checks](docs/status/native-pages.md):** #30 is a 4 KiB control. In #32–35 the standalone kernel and both embedded copies select 4096-byte native and user page tables; startup writes shift 12. Their component and prelink results do not prove the requested page size. #16 below is historical 4 KiB evidence, not a 16 KiB boot result.
 
-- **XNU patch stack**: 137 ordered patches (`patches/xnu-11417/series`), `prelink` requirement: `0 unresolved closure references; 0 stubbed functions`.
-- **Page size & memory**: Native 16 KiB CPU pages (`[arch] page_size = 16384`, `CONFIG_XNU_ARM64_16K_PAGES=y`, `CONFIG_XNU_NATIVE_CS_HASH_CACHE=n`) with 4 KiB GPU/peripheral SMMU (`ArmSmmu4K`); 8 GiB software DRAM window (`0x8c0004000`, `0x200000000`) inside the SM8550 12 GiB high bank.
+- **XNU patch stack**: [ordered D64AP series](patches/xnu-11417/series) (137 patches in #16 and #35); independent `prelink` requirement: `0 unresolved closure references; 0 stubbed functions`.
+- **Page size & memory**: The build requests native 16 KiB CPU and user pages (`[arch] page_size = 16384`, `CONFIG_XNU_ARM64_16K_PAGES=y`, `CONFIG_XNU_NATIVE_CS_HASH_CACHE=n`) with 4 KiB GPU/peripheral SMMU (`ArmSmmu4K`); 4 KiB UFS logical blocks; 8 GiB software DRAM window `[0x8c0004000, 0xac0004000)`. This window is not the phone's installed RAM capacity.
 - **Dual-system partition layout**:
   - Android remains untouched on `boot_a`, `super`, `recovery_*`, and Android `userdata`.
   - iOS uses `boot_b` (192 MiB Android v3 boot container: BootShim + UEFI FD + payload ramdisk), `cust` (2 GiB: 2032 MiB 4 KiB FAT32 `NUWAESP` + 16 MiB raw SHLOG001 tail), and `unixnu` (~114 GiB SHNGROOT v2 + SHNGDATA; referenced in `board.toml [userdata]` LBA `31946752..61850618` — **not** Android `userdata`).
@@ -45,7 +45,7 @@ All on-device items below reflect **historical 22G100 evidence**; revision `6e93
 
 ## Technical Documentation & Project Ops
 
-- **Full documentation index**: [docs/README.md](docs/README.md) (25 modular technical docs with strict 6-state evidence separation)
+- **Full documentation index**: [docs/README.md](docs/README.md) (six distinct evidence levels)
 - **Current baseline & open issues**: [docs/status/current-status.md](docs/status/current-status.md)
 - **27-item hardware adaptation matrix**: [docs/status/hardware-matrix.md](docs/status/hardware-matrix.md)
 - **Build & historical device evidence index**: [docs/status/evidence-index.md](docs/status/evidence-index.md)

@@ -1,0 +1,54 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<!-- Copyright (c) 2026 pubglite55 -->
+
+# 22G100 原生 CPU 页验收
+
+**D64AP 的 Bitrise #32–35 全部请求 16 KiB，但成品内核和用户页表仍为 4 KiB。** 它们是必拒反例，不能作为原生 16 KiB 镜像发布、刷机或比较性能。#30 为 4 KiB 对照。D64AP 保留为已有构建链的测试目标；最终 [D93AP](d93ap.md) 仍是独立预检，不能继承 D64AP 的结果。
+
+## 历史静态复核
+
+各行都检查了独立内核和打包内核。后两列是 SHA-256 前 16 位，用于区分同次构建的两种文件。每包中 `boot` 和 `cust` 的内核逐字节相同；独立内核和打包内核摘要不同，不能把前者的测量结果填到后者。
+
+| Bitrise / 提交 | 请求 (B) | 成品内核 / 用户表 (B) | `arm_init` 写入移位 | 独立内核 | `boot` / `cust` 内核 |
+| --- | ---: | ---: | ---: | --- | --- |
+| #30 `54ef836` | 4096 | 4096 / 4096 | 12 | `aa8884aae23a15fa` | `ee951edcde0df326` |
+| #32 `8e7075a` | 16384 | 4096 / 4096 | 12 | `865d4cf121d3e9e0` | `906cda3aac15e517` |
+| #33 `bd217e3` | 16384 | 4096 / 4096 | 12 | `cabc2289b02361c9` | `7fbd0bdb49d87f09` |
+| #34 `bbb2ce7` | 16384 | 4096 / 4096 | 12 | `44869187f34ec280` | `7f0ae1c94c6ff846` |
+| #35 `ec507dd` | 16384 | 4096 / 4096 | 12 | `4ad80ffefb7d91bd` | `a13153d5f44b586b` |
+
+核对的是 `com.apple.kernel` 里真正选用的页表。以 #35 为例，`_native_pt_attr` 指向 `_pmap_pt_attr_4k`，`_native_user_pt_attr` 指向 `_pmap_pt_attr_4k_user`，两者均为 4096 / 12；`arm_init` 写入 `PAGE_SHIFT_CONST` 的也是 12。旧报告的 `cpu_page=16384` 是写死的值。#35 的 0 未解析、0 桩函数和组件摘要检查仍有效，但只证明相关检查通过。历史五包原始审计 JSON 的 SHA-256：`7e489d702736141cff1a0d42a67959a226fad5141d8da81037bbab6bec4072d2`。原始镜像和报告不随仓库发布。
+
+独立复跑 `tests/test_kernel_pages.py` 在普通和优化模式各通过 12 项；五包合计 15 个内核摘要与原始复核一致。所有旧包启动 TCR 的 TG0/TG1 为 0/2，T0SZ/T1SZ 为 26/26。下表是**本次核验器 JSON 报告**的 SHA-256 前 16 位（未指定单独 `--payload`，按下方命令检测三个输入）。错误退出时也保留实测页值；表中的非零退出是预期结果。
+
+| 构建 | 期望 (B) | 退出码 | 页报告摘要前缀 |
+| --- | ---: | ---: | --- |
+| #30 | 4096 | 0 | `0d4b165fe18121f2` |
+| #32 | 16384 | 1 | `1e0f212613ab92d4` |
+| #33 | 16384 | 1 | `c53909ebc1d1a04e` |
+| #34 | 16384 | 1 | `ac8e9fb1c95d603c` |
+| #35 | 16384 | 1 | `92087c4fabc68b81` |
+
+## 四种证据不能互相代替
+
+| 记录项 | 可接受的依据 | 不能据此推断 |
+| --- | --- | --- |
+| `requested_cpu_page` | 目标配置或检查时明确指定的期望值 | 目标内核实际选择了该模式 |
+| `compiled_cpu_page` | 对应目标及 RELEASE 参考构建生成的常量和构建记录 | 镜像确实打入该内核 |
+| `binary_cpu_page` | 每份成品的原生、内核与用户页表选择和启动代码相符 | 设备成功启动或用户进程所见值 |
+| `runtime_cpu_page` | 对应构建、对应启动周期的实际日志；用户态另验 `getpagesize()`、`sysconf(_SC_PAGESIZE)`、`hw.pagesize` | 其他构建或其他机型的运行值 |
+
+未知值保持未知，不能用配置回填；某阶段缺少必要证据或有冲突，就停在该阶段。静态通过并不要求伪造运行记录。32 KiB 内核栈、链接时 fixup 分页、CodeDirectory 签名分块均不等同于 CPU 页。GPU / 外设 SMMU 与 UFS LBA 仍为 4096 字节；DRAM 软件窗口仍为 8 GiB。
+
+## 只读复核
+
+从设备仓执行，使用同次 CI 的原始文件。`OUT` 指向新的报告目录，不覆盖历史产物。`--expect` 单位为字节。
+
+```sh
+mkdir -p "$OUT"
+python3 -B scripts/check-kernel-pages.py --kernel "$CI/kernel.macho" \
+  --boot "$CI/boot.img" --cust "$CI/cust.img" \
+  --expect 16384 --require-split --report "$OUT/pages.json"
+```
+
+有单独 `payload.img` 时同时传 `--payload "$CI/payload.img"`。只传 `--kernel` 仅能证明该文件。`--require-split` 要求本项目的 16 KiB 用户长根和内核短根具有独立、可复核的实际引用。#30 去掉该参数并使用 `--expect 4096` 应通过，#32–35 使用 `--expect 16384` 应非零退出并报告实测页与预期不同。缺文件或无法解析导致的失败不是有效的 4 KiB 反例。真实 16 KiB 正例仍须来自独立构建；合成单元测试不算成品。
