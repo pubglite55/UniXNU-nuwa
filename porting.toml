@@ -19,6 +19,7 @@ procedure = [
   "Run python3 scripts/porting-record.py check --device ../UniXNU-nuwa; on Windows invoke the available Python interpreter explicitly.",
 ]
 findings = [
+  "2027-01-01 D93AP follow-up: the 16-entry guarded preflight is an ordered subset of the unchanged 139 D64AP patches. Reuse only the existing zzx-pmap-sync-64bit-pa.patch here. No SMP or idle implementation was imported. Low-byte MPIDR collapse and the idle dependency remain separate D93AP bring-up blockers, not observed hardware failures.",
   "2027-01-01 D64AP CI: Bitrise and Actions require fresh outputs, real DEVELOPMENT and RELEASE assym files, source regressions and a four-image page report before publishing. Kernel object and reference caches are not proof of the selected granule. Preserve the installation seed, D93AP packaging guard and independent D94AP flow.",
   "2027-01-01 P2 memory: a single nuwa-16k-kmem-fronts.patch appears once in each 22G100 series, giving D64AP 139 and D93AP 15 entries at this stage. The guarded D93AP preflight is not a release. No DTS, DRAM limit, jetsam or iOS 27 change.",
   "2027-01-01 P1: D64AP and guarded D93AP each select the same BCM2837 CPU-page adapter for XNU 11417.140.69, based on the BSD-2-Clause-Patent UniXNU 6a8a363 design. At this stage the lists contained 138 and 14 patches respectively; D93AP also gained the generic 4 KiB capacity and user ABI dependencies. The iOS 27 series and default donor remain unchanged.",
@@ -220,6 +221,7 @@ inputs = ["12 GiB physical DRAM, MMU-safe framebuffer region 0xb8000000+0x2b0000
 configuration = ["Current 22G100: payload.dram_size = payload.adt.owned_memory_size = 0x200000000; data_gib = 100. Older 0x130000000 / 180 GiB settings are historical only."]
 procedure = ["Build RamBlock and boot with panic_screen=true and packed Data RAM disk."]
 findings = [
+  "2027-01-01 High PA: the earlier D93AP subset could lose bits before widening a 32-bit page number, mapping 0x8c0004000 to 0xc0004000 for both 4 KiB and 16 KiB. Check the actual pmap_sync_page_attributes_phys address/length expressions at 13 inputs including two carries in the 8 GiB window. BCM2837 uses the ARM implementation. SPTM is a companion arithmetic test, not the deployed configuration or a hardware cache test.",
   "2027-01-01 P3 offline diagnostics: ArmSmmu4KProbe and ConstantUploadsProbe require actual 4 KiB CPU backing and a non-null map. Do not treat a 4 KiB SMMU leaf as proof of CPU granularity. Host tests used both CPU modes, subpage offsets and cross-page tails. Production DMA mappings and upstream 4 KiB-only checkpoint contracts are unchanged.",
   "2027-01-01 P2 / 8 GiB: Windows GCC 16 tested XNU 43a9088 kmem metadata handling for D64AP and D93AP with 4 KiB and 16 KiB pages. The BCM2837 16 KiB path populates the same page only once at 681 chunks, both pages at 682, keeping both markers and watermarks. Worst-case startup dual maps need 20/34 pages at 4 KiB and 6/8 at 16 KiB. The 24 GiB zone VA budget is a host model, not installed RAM, free VA or a measured device outcome.",
   "2027-01-01 P1 host-only: scripts/check-xnu-pages.py consumed XNU 43a9088 git blobs plus applicable D64AP hunks and the complete D93AP subset. GCC 16 passed 18 mode cases and the D93AP-only compatibility entry passed 9; tests/test_xnu_pages.py passed 7 cases in normal and optimized Python. Replaying C constants and startup preprocessing does not replace either target assym.s or a runtime test.",
@@ -234,6 +236,7 @@ findings = [
 evidence = [
   { kind = "source", reference = "tests/test_probe_pages.py", result = "Check inactive diagnostic guards, CPU backing versus 4 KiB peripheral leaves, and independent user-process measurements on host fixtures." },
   { kind = "source", reference = "scripts/check-16k-memory.py", result = "Replays real source fragments and checks the configured [0x8c0004000, 0xac0004000) window, boot table capacity and coincident versus separate metadata fronts." },
+  { kind = "source", reference = "os-profiles/ios-18.6.2-22G100-d93ap/patches/xnu/series", result = "D93AP selects the same high-address synchronization fix as D64AP, retaining the host-only guard and donor isolation." },
   { kind = "source", reference = "scripts/xnu_pages.py", result = "Check board-selected C and assembly modes, genassym constants, root geometry, stack and early table bounds; no injected ARM page selection." },
   { kind = "device", reference = "https://github.com/pubglite55/UniXNU-nuwa/actions/runs/46107285654", command = "Boot cea9aa7 on 3705933 with data-reset=1 and inspect SHLOG001 slot 142 via TWRP", revision = "cea9aa76d2b45778899328924c2f83a5857910c8", result = "RamBlock SHNGDATA write-back initialized cleanly (st=3 er=0, 275268 persistent pages)" },
 ]

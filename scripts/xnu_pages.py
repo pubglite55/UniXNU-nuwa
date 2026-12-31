@@ -104,13 +104,16 @@ def apply_series(xnu, device, profile, work, selected, *, full=False):
 GEN = 'osfmk/arm64/genassym.c'
 START = 'osfmk/arm64/start.s'
 PMAP = 'osfmk/arm/pmap/pmap.c'
+SPTM_PMAP = 'osfmk/arm64/sptm/pmap/pmap.c'
+VM_HEADERS = {'osfmk/mach/vm_param.h', 'osfmk/mach/vm_types.h', 'osfmk/mach/arm/vm_types.h',
+              'osfmk/mach/machine/vm_param.h', 'osfmk/mach/machine/vm_types.h'}
 CPU = 'osfmk/arm64/cpu.c'
 CPU_DATA = 'osfmk/arm/cpu_data_internal.h'
 INIT = 'osfmk/arm/arm_init.c'
 VM_INIT = 'osfmk/arm64/arm_vm_init.c'
 MAKE = 'makedefs/MakeInc.def'
 TEMPLATE = 'osfmk/conf/Makefile.template'
-SOURCES = {GEN, START, PMAP, CPU, CPU_DATA, INIT, VM_INIT, MAKE, TEMPLATE,
+SOURCES = {GEN, START, PMAP, SPTM_PMAP, *VM_HEADERS, CPU, CPU_DATA, INIT, VM_INIT, MAKE, TEMPLATE,
            'pexpert/pexpert/arm64/BCM2837.h', 'pexpert/pexpert/arm64/board_config.h',
            'osfmk/mach/arm/vm_param.h', 'osfmk/mach/machine.h', 'osfmk/machine/asm.h',
            'osfmk/arm/arch.h', 'osfmk/arm/cpu_capabilities.h', 'osfmk/arm/pmap.h',
@@ -160,7 +163,8 @@ def prepare_includes(work):
     fallback = work / 'decls'
     includes = {'mach_assert.h', 'machine/types.h', 'stdint.h', 'mach/machine/vm_types.h',
                 'mach/boolean.h', 'sys/cdefs.h', 'sys/commpage.h'}
-    for source in (GEN, PMAP, CPU, CPU_DATA, INIT, VM_INIT, 'osfmk/arm/pmap/pmap.h', 'osfmk/arm/pmap/pmap_pt_geometry.h'):
+    for source in (GEN, PMAP, SPTM_PMAP, *VM_HEADERS, CPU, CPU_DATA, INIT, VM_INIT,
+                   'osfmk/arm/pmap/pmap.h', 'osfmk/arm/pmap/pmap_pt_geometry.h'):
         includes.update(re.findall(r'^#include <([\w./-]+)>', (work / source).read_text('utf-8'), re.M))
     for name in includes:
         path = fallback / name
@@ -201,7 +205,8 @@ def measure(cc, expressions, declarations=(), types=''):
     """Let the C compiler fold constants with C integer semantics; never run a generated binary."""
     statements = list(declarations)
     for key, expr in expressions.items():
-        require(re.fullmatch(r'[0-9a-fA-FxXuUlL\s|&()+<>*/~^-]+', expr.replace('sizeof(tt_entry_t)', '8')),
+        numeric = re.sub(r'\b(?:ppnum_t|vm_offset_t|vm_address_t)\b', '', expr.replace('sizeof(tt_entry_t)', '8'))
+        require(re.fullmatch(r'[0-9a-fA-FxXuUlL\s|&()+<>*/~^-]+', numeric),
                 f'{key}: not an expanded constant: {expr!r}')
         statements.append(f'__asm("DEFINITION__define__{key}: .ascii \\"%0\\"" : : "i" ((u_long)({expr})));')
     code = ('typedef unsigned long long u_long, tt_entry_t, uint64_t;\n#define offsetof __builtin_offsetof\n'
@@ -367,6 +372,45 @@ def verify_geometry(profile, page, values):
             f'bootstrap={pool//page} pages (need {worst})')
 
 
+def sync_cases(page):
+    # The DTS window is independently checked against both profiles by check-16k-memory.
+    # Include low controls, the two internal 32-bit carries and same-low-word aliases.
+    first, end, wrap = 0x8c0004000, 0xac0004000, 1 << 32
+    return [first, end - page, first + wrap, end - page - wrap,
+            *(base + delta for base in (wrap, 9 * wrap, 10 * wrap) for delta in (-page, 0, page))]
+
+
+def sync_expressions(expr, page, pmap, sptm):
+    """Fold the actual flush_dcache arguments, never a model of ptoa or a real cache operation.
+
+    The SPTM translation unit is a companion arithmetic check, not evidence
+    that nuwa boots that configuration. For 4K, bind the variable shift to
+    the selected arm_init assignment; for 16K the header expands it directly.
+    """
+    types = []
+    for tag, text in [('ARM', pmap), ('SPTM', sptm)]:
+        aliases = [one(text, rf'^typedef\s+(\w+)\s+{name}\s+__kernel_ptr_semantics;')
+                   for name in ('vm_offset_t', 'vm_address_t', 'ppnum_t')]
+        require(aliases == ['uintptr_t', 'vm_offset_t', 'uint32_t'], f'{tag} ppnum/VM types changed: {aliases}')
+        types = [f'typedef {alias} {name};' for alias, name in zip(aliases, ('vm_offset_t', 'vm_address_t', 'ppnum_t'))]
+        address, length = one(text, r'^pmap_sync_page_attributes_phys\(\s*ppnum_t\s+pp\)\s*\{\s*'
+                                   r'flush_dcache\(([^,]+),\s*([^,]+),\s*TRUE\);\s*\}')
+        expr[tag + '_SYNC_LEN'] = length.replace('PAGE_SHIFT_CONST', expr['INIT_SHIFT'])
+        address = address.replace('PAGE_SHIFT_CONST', expr['INIT_SHIFT'])
+        for pa in sync_cases(page):
+            expr[f'{tag}_PA_{pa:x}'] = re.sub(r'\bpp\b', f'((ppnum_t){pa // page}U)', address)
+    return ('typedef __UINTPTR_TYPE__ uintptr_t; typedef __UINT32_TYPE__ uint32_t;\n' + '\n'.join(types) +
+            '\n_Static_assert(sizeof(ppnum_t) == 4 && sizeof(vm_address_t) == 8, "wrong host widths");')
+
+
+def verify_sync(values, page):
+    for tag in ('ARM', 'SPTM'):
+        require(values[tag + '_SYNC_LEN'] == page, f'{tag} wrong page sync length')
+        for pa in sync_cases(page):
+            got = values[f'{tag}_PA_{pa:x}']
+            require(got == pa, f'{tag} pmap_sync_page_attributes_phys: {pa:#x} became {got:#x}')
+
+
 def probe(work, cc, profile, page, option, mode):
     cflags, sflags = page_flags((work / MAKE).read_text('utf-8'), (work / TEMPLATE).read_text('utf-8'), option)
     flavor = ['-DDEVELOPMENT', '-DKASAN'] if mode == 'KASAN' else ['-D' + mode]
@@ -379,8 +423,11 @@ def probe(work, cc, profile, page, option, mode):
     expr = {'ASM_' + k: v for k, v in flags.items()}
     expr.update(pmap_expressions(pmap, native16, wide4))
     expr.update(boot_expressions(asm, pmap, init, vm, cpu, native16, wide4))
-    values.update(measure(cc, expr))
+    types = sync_expressions(expr, page, pmap, cpp(work, cc, cflags, SPTM_PMAP)[0])
+    values.update(measure(cc, expr, types=types))
     summary = verify_geometry(profile, page, values)
+    verify_sync(values, page)
+    summary += f' sync-PA={len(sync_cases(page))}x2'
     for missing in ('PGSHIFT_NUM', 'PGBYTES_NUM'):
         cpp(work, cc, sflags + flavor, START, missing=missing)
     return f'PGSHIFT={values["PGSHIFT"]} PGBYTES={values["PGBYTES"]} stack={values["KERNEL_STACK_SIZE"]} {summary}'

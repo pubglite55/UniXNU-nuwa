@@ -7,7 +7,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
-from xnu_pages import SWITCH, page_flags, verify_assym, verify_geometry
+from xnu_pages import SWITCH, page_flags, sync_cases, verify_assym, verify_geometry, verify_sync
 
 
 def sample(profile, page):
@@ -99,6 +99,25 @@ class PageTests(unittest.TestCase):
                 else:
                     with self.assertRaisesRegex(ValueError, 'cannot fit'):
                         verify_geometry('D93', page, values)
+
+    def test_physical_sync_boundaries(self):
+        for page in (4096, 16384):
+            cases = sync_cases(page)
+            self.assertIn(0x8c0004000, cases)
+            self.assertIn(0xac0004000 - page, cases)
+            for edge in (1 << 32, 9 << 32, 10 << 32):
+                self.assertTrue({edge - page, edge, edge + page}.issubset(cases))
+            values = {f'{tag}_PA_{pa:x}': pa for pa in cases for tag in ('ARM', 'SPTM')}
+            values.update(ARM_SYNC_LEN=page, SPTM_SYNC_LEN=page)
+            verify_sync(values, page)
+            for tag in ('ARM', 'SPTM'):
+                for pa in cases:
+                    if pa >= 1 << 32:
+                        truncated = {f'{tag}_PA_{pa:x}': pa & 0xffffffff}
+                        with self.subTest(page=page, tag=tag, pa=pa), self.assertRaisesRegex(ValueError, tag):
+                            verify_sync(values | truncated, page)
+                with self.assertRaisesRegex(ValueError, 'sync length'):
+                    verify_sync(values | {tag + '_SYNC_LEN': page // 2}, page)
 
     def test_flag_forwarding(self):
         make = ('MACHINE_FLAGS_ARM64_BCM2837 = -DARM64_BOARD_CONFIG_BCM2837\n'

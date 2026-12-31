@@ -62,6 +62,8 @@ P1 宿主复测：GCC 16 下两系列共 18 项，D93AP 单独入口 9 项，单
 
 P2 在 D64AP 与 D93AP 中各引用一次同一 [kmem 修正](../../patches/xnu-11417/nuwa-16k-kmem-fronts.patch)。四组宿主组合分别通过 [8 GiB 起止、启动表池和元数据边界](../architecture/memory-cpu-scheduling.md) 检查。未改变 DTS、内存上限或 jetsam 策略。
 
+[高位物理地址回归](d93ap.md) 在 D93AP 增加同一份已用于 D64AP 的 64 位转换补丁后，检查两种页大小下各 13 个地址和同步长度。D64AP 清单仍为 139 项，D93AP 预检为 16 项；它不包含后续 SMP 或 CPU 空闲移植。
+
 ## 启动遥测：缺行不等于通过
 
 [BootLog](../../package/BootLog.c) 只在系统日志开启、现有槽位末块能放下完整行和结尾 NUL 时追加 `[pages]`。不增加写入次数或调整日志周期。`compiled_cpu_page` 取 `ARM_PGBYTES`；`PAGE_SIZE` 是宏值，可能是常量；`runtime_cpu_page` 取启动后独立的 `page_size`；`kernel_map_page` 仅在 `kernel_map` 非空时读取。若未采到完整行、值为 `unknown` 或目标页值不一致，不能据此通过硬件验收。`user_page=unknown` 是预期行为，内核记录不能代替进程测量。
