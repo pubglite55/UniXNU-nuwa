@@ -50,7 +50,7 @@ D64AP 与 D93AP 引用同一份 [BCM2837 页表补丁](../../patches/xnu-11417/a
 | D93AP 4 KiB | 12 / 4096 | 0 / 2 | 38 / 38 | 256 / 256（预检） |
 | 两者 16 KiB | 14 / 16384 | 2 / 1 | 47 / 39 | 2048 / 8（TTBR0 长根与 TTBR1 短根） |
 
-`XNU` 指向本地 Git 检出 `43a90889846e00bfb5cf1d255cdc0a701a1e05a4`。脚本按清单顺序在临时目录重放 D64AP 的相关文件改动，D93AP 则重放整个预检子集；不在原始 XNU 工作树应用补丁。
+`XNU` 指向本地 Git 检出 `43a90889846e00bfb5cf1d255cdc0a701a1e05a4`。脚本按清单顺序在临时目录重放 D64AP 的相关文件改动，D93AP 则重放完整的预检序列；不在原始 XNU 工作树应用补丁。
 
 ```sh
 python3 -B tests/test_xnu_pages.py
@@ -62,7 +62,9 @@ P1 宿主复测：GCC 16 下两系列共 18 项，D93AP 单独入口 9 项，单
 
 P2 在 D64AP 与 D93AP 中各引用一次同一 [kmem 修正](../../patches/xnu-11417/nuwa-16k-kmem-fronts.patch)。四组宿主组合分别通过 [8 GiB 起止、启动表池和元数据边界](../architecture/memory-cpu-scheduling.md) 检查。未改变 DTS、内存上限或 jetsam 策略。
 
-[高位物理地址回归](d93ap.md) 在 D93AP 增加同一份已用于 D64AP 的 64 位转换补丁后，检查两种页大小下各 13 个地址和同步长度。D64AP 清单仍为 139 项。`dc72f2c` 的 D93AP 是 16 项预检，`78ec66c` 加入辅核复位标识匹配后为 17 项；`ce69567` 加入 [CPU 空闲计时与两个强引用的宿主编链回归](d93ap.md#cpu-idle-accounting) 后为 18 项。最新 19 项再复用 [非活动 L2 块拆分时保留邻接映射的处理](d93ap.md#inactive-l2-block-splits)，覆盖 4/16 KiB，空表不预填。该布局条件未在 #38 的 16 KiB 内核文本投影中触发；这不是 D93AP 实机修复证据。空闲计时仅检验合法的 0–7 号 CPU；未完成 Darwin 链接、调度或硬件验证。Bitrise #38 的真实 16 KiB 构建与离线组件证据仅属于 `dc72f2c` 的 D64AP，不覆盖此后续提交。
+[高位物理地址回归](d93ap.md) 在 D93AP 增加同一份已用于 D64AP 的 64 位转换补丁后，检查两种页大小下各 13 个地址和同步长度。D64AP 清单仍为 139 项。`dc72f2c` 的 D93AP 是 16 项预检，`78ec66c` 加入辅核复位标识匹配后为 17 项；`ce69567` 加入 [CPU 空闲计时与两个强引用的宿主编链回归](d93ap.md#cpu-idle-accounting) 后为 18 项。`6068a2c` 的 19 项再复用 [非活动 L2 块拆分时保留邻接映射的处理](d93ap.md#inactive-l2-block-splits)，覆盖 4/16 KiB，空表不预填。该布局条件未在 #38 的 16 KiB 内核文本投影中触发；这不是 D93AP 实机修复证据。空闲计时仅检验合法的 0–7 号 CPU；未完成 Darwin 链接、调度或硬件验证。Bitrise #38 的真实 16 KiB 构建与离线组件证据仅属于 `dc72f2c` 的 D64AP，不覆盖此后续提交。
+
+D93AP 第 20 项是 [独立的 E/P 板头适配](d93ap.md#sm8550-topology-and-native-ep-registration)：原 19 个共享补丁保持原序，另在末尾选择 D93AP 专用项。nuwa 的 3E/5P 是调度分组，调频与温控仍按 3/4/1 三个频域。宿主核验不能替代 MIDR 实测、目标链接或内核运行。此配置改变结构布局，必须独立重建 SDK 头、OBJROOT、依赖归档和两档 `assym.s` 与 RELEASE 参考。
 
 ## 启动遥测：缺行不等于通过
 

@@ -13,7 +13,7 @@ This is a **host preflight**, not a bootable package. Select the exact profile `
 
 ## What the preflight covers
 
-The local D93AP follow-up is an ordered **19-patch subset** of the unchanged 139 D64AP entries. It remains guarded by `board.example = true`. Bitrise #38 and its offline component checks belong only to the D64AP build at `dc72f2c`; they do not qualify this follow-up. The [high-physical-address fix](../../patches/xnu-11417/zzx-pmap-sync-64bit-pa.patch) already existed on D64AP. In the earlier 15-entry subset, shifting the 32-bit `ppnum_t` before widening truncated `0x8c0004000` to `0xc0004000` in both page modes. The common fix widens before shifting. The host test compiles the real `flush_dcache` arguments at 13 addresses per mode, including endpoints, carries and same-low-word aliases. BCM2837 selects `osfmk/arm/pmap/pmap.c` (`nos_arm_pmap`); the SPTM expression is checked only for arithmetic consistency. This is not a cache-coherency or boot test.
+The local D93AP preflight has **20 patches**: the 19 ordered D64AP references from `6068a2c`, followed by one D93AP-only board-header adaptation. The 139-entry D64AP series is unchanged. It remains guarded by `board.example = true`. Bitrise #38 and its offline component checks belong only to the D64AP build at `dc72f2c`; they do not qualify this follow-up. The [high-physical-address fix](../../patches/xnu-11417/zzx-pmap-sync-64bit-pa.patch) already existed on D64AP. In the earlier 15-entry subset, shifting the 32-bit `ppnum_t` before widening truncated `0x8c0004000` to `0xc0004000` in both page modes. The common fix widens before shifting. The host test compiles the real `flush_dcache` arguments at 13 addresses per mode, including endpoints, carries and same-low-word aliases. BCM2837 selects `osfmk/arm/pmap/pmap.c` (`nos_arm_pmap`); the SPTM expression is checked only for arithmetic consistency. This is not a cache-coherency or boot test.
 
 ### Secondary CPU identity at reset
 
@@ -25,13 +25,36 @@ The 16-entry D93AP preflight at `dc72f2c` masked MPIDR to its low byte, collapsi
 
 The 17-entry subset at `78ec66c` lacked `sheng_cpu_idle_mach`. D93AP now selects the [same implementation as D64AP](../../patches/xnu-11417/zzye-sheng-cpu-idle.patch). The [idle regression](../../tests/test_xnu_idle.py) checks the selected defconfig, build recipe and both archive inputs, then compiles real fragments from `CpuFreqProbe` and `ThermalProbe` against one strong C definition. Omitting that definition must fail the host link. The test covers slots 0–7, including empty slots, busy and completed or ongoing idle periods, using a simulated clock and layout. An empty slot is not an out-of-range CPU index: invalid signed indices are outside the contract and are not executed.
 
-This tests a dependency, not a full Darwin link. **The separate E/P registration host check did not pass.** With the 3E/5P tree and the ArmCpu source used by D64AP #38 (`13a27d4`), the projected cluster IDs are 0 for the E cores and 1 for the P cores. With only the initial cluster-0 processor set, the first P core reaching registration needs a type conversion before set creation. The 17-, 18- and 19-entry D93AP source subsets expose only the SMP case there. That is a conditional incompatibility, not a confirmed D93AP target link, hardware crash or a page-size regression. Validate the final D93AP driver, scheduler configuration and topology separately. No processor type, scheduling policy or assertion is changed here.
+This tests a dependency, not a full Darwin link. **The separate E/P registration host projection failed on the original 19-entry selection.** With the 3E/5P tree and the ArmCpu source used by D64AP #38 (`13a27d4`), the projected cluster IDs are 0 for the E cores and 1 for the P cores. With only the initial cluster-0 processor set, the first P core reaching registration needs a type conversion before set creation. The 17-, 18- and 19-entry D93AP source subsets expose only the SMP case there. That is a conditional incompatibility, not a confirmed D93AP target link, hardware crash or a page-size regression. The 19-entry result is preserved as a negative control for the separate test below.
 
 ### Inactive L2 block splits
 
 The 18-entry subset at `ce69567` and its 17-entry predecessor omitted D64AP's [existing split handling](../../patches/xnu-11417/native-4k-block-split.patch). Its filename is historical. When a valid L2 block must be split in an **inactive** table to update only part of its range, neighboring L3 entries must keep their original physical addresses and attributes, not those of the requested mapping. The descriptor type is re-encoded and the block hint is not copied. An empty table must not gain mappings outside the request. An existing L3 table follows the previous path. The implementation, permission checks and assertions have not changed.
 
 The [host regression](../../tests/test_xnu_block_split.py) checks both 512-entry (4 KiB) and 2048-entry (16 KiB) geometries, including cross-block updates, distinct old and new physical addresses, memory attributes and a synthetic hint bit. An overlap alone is not evidence that a block existed before a split. The D64AP #38 inner text layout did not exhibit the required prior full block in the 16 KiB projection. This does not qualify a D93AP layout or change the separate `__LAST` / `__LASTDATA_CONST` containment requirements.
+
+### SM8550 topology and native E/P registration
+
+`iPhone17,1` identifies the software donor, not the physical CPU. The [nuwa hardware tree](../../dts/nuwa.dts) selects Xiaomi nuwa / Qualcomm SM8550 and overlays E/P kinds on the CPU nodes from the pinned SoC tree (`69cbd21`). The reference nuwa DTB and Linux SM8550 tree agree on these labels. The downstream Kalama tree labels them Kryo, corroborating the domains rather than distinguishing the middle-core models. None of this is a live MIDR read.
+
+| Logical CPUs | Hardware tree label | XNU scheduler | EPSS clock domain |
+|---|---|---|---|
+| 0–2 | Cortex-A510 | E | d0 |
+| 3–4 | Cortex-A715 | P | d1 |
+| 5–6 | Cortex-A710 | P | d1 |
+| 7 | Cortex-X3 | P | d2 |
+
+These are **two scheduling clusters (3+5)** but **three frequency domains (3+4+1)**. [CPU frequency](../../package/CpuFreqProbe.cpp) and [thermal](../../package/ThermalProbe.cpp) both start their domains at CPUs 0, 3 and 7. CPU 7 belongs to the P cluster and has its own frequency domain. The inherited `edge-prime-cpu=7` argument is not evidence that D64AP's Prime policy is active: D93AP does not select that patch, its Edge matrix or its preference/stealing modifications.
+
+The [D93AP-only patch](../../patches/xnu-11417/nuwa-d93-amp.patch) derives the native `__ARM_AMP__` board selection from the existing BSD-2-Clause-Patent header hunk. It does not change core IDs, set `HAS_CLUSTER`, force an Edge policy in the test or remove an assertion. The 20-entry selection enables the E/P cases and native Edge defaults. Only the boot E processor set initially exists. The first P core needs to create and publish the P set. The completion callback is not proof of CPU online state. Registration, idle accounting and clock voting are distinct checks.
+
+**Evidence limits.** The 20-entry configuration still selects Apple-specific counter paths; its registration result cannot qualify those paths for SM8550. Changing AMP also changes scheduler and accounting layouts. Use a clean, separate D93AP build tree and OBJROOT, fresh SDK/exported headers, bootstrap and dependent archives, and regenerate DEVELOPMENT and RELEASE reference objects and `assym.s` independently. The patched C++ dependency stamp already includes C and C++ flags; that is not a guarantee that same-version SDK headers, bootstrap products and archives were invalidated. Do not reuse D64AP offsets or infer `TH_KSTACKPTR`, `TH_THREAD_ID` or `CPU_PHYS_ID` from host fragments.
+
+### Hardware evidence versus historical telemetry
+
+- A saved nuwa reference DTB describes contiguous high regions of 3 + 6 GiB in `[0x8c0000000,0xb00000000)`. The 12 GiB span and shorter upper address in the existing DTS comments are incorrect. The selected `reg` still describes only `[0x8c0004000,0xac0004000)`, 8 GiB. This is neither total installed nor free RAM. No memory setting has changed.
+- Reference panel timing supports 1440×3200. Older 1284×2778 logs showed two 720×3200 mixers and TE intervals near 16.48 and 8.24 ms. One trace latched 7890/7890 submissions; two others each had a timeout. This is not a game-frame-rate measurement. D93AP's 1206×2622 logical canvas and 13-pixel crop per side remain geometry checks.
+- Common Adreno 740 GPU/GMU/SMMU and UFS controller/PHY addresses agree with the reference board; the ZAP selection is still shared with sheng. Older GPU jobs and UFS traffic records are not tests of #38 or of D93AP. Frequency-window reports summarize weighted levels or votes, not per-core peak clocks.
 
 ## Reproduce without a device
 
@@ -89,6 +112,19 @@ python3 -B tests/test_xnu_block_split.py --xnu "$XNU" --cc gcc --device "$OLD_SP
 ```
 
 Expect 55 cases in each of eight groups (both profiles, DEVELOPMENT and RELEASE, both CPU page sizes). The selected implementation must lose no neighboring pages. The unpatched comparison must reproduce the old loss. These are inactive, synthetic tables; the test cannot establish a target boot failure or a runtime fix.
+
+### Reproduce the cluster registration check
+
+Use the same trusted source pins and hardware DTB as for the CPU identity check. Set `OLD_CLUSTERS` to an unchanged `6068a2c` device tree. Run the checker from the current trusted tree; `--device` supplies board and patch inputs.
+
+```sh
+python3 -B tests/test_xnu_clusters.py --xnu "$XNU" --unixnu "$U" --armcpu "$ARMCPU" --dtb "$U/out-d93/hardware.dtb" --cc gcc --cxx g++
+python3 -B -O tests/test_xnu_clusters.py --xnu "$XNU" --unixnu "$U" --armcpu "$ARMCPU" --dtb "$U/out-d93/hardware.dtb" --cc gcc --cxx g++
+# Old D93AP: expect exit 2 specifically at the first P type conversion, not a missing input.
+python3 -B tests/test_xnu_clusters.py --xnu "$XNU" --unixnu "$U" --armcpu "$ARMCPU" --dtb "$U/out-d93/hardware.dtb" --cc gcc --cxx g++ --device "$OLD_CLUSTERS"
+```
+
+The [test](../../tests/test_xnu_clusters.py) and [serial host harness](../../tests/xnu_cluster_harness.cpp) use the hardware FDT → ADT CPU handoff, projected MASTER options and real registration fragments with modeled service and lock behavior. Two profiles × two page sizes × DEVELOPMENT/RELEASE × C++17/GNU++2b give 16 combinations. Each exercises first P CPUs 3–7 and three negative controls (duplicate completion, unknown type and node). The old D93AP control must fail all 40 first-P cases. This is not a target compile, concurrent boot test or runtime scheduling measurement.
 
 ### Read only the stock device declarations
 

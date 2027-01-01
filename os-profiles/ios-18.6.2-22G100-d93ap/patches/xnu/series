@@ -20,3 +20,4 @@ device:patches/xnu-11417/arm64-ccidx-cache-info.patch
 device:patches/xnu-11417/nuwa-32k-kernel-stack.patch
 device:patches/xnu-11417/arm64-bcm2837-16k-option.patch
 device:patches/xnu-11417/nuwa-16k-kmem-fronts.patch
+device:patches/xnu-11417/nuwa-d93-amp.patch
