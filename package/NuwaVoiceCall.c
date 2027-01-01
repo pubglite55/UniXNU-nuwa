@@ -190,6 +190,22 @@ void nuwa_voice_ringback_reset(void)
 
 /* 450 Hz / 48 kHz = 3/320 cycles per frame; one tone second then four silent
  * seconds, 768-frame ramp at both ends, integer only (no FP, no NEON). */
+static int16_t ringback_sample(uint32_t i)
+{
+    if (i >= NUWA_VOICE_RINGBACK_ON_FRAMES) return 0;
+    const uint32_t phase = (i * 3u) % 320u;
+    const uint32_t x = phase % 160u;
+    const uint32_t prod = x * (160u - x);
+    uint32_t ramp = NUWA_VOICE_RINGBACK_RAMP_FRAMES;
+    if (i < NUWA_VOICE_RINGBACK_RAMP_FRAMES) ramp = i;
+    else if ((NUWA_VOICE_RINGBACK_ON_FRAMES - 1u - i) < NUWA_VOICE_RINGBACK_RAMP_FRAMES)
+        ramp = NUWA_VOICE_RINGBACK_ON_FRAMES - 1u - i;
+    const uint64_t num = (uint64_t)NUWA_VOICE_RINGBACK_PEAK_I16 * 16u * prod * ramp;
+    const uint64_t den = (uint64_t)(5u * 160u * 160u - 4u * prod) * NUWA_VOICE_RINGBACK_RAMP_FRAMES;
+    const int32_t mag = (int32_t)(num / den);
+    return (int16_t)(phase >= 160u ? -mag : mag);
+}
+
 uint32_t nuwa_voice_ringback_fill(int16_t *pcm, uint32_t frames)
 {
     if (!pcm || !frames || load(&g_phase) != NuwaVoiceLocalRingback) return 0u;
@@ -197,21 +213,24 @@ uint32_t nuwa_voice_ringback_fill(int16_t *pcm, uint32_t frames)
     for (uint32_t f = 0u; f < frames; ++f) {
         const uint32_t i = frame;
         if (++frame >= NUWA_VOICE_RINGBACK_CYCLE_FRAMES) frame = 0u;
-        int16_t sample = 0;
-        if (i < NUWA_VOICE_RINGBACK_ON_FRAMES) {
-            const uint32_t phase = (i * 3u) % 320u;
-            const uint32_t x = phase % 160u;
-            const uint32_t prod = x * (160u - x);
-            uint32_t ramp = NUWA_VOICE_RINGBACK_RAMP_FRAMES;
-            if (i < NUWA_VOICE_RINGBACK_RAMP_FRAMES) ramp = i;
-            else if ((NUWA_VOICE_RINGBACK_ON_FRAMES - 1u - i) < NUWA_VOICE_RINGBACK_RAMP_FRAMES)
-                ramp = NUWA_VOICE_RINGBACK_ON_FRAMES - 1u - i;
-            const uint64_t num = (uint64_t)NUWA_VOICE_RINGBACK_PEAK_I16 * 16u * prod * ramp;
-            const uint64_t den = (uint64_t)(5u * 160u * 160u - 4u * prod) * NUWA_VOICE_RINGBACK_RAMP_FRAMES;
-            const int32_t mag = (int32_t)(num / den);
-            sample = (int16_t)(phase >= 160u ? -mag : mag);
+        pcm[f] = ringback_sample(i);
+    }
+    store(&g_ring_frame, frame);
+    __atomic_add_fetch(&native_nuwa_voice[12], frames, __ATOMIC_RELAXED);
+    return frames;
+}
+
+uint32_t nuwa_voice_mix_ringback(int16_t *stereo, uint32_t frames)
+{
+    if (!stereo || !frames || load(&g_phase) != NuwaVoiceLocalRingback) return 0u;
+    uint32_t frame = load(&g_ring_frame);
+    for (uint32_t f = 0u; f < frames; ++f) {
+        const int32_t sample = ringback_sample(frame);
+        if (++frame >= NUWA_VOICE_RINGBACK_CYCLE_FRAMES) frame = 0u;
+        for (unsigned ch = 0u; ch < 2u; ++ch) {
+            const int32_t sum = (int32_t)stereo[2u * f + ch] + sample;
+            stereo[2u * f + ch] = (int16_t)(sum > 32767 ? 32767 : sum < -32768 ? -32768 : sum);
         }
-        pcm[f] = sample;
     }
     store(&g_ring_frame, frame);
     __atomic_add_fetch(&native_nuwa_voice[12], frames, __ATOMIC_RELAXED);

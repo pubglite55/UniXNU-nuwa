@@ -59,6 +59,8 @@ extern "C" bool sm8550_gcc_update32(volatile uint32_t *,uint32_t,uint32_t) __att
 
 extern "C" ShengAdspChannel *sheng_adsp_channel(const char *, uint32_t, uint32_t, int, const ShengAdspClient *, void *) __attribute__((weak_import));
 extern "C" int sheng_adsp_send(ShengAdspChannel *, const void *, uint32_t) __attribute__((weak_import));
+// Local ringback mixer (NuwaVoiceCall.c); absent on builds without voice control.
+extern "C" uint32_t nuwa_voice_mix_ringback(int16_t *, uint32_t) __attribute__((weak_import));
 // [0] stage (see the list above, x10 for sub-steps, 60 serving; negative: the step that failed), [1] last DSP status, [2] DSP
 // answers, [3] buffer map handle, [4] periods sent, [5] periods returned, [6] amplifiers identified (bit per amplifier),
 // [7] amplifiers with the PLL locked, [8] amplifiers reporting errors, [9] SMMU result (bit per stream, or an error code << 8),
@@ -761,6 +763,7 @@ bool submit(uint64_t n) {
     memcpy(period, gAudio.out + at * kChannels, head * kChannels * 2);
     if (head < kPeriodFrames) memcpy(period + head * kChannels, gAudio.out, (kPeriodFrames - head) * kChannels * 2);
     if (!gAudio.tone) {
+        if (nuwa_voice_mix_ringback) nuwa_voice_mix_ringback(period, kPeriodFrames);
         const uint32_t volume = gAudio.ctl ? __atomic_load_n(&gAudio.ctl->volume_gain_q24, __ATOMIC_RELAXED) : (1u << 24);
         nuwa_dsp_process(&gAudio.dsp, period, kPeriodFrames, n, gAudio.effectsMode, volume);
     }

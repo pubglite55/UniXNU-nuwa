@@ -214,6 +214,49 @@ int main(int argc, char **argv) {
         expect(nuwa_voice_ringback_fill(buffer, 4u) == 4u, "new ringback fills");
         expect(buffer[0] == 0 && buffer[1] == 0 && buffer[2] == 0 && buffer[3] == 1,
                "new ringback restarts at frame 0");
+    } else if (!strcmp(name, "ringback-mix")) {
+        int16_t stereo[1600];
+        for (unsigned i = 0; i < 1600u; ++i) stereo[i] = (int16_t)(i + 1u);
+        expect(nuwa_voice_mix_ringback(stereo, 800u) == 0u, "no mix while idle");
+        expect(stereo[0] == 1 && stereo[1599] == 1600, "idle mix leaves stereo untouched");
+        cb->on_local_ringback(0, pack(1, 1, 3, 1, 0), 0, true);
+        expect(nuwa_voice_mix_ringback(0, 800u) == 0u, "null stereo rejected");
+        expect(nuwa_voice_mix_ringback(stereo, 0u) == 0u, "zero frames rejected");
+        memset(buffer, 0, sizeof buffer);
+        expect(nuwa_voice_ringback_fill(buffer, 800u) == 800u, "mono reference fill");
+        nuwa_voice_ringback_reset();
+        memset(stereo, 0, sizeof stereo);
+        expect(nuwa_voice_mix_ringback(stereo, 800u) == 800u, "mix returns frames");
+        int stereo_ok = 1;
+        for (unsigned i = 0; i < 800u; ++i)
+            if (stereo[2u * i] != buffer[i] || stereo[2u * i + 1u] != buffer[i]) stereo_ok = 0;
+        expect(stereo_ok == 1, "both stereo channels carry the mono ringback");
+        nuwa_voice_ringback_reset();
+        for (unsigned i = 0; i < 800u; ++i) {
+            stereo[2u * i] = (int16_t)32767;
+            stereo[2u * i + 1u] = (int16_t)(-32768);
+        }
+        expect(nuwa_voice_mix_ringback(stereo, 800u) == 800u, "mix into saturated buffer");
+        int sat_ok = 1;
+        for (unsigned i = 0; i < 800u; ++i) {
+            const int32_t s = buffer[i];
+            const int32_t left = s > 0 ? 32767 : 32767 + s;
+            const int32_t right = s < 0 ? -32768 : -32768 + s;
+            if (stereo[2u * i] != left || stereo[2u * i + 1u] != right) sat_ok = 0;
+        }
+        expect(sat_ok == 1, "mix saturates instead of wrapping");
+        cb->on_early_media(0, pack(1, 2, 5, 1, 0), 0, QCOM_SDX70_VSID_SIM1, true);
+        for (unsigned i = 0; i < 1600u; ++i) stereo[i] = (int16_t)0x1234;
+        expect(nuwa_voice_mix_ringback(stereo, 800u) == 0u, "early media stops the mix");
+        expect(stereo[0] == (int16_t)0x1234 && stereo[1599] == (int16_t)0x1234,
+               "stopped mix leaves stereo untouched");
+        cb->on_call_end(0);
+        expect(nuwa_voice_mix_ringback(stereo, 800u) == 0u, "call end keeps the mix stopped");
+        cb->on_local_ringback(0, pack(2, 2, 3, 1, 0), 0, true);
+        memset(stereo, 0, sizeof stereo);
+        expect(nuwa_voice_mix_ringback(stereo, 4u) == 4u, "new ringback mixes");
+        expect(stereo[0] == 0 && stereo[1] == 0 && stereo[2] == buffer[1] && stereo[3] == buffer[1],
+               "new ringback restarts at frame 0 on both channels");
     } else {
         printf("unknown case %s\n", name);
         return 2;
@@ -239,6 +282,10 @@ def check_sources(device):
     require('SPDX-License-Identifier: AGPL-3.0-or-later' in header and
             'SPDX-License-Identifier: AGPL-3.0-or-later' in source, 'missing AGPL header')
     require('NUWA_VOICE_AUDIO_AVAILABLE 0u' in header, 'audio availability must stay 0')
+    require('uint32_t nuwa_voice_mix_ringback(int16_t *stereo, uint32_t frames);' in header,
+            'stereo ringback mixer declaration missing')
+    require('uint32_t nuwa_voice_mix_ringback(int16_t *stereo, uint32_t frames)' in strip_comments(source),
+            'stereo ringback mixer missing')
     require(f'NUWA_VOICE_RINGBACK_RATE_HZ {RINGBACK_RATE}u' in header and
             f'NUWA_VOICE_RINGBACK_ON_FRAMES {RINGBACK_ON}u' in header and
             f'NUWA_VOICE_RINGBACK_CYCLE_FRAMES {RINGBACK_CYCLE}u' in header and
@@ -281,7 +328,7 @@ def build_and_run(device, cc, cxx, work):
                 '-isystem', str(device / 'drivers/QcomSdx70Baseband/include')]
     suffix = '.exe' if sys.platform == 'win32' else ''
     cases = ('provider', 'grant', 'grant-sim2', 'reject-slot', 'lease-check', 'ringback-then-early',
-             'no-downgrade', 'ringback-cycle', 'ringback-inactive')
+             'no-downgrade', 'ringback-cycle', 'ringback-inactive', 'ringback-mix')
     passed = 0
     samples = {}
     builds = [('c11', cc, '-std=c11'), ('c++17', cxx, '-std=c++17'), ('gnu++2b', cxx, '-std=gnu++2b')]

@@ -76,6 +76,12 @@ void nuwa_voice_call_snapshot(NuwaVoiceCallState *out);
 void nuwa_voice_ringback_reset(void);
 uint32_t nuwa_voice_ringback_fill(int16_t *pcm, uint32_t frames);
 
+/* Mix local ringback into an interleaved stereo int16 @48 kHz buffer: the
+ * mono sample is added to both channels with saturation. Returns frames mixed
+ * while the phase is NuwaVoiceLocalRingback; returns 0 and leaves stereo
+ * untouched otherwise. Shares the ringback frame cursor with the mono fill. */
+uint32_t nuwa_voice_mix_ringback(int16_t *stereo, uint32_t frames);
+
 /* Telemetry; the field list is documented at the definition in NuwaVoiceCall.c. */
 extern volatile uint32_t native_nuwa_voice[16];
 
