@@ -11,7 +11,9 @@ the D64AP-only ShengAudioPlugIn.c identity, the reference nuwa DTB board
 routing (CS35L41 / GENI I2C / WCD938x / power ownership), the D93AP donor
 DeviceTree IM4P, and compiles the production sheng_audio_probe(),
 nuwa_haptics_probe() and cs35_init_program() against substituted kernel
-dependencies.
+dependencies. The mirrored constants, Audio struct fields, boot argument
+names and substituted symbols are anchored by read-only text checks, and the
+compile/run subprocesses carry timeouts.
 
 Host evidence only: no device, USB, fastboot, network, seed, mount or image
 write, and no statement about speaker, microphone or haptic behaviour on a
@@ -256,7 +258,8 @@ def check_hal_identity(device):
     require(source.is_file() and (device / 'hal/Info.plist').is_file(), 'audio HAL sources missing')
     text = source.read_text(encoding='utf-8')
     require('AID8004' in text, 'the D64AP AID8004 identity disappeared from the audio HAL')
-    require(str(AID_D93) not in text, 'the audio HAL must not name the D93AP acoustic-id')
+    require(re.search(r'(?<![0-9])8016(?![0-9])', text) is None,
+            'the audio HAL must not name the D93AP acoustic-id')
     require('acoustic-id' not in text and 'MGCopyAnswer' not in text,
             'the audio HAL must not read the acoustic-id at runtime')
     for uid in ('kSpeakerUID "Speaker"', 'kMicUID "DigitalMic"', 'kActuatorUID "Actuator"'):
@@ -827,21 +830,65 @@ int main(void) {
 
 
 def extract_function(text, signature):
+    require(text.count(signature) == 1, f'expected exactly one definition of {signature}')
     match = re.search(r'^' + re.escape(signature) + r' \{.*?\n\}', text, re.M | re.S)
     require(match is not None, f'missing production function: {signature}')
     return match.group(0)
 
 
-def build_and_run(cxx, cc, device, work):
-    """Compile the production entry points against substitutes; both C++ dialects, -Werror."""
+def check_harness_anchors(device):
+    """Anchor the extracted entry points and the constants the harness mirrors.
+
+    The harness compiles a copy of the production functions with substituted kernel dependencies.
+    These read-only text checks fail loudly if a mirrored constant, Audio struct field, boot argument
+    name or dependency symbol drifts, instead of compiling a stale copy and still passing.
+    """
     probe = (device / 'package/AudioProbe.cpp').read_text(encoding='utf-8')
     haptics = (device / 'package/NuwaHapticsProbe.cpp').read_text(encoding='utf-8')
-    audio_unit = (AUDIO_HARNESS_PREFIX + '\n#define NUWA_AUDIO_CS35L41 1\n'
-                  + extract_function(probe, 'extern "C" void sheng_audio_probe(void)')
-                  + AUDIO_HARNESS_MAIN)
-    haptics_unit = (HAPTICS_HARNESS_PREFIX
-                    + extract_function(haptics, 'extern "C" void nuwa_haptics_probe(void)')
-                    + HAPTICS_HARNESS_MAIN)
+    abi = (device / 'package/ShengAudioAbi.h').read_text(encoding='utf-8')
+    dsp = (device / 'package/NuwaAudioDsp.h').read_text(encoding='utf-8')
+    require(re.search(r'^#define SHENG_AUDIO_PERIOD_FRAMES 480u\b', abi, re.M) is not None,
+            'SHENG_AUDIO_PERIOD_FRAMES is no longer 480u (harness kPeriodFrames)')
+    require(re.search(r'^#define NUWA_DSP_MODES 4u\b', dsp, re.M) is not None,
+            'NUWA_DSP_MODES is no longer 4u (harness NUWA_DSP_MODES)')
+    packed = compact(probe)
+    require('kRate=SHENG_AUDIO_RATE,kChannels=SHENG_AUDIO_OUT_CHANNELS,'
+            'kPeriodFrames=SHENG_AUDIO_PERIOD_FRAMES' in packed, 'AudioProbe kPeriodFrames source changed')
+    require('constexpruint32_tkCapBytes=kPeriodFrames*2,' in packed, 'AudioProbe kCapBytes source changed')
+    for field in ('IOLock*lock;', 'IOSimpleLock*ringLock;', 'uint32_teffectsMode;',
+                  'uint32_ttoneMs,atten,mode;',
+                  'uint32_tmicMode=NUWA_MIC_MODE_DEFAULT,capChannels=1u,capBytes=kCapBytes;'):
+        require(field in packed, f'AudioProbe Audio struct field changed: {field}')
+    for symbol in ('PE_parse_boot_argn', 'IOLockAlloc', 'IOSimpleLockAlloc', 'kernel_thread_start',
+                   'thread_deallocate', 'sheng_adsp_channel', 'sheng_adsp_send', 'audioThread'):
+        require(symbol in probe, f'AudioProbe no longer uses the substituted dependency {symbol}')
+    packed_haptics = compact(haptics)
+    require('intgMode=1;' in packed_haptics, 'haptics gMode default changed')
+    for symbol in ('PE_parse_boot_argn', 'IOLockAlloc', 'kernel_thread_start', 'thread_deallocate',
+                   'workerThread'):
+        require(symbol in haptics, f'NuwaHapticsProbe no longer uses the substituted dependency {symbol}')
+    audio_fn = extract_function(probe, 'extern "C" void sheng_audio_probe(void)')
+    haptics_fn = extract_function(haptics, 'extern "C" void nuwa_haptics_probe(void)')
+    require('PE_parse_boot_argn("audio", &mode, sizeof mode)' in audio_fn and 'mode > 15' in audio_fn,
+            'sheng_audio_probe boot argument name or mode limit changed')
+    require('int mode = 1;' in haptics_fn
+            and 'PE_parse_boot_argn("haptics", &mode, sizeof(mode))' in haptics_fn,
+            'nuwa_haptics_probe boot argument name or default mode changed')
+    return audio_fn, haptics_fn
+
+
+def run_tool(command, what, timeout):
+    try:
+        return subprocess.run(command, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired as exc:
+        raise ValueError(f'{what}: timed out after {timeout}s') from exc
+
+
+def build_and_run(cxx, cc, device, work):
+    """Compile the production entry points against substitutes; both C++ dialects, -Werror."""
+    audio_fn, haptics_fn = check_harness_anchors(device)
+    audio_unit = (AUDIO_HARNESS_PREFIX + '\n#define NUWA_AUDIO_CS35L41 1\n' + audio_fn + AUDIO_HARNESS_MAIN)
+    haptics_unit = HAPTICS_HARNESS_PREFIX + haptics_fn + HAPTICS_HARNESS_MAIN
     (work / 'audio_probe_harness.cpp').write_text(audio_unit, encoding='utf-8')
     (work / 'haptics_probe_harness.cpp').write_text(haptics_unit, encoding='utf-8')
     (work / 'cs35_slot_harness.c').write_text(CS35_HARNESS, encoding='utf-8')
@@ -855,22 +902,26 @@ def build_and_run(cxx, cc, device, work):
         binaries = {}
         for name, source in (('audio', 'audio_probe_harness.cpp'), ('haptics', 'haptics_probe_harness.cpp')):
             exe = work / f'{name}-{standard}{suffix}'
-            subprocess.run([cxx, '-std=' + standard, '-Wall', '-Wextra', '-Werror', '-I', str(device / 'package'),
-                            str(work / source), '-o', str(exe)], check=True)
+            result = run_tool([cxx, '-std=' + standard, '-Wall', '-Wextra', '-Werror', '-I', str(device / 'package'),
+                               str(work / source), '-o', str(exe)], f'{standard} {name} compile', 180)
+            if result.returncode:
+                raise ValueError(f'{standard} {name} compile failed: {result.stderr.strip()}')
             binaries[name] = exe
         for name, exe, cases in (('audio', binaries['audio'], audio_cases),
                                  ('haptics', binaries['haptics'], haptics_cases)):
             for case in cases:
-                result = subprocess.run([str(exe.resolve()), case], capture_output=True, text=True)
+                result = run_tool([str(exe.resolve()), case], f'{standard} {name} {case}', 60)
                 if result.returncode:
                     raise ValueError(f'{standard} {name} {case}: {result.stdout.strip()} {result.stderr.strip()}'.strip())
                 require(result.stdout.strip() == f'PASS {name} {case}', f'{standard} {name} {case}: {result.stdout!r}')
                 passed += 1
     cs35 = work / f'cs35-slots{suffix}'
-    subprocess.run([cc, '-std=c11', '-Wall', '-Wextra', '-Werror', '-I', str(device / 'package'),
-                    str(work / 'cs35_slot_harness.c'), str(device / 'package/NuwaCs35l41.c'), '-o', str(cs35)],
-                   check=True)
-    result = subprocess.run([str(cs35.resolve())], capture_output=True, text=True)
+    result = run_tool([cc, '-std=c11', '-Wall', '-Wextra', '-Werror', '-I', str(device / 'package'),
+                       str(work / 'cs35_slot_harness.c'), str(device / 'package/NuwaCs35l41.c'), '-o', str(cs35)],
+                      'C11 cs35 compile', 180)
+    if result.returncode:
+        raise ValueError(f'C11 cs35 compile failed: {result.stderr.strip()}')
+    result = run_tool([str(cs35.resolve())], 'C11 cs35 slots', 60)
     if result.returncode or result.stdout.strip() != 'PASS cs35 slots':
         raise ValueError(f'C11 cs35 slots: {result.stdout.strip()} {result.stderr.strip()}'.strip())
     passed += 1
@@ -923,7 +974,8 @@ def main():
           f'D93 {handoff[D93]["bytes"]} B acoustic-id {AID_D93}, shared haptics', flush=True)
     with tempfile.TemporaryDirectory(prefix='nuwa-audio-') as directory:
         cases = build_and_run(args.cxx, args.cc, args.device, Path(directory))
-    print(f'PASS host harnesses: {cases} cases (C++17/gnu++2b -Werror, C11 cs35 slots); hardware substituted', flush=True)
+    print(f'PASS host harnesses: {cases} cases (C++17/gnu++2b -Werror, C11 cs35 slots; '
+          f'constants, struct fields and boot arguments anchored); hardware substituted', flush=True)
     print('PASS: nuwa audio profile isolation; host-only, no device or boot qualification.', flush=True)
 
 
