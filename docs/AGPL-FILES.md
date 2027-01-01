@@ -19,7 +19,7 @@ and to everyone whose work this port builds on, including the BC1.2 CDP
 work in wh1stl3/UniXNU-nuwa that `package/NuwaUsbHotplugCore.h` was
 ported from (attribution retained in that file's header).
 
-## Files (277)
+## Files (280)
 
 - `.github/CODEOWNERS`
 - `.github/ISSUE_TEMPLATE/bug_report.yml`
@@ -140,6 +140,8 @@ ported from (attribution retained in that file's header).
 - `package/NuwaUsbHotplugCore.h`
 - `package/NuwaUserPageProbe.c`
 - `package/NuwaVcpCfgReady.h`
+- `package/NuwaVoiceCall.c`
+- `package/NuwaVoiceCall.h`
 - `package/NuwaWcd938xMic.h`
 - `package/ShengQrtr.h`
 - `package/ShengScm.c`
@@ -288,6 +290,7 @@ ported from (attribution retained in that file's header).
 - `tests/test_nuwa_dpu_slot.py`
 - `tests/test_nuwa_startup.py`
 - `tests/test_nuwa_touch_geometry.py`
+- `tests/test_nuwa_voice_call.py`
 - `tests/test_probe_pages.py`
 - `tests/test_run_xnu_host.py`
 - `tests/test_smmu_coexistence_gate.py`

@@ -66,12 +66,20 @@ static inline int marble_radio_decode(unsigned i, unsigned txn, const uint8_t *p
     return 0;
 }
 /* One diagnostic transition from OFFLINE only. Do not override low power,
- * a hardware restriction, an explicit offline reason or an unprovisioned SIM. */
-static inline int marble_radio_can_online(const volatile int32_t dms[8], const volatile int32_t uim[8]) {
+ * a hardware restriction, an explicit offline reason or an unprovisioned SIM.
+ * secondary_ready is non-zero only when msSecondaryOnly() has verified a ready
+ * physical slot-2 USIM while slot 1 is physically absent. */
+static inline int marble_radio_can_online_uim(const volatile int32_t dms[8],
+                                              const volatile int32_t uim[8],
+                                              unsigned secondary_ready) {
     return dms[1] > 0 && !dms[2] && dms[3] == 3 &&
            (dms[4] == -1 || !dms[4]) && (dms[5] == -1 || !dms[5]) &&
-           uim[1] > 0 && !uim[2] && uim[3] > 0 && uim[4] == 1 && uim[5] == 0 &&
-           uim[7] >= 0 && uim[7] < uim[6];
+           uim[1] > 0 && !uim[2] && uim[3] > 0 &&
+           ((uim[4] == 1 && uim[5] == 0 && uim[7] >= 0 && uim[7] < uim[6]) ||
+            secondary_ready != 0u);
+}
+static inline int marble_radio_can_online(const volatile int32_t dms[8], const volatile int32_t uim[8]) {
+    return marble_radio_can_online_uim(dms, uim, 0u);
 }
 static inline int marble_online_due(unsigned seconds, unsigned attempts, int response) {
     if (!attempts) return seconds >= 30;

@@ -489,11 +489,33 @@ static inline int cbd_board_request_allowed(uint32_t service,const uint8_t *sdu,
     return 1;
 }
 
-/* EF_ICCID keeps each digit pair low nibble first: swap into reading order. */
+/* ITU-T E.118 / ISO 7812-1 ICCID in reading order (10 bytes):
+ * - Byte 0: MII must be 0x89 (Telecommunication).
+ * - Bytes 1..2: Country Code + Issuer prefix (digits 3..6) must be decimal BCD (0..9).
+ * - Bytes 3..9: Issuer-specific / account bytes may contain hex nibbles 0..F
+ *   (e.g. China Mobile 898600e01726fa030516, plus 0xF padding on 18/19-digit cards),
+ *   but must not be all 0x00 or all 0xFF (blank/erased EF_ICCID). */
+static inline int cbd_iccid_valid(const uint8_t iccid[CBD_ICCID_BYTES])
+{
+    if (!iccid || iccid[0] != 0x89u) return 0;
+    for (uint32_t i = 1u; i < 3u; i++) {
+        if ((iccid[i] >> 4) > 9u || (iccid[i] & 0xfu) > 9u) return 0;
+    }
+    uint8_t or_tail = 0u, and_tail = 0xffu;
+    for (uint32_t i = 3u; i < CBD_ICCID_BYTES; i++) {
+        or_tail |= iccid[i];
+        and_tail &= iccid[i];
+    }
+    return or_tail != 0u && and_tail != 0xffu;
+}
+/* EF_ICCID keeps each digit pair low nibble first: swap into reading order and validate. */
 static inline int cbd_iccid_from_ef(const uint8_t *ef, uint32_t n, uint8_t out[CBD_ICCID_BYTES])
 {
-    if (n != CBD_ICCID_BYTES) return 0;
-    for (uint32_t i = 0; i < CBD_ICCID_BYTES; i++) out[i] = (uint8_t)(ef[i] << 4 | ef[i] >> 4);
+    uint8_t value[CBD_ICCID_BYTES];
+    if (!ef || !out || n != CBD_ICCID_BYTES) return 0;
+    for (uint32_t i = 0; i < CBD_ICCID_BYTES; i++) value[i] = (uint8_t)(ef[i] << 4 | ef[i] >> 4);
+    if (!cbd_iccid_valid(value)) return 0;
+    for (uint32_t i = 0; i < CBD_ICCID_BYTES; i++) out[i] = value[i];
     return 1;
 }
 /* EF_IMSI: a length byte (digit bytes that follow), then digit 1 in the high nibble of the first byte above the parity nibble, then

@@ -130,10 +130,10 @@ static const uint32_t qcom_ipa_v55_rsrc_dst[QCOM_IPA_V55_DST_RSRC_TYPES][QCOM_IP
     { QCOM_IPA_RSRC_PACK(0, 63, 0, 63), QCOM_IPA_RSRC_PACK(0, 0, 0, 0), QCOM_IPA_RSRC_PACK(0, 0, 0, 0), QCOM_IPA_RSRC_PACK(0, 0, 0, 0) },
 };
 
-/* QSB master limits (GEN_QMB_0 DDR reads=12 in bits 3:0, GEN_QMB_1 PCIe reads=8 in bits 7:4;
- * verified against torvalds/linux/drivers/net/ipa/reg/ipa_reg-v5.5.c & ipa_data-v5.5.c). */
-#define QCOM_IPA_V55_QSB_MAX_WRITES     0x00000000u
-#define QCOM_IPA_V55_QSB_MAX_READS      ((12u) | (8u << 4))
+/* QSB master limits (SM8550 dataipa ipa_utils.c:1017-1021,1055-1056,7623-7633):
+ * GEN_QMB_0 (DDR)=12 in bits 3:0, GEN_QMB_1 (PCIe)=8 in bits 7:4; READS 0 = unlimited. */
+#define QCOM_IPA_V55_QSB_MAX_WRITES     ((12u) | (8u << 4))
+#define QCOM_IPA_V55_QSB_MAX_READS      0x00000000u
 
 /* IPA v5.5 SRAM local memory region offsets (relative to QCOM_IPA_V55_SHARED_BASE) */
 #define QCOM_IPA_SRAM_UC_EVENT_RING     0x0000u

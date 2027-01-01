@@ -199,7 +199,8 @@ static void test_ipa_v55(void)
     free(sram);
 
     /* SM8550 IPA v5.5 HW init register constants (ipa_reg-v5.5.c & ipa_data-v5.5.c) */
-    CHECK(QCOM_IPA_V55_QSB_MAX_READS == 0x8cu);
+    CHECK(QCOM_IPA_V55_QSB_MAX_WRITES == 0x8cu);
+    CHECK(QCOM_IPA_V55_QSB_MAX_READS == 0x0u);
     CHECK(QCOM_IPA_COMP_CFG_GSI_INORDER_DIS == 0x180u);
     CHECK(QCOM_IPA_V55_IDLE_DEBOUNCE_THRESH == 256u);
     CHECK(QCOM_IPA_V55_ROUTE_DEFAULT == 0x1010u);

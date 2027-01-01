@@ -556,6 +556,7 @@ if BUILD == '22G100':
     baseband_objects.append(OUT / 'QcomIpaSmmu.bb.o')
     compile_cpp(BASEBAND / 'transport' / 'QcomSdx70Mpss.cpp', OUT / 'QcomSdx70Mpss.o', baseband_flags)
     compile_cpp(BASEBAND / 'commcenter' / 'coachz_baseband.cpp', OUT / 'coachz_baseband.o', baseband_flags)
+    compile_c(KITS / 'NuwaVoiceCall.c', OUT / 'NuwaVoiceCall.o', extra=('-I', str(BASEBAND / 'include')))
     baseband_late = OUT / 'coachz_baseband.late.o'
     run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func',
          '--globalize-symbol=__GLOBAL__sub_I_coachz_baseband.cpp',
@@ -566,7 +567,7 @@ if BUILD == '22G100':
                  '-I', str(BASEBAND / 'ipa'), '-I', str(BASEBAND / 'commcenter'),
                  '-I', str(BASEBAND / 'ims'), '-DKERNEL=1', '-DNUWA_BASEBAND_RUNTIME_CHIP', '-Wno-error'))
     baseband_objects = [OUT / 'QcomSdx70Mpss.o', baseband_late, *baseband_objects,
-                        OUT / 'NuwaBasebandGate.o', OUT / 'NuwaBasebandProbe.o']
+                        OUT / 'NuwaBasebandGate.o', OUT / 'NuwaVoiceCall.o', OUT / 'NuwaBasebandProbe.o']
 
 WIFI = Path(os.environ.get('ATH12K_WIFI_DIR') or DEVICE / 'drivers/Ath12kWifi')
 require((WIFI / 'include/nw_abi.h').exists(), 'Ath12kWifi module directory')
@@ -1075,6 +1076,8 @@ sources = [
     KITS / 'NuwaGlesDiscovery.h',
     KITS / 'NuwaBasebandGate.h',
     KITS / 'NuwaBasebandGate.c',
+    KITS / 'NuwaVoiceCall.c',
+    KITS / 'NuwaVoiceCall.h',
     KITS / 'NuwaBasebandProbe.cpp',
     DEVICE / 'drivers/QcomSdx70Baseband/transport/QcomGlink.c',
     DEVICE / 'drivers/QcomSdx70Baseband/transport/QcomQrtr.c',

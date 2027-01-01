@@ -111,7 +111,7 @@ void syncStats(int rc) {
 
 void fail(int step, int rc) {
     native_flash_stats[8] = rc;
-    native_flash_stats[0] = -step;
+    __atomic_store_n(&native_flash_stats[0], -step, __ATOMIC_RELEASE);
     printf("[nuwa-flash] init failed step=%d rc=%d apid=%d owner=%d rev/type/sub=%#x\n",
            step, rc, gApid, gOwner, static_cast<unsigned>(gDev.revision) << 16 |
            static_cast<unsigned>(gDev.type) << 8 | gDev.subtype);
@@ -120,7 +120,7 @@ void fail(int step, int rc) {
 int setTorch(uint32_t ma) {
     if (!gLock) return -19;
     IOLockLock(gLock);
-    if (native_flash_stats[0] != 2) {
+    if (__atomic_load_n(&native_flash_stats[0], __ATOMIC_ACQUIRE) != 2) {
         IOLockUnlock(gLock);
         return -19;
     }
@@ -128,6 +128,26 @@ int setTorch(uint32_t ma) {
     syncStats(rc);
     IOLockUnlock(gLock);
     return rc;
+}
+
+// Periodic safety poll for an active torch: only reads status while torch_on
+// (zero SPMI traffic when off) and forces the LED off on a hardware fault.
+void monitorThread(void *, wait_result_t) {
+    thread_set_thread_name(current_thread(), "nuwa-flash-mon");
+    for (;;) {
+        IOSleep(2000);
+        if (!gLock) continue;
+        IOLockLock(gLock);
+        if (__atomic_load_n(&native_flash_stats[0], __ATOMIC_ACQUIRE) == 2 && gDev.torch_on) {
+            const int rc = nuwa_flash_torch_monitor(&gDev);
+            if (rc) {
+                syncStats(rc);
+                printf("[nuwa-flash] watchdog shutoff rc=%d flags=%#x status=%02x/%02x/%02x\n",
+                       rc, gDev.fault_flags, gDev.status1, gDev.status2, gDev.status3);
+            }
+        }
+        IOLockUnlock(gLock);
+    }
 }
 
 int flashSysctl(struct sysctl_oid *oidp, void *, int, struct sysctl_req *req) {
@@ -177,7 +197,9 @@ void flashThread(void *, wait_result_t) {
     }
     syncStats(rc);
     if (rc) { fail(5, rc); return; }
-    native_flash_stats[0] = 2;
+    __atomic_store_n(&native_flash_stats[0], 2, __ATOMIC_RELEASE);
+    thread_t mon = nullptr;
+    if (kernel_thread_start(monitorThread, nullptr, &mon) == KERN_SUCCESS && mon) thread_deallocate(mon);
     printf("[nuwa-flash] PM8550 dual-LED ready: apid=%d owner=%d rev=%u type=%#x sub=%#x clamp=%u status=%02x/%02x/%02x\n",
            gApid, gOwner, gDev.revision, gDev.type, gDev.subtype, NUWA_FLASH_TORCH_CLAMP,
            gDev.status1, gDev.status2, gDev.status3);
@@ -210,11 +232,10 @@ void flashThread(void *, wait_result_t) {
 
 extern "C" void nuwa_flash_probe(void) {
     static bool started = false;
-    if (started) return;
+    if (__atomic_exchange_n(&started, true, __ATOMIC_ACQ_REL)) return;
     unsigned mode = 1;
     PE_parse_boot_argn("nuwa-flash", &mode, sizeof(mode));
-    if (mode == 0u) { native_flash_stats[0] = 0; return; }
-    started = true;
+    if (mode == 0u) { __atomic_store_n(&native_flash_stats[0], 0, __ATOMIC_RELEASE); return; }
     gLock = IOLockAlloc();
     if (!gLock) { native_flash_stats[0] = -1; return; }
     thread_t th = nullptr;

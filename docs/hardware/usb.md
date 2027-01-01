@@ -25,7 +25,7 @@
 - **PM 重试与 UCSI 防抖**：
   - 针对 `kIOPMNotYetInitialized`（返回值 `8`），每次进入设备角色最多执行 1 次初始 `cable(true)` + 20 次间隔 ≥500 ms 的有界重试；离开设备角色立即取消。
   - `0006-ucsi-role-debounce.patch`：每 100 ms 采样 UCSI 角色，需连续 3 次同角色且跨度 ≥200 ms 才切换，过滤瞬态断连。
-  - `0005`（已融入后续栈）将 personality 由 `standardMuxOnly` 切换为 22G100 `PRELINK_INFO` 对应的 `standardBringup`。
+  - `QcomDwc3.cpp` 固定写 `configuration-string=standardMuxOnly`（固定版 `d4e96f3` 与 N 的 `patches/qcomdwc3/` 都没有切换；保持该值，除非真机 `lockdownd` 证据要求改变）。
 
 ---
 

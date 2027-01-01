@@ -25,6 +25,7 @@ extern "C" {
 #include "FatVolume.h"
 #include "QcomSdx70Baseband.h"
 #include "NuwaBasebandGate.h"
+#include "NuwaVoiceCall.h"
 }
 
 extern "C" {
@@ -532,6 +533,8 @@ void modemThread(void *, wait_result_t) {
     cfg.enable_ims_sim2 = cfg.enable_ims &&
         nuwa_baseband_stage_enabled(baseband_present, baseband, ims2_present, ims2);
     cfg.enable_wan = nuwa_baseband_stage_enabled(baseband_present, baseband, data_present, data);
+    // Board voice-call control (call phase + local ringback only; no call audio route yet).
+    cfg.voice = *nuwa_voice_callbacks();
 
     native_nuwa_baseband_stats[0] = 2;
     const int rc = qcom_sdx70_start(&cfg);

@@ -139,6 +139,20 @@ static void mnCancelBind(unsigned slot) {
     bb_nas_state.waiting[slot]={};
     --bb_nas_state.waitingCount;
 }
+// A new bind selects another NAS owner. Requests this client sent before it
+// still need their answer, or CommCenter's ATCS timer resets the baseband.
+static void mnFinishRelays(unsigned slot) {
+    const auto &c=bb_qmux.client[slot];
+    for (auto &e:bb_nas_state.relay) {
+        if (!e.modem_txn || e.slot!=slot) continue;
+        const auto old=e;
+        e={};
+        if (!mnRelayCurrent(old)) continue;
+        const auto n=cbq_private_message(CBQ_QMI_RESPONSE,old.host_txn,old.message,kNasService,c.cid,
+                                         kNasInformationUnavailable,nullptr,0,bb_out,sizeof bb_out);
+        if (n) bb_push(c.channel?CBH_QMUX2:CBH_QMUX1,bb_out,n);
+    }
+}
 static uint64_t mnCookie(unsigned sub) {
     return __atomic_load_n(native_xigua_socket_cookie+sub,__ATOMIC_ACQUIRE);
 }
@@ -210,6 +224,7 @@ static void mnRememberEvents(unsigned slot,const cbq_result &r,const uint8_t *p)
     q.events=uint8_t(events);
 }
 static void mnResumeEvents() {
+    const auto now=bb_now_ms();
     for (unsigned slot=0;slot<bb_qmux.modem_slots && slot<CBQ_MAX_CLIENTS;++slot) {
         auto &q=mnInterest[slot];
         if (!q.epoch) continue;
@@ -218,16 +233,35 @@ static void mnResumeEvents() {
             !mnBindUnavailable[slot] || h.sub!=q.sub) {q={};continue;}
         if (!q.events || bb_nas_state.waiting[slot].txn || !(native_xigua_carrier[3]&(1u<<q.sub))) continue;
         const auto cookie=mnCookie(q.sub);
-        const auto &o=bb_nas_state.owners[q.sub];
+        auto &o=bb_nas_state.owners[q.sub];
         if (!(cookie>>32) || uint32_t(cookie)!=0x101u*(q.sub+1) ||
             uint32_t(cookie)!=mnRoute(q.sub) || !bb_nas_owner_active(q.sub) ||
             !o.registered || q.node!=o.client.node || q.port!=o.client.port) continue;
+        const unsigned phys=mnAliasAllowed()?1u:q.sub;
+        h.sub=uint8_t(phys);
+        h.explicit_bind=true;
+        h.requests_logical_primary=q.sub==0;
+        h.bound_secondary=phys==1;
+        bb_nas_client_sub[slot]=uint8_t(phys);
+        mnCount(phys,9);
         h.signal_client=h.signal_proxied=bool(q.events&1);
-        h.subscribed=q.events&2;h.serving_subscribed=q.events&4;
-        h.operator_name_subscribed=q.events&8;h.ims_pref_subscribed=q.events&16;
+        h.subscribed=bool(q.events&2);h.serving_subscribed=bool(q.events&4);
+        h.operator_name_subscribed=bool(q.events&8);h.ims_pref_subscribed=bool(q.events&16);
         h.system_delivered=h.signal_delivered=h.serving_delivered=0;
         h.operator_name_delivered=h.ims_pref_delivered=0;
         mnBindUnavailable[slot]=false;
+        const bool need_sys=(q.events&2) && (!o.system_size || now-o.system_time>kNasIndicationFresh);
+        const bool need_sig=(q.events&1) && (!o.signal_size || now-o.signal_time>kNasIndicationFresh);
+        if (need_sys || need_sig) {
+            if (need_sig && !need_sys) o.signal_due=true;
+            if (!o.pending && !o.opname_pending && !o.signal_pending && !o.register_pending) {
+                if (need_sys && (o.signal_due || (o.plmn_valid && !o.opname_queried)) && o.plmn_valid)
+                    mnPresentation[q.sub].refreshSystem=true;
+                o.due=now;
+            } else if (need_sys && !o.pending && o.plmn_valid) {
+                mnPresentation[q.sub].refreshSystem=true;
+            }
+        }
         q={};
     }
 }
@@ -274,7 +308,7 @@ static bool marbleNasHost(const cbq_result &r,const uint8_t *sdu) {
         const bool missing=!bb_nas_control_ready(bb_now_ms()) || !bb_nas_owner_available(sub,r) ||
                            !bb_nas_state.owners[sub].registered;
         if (missing || host.sub!=sub) {
-            for (auto &e:bb_nas_state.relay) if (e.modem_txn && e.slot==slot) e={};
+            mnFinishRelays(slot);
             host={};host.sub=uint8_t(sub);
         }
         auto &interest=mnInterest[slot];
