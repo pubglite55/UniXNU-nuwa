@@ -19,7 +19,8 @@ procedure = [
   "Run python3 scripts/porting-record.py check --device ../UniXNU-nuwa; on Windows invoke the available Python interpreter explicitly.",
 ]
 findings = [
-  "2027-01-01 D93AP follow-up: the 16-entry guarded preflight is an ordered subset of the unchanged 139 D64AP patches. Reuse only the existing zzx-pmap-sync-64bit-pa.patch here. No SMP or idle implementation was imported. Low-byte MPIDR collapse and the idle dependency remain separate D93AP bring-up blockers, not observed hardware failures.",
+  "2027-01-01 D93AP local follow-up: reuse the existing D64AP native-smp-secondary.patch for secondary CPU reset. The D93AP preflight now consists of 17 out of 139 ordered entries and still has board.example enabled. The 139-entry D64AP list, defaults, hardware description and CI are unchanged. Bitrise #38 qualifies only the D64AP build at dc72f2c, not this commit or any D93AP hardware.",
+  "2027-01-01 D93AP follow-up at dc72f2c: the 16-entry guarded preflight is an ordered subset of the unchanged 139 D64AP patches. Reuse only the existing zzx-pmap-sync-64bit-pa.patch here. No SMP or idle implementation was imported. Low-byte MPIDR collapse and the idle dependency remain separate D93AP bring-up blockers, not observed hardware failures.",
   "2027-01-01 Bitrise #36 / 04b5535: Cloud dispatches scripts by exact title. The old 26-step graph used the new staging body but never dispatched the separate page-verification title, so it correctly withheld D64AP images. Restore the original 26 titles and execute verification once inside staging. Isolate the three D64AP build cache restores per run, refuse stale outputs and do not save those caches. Preserve the installation seed, Rust keys and D94AP policy.",
   "2027-01-01 D64AP CI: Bitrise and Actions require fresh outputs, real DEVELOPMENT and RELEASE assym files, source regressions and a four-image page report before publishing. Kernel object and reference caches are not proof of the selected granule. Preserve the installation seed, D93AP packaging guard and independent D94AP flow.",
   "2027-01-01 P2 memory: a single nuwa-16k-kmem-fronts.patch appears once in each 22G100 series, giving D64AP 139 and D93AP 15 entries at this stage. The guarded D93AP preflight is not a release. No DTS, DRAM limit, jetsam or iOS 27 change.",
@@ -195,11 +196,12 @@ next_action = ["Build firmware and boot.img via package.yml on macos-26."]
 id = "cpu"
 status = "device-verified"
 components = ["ArmDTPlatform", "ArmCpu"]
-paths = ["dts/nuwa.dts", "patches/xnu-11417/arm64-bcm2837-16k-option.patch"]
+paths = ["dts/nuwa.dts", "patches/xnu-11417/arm64-bcm2837-16k-option.patch", "tests/test_xnu_mpidr.py", "os-profiles/ios-18.6.2-22G100-d93ap/patches/xnu/series"]
 inputs = ["SM8550 GICv3, architectural timers, and cpu0..cpu7 topology (3 E-cores + 5 P-cores in mainline DT)."]
 configuration = ["dts/nuwa.dts includes sm8550.dtsi and sets smp=1, armcpu-spi-ipi=1, armcpu-self-ipi=1."]
 procedure = ["Include ArmDTPlatform and ArmCpu from components.toml and verify SMP bring-up in Stage 1 logs."]
 findings = [
+  "2027-01-01 D93AP host model: retaining MPIDR Aff1 and Aff0 matches the eight hardware ADT reg cells and ml_get_cpu_number. ArmCpu reg handling must preserve a 32-bit copy and a 64-bit affinity. Reproduce with tests/test_xnu_mpidr.py and the actual hardware DTB; compare 4/16 KiB DEVELOPMENT and RELEASE paths to the dc72f2c negative control. No physical SMP start, wake or idle test.",
   "2027-01-01 P1: XNU_ARM64_16K_PAGES=1 now selects TG0/TG1 2/1 on BCM2837, 47/39-bit TTBR0/1 and distinct 2048/8-entry L1 roots. C, genassym and startup assembly must agree. Unset/0 keeps 4 KiB, with D64AP retaining its old user switch. GCC host evidence does not establish a linked kernel or on-device transition.",
   "2026-12-16 dts/nuwa.dts moves the memory window to the 8 GiB high DRAM bank (reg = <0x8 0xc0004000 0x2 0x00000000>); CPU/GIC nodes unchanged. Host DTB compile check skipped locally (no dtc); CI dtc and device verification pending.",
   "Inherited SM8550 CPU/GICv3 configuration from UniXNU-sm8550-common.",
@@ -207,11 +209,13 @@ findings = [
   "2026-11-28 hardware boot of cea9aa7 ran 8-core SMP cleanly for 284s (ios27-log-2) to iOS 27.0.1 Lock Screen with zero panics or stalls.",
 ]
 evidence = [
+  { kind = "source", reference = "tests/test_xnu_mpidr.py", result = "Check the hardware FDT to ADT CPU identity handoff, ArmCpu widths and preprocessed reset-slot selection for D64AP and guarded D93AP. Host model only." },
+  { kind = "source", reference = "docs/status/d93ap.md", result = "Reproduction instructions, old D93AP collision and explicit limits of the reset model. The CPU idle dependency remains open." },
   { kind = "source", reference = "patches/xnu-11417/arm64-bcm2837-16k-option.patch", result = "One XNU 11417 page-table implementation for both 22G100 profiles, including TTBR0 identity-map indexing, kernel root and assembler guards." },
   { kind = "device", reference = "https://github.com/pubglite55/UniXNU-nuwa/actions/runs/46107285654", command = "fastboot flash boot_a boot.img && fastboot flash boot_b payload.img && fastboot reboot (serial 3705933)", revision = "cea9aa76d2b45778899328924c2f83a5857910c8", result = "284s uptime (rounds=143, 8 cores idle/scheduling active, write_errors=0) reaching iOS 27.0.1 Lock Screen" },
 ]
 completion = ["All CPU cores initialize cleanly without early PANIC or IPI stalls on nuwa hardware."]
-limits = ["Device verification is historical SMP evidence only. The 22G100 native CPU-page transition still requires an arm64e build, packaged fileset verification and independent runtime measurements."]
+limits = ["Device verification is historical SMP evidence only. D93AP remains preflight-only: verify the CPU idle implementation, final linked structure offsets, physical secondary startup, wake and actual runtime page sizes on matching hardware."]
 next_action = ["Verify cpufreq=4 and thermal=1 telemetry in Phase 1 hardware boot."]
 
 [[area]]

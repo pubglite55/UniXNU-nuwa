@@ -13,12 +13,15 @@ This is a **host preflight**, not a bootable package. Select the exact profile `
 
 ## What the preflight covers
 
-The current D93AP list is an ordered **16-patch subset** of the 139 D64AP entries. The additional [high-physical-address fix](../../patches/xnu-11417/zzx-pmap-sync-64bit-pa.patch) already existed on D64AP. In the earlier 15-entry subset, shifting the 32-bit `ppnum_t` before widening truncated `0x8c0004000` to `0xc0004000` in both page modes. The common fix widens before shifting. The host test compiles the real `flush_dcache` arguments at 13 addresses per mode, including endpoints, carries and same-low-word aliases. BCM2837 selects `osfmk/arm/pmap/pmap.c` (`nos_arm_pmap`); the SPTM expression is checked only for arithmetic consistency. This is not a cache-coherency or boot test.
+The local D93AP follow-up is an ordered **17-patch subset** of the unchanged 139 D64AP entries. It remains guarded by `board.example = true`. Bitrise #38 and its offline component checks belong only to the D64AP build at `dc72f2c`; they do not qualify this follow-up. The [high-physical-address fix](../../patches/xnu-11417/zzx-pmap-sync-64bit-pa.patch) already existed on D64AP. In the earlier 15-entry subset, shifting the 32-bit `ppnum_t` before widening truncated `0x8c0004000` to `0xc0004000` in both page modes. The common fix widens before shifting. The host test compiles the real `flush_dcache` arguments at 13 addresses per mode, including endpoints, carries and same-low-word aliases. BCM2837 selects `osfmk/arm/pmap/pmap.c` (`nos_arm_pmap`); the SPTM expression is checked only for arithmetic consistency. This is not a cache-coherency or boot test.
 
-Two **independent blockers for eventual D93AP bring-up** remain outside the page-size change:
+### Secondary CPU identity at reset
 
-- The preflight's 4 KiB and 16 KiB DEVELOPMENT startup paths mask MPIDR to the low byte. The eight CPU identifiers `0x000, 0x100, …, 0x700` in the hardware tree collapse to one value. Validate per-core startup separately before enabling SMP; this candidate does not include a D93AP SMP change.
-- The CPU-frequency and thermal probes reference `sheng_cpu_idle_mach`, whose D64AP implementation is not in this preflight series. Resolve the dependency before a full D93AP link. No D93AP target link or hardware failure is claimed here.
+The 16-entry D93AP preflight at `dc72f2c` masked MPIDR to its low byte, collapsing all eight hardware CPU identifiers (`0x000`, `0x100`, …, `0x700`) to zero. The added [existing secondary-reset patch](../../patches/xnu-11417/native-smp-secondary.patch) preserves Aff1 and Aff0 (`0xffff`) consistently with `ml_get_cpu_number`. No CPU count, topology, page size, private ABI or default donor changed.
+
+[The host regression](../../tests/test_xnu_mpidr.py) checks the compiled hardware FDT, the generated ADT CPU `reg` fields, the ArmCpu registration and copy widths, and the actual preprocessed reset search loop. The modeled lookup runs D64AP and D93AP, DEVELOPMENT and RELEASE, 4 KiB and 16 KiB, in forward and reverse order plus sparse slots. It varies flag bits above Aff2, not Aff2 itself. Passing does **not** execute privileged instructions or validate the final `CPU_PHYS_ID` offset, hardware bring-up, wake or CPU idle.
+
+The CPU-frequency and thermal probes reference `sheng_cpu_idle_mach`, whose D64AP implementation is not in this preflight series. Resolve the dependency before a full D93AP link. No D93AP target link or hardware failure is claimed here.
 
 ## Reproduce without a device
 
@@ -37,6 +40,19 @@ python3 -B "$U/unixnu" status --json -D . --os "$OS" --out "$U/out-d93" --local-
 ```
 
 The optional `--dtb` check uses the compiled **hardware** tree, not the different FDT appended to the Android boot image. It builds a test-only ADT in memory and reads it back: donor + hardware compatibility, 3E/5P, DRAM base `0x8c0004000`, 8 GiB size/ownership, synthetic board serials, chip/board IDs, AID, display and AOD settings. No generated ADT is saved or packaged. Omitted sample or archive checks are reported as null.
+
+### Reproduce the CPU lookup checks separately
+
+Use the hardware DTB produced above, a local `ArmCpu` source checkout (`13a27d44b1693cfe9073af6ab6264f8a307eccf7` for this host replay), and an unmodified device checkout of `dc72f2c` as `OLD`. This test is independent of the package workflow and should be run explicitly. A prior failure to read a file is not a valid negative control.
+
+```sh
+python3 -B tests/test_xnu_mpidr.py --xnu "$XNU" --cc gcc --unixnu "$U" --armcpu "$ARMCPU" --dtb "$U/out-d93/hardware.dtb"
+python3 -B -O tests/test_xnu_mpidr.py --xnu "$XNU" --cc gcc --unixnu "$U" --armcpu "$ARMCPU" --dtb "$U/out-d93/hardware.dtb"
+# Deliberate negative: expect exit 1 with four D93AP lookup failures; D64AP must still pass.
+python3 -B tests/test_xnu_mpidr.py --xnu "$XNU" --cc gcc --unixnu "$U" --armcpu "$ARMCPU" --dtb "$U/out-d93/hardware.dtb" --device "$OLD"
+```
+
+The expected new result is eight passes, each selecting `0–7`, with 256/256 order-and-flag comparisons and 64/64 sparse matches. The old D93AP selection resolves to eight zeroes (32/256 and 8/64); both 4 KiB and 16 KiB show the same collision.
 
 ### Optional complete restore validation
 
