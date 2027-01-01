@@ -1,5 +1,5 @@
 diff --git a/NativeLegacyDisplay.cpp b/NativeLegacyDisplay.cpp
-index b9e7603..9525987 100644
+index b9e7603..e4f1e3a 100644
 --- a/NativeLegacyDisplay.cpp
 +++ b/NativeLegacyDisplay.cpp
 @@ -476,6 +476,23 @@ static const NativeDpuBackendOps *gDpuBackendOps=nullptr;
@@ -92,8 +92,7 @@ index b9e7603..9525987 100644
              for(unsigned k=0;k<kDirectSlots;++k) {
 +                if(directSlots[k].quarantined)continue;
                  if(int(k)==shownSlot || int(k)==pendingSlot || int(k)==stagedSlot || snapshotPin.isPinnedSlot(int(k)))continue;
--                if(pick<0 || !directSlots[k].surface || (directSlots[pick].surface && directSlots[k].used<directSlots[pick].used))pick=int(k);
-+                if(pick<0 || !directSlots[pick].surface || (directSlots[k].surface && directSlots[k].used<directSlots[pick].used))pick=int(k);
+                 if(pick<0 || !directSlots[k].surface || (directSlots[pick].surface && directSlots[k].used<directSlots[pick].used))pick=int(k);
              }
          }
 -        if(pick<0)return -1;

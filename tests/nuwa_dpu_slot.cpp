@@ -337,6 +337,39 @@ static unsigned gPageSizeForFixture()
     return kHostPageSize;
 }
 
+// Four distinct surfaces must occupy four distinct slots (free slot first,
+// then LRU). Re-visiting them must be cache hits; a fifth evicts the LRU slot.
+static void testFourSurfaceCacheContention()
+{
+    Fixture f;
+    OSObject *surfaces[kHostSlots] = {};
+    IOMemoryDescriptor *memories[kHostSlots] = {};
+    int slots[kHostSlots] = {};
+    for (unsigned i = 0; i < kHostSlots; ++i) {
+        surfaces[i] = f.env.makeSurface();
+        memories[i] = f.env.makeMemory(16, gPageSizeForFixture());
+        slots[i] = f.display.directSlot(surfaces[i], memories[i]);
+        CHECK(slots[i] >= 0);
+    }
+    CHECK(f.env.smmu.mapCalls == kHostSlots);
+    for (unsigned i = 0; i < kHostSlots; ++i)
+        for (unsigned j = i + 1; j < kHostSlots; ++j)
+            CHECK(slots[i] != slots[j]);
+    for (unsigned i = 0; i < kHostSlots; ++i)
+        CHECK(f.display.directSlot(surfaces[i], memories[i]) == slots[i]);
+    CHECK(f.env.smmu.mapCalls == kHostSlots);
+
+    // The round trip touched surface 3 last, so surface 0's slot is the LRU one.
+    OSObject *s4 = f.env.makeSurface();
+    IOMemoryDescriptor *m4 = f.env.makeMemory(16, gPageSizeForFixture());
+    const int slot4 = f.display.directSlot(s4, m4);
+    CHECK(slot4 == slots[0]);
+    CHECK(f.env.smmu.mapCalls == kHostSlots + 1);
+    CHECK(f.display.directSlots[slots[0]].surface == s4);
+    CHECK(memories[0]->completes == 1 && memories[0]->releases == 1 && memories[0]->prep == 0);
+    CHECK(native_legacy_direct[6] == 1);
+}
+
 // 4 KiB / 16 KiB CPU page size: a 64 KiB descriptor must still produce 16
 // 4 KiB SMMU leaves whether it is one contiguous segment or four 16 KiB ones.
 static void testPageSizeIndependentLeaves()
@@ -369,6 +402,14 @@ static void testOldSlotReleasedOnlyAfterSuccessfulMap()
     IOMemoryDescriptor *oldM = f.env.makeMemory(16, gPageSizeForFixture());
     const int oldSlot = f.display.directSlot(oldS, oldM);
     CHECK(oldSlot >= 0);
+    // Fill the other three slots so the next surface evicts the least recently
+    // used one (the old slot).
+    for (unsigned i = 1; i < kHostSlots; ++i) {
+        OSObject *dummyS = f.env.makeSurface();
+        IOMemoryDescriptor *dummyM = f.env.makeMemory(16, gPageSizeForFixture());
+        const int dummySlot = f.display.directSlot(dummyS, dummyM);
+        CHECK(dummySlot >= 0 && dummySlot != oldSlot);
+    }
     OSObject *newS = f.env.makeSurface();
     IOMemoryDescriptor *newM = f.env.makeMemory(32, gPageSizeForFixture());
 
@@ -392,7 +433,7 @@ static void testOldSlotReleasedOnlyAfterSuccessfulMap()
     CHECK(newM->prep == 1 && !newM->freed);
     CHECK(newS->refs == 2);
     CHECK(native_legacy_direct[6] == 1);
-    CHECK(native_legacy_direct[1] == 2);
+    CHECK(native_legacy_direct[1] == 5);
 }
 
 // Same descriptor rebind after a stale UBWC companion: old companion and old
@@ -453,8 +494,12 @@ static void testMapReturnsZeroPreWrite()
     CHECK(newS->refs == 2);
     CHECK(f.display.dpuQuarantine.surface == newS);
     CHECK(f.display.dpuQuarantine.memory == newM);
+    int quarantinedSlot = -1;
+    for (unsigned i = 0; i < kHostSlots; ++i)
+        if (f.display.directSlots[i].quarantined) quarantinedSlot = int(i);
+    CHECK(quarantinedSlot >= 0 && quarantinedSlot != oldSlot);
     CHECK(f.display.directSlots[oldSlot].surface == oldS);
-    CHECK(f.display.directSlots[oldSlot].quarantined);
+    CHECK(f.display.directSlots[oldSlot].quarantined == false);
     CHECK(f.display.directClock == clockBefore + 1);
 
     // Repeated calls exit immediately.
@@ -686,6 +731,7 @@ static void testPreMapFailuresDoNotLatch()
 
 int main()
 {
+    testFourSurfaceCacheContention();
     testPageSizeIndependentLeaves();
     testOldSlotReleasedOnlyAfterSuccessfulMap();
     testSameDescriptorRebind();
