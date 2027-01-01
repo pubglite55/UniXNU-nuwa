@@ -291,8 +291,11 @@ static void advance() {
     uint64_t delta = uint64_t(us) * 96 / 5;
     ticks += delta;
     absolutetime_to_nanoseconds(delta, &elapsedNs);
+    unsigned d0 = 200;
+    if (sscanf(signal, "d0:%u", &d0) != 1) d0 = 200;
+    CHECK(d0 <= 1000);
     for (unsigned c = 0; c < 8; c++) {
-        unsigned busy = c == 7 ? d2 : c == 3 ? d1 : c < 3 ? 200 : (is("multi") ? d1 : 100);
+        unsigned busy = c == 7 ? d2 : c == 3 ? d1 : c < 3 ? d0 : (is("multi") ? d1 : 100);
         idle[c] += delta - (delta * busy + 999) / 1000;
     }
     if (is("idleReset")) idle[4] = 0;

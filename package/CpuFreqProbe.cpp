@@ -218,6 +218,20 @@ struct Levels {
     uint32_t boostKHz;
     uint32_t feedbackMaxKHz; // raw LUT peak rounded up to an EPSS state tick, zero if unknown
 };
+
+// buildLevels sorts the non-turbo rows. Keep the first equal row and use
+// the last row as the ceiling when demand exceeds the table.
+unsigned demandLevel(const Levels &l, uint64_t need) {
+    if (l.count <= 1 || l.khz[0] >= need) return 0;
+    unsigned lo = 1, hi = l.count - 1;
+    while (lo < hi) {
+        const unsigned mid = lo + (hi - lo) / 2;
+        if (l.khz[mid] < need) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo;
+}
+
 Levels gLevels[3];
 uint32_t gFloorKHz;
 uint32_t gEFloorKHz = 768000;
@@ -939,8 +953,7 @@ void governorThread(void *, wait_result_t) {
             unsigned want = nonTurboMax;
             if (busy[d] < 850) {
                 const uint64_t need = (uint64_t)curKHz * busy[d] * 125 / 100000;
-                want = 0;
-                while (want + 1 < l.count && l.khz[want] < need) ++want;
+                want = demandLevel(l, need);
                 if (d == 0 && !gThermalLegacy && heavyFraming && !d2Clipped && !d2SevereClip && !pLmhActive && busy[0] >= 500u) {
                     while (want + 1 < l.count && l.khz[want] < 1017600u) ++want;
                 }
