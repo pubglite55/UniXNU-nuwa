@@ -19,7 +19,7 @@ and to everyone whose work this port builds on, including the BC1.2 CDP
 work in wh1stl3/UniXNU-nuwa that `package/NuwaUsbHotplugCore.h` was
 ported from (attribution retained in that file's header).
 
-## Files (254)
+## Files (256)
 
 - `.github/CODEOWNERS`
 - `.github/ISSUE_TEMPLATE/bug_report.yml`
@@ -205,6 +205,7 @@ ported from (attribution retained in that file's header).
 - `scripts/check-board-overrides.py`
 - `scripts/check-build-pages.py`
 - `scripts/check-country-locale.py`
+- `scripts/check-d93-interfaces.py`
 - `scripts/check-d93-root.py`
 - `scripts/check-d93-xnu.py`
 - `scripts/check-geni-spi-host.py`
@@ -262,6 +263,7 @@ ported from (attribution retained in that file's header).
 - `scripts/stage-sensors-pack.py`
 - `scripts/test-bluetooth-22G100-sites.py`
 - `scripts/test-native-ios18-bt.py`
+- `scripts/test_check_d93_interfaces.py`
 - `scripts/test_check_d93_root.py`
 - `scripts/test_d93_profile.py`
 - `scripts/usb-xdci-22G100.json`

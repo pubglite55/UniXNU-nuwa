@@ -90,6 +90,21 @@ python3 -B tests/test_xnu_block_split.py --xnu "$XNU" --cc gcc --device "$OLD_SP
 
 Expect 55 cases in each of eight groups (both profiles, DEVELOPMENT and RELEASE, both CPU page sizes). The selected implementation must lose no neighboring pages. The unpatched comparison must reproduce the old loss. These are inactive, synthetic tables; the test cannot establish a target boot failure or a runtime fix.
 
+### Read only the stock device declarations
+
+This [separate preflight](../../scripts/check-d93-interfaces.py) uses a flat, trusted **local** `SAMPLES` directory containing only the two inputs it needs: the original `BuildManifest.plist` and `kernelcache.release.iphone17`. It does not need the complete restore archive, the other IM4Ps, a system volume or a device. The real sample run needs Python 3.11+ and `lzfse`. The [synthetic regressions](../../scripts/test_check_d93_interfaces.py) do not need either sample or `lzfse`.
+
+```sh
+python3 -B scripts/check-d93-interfaces.py --samples "$SAMPLES"
+python3 -B -O scripts/check-d93-interfaces.py --samples "$SAMPLES"
+python3 -B -m unittest discover -s scripts -p 'test*d93*.py' -v
+python3 -B -O -m unittest discover -s scripts -p 'test*d93*.py' -v
+```
+
+A successful run reports `status=declarations-only` and `preflight_only=true`. Missing, mismatched or malformed inputs must fail (exit 2). The D93AP 22G100 sample has 295 fileset images and 313 prelink metadata records. The check compares eight executable bundles, 14 class-name markers in the corresponding images, and five declared dependencies. A ninth, metadata-only bundle, `IOHIDEventDriver`, has four `IOHIDInterface` personalities bound to the executable `IOHIDFamily`. It is not a standalone image. The requested dependency version `1.5` and the observed provider version `2.0.0` are recorded separately; comparing strings does not prove compatibility or incompatibility.
+
+These are the stock donor's display, HID, USB and accelerator declarations, **not** confirmation that a nuwa driver binds or that a method ABI matches. The kernel record establishes identity only. The seven existing D64AP ABI or symbol fixtures are not retargeted. ABI, dependency compatibility, kernel symbols, target link, prelink and hardware verification flags remain false. This command does not validate a root or lift the example guard.
+
 ### Optional complete restore validation
 
 ```sh
