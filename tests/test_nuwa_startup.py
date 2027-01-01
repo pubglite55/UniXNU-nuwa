@@ -35,14 +35,6 @@ COMMON = 'osfmk/arm/cpu_common.c'
 ROOTDOMAIN = 'iokit/Kernel/IOPMrootDomain.cpp'
 BSD_INIT = 'bsd/kern/bsd_init.c'
 XNU_FILES = {CPU, COMMON, ROOTDOMAIN, BSD_INIT}
-CHECK_FILE = {
-    'xnu.hook_defined': CPU,
-    'xnu.hook_calls': CPU,
-    'xnu.sleep_gate': ROOTDOMAIN,
-    'xnu.sigp_recover': COMMON,
-    'xnu.signal_wait': COMMON,
-    'xnu.late_probe': BSD_INIT,
-}
 PATCH_DIR = 'patches/xnu-11417'
 PROFILES = ('D64', 'D93')
 REFERENCE, TARGET = 'D64', 'D93'
@@ -134,6 +126,50 @@ def strip_comments(text):
     return ''.join(out)
 
 
+def blank_disabled(text):
+    """Blank code in explicit `#if 0` branches, keeping newlines and line numbers.
+
+    Only a literal 0 is evaluated. Any other condition (defined(...), __arm64__,
+    a macro) leaves both branches in place, so a real arm64 guard still counts.
+    Nested conditionals and the #elif/#else branch of a `#if 0` are handled.
+    """
+    out = []
+    stack = []  # {'parent': bool, 'disabled': bool}
+    zero = re.compile(r'\s*\(?\s*0\s*\)?\s*')
+    for line in text.splitlines(keepends=True):
+        body = line.rstrip('\r\n')
+        newline = line[len(body):]
+        m = re.match(r'\s*#\s*(if|ifdef|ifndef|elif|else|endif)\b(.*)$', body)
+        if m:
+            kind, rest = m.group(1), m.group(2)
+            parent = stack[-1]['disabled'] if stack else False
+            if kind in ('if', 'ifdef', 'ifndef'):
+                stack.append({'parent': parent,
+                              'disabled': parent or (kind == 'if' and zero.fullmatch(rest) is not None)})
+            elif kind == 'elif':
+                require(stack, 'unmatched #elif in source text')
+                stack[-1]['disabled'] = stack[-1]['parent'] or zero.fullmatch(rest) is not None
+            elif kind == 'else':
+                require(stack, 'unmatched #else in source text')
+                stack[-1]['disabled'] = stack[-1]['parent']
+            else:
+                require(stack, 'unmatched #endif in source text')
+                stack.pop()
+            out.append(line)  # a directive line matches no code pattern
+            continue
+        if stack and stack[-1]['disabled'] and body.strip():
+            out.append(' ' * len(body) + newline)
+        else:
+            out.append(line)
+    require(not stack, 'unterminated #if in source text')
+    return ''.join(out)
+
+
+def code_only(text):
+    """Comments and explicit `#if 0` branches are not live source."""
+    return blank_disabled(strip_comments(text))
+
+
 def line_no(text, pos):
     return text.count('\n', 0, pos) + 1
 
@@ -164,10 +200,10 @@ def check(key, label, ok, detail):
 def xnu_checks(texts):
     """Six links read from the profile's real patched XNU sources."""
     out = []
-    cpu = strip_comments(texts[CPU])
-    common = strip_comments(texts[COMMON])
-    rd = strip_comments(texts[ROOTDOMAIN])
-    bsd = strip_comments(texts[BSD_INIT])
+    cpu = code_only(texts[CPU])
+    common = code_only(texts[COMMON])
+    rd = code_only(texts[ROOTDOMAIN])
+    bsd = code_only(texts[BSD_INIT])
 
     m = re.search(r'void\s*\(\s*\*\s*arm64_platform_sleep_hook\s*\)\s*\(\s*boolean_t\s+\w+\s*\)\s*=\s*NULL\s*;', cpu)
     out.append(check('xnu.hook_defined', 'XNU cpu.c defines arm64_platform_sleep_hook', m,
@@ -253,7 +289,7 @@ def armcpu_checks(armcpu):
     """ArmCpu 13a27d4: the hook install gate and the board requirement."""
     path = armcpu / 'ArmCpu.cpp'
     text = path.read_text('utf-8', errors='replace')
-    code = strip_comments(text)
+    code = code_only(text)
     out = []
 
     weak = re.search(r'extern\s+"C"\s+void\s*\(\s*\*\s*arm64_platform_sleep_hook\s*\)\s*\(\s*boolean_t\s+\w+\s*\)'
@@ -308,7 +344,7 @@ def device_checks(device, profile):
     removed = set(override.get('remove', []))
 
     sleep = (device / 'package/ShengSleep.cpp').read_text('utf-8', errors='replace')
-    sleep_code = strip_comments(sleep)
+    sleep_code = code_only(sleep)
     probe = re.search(r'extern\s+"C"\s+void\s+sheng_sleep_probe\s*\(\s*void\s*\)\s*\{', sleep_code)
     gate = re.search(r'PE_parse_boot_argn\s*\(\s*"platform-sleep"\s*,\s*&enabled\s*,\s*sizeof\s+enabled\s*\)\s*\|\|'
                      r'\s*enabled\s*!=\s*1', sleep_code)
@@ -324,7 +360,7 @@ def device_checks(device, profile):
                      ok, detail))
 
     late_path = device / 'package/LegacyDisplayProbe.cpp'
-    late = strip_comments(late_path.read_text('utf-8', errors='replace'))
+    late = code_only(late_path.read_text('utf-8', errors='replace'))
     try:
         a, b = function_span(late, 'native_legacy_display_late_probe')
         body = late[a:b]
@@ -381,8 +417,8 @@ def device_checks(device, profile):
                      ok, detail))
 
     # At least one wake source must be armed by the board this build selects.
-    button = strip_comments((device / 'package/ButtonProbe.cpp').read_text('utf-8', errors='replace'))
-    keyb = strip_comments((device / 'package/KeyboardProbe.cpp').read_text('utf-8', errors='replace'))
+    button = code_only((device / 'package/ButtonProbe.cpp').read_text('utf-8', errors='replace'))
+    keyb = code_only((device / 'package/KeyboardProbe.cpp').read_text('utf-8', errors='replace'))
     lid_armed = re.search(r'lidArmed\s*\(\s*\)\s*\{[^}]*native_keyboard_stats\s*\[\s*0\s*\]\s*>=\s*5', sleep_code)
     power_armed = re.search(r'powerArmed\s*\(\s*\)\s*\{[^}]*native_buttons_stats\s*\[\s*0\s*\]\s*==\s*3[^}]*'
                             r'sheng_buttons_sleep_check', sleep_code)
@@ -410,6 +446,76 @@ def device_checks(device, profile):
                      'the board this build selects has a built wake source (power key, plus lid only when the lid probe is built)',
                      ok, detail))
     return out
+
+
+def blanker_controls():
+    """Direct controls for code_only(): explicit #if 0 branches and pseudo-directives in comments."""
+    cases = [
+        ('nested #if 0 and #else', '#if 0\nA\n#if 1\nB\n#endif\nC\n#else\nD\n#endif\nE\n', 'DE'),
+        ('#if 0/#elif', '#if 0\nA\n#elif FOO\nB\n#endif\nC\n', 'BC'),
+        ('#if 0/#elif 0', '#if 0\nA\n#elif 0\nB\n#endif\nC\n', 'C'),
+        ('enabled condition kept', '#if defined(__arm64__)\nA\n#endif\nB\n', 'AB'),
+        ('#if 0 in a block comment', '/* #if 0 */\nA\n', 'A'),
+        ('#if 0 in a line comment', '// #if 0\nA\n', 'A'),
+    ]
+    for label, source, expected in cases:
+        kept = ''.join(ch for ch in code_only(source) if ch in 'ABCDE')
+        require(kept == expected, f'code_only {label}: expected {expected!r}, kept {kept!r}')
+    try:
+        code_only('#if 0\nA\n')
+    except ValueError:
+        pass
+    else:
+        raise ValueError('code_only accepted an unterminated #if 0')
+    return ('blanker: nested #if 0/#else, #elif and #elif 0, enabled #if kept, comment pseudo-directives ignored, '
+            'unterminated #if rejected')
+
+
+def if0_controls(xnu_texts, checks_ref, device):
+    """Explicit #if 0 branches must not count as live source (two controls on the reference)."""
+    ref = {c['key']: c['ok'] for c in checks_ref}
+    notes = []
+    if ref.get('xnu.hook_defined'):
+        cpu = xnu_texts[CPU]
+        m = re.search(r'^void\s*\(\s*\*\s*arm64_platform_sleep_hook\s*\)\s*\(\s*boolean_t\s+\w+\s*\)\s*=\s*NULL\s*;[ \t]*$',
+                      cpu, re.M)
+        require(m, 'reference cpu.c hook definition not found for the #if 0 control')
+        wrapped = cpu[:m.start()] + '#if 0\n' + m.group(0) + '\n#endif\n' + cpu[m.end():]
+        items = {c['key']: c['ok'] for c in xnu_checks({**xnu_texts, CPU: wrapped})}
+        require(not items['xnu.hook_defined'], '#if 0 hook definition is still counted as present')
+        require(items['xnu.hook_calls'], '#if 0 around the definition hid the ml_arm_sleep calls')
+        notes.append('#if 0 hook definition -> xnu.hook_defined MISS')
+    if ref.get('board.sleep_probe'):
+        sleep = (device / 'package/ShengSleep.cpp').read_text('utf-8', errors='replace')
+        call = re.compile(r'^[^\n]*\brc\s*=\s*armcpu_sleep_register\s*\(\s*board\s*\)\s*;[^\n]*$', re.M)
+        m = call.search(sleep)
+        require(m, 'reference ShengSleep.cpp register call not found for the #if 0 control')
+        wrapped = sleep[:m.start()] + '#if 0\n' + m.group(0) + '\n#endif\n' + sleep[m.end():]
+        pattern = r'\brc\s*=\s*armcpu_sleep_register\s*\(\s*board\s*\)\s*;'
+        require(re.search(pattern, code_only(sleep)), 'reference ShengSleep.cpp register call not matched')
+        require(not re.search(pattern, code_only(wrapped)), '#if 0 register call is still counted as present')
+        notes.append('#if 0 ShengSleep register call -> board.sleep_probe MISS')
+    return notes
+
+
+def append_control(args, work, providers, ref_lines, tmp):
+    """Appending the raw provider patches to the D93AP series must not apply."""
+    names = sorted(providers, key=lambda name: ref_lines.get(name, 0))
+    probe = tmp / 'append-probe'
+    for rel in XNU_FILES:
+        dst = probe / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_bytes((work / rel).read_bytes())
+    env = dict(ENV, GIT_CEILING_DIRECTORIES=str(probe.parent))
+    patches = [str(args.device / PATCH_DIR / name) for name in names]
+    r = subprocess.run(['git', 'apply', '--check', '--whitespace=nowarn',
+                        *['--include=' + rel for rel in sorted(XNU_FILES)], *patches],
+                       cwd=probe, env=env, capture_output=True, text=True)
+    msg = (r.stderr or r.stdout).strip()
+    require(r.returncode != 0, 'raw provider patches appended cleanly to the ' + TARGET + 'AP tree')
+    require('bsd_init.c:796' in msg or 'cpu_common.c:395' in msg,
+            'appended raw provider patches failed for an unexpected reason: ' + msg[:200])
+    return (f'appending {", ".join(names)} raw to the {TARGET}AP tree is rejected: {msg.splitlines()[0]}')
 
 
 def dtb_check(dt, root):
@@ -608,6 +714,7 @@ def main():
 
     checks = {}
     works = {}
+    texts_by_profile = {}
     applied_counts = {}
     tmp = Path(tempfile.mkdtemp(prefix='nuwa-startup-'))
     try:
@@ -622,17 +729,24 @@ def main():
             applied_counts[profile] = (len(applied), count)
             works[profile] = work
             texts = {rel: (work / rel).read_text('utf-8', errors='replace') for rel in XNU_FILES}
+            texts_by_profile[profile] = texts
             checks[profile] = xnu_checks(texts)
         common_checks = [*armcpu_checks(args.armcpu), dtb_check(dt, root)]
         for profile in PROFILES:
             checks[profile] += common_checks + device_checks(args.device, profile)
         harness = run_harness(cc, args.armcpu, args.device)
+        self_notes = [blanker_controls(),
+                      *if0_controls(texts_by_profile[REFERENCE], checks[REFERENCE], args.device)]
 
         providers = patch_providers(args.device)
         target_series = {p.name for p in series[TARGET][1]}
         target_lines = dict(zip([p.name for p in series[TARGET][1]], series[TARGET][2]))
         ref_lines = dict(zip([p.name for p in series[REFERENCE][1]], series[REFERENCE][2]))
         missing = [c for c in checks[TARGET] if not c['ok']]
+        missing_providers = sorted({name for c in missing for name in providers.get(c['key'], [])
+                                    if name not in target_series})
+        append_note = append_control(args, works[TARGET], missing_providers, ref_lines, tmp) \
+            if missing_providers else None
 
         print(f'\n{TARGET}AP dependency checks ({len(checks[TARGET]) - len(missing)}/{len(checks[TARGET])} present; '
               + ', '.join(f'{p}AP applied {applied_counts[p][0]}/{applied_counts[p][1]} series patches to the checked files'
@@ -660,9 +774,14 @@ def main():
         print('  pointer-only: ArmCpu sets gSleepEnabled and installs arm64_platform_sleep_hook; with no board '
               'registered gSleepBoard stays nullptr, keep is all zero and sleepBootWait returns at once (unarmed).')
         print(f'  ArmCpuSleep host harness (ArmCpuSleep.h + ShengSleep.h, {args.cc}): ' + '; '.join(harness))
+        print('  self-checks: ' + '; '.join(self_notes))
 
         if missing:
             print(f'\ngaps ({TARGET}AP):')
+            print(f'  note: each patch is probed file by file with git apply --check --include=<file> on the applied '
+                  f'{TARGET}AP tree; a matching file does not mean the raw patch can be appended to the {TARGET}AP series.')
+            if append_note:
+                print(f'  append control: {append_note}')
             by_patch = {}
             for c in missing:
                 found = [name for name in providers.get(c['key'], []) if name not in target_series]
@@ -677,7 +796,7 @@ def main():
                         (f'{TARGET} series line {target_lines[name]}' if name in target_lines else 'not in either series')
                 print(f'  - {name} ({where}) is not in the {TARGET}AP series; it provides {", ".join(keys)}')
                 all_files = patch_files(patch)
-                files = sorted({CHECK_FILE[k] for k in keys if CHECK_FILE.get(k) in all_files})
+                files = sorted(set(all_files) & XNU_FILES)
                 listed = ', '.join(all_files) if len(all_files) <= 8 else f'{len(all_files)} files'
                 print(f'    touches: {listed} (checked here: {", ".join(files) or "none"})')
                 if 'xnu.hook_defined' in keys:
@@ -688,7 +807,7 @@ def main():
                     print(f'    no checked XNU file is touched, so it cannot supply {", ".join(keys)}')
                     continue
                 probe = probe_patch(works[TARGET], patch, files)
-                print('    apply probe on the applied ' + TARGET + 'AP tree: ' + '; '.join(
+                print('    per-file apply probe on the applied ' + TARGET + 'AP tree: ' + '; '.join(
                     f'{rel}: {state}' + (f' ({msg})' if msg else '') for rel, state, msg in probe))
                 failed = [rel for rel, state, _ in probe if state == 'fail']
                 if not failed:
