@@ -14,6 +14,11 @@
 
 # UniXNU-nuwa
 
+## ❤️ 感谢名单
+
+> [!TIP]
+> 特别感谢 [**huangjunsen0406**](https://github.com/huangjunsen0406) 赞助 **Codex Token**，支持本项目的开发与维护！
+
 Device repository for the Xiaomi 13 Pro (nuwa, SM8550). It holds the board file, kernel defconfig, device scripts, drivers and package.
 
 - [Documentation](https://unixnu.com)
