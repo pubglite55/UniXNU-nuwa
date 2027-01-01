@@ -162,6 +162,25 @@ The sequence is page tables, 8 GiB startup memory, MPIDR, idle accounting, inact
 
 This optional command does not replace pre-push checks, the declaration and root checks, CI evidence, a clean target compile or on-device qualification. It neither changes the default workflow nor packages an image.
 
+### Reproduce the startup and platform-sleep dependency report
+
+Use the same XNU, ArmCpu, UniXNU and hardware DTB pins as above. This standalone report is separate from the seven-check runner and changes neither its count nor its order. It applies each profile's real XNU series to the four startup/sleep translation units in a temporary directory, reads the ArmCpu, board and DTB inputs, and compiles ArmCpu's real `ArmCpuSleep.h` with `ShengSleep.h` for the board-less wait. It edits no series, boot argument or sleep control.
+
+```sh
+python3 -B tests/test_nuwa_startup.py --xnu "$XNU" --armcpu "$ARMCPU" --unixnu "$U" --dtb "$U/out-d93/hardware.dtb" --cc gcc
+python3 -B -O tests/test_nuwa_startup.py --xnu "$XNU" --armcpu "$ARMCPU" --unixnu "$U" --dtb "$U/out-d93/hardware.dtb" --cc gcc
+# Expected exit 1 for the current 21-entry D93AP series: six links missing.
+python3 -B tests/test_nuwa_startup.py --xnu "$XNU" --armcpu "$ARMCPU" --unixnu "$U" --dtb "$U/out-d93/hardware.dtb" --cc gcc --require-ready
+```
+
+The default run is a report and exits 0; `--require-ready` exits 1 while the D93AP chain is incomplete and 0 once a later series supplies it, so the current gaps are not written in as a regression. Current result: the 21-entry D93AP series touches none of `osfmk/arm64/cpu.c`, `osfmk/arm/cpu_common.c`, `iokit/Kernel/IOPMrootDomain.cpp` or `bsd/kern/bsd_init.c` (D93AP 8/14 links; D64AP reference 14/14). The report names the provider patches in `patches/xnu-11417` and probes them on the applied D93AP tree:
+
+- `sheng-platform-sleep.patch` (D64AP series line 100) applies to `cpu.c` and `IOPMrootDomain.cpp` but fails at `cpu_common.c:395`, because the `sheng_sigp_recover` context is absent. Applying only the `cpu_common.c` hunk of `zzzz-sheng-ipados27-bringup.patch` (D64AP series line 79) makes that hunk apply. The same sleep patch also changes the rootDomain `gSleepDisabledFlag` gate and the bounded 100 ms signal wait, so it is not an independent callback.
+- `offline-legacy-start.patch` (D64AP series line 46) supplies the `bsd_autoconf` call to `native_legacy_display_late_probe`, which starts `sheng_sleep_probe`, `sheng_keyboard_probe`, `sheng_backlight_probe` and `native_hid_input_probe`. Without it those compiled probes are never called, so the wake board is never registered.
+- On nuwa `KeyboardProbe.cpp` is not compiled and there is no `keyboard=1`, so the selected board is the power-key-only `gBoardNoLid` (INTID 513). Installing the hook pointer alone would set ArmCpu's `gSleepEnabled` and lift `gSleepDisabledFlag`, but with no registered board `sleepBootWait` keeps no wake source and returns at once (`unarmed`).
+
+When a D93AP series supplies the missing links the same command reports READY and `--require-ready` exits 0; a scratch 22-entry D93AP series that adds only the six missing links was used to confirm that. This is a host source report: no target build, boot, sleep or device result.
+
 ### Read only the stock device declarations
 
 This [separate preflight](../../scripts/check-d93-interfaces.py) uses a flat, trusted **local** `SAMPLES` directory containing only the two inputs it needs: the original `BuildManifest.plist` and `kernelcache.release.iphone17`. It does not need the complete restore archive, the other IM4Ps, a system volume or a device. The real sample run needs Python 3.11+ and `lzfse`. The [synthetic regressions](../../scripts/test_check_d93_interfaces.py) do not need either sample or `lzfse`.
