@@ -1,5 +1,10 @@
 # UniXNU nuwa
 
+## ❤️ 感谢名单
+
+> [!TIP]
+> 特别感谢 [**huangjunsen0406**](https://github.com/huangjunsen0406) 赞助 **Codex Token**，支持本项目的开发与维护！
+
 Board support for **Xiaomi 13 Pro (`nuwa`, Qualcomm SM8550)** under UniXNU Format 2. This repository owns board configuration (`board.toml`), board DTS (`dts/nuwa.dts`), kernel/driver patch stacks, board probes (`package/`), embedded drivers (`drivers/QcomCamera`, `drivers/QcomSdx70Baseband`, `drivers/QcomIris`, `drivers/QcomQshSensors`, `drivers/QcomGeniSpi`), camera HAL (`camera/`), and packaging/host-verification scripts (`scripts/`).
 
 Shared SM8550 platform code lives in [UniXNU-sm8550-common](https://github.com/UniXNU/UniXNU-sm8550-common) (pinned in `feeds.toml`); generic tooling and OS profiles live in [UniXNU](https://github.com/UniXNU/UniXNU).
