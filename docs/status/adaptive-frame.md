@@ -53,6 +53,19 @@ A synthetic comparison before the recovery guard showed a specific risk: after d
 
 To restore baseline behavior, omit the experimental option or select explicit `0` in an independently qualified build configuration; do not carry experimental state between runs. Recheck the baseline and existing limits. This is not a hot-switch, flashing or rollback procedure for an installed device.
 
+## Demand lookup
+
+The governor's `busy<850` demand lookup no longer scans the sorted non-Turbo table from index 0 on every evaluation. A small helper returns the first row for a first-row request, otherwise binary-searches the same sorted table and clamps the result to the last row. This changes lookup cost only: LUT construction, sampling cadence, I/O order, the floor, quiet, boost, off and cap loops, every vote and the Turbo path are unchanged, and identical inputs select the same row as the previous scan.
+
+Run the separate differential check (not one of the seven XNU preflights and not wired into pre-push):
+
+```sh
+python3 -B tests/test_nuwa_cpufreq_lookup.py --cxx g++
+python3 -B -O tests/test_nuwa_cpufreq_lookup.py --cxx g++
+```
+
+It compares the current lookup with the `bd6aa29` linear scan over synthetic tables, replays the governor projection and rejects semantic mutants. Fewer key inspections are not a measurement of CPU time, energy or frame rate, and they say nothing about a device. A `d0` framing threshold outside the synthetic LUT rows is not covered by this test.
+
 ## Offline checks and controls
 
 With trusted local source checkouts, run the [seven independent XNU preflights](d93ap.md#run-all-seven-xnu-host-checks) separately. The [host comparison](../../tests/test_nuwa_adaptive_frame.py) is an additional check, not part of the seven:
