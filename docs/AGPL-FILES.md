@@ -19,7 +19,7 @@ and to everyone whose work this port builds on, including the BC1.2 CDP
 work in wh1stl3/UniXNU-nuwa that `package/NuwaUsbHotplugCore.h` was
 ported from (attribution retained in that file's header).
 
-## Files (259)
+## Files (261)
 
 - `.github/CODEOWNERS`
 - `.github/ISSUE_TEMPLATE/bug_report.yml`
@@ -269,10 +269,12 @@ ported from (attribution retained in that file's header).
 - `scripts/usb-xdci-22G100.json`
 - `scripts/usb-xhci-22G100.json`
 - `scripts/xnu_pages.py`
+- `tests/run_xnu_host.py`
 - `tests/test_build_pages.py`
 - `tests/test_kernel_pages.py`
 - `tests/test_memory_sdk.py`
 - `tests/test_probe_pages.py`
+- `tests/test_run_xnu_host.py`
 - `tests/test_xnu_block_split.py`
 - `tests/test_xnu_clusters.py`
 - `tests/test_xnu_counters.py`

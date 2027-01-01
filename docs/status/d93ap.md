@@ -147,6 +147,21 @@ python3 -B tests/test_xnu_counters.py --xnu "$XNU" --cc gcc --device "$OLD_COUNT
 
 A positive run checks all eight profile × page × mode combinations. In a valid negative run all four D93AP combinations must reach the old `1/1/1`, `monotonic=1`, nine-unit selection. An absent file, malformed input or unrelated failure is not the negative control.
 
+### Run all seven XNU host checks
+
+Use the [standalone runner](../../tests/run_xnu_host.py) from a trusted checkout. Set `U`, `XNU` and `ARMCPU` as above (`ArmCpu` `13a27d44b1693cfe9073af6ab6264f8a307eccf7`), `DTB` to the **nuwa hardware** DTB, and `DEVICE` to the trusted device source tree (default: this checkout). The runner imports UniXNU's device-tree module and compiles and executes host fragments from source inputs. Checkers and their helper files always come from the runner's tree, not the alternative `--device` directory.
+
+```sh
+python3 -B tests/run_xnu_host.py --xnu "$XNU" --unixnu "$U" --armcpu "$ARMCPU" --dtb "$DTB" --device "$DEVICE" --cc gcc --cxx g++ --nm nm
+python3 -B -O tests/run_xnu_host.py --xnu "$XNU" --unixnu "$U" --armcpu "$ARMCPU" --dtb "$DTB" --device "$DEVICE" --cc gcc --cxx g++ --nm nm
+# Test argument forwarding, missing-input handling and stopping at the first failure.
+python3 -B tests/test_run_xnu_host.py
+```
+
+The sequence is page tables, 8 GiB startup memory, MPIDR, idle accounting, inactive L2 splits, E/P registration, then CPU counter selection. `1cb9b7f` has the complete 21-entry source configuration. With that tree as `DEVICE`, expect `PASS: 7 host regressions`. `6068a2c` must stop at step 6 with the old P-type failure; `3eb8b7b` must reach step 7 and reject the old D93AP counter selection. Both negative controls exit 2 **for those reasons**, not for missing files. If an input is missing or invalid, fix it before drawing a compatibility conclusion.
+
+This optional command does not replace pre-push checks, the declaration and root checks, CI evidence, a clean target compile or on-device qualification. It neither changes the default workflow nor packages an image.
+
 ### Read only the stock device declarations
 
 This [separate preflight](../../scripts/check-d93-interfaces.py) uses a flat, trusted **local** `SAMPLES` directory containing only the two inputs it needs: the original `BuildManifest.plist` and `kernelcache.release.iphone17`. It does not need the complete restore archive, the other IM4Ps, a system volume or a device. The real sample run needs Python 3.11+ and `lzfse`. The [synthetic regressions](../../scripts/test_check_d93_interfaces.py) do not need either sample or `lzfse`.
