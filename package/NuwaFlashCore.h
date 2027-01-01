@@ -30,6 +30,12 @@ enum {
     NUWA_FLASH_REG_IRESOLUTION = 0x49u,
     NUWA_FLASH_REG_CHAN_STROBE_BASE = 0x4au,  /* + channel (0..3) */
     NUWA_FLASH_REG_CHAN_EN = 0x4eu,
+    NUWA_FLASH_REG_MITIGATION_SW = 0x65u,
+    NUWA_FLASH_LMH_TRIGGER_MA = 1000u,
+    NUWA_FLASH_LMH_SETTLE_US = 500u,
+    NUWA_FLASH_FLASH_MAX_MA = 1500u,
+    NUWA_FLASH_DEFAULT_MS = 200u,
+    NUWA_FLASH_MAX_MS = 1280u,
     NUWA_FLASH_REG_THERM_THRSH2 = 0x78u,
     NUWA_FLASH_REG_THERM_THRSH1 = 0x7au,
     NUWA_FLASH_REG_TORCH_CLAMP = 0xedu,
@@ -100,6 +106,8 @@ typedef struct {
     uint8_t initialized;
     uint8_t torch_on;
     uint16_t torch_ma;
+    uint16_t strobe_ma, strobe_duration_ms, resume_ma;
+    uint8_t strobe_on, lmh_owned, off_pending;
     int last_rc;
 } nuwa_flash_dev_t;
 
@@ -148,7 +156,7 @@ static inline int nuwa_flash_read_status(nuwa_flash_dev_t *d) {
     int rc = d->bus.read8(d->bus.ctx, NUWA_FLASH_REG_STATUS1, &s1);
     if (!rc) rc = d->bus.read8(d->bus.ctx, NUWA_FLASH_REG_STATUS2, &s2);
     if (!rc) rc = d->bus.read8(d->bus.ctx, NUWA_FLASH_REG_STATUS3, &s3);
-    if (!rc) (void)d->bus.read8(d->bus.ctx, NUWA_FLASH_REG_INT_RT_STS, &rt);
+    if (!rc) rc = d->bus.read8(d->bus.ctx, NUWA_FLASH_REG_INT_RT_STS, &rt);
     if (rc) { d->last_rc = rc; return rc; }
     d->status1 = s1;
     d->status2 = s2;
@@ -174,14 +182,21 @@ static inline int nuwa_flash_fault_rc(uint8_t faults) {
  * Safe before `initialized` is set (probe boot-off) and from error paths. */
 static inline int nuwa_flash_shutdown(nuwa_flash_dev_t *d) {
     if (!d || !d->bus.read8 || !d->bus.write8) return -22;
-    int rc = 0;
+    d->off_pending = 1u;
+    d->resume_ma = 0u;
+    /* Never disarm a running safety timer until both channels read back off. */
+    int rc = nuwa_flash_masked_write(d, NUWA_FLASH_REG_CHAN_EN, NUWA_FLASH_DUAL_CHAN_MASK, 0u);
     for (unsigned ch = 0; ch < NUWA_FLASH_TORCH_CHANNELS && !rc; ++ch) {
         rc = d->bus.write8(d->bus.ctx, (uint8_t)(NUWA_FLASH_REG_CHAN_STROBE_BASE + ch),
                            (uint8_t)NUWA_FLASH_STROBE_SW_VAL);
     }
-    if (!rc) rc = nuwa_flash_masked_write(d, NUWA_FLASH_REG_CHAN_EN, (uint8_t)NUWA_FLASH_DUAL_CHAN_MASK, 0u);
     uint8_t chan_en = 0u;
     if (!rc) rc = d->bus.read8(d->bus.ctx, NUWA_FLASH_REG_CHAN_EN, &chan_en);
+    if (!rc && (chan_en & NUWA_FLASH_DUAL_CHAN_MASK)) rc = -5;
+    if (!rc && d->lmh_owned) {
+        rc = nuwa_flash_masked_write(d, NUWA_FLASH_REG_MITIGATION_SW, 1u, 0u);
+        if (!rc) d->lmh_owned = 0u;
+    }
     if (!rc && (chan_en & (uint8_t)~NUWA_FLASH_DUAL_CHAN_MASK) == 0u) {
         rc = nuwa_flash_masked_write(d, NUWA_FLASH_REG_MODULE_EN, (uint8_t)NUWA_FLASH_MODULE_EN_BIT, 0u);
     }
@@ -194,6 +209,8 @@ static inline int nuwa_flash_shutdown(nuwa_flash_dev_t *d) {
     if (rc) { d->last_rc = rc; return rc; }
     d->torch_on = 0u;
     d->torch_ma = 0u;
+    d->off_pending = d->strobe_on = 0u;
+    d->strobe_ma = d->strobe_duration_ms = 0u;
     if (nuwa_flash_read_status(d)) return d->last_rc;
     return 0;
 }
@@ -262,6 +279,7 @@ static inline int nuwa_flash_torch_set(nuwa_flash_dev_t *d, uint32_t current_ma)
     if (!d || !d->bus.read8 || !d->bus.write8) return -22;
     if (!d->initialized) return -19;
     if (current_ma == 0u) return nuwa_flash_torch_off(d);
+    if (d->strobe_on || d->off_pending) return -16;
 
     int rc = nuwa_flash_read_status(d);
     if (rc) return rc;
@@ -316,6 +334,73 @@ static inline int nuwa_flash_torch_set(nuwa_flash_dev_t *d, uint32_t current_ma)
     d->torch_on = 1u;
     d->torch_ma = (uint16_t)current_ma;
     return 0;
+}
+
+/* PM8550 timer: bit 7 arms the independent cutoff, remaining bits count 10 ms - 1. */
+static inline uint8_t nuwa_flash_encode_timer_ms(uint32_t ms) {
+    if (!ms) ms = NUWA_FLASH_DEFAULT_MS;
+    if (ms < 10u) ms = 10u;
+    if (ms > NUWA_FLASH_MAX_MS) ms = NUWA_FLASH_MAX_MS;
+    return (uint8_t)(NUWA_FLASH_TIMER_EN_BIT | ((ms + 5u) / 10u - 1u));
+}
+
+static inline int nuwa_flash_strobe_monitor(nuwa_flash_dev_t *d) {
+    if (!d || !d->initialized) return -19;
+    if (d->off_pending) return nuwa_flash_shutdown(d);
+    if (!d->strobe_on) return 0;
+    int rc = nuwa_flash_read_status(d);
+    if (!rc && d->fault_flags) rc = -5;
+    return rc ? nuwa_flash_abort_locked(d, rc) : 0;
+}
+
+static inline int nuwa_flash_strobe_begin(nuwa_flash_dev_t *d, uint32_t ma, uint32_t ms) {
+    if (!d || !d->initialized) return -19;
+    if (d->strobe_on || d->off_pending) return -16;
+    if (ma < 25u || ma > NUWA_FLASH_FLASH_MAX_MA || ms > NUWA_FLASH_MAX_MS) return -22;
+    if (ma >= NUWA_FLASH_LMH_TRIGGER_MA && !d->bus.sleep_us) return -22;
+    const uint16_t resume = d->torch_on ? d->torch_ma : 0u;
+    const uint8_t timer = nuwa_flash_encode_timer_ms(ms);
+    const uint8_t target = nuwa_flash_itarget_code(ma, NUWA_FLASH_TORCH_CHANNELS, NUWA_FLASH_FLASH_IRES_UA);
+    int rc = nuwa_flash_shutdown(d);
+    if (rc || d->fault_flags) return rc ? rc : -5;
+    rc = nuwa_flash_masked_write(d, NUWA_FLASH_REG_IRESOLUTION, NUWA_FLASH_DUAL_CHAN_MASK, 0u);
+    for (unsigned ch = 0; !rc && ch < NUWA_FLASH_TORCH_CHANNELS; ++ch) {
+        uint8_t check = 0u;
+        const uint8_t reg = (uint8_t)(NUWA_FLASH_REG_CHAN_TIMER_BASE + ch);
+        rc = d->bus.write8(d->bus.ctx, reg, timer);
+        if (!rc) rc = d->bus.read8(d->bus.ctx, reg, &check);
+        if (!rc && check != timer) rc = -5;
+        if (!rc) rc = nuwa_flash_masked_write(d, (uint8_t)(NUWA_FLASH_REG_ITARGET_BASE + ch), 0x7fu, target);
+    }
+    if (!rc && ma >= NUWA_FLASH_LMH_TRIGGER_MA) {
+        uint8_t lmh = 0u;
+        rc = d->bus.read8(d->bus.ctx, NUWA_FLASH_REG_MITIGATION_SW, &lmh);
+        if (!rc && !(lmh & 1u)) {
+            d->lmh_owned = 1u;
+            rc = d->bus.write8(d->bus.ctx, NUWA_FLASH_REG_MITIGATION_SW, (uint8_t)(lmh | 1u));
+        }
+        if (!rc) d->bus.sleep_us(d->bus.ctx, NUWA_FLASH_LMH_SETTLE_US);
+    }
+    if (!rc) rc = nuwa_flash_masked_write(d, NUWA_FLASH_REG_MODULE_EN, NUWA_FLASH_MODULE_EN_BIT, NUWA_FLASH_MODULE_EN_BIT);
+    if (!rc) rc = nuwa_flash_masked_write(d, NUWA_FLASH_REG_CHAN_EN, NUWA_FLASH_DUAL_CHAN_MASK, NUWA_FLASH_DUAL_CHAN_MASK);
+    if (rc) return nuwa_flash_abort_locked(d, rc);
+    d->strobe_on = 1u;
+    d->resume_ma = resume;
+    d->strobe_ma = (uint16_t)((target + 1u) * 25u);
+    d->strobe_duration_ms = (uint16_t)(((timer & 0x7fu) + 1u) * 10u);
+    return nuwa_flash_strobe_monitor(d);
+}
+
+static inline int nuwa_flash_strobe_complete(nuwa_flash_dev_t *d, int restore) {
+    if (!d || !d->initialized) return -19;
+    if (d->off_pending) return nuwa_flash_shutdown(d);
+    if (!d->strobe_on) return 0;
+    const uint16_t resume = d->resume_ma;
+    int rc = nuwa_flash_strobe_monitor(d);
+    if (rc) return rc;
+    rc = nuwa_flash_shutdown(d);
+    if (rc || d->fault_flags) return rc ? rc : -5;
+    return restore && resume ? nuwa_flash_torch_set(d, resume) : 0;
 }
 
 /* Periodic safety check for an active torch (called with the driver lock held):

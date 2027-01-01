@@ -13,6 +13,7 @@
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/pwr_mgt/RootDomain.h>
 #include <kern/thread.h>
+#include <kern/clock.h>
 #include <mach/vm_param.h>
 #include <pexpert/pexpert.h>
 #include <sys/errno.h>
@@ -48,6 +49,8 @@ int gApid = -1, gOwner = -1;
 nuwa_flash_dev_t gDev;
 IOLock *gLock = nullptr;
 IONotifier *gSleepNotifier = nullptr;
+bool gSleeping, gAllowPulse;
+uint64_t gPulseEnd;
 
 // 16 KiB CPU pages: every MMIO window must be mapped on PAGE_SIZE boundaries.
 inline uint64_t mmioPageSize() {
@@ -114,6 +117,10 @@ void flashSleepUs(void *, uint32_t us) {
 void syncStats(int rc) {
     native_flash_stats[3] = (static_cast<int32_t>(gDev.revision) << 16) |
                             (static_cast<int32_t>(gDev.type) << 8) | gDev.subtype;
+    native_flash_stats[11] = gDev.strobe_on;
+    native_flash_stats[12] = gDev.strobe_ma;
+    native_flash_stats[13] = gDev.strobe_duration_ms;
+    native_flash_stats[14] = gDev.off_pending;
     native_flash_stats[4] = gDev.torch_on;
     native_flash_stats[5] = gDev.torch_ma;
     native_flash_stats[6] = (static_cast<int32_t>(gDev.status1) << 16) |
@@ -139,7 +146,8 @@ int setTorch(uint32_t ma) {
         IOLockUnlock(gLock);
         return -19;
     }
-    const int rc = nuwa_flash_torch_set(&gDev, ma);
+    const int rc = (gSleeping && ma) ? -16 : nuwa_flash_torch_set(&gDev, ma);
+    if (gDev.off_pending) IOLockWakeup(gLock, &gPulseEnd, false);
     syncStats(rc);
     IOLockUnlock(gLock);
     return rc;
@@ -153,12 +161,19 @@ IOReturn flashSleepWake(void *, void *, natural_t message, IOService *, void *, 
     case kIOMessageSystemWillPowerOff:
         if (gLock) {
             IOLockLock(gLock);
-            if (__atomic_load_n(&native_flash_stats[0], __ATOMIC_ACQUIRE) == 2 && gDev.torch_on) {
+            gSleeping = true;
+            if (gDev.torch_on || gDev.strobe_on || gDev.off_pending) {
                 const int rc = nuwa_flash_shutdown(&gDev);
                 syncStats(rc);
             }
             IOLockUnlock(gLock);
         }
+        break;
+    case kIOMessageSystemHasPoweredOn:
+        IOLockLock(gLock);
+        gSleeping = false;
+        IOLockWakeup(gLock, &gPulseEnd, false);
+        IOLockUnlock(gLock);
         break;
     default:
         break;
@@ -166,17 +181,27 @@ IOReturn flashSleepWake(void *, void *, natural_t message, IOService *, void *, 
     return kIOReturnSuccess;
 }
 
-// Periodic safety poll for an active torch: only reads status while torch_on
-// (zero SPMI traffic when off) and forces the LED off on a hardware fault.
+// PMIC timers are the primary cutoff. Wake on each pulse and retry incomplete shutdowns.
 void monitorThread(void *, wait_result_t) {
     thread_set_thread_name(current_thread(), "nuwa-flash-mon");
     for (;;) {
-        if (!gSleepNotifier && IOService::getPMRootDomain())
-            gSleepNotifier = registerSleepWakeInterest(flashSleepWake, nullptr, nullptr);
-        IOSleep(2000);
-        if (!gLock) continue;
         IOLockLock(gLock);
-        if (__atomic_load_n(&native_flash_stats[0], __ATOMIC_ACQUIRE) == 2 && gDev.torch_on) {
+        const bool needNotifier = !gSleepNotifier;
+        IOLockUnlock(gLock);
+        IONotifier *note = needNotifier && IOService::getPMRootDomain()
+            ? registerSleepWakeInterest(flashSleepWake, nullptr, nullptr) : nullptr;
+        IOLockLock(gLock);
+        if (note) gSleepNotifier = note;
+        uint64_t next;
+        clock_interval_to_deadline(gDev.off_pending ? 100u : (gDev.strobe_on ? 20u : 2000u), kMillisecondScale, &next);
+        if (gDev.strobe_on && !gDev.off_pending && gPulseEnd < next) next = gPulseEnd;
+        if (next > mach_absolute_time()) IOLockSleepDeadline(gLock, &gPulseEnd, next, THREAD_UNINT);
+        if (gDev.off_pending) syncStats(nuwa_flash_shutdown(&gDev));
+        else if (gDev.strobe_on) {
+            const int rc = mach_absolute_time() >= gPulseEnd ? nuwa_flash_strobe_complete(&gDev, !gSleeping)
+                                                             : nuwa_flash_strobe_monitor(&gDev);
+            syncStats(rc);
+        } else if (gDev.torch_on) {
             const int rc = nuwa_flash_torch_monitor(&gDev);
             if (rc) {
                 syncStats(rc);
@@ -235,9 +260,13 @@ void flashThread(void *, wait_result_t) {
     }
     syncStats(rc);
     if (rc) { fail(5, rc); return; }
-    __atomic_store_n(&native_flash_stats[0], 2, __ATOMIC_RELEASE);
+    unsigned allow = 0;
+    PE_parse_boot_argn("nuwa-strobe", &allow, sizeof(allow));
+    gAllowPulse = allow == 1u;
     thread_t mon = nullptr;
-    if (kernel_thread_start(monitorThread, nullptr, &mon) == KERN_SUCCESS && mon) thread_deallocate(mon);
+    if (kernel_thread_start(monitorThread, nullptr, &mon) != KERN_SUCCESS || !mon) { fail(6, -12); return; }
+    thread_deallocate(mon);
+    __atomic_store_n(&native_flash_stats[0], 2, __ATOMIC_RELEASE);
     printf("[nuwa-flash] PM8550 dual-LED ready: apid=%d owner=%d rev=%u type=%#x sub=%#x clamp=%u status=%02x/%02x/%02x\n",
            gApid, gOwner, gDev.revision, gDev.type, gDev.subtype, NUWA_FLASH_TORCH_CLAMP,
            gDev.status1, gDev.status2, gDev.status3);
@@ -287,6 +316,31 @@ extern "C" bool nuwa_flash_available(void) {
 
 extern "C" int nuwa_flash_torch_set(uint32_t current_ma) {
     return setTorch(current_ma);
+}
+
+extern "C" bool nuwa_flash_strobe_available(void) {
+    if (!nuwa_flash_available() || !gAllowPulse) return false;
+    IOLockLock(gLock);
+    const bool ready = gSleepNotifier && !gSleeping && !gDev.off_pending;
+    IOLockUnlock(gLock);
+    return ready;
+}
+
+// Until nuwa's overlay and thermal limits are verified, never exceed the torch ceiling.
+extern "C" int nuwa_flash_strobe(uint32_t ma, uint32_t ms) {
+    if (!nuwa_flash_available() || !gAllowPulse) return -19;
+    if (ma > NUWA_FLASH_TORCH_MAX_MA || ms > NUWA_FLASH_DEFAULT_MS) return -22;
+    IOLockLock(gLock);
+    int rc = -16;
+    if (!ma) rc = nuwa_flash_strobe_complete(&gDev, 0);
+    else if (gSleepNotifier && !gSleeping) {
+        rc = nuwa_flash_strobe_begin(&gDev, ma, ms);
+        if (!rc) clock_interval_to_deadline(gDev.strobe_duration_ms, kMillisecondScale, &gPulseEnd);
+    }
+    syncStats(rc);
+    IOLockWakeup(gLock, &gPulseEnd, false);
+    IOLockUnlock(gLock);
+    return rc;
 }
 
 extern "C" int nuwa_flash_torch_off(void) {

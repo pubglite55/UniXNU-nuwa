@@ -44,6 +44,7 @@ enum {
     NUWA_LIVE_SEL_GRAB_FRAME     = 5, /* scalar in: stream_id; struct out: NuwaLiveFrameDesc */
     NUWA_LIVE_SEL_RELEASE_FRAME  = 6, /* struct in: NuwaLiveReleaseReq */
     NUWA_LIVE_SEL_SET_TORCH      = 7, /* scalar in: level_milli (0..1000) */
+    NUWA_LIVE_SEL_TRIGGER_FLASH  = 8, /* scalar in: ms (0=200), level_milli (0=cancel) */
 };
 
 enum {

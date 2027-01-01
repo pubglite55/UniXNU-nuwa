@@ -14,7 +14,7 @@ static unsigned g_checks = 0, g_fails = 0;
 
 typedef struct {
     uint8_t regs[256];
-    unsigned writes;
+    unsigned writes, delay_us, delay_while_on;
     unsigned fails_left;
     uint8_t fail_reg;
     unsigned inject_on_write_reg; /* 0 = disabled */
@@ -38,7 +38,11 @@ static int mock_write8(void *ctx, uint8_t reg, uint8_t val) {
     }
     return 0;
 }
-static void mock_sleep_us(void *ctx, uint32_t us) { (void)ctx; (void)us; }
+static void mock_sleep_us(void *ctx, uint32_t us) {
+    MockFlash *m = (MockFlash *)ctx;
+    m->delay_us += us;
+    m->delay_while_on |= m->regs[NUWA_FLASH_REG_CHAN_EN] & 3u;
+}
 
 static void init_mock(MockFlash *m, nuwa_flash_dev_t *d) {
     memset(m, 0, sizeof(*m));
@@ -299,7 +303,45 @@ static void test_failure_recovery_and_idempotence(void) {
     CHECK(nuwa_flash_decode_faults(0u, 0u, 0u, 0u) == NUWA_FLASH_FAULT_NONE, "empty status has no faults");
 }
 
+static void test_strobe(void) {
+    MockFlash m; nuwa_flash_dev_t d;
+    init_mock(&m, &d);
+    CHECK(nuwa_flash_encode_timer_ms(0) == 0x93, "default timer");
+    CHECK(nuwa_flash_encode_timer_ms(200) == 0x93, "200 ms");
+    CHECK(nuwa_flash_encode_timer_ms(10) == 0x80, "10 ms");
+    CHECK(nuwa_flash_encode_timer_ms(1280) == 0xff, "1280 ms");
+    CHECK(nuwa_flash_encode_timer_ms(UINT32_MAX) == 0xff, "saturate before rounding");
+    CHECK(nuwa_flash_strobe_begin(&d, 500, 10) == -19, "no unprobed flash");
+    CHECK(!nuwa_flash_probe_and_init(&d), "strobe probe");
+    CHECK(nuwa_flash_strobe_begin(&d, 1501, 10) == -22, "overcurrent");
+    CHECK(nuwa_flash_strobe_begin(&d, 500, 1281) == -22, "overlong");
+    CHECK(!nuwa_flash_torch_set(&d, 300), "preemptible torch");
+    m.regs[0x65] = 0xa0;
+    CHECK(!nuwa_flash_strobe_begin(&d, 1500, 0), "flash preempt");
+    CHECK(d.strobe_on && !d.torch_on && d.resume_ma == 300 && d.strobe_ma == 1500, "pulse state");
+    CHECK(m.regs[0x3e] == 0x93 && m.regs[0x3f] == 0x93 && d.strobe_duration_ms == 200, "dual timer");
+    CHECK(m.regs[0x42] == 59 && m.regs[0x43] == 59 && !(m.regs[0x49] & 3), "flash resolution");
+    CHECK(m.regs[0x65] == 0xa1 && m.delay_us == 500 && !m.delay_while_on, "LMH before enable");
+    CHECK(nuwa_flash_torch_set(&d, 200) == -16 && nuwa_flash_strobe_begin(&d, 250, 10) == -16, "no rearm");
+    CHECK(!nuwa_flash_strobe_complete(&d, 1) && d.torch_ma == 300 && !d.strobe_on, "restore");
+    CHECK(m.regs[0x65] == 0xa0 && !m.regs[0x3e] && !m.regs[0x3f], "release owned LMH and timers");
+    CHECK(!nuwa_flash_strobe_begin(&d, 500, 20) && m.delay_us == 500, "low pulse");
+    m.regs[NUWA_FLASH_REG_STATUS2] = NUWA_FLASH_STS_OTST1;
+    CHECK(nuwa_flash_strobe_complete(&d, 1) < 0 && !d.strobe_on && !d.torch_on && !d.resume_ma, "fault never restores");
+    m.regs[NUWA_FLASH_REG_STATUS2] = 0;
+    CHECK(!nuwa_flash_strobe_begin(&d, 1000, 10) && m.delay_us == 1000, "LMH threshold");
+    m.fail_reg = NUWA_FLASH_REG_CHAN_EN; m.fails_left = 1;
+    CHECK(nuwa_flash_shutdown(&d) < 0 && d.off_pending && m.regs[0x3e] == 0x80, "failed off retains safety timer");
+    CHECK(!nuwa_flash_strobe_monitor(&d) && !d.off_pending && !d.strobe_on && m.regs[0x65] == 0xa0, "retry off");
+    m.regs[0x65] = 0xa1;
+    CHECK(!nuwa_flash_strobe_begin(&d, 1000, 30) && !nuwa_flash_shutdown(&d) && m.regs[0x65] == 0xa1, "shared LMH");
+    CHECK(m.regs[0x4e] == 8 && m.regs[0x44] == 0x2a, "unrelated channels preserved");
+    m.fail_reg = NUWA_FLASH_REG_INT_RT_STS; m.fails_left = 1;
+    CHECK(nuwa_flash_strobe_begin(&d, 250, 40) == -5 && !d.strobe_on, "no pulse on unreadable status");
+}
+
 int main(void) {
+    test_strobe();
     test_probe();
     test_torch_sequence();
     test_faults_and_errors();
