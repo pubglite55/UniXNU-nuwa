@@ -211,3 +211,9 @@ A configured status is expected; `board.example = true` on the D93AP override in
 ```
 
 Only explicitly selected System or role-less volumes in distinct single-store containers are accepted. The tool checks the full raw hashes, NXSB geometry, container UUIDs and the selected volumes in the listing. It does not infer volume UUIDs from container or trustcache UUIDs. A successful result means **candidate-only**: internal agreement does not independently authenticate the capture, verify APFS contents, or establish a root policy.
+
+## Idle sampling across governor revisions
+
+At `9793fc1` the ordinary pre-push check passed, but the [separate seven checks](#run-all-seven-xnu-host-checks) stopped at item 4. The old test expected `lastT` to be updated immediately after reading the clock. The new governor first resets adaptive history on a repeated or reversed timestamp. The fix changes the host test only. It checks complete legacy or adaptive sampling sequences, exercises clock resets and inconsistent idle readings, and uses the C++ preprocessor to select the active board header. An unused header on a legacy checkout is harmless. A missing, commented-out, conditional-off or duplicate include on the adaptive path must not pass.
+
+Use the **current** [idle test](../../tests/test_xnu_idle.py) and the [commands above](#reproduce-the-idle-dependency-check) in both Python modes. Pass `--device` pointing separately to `6068a2c`, `3eb8b7b`, `1cb9b7f` and `9793fc1`: each must pass eight groups in both C++ dialects. `78ec66c` must still fail specifically for the missing D93AP provider in all four D93AP groups. Then rerun all seven checks on the integrated checkout. Neither the idle test nor the [separate frame-floor replay](adaptive-frame.md#offline-checks-and-controls) proves a target link or a running governor.

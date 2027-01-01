@@ -29,6 +29,7 @@ MACHINE = 'osfmk/arm64/machine_routines.c'
 MASTER = 'config/MASTER.arm64.bcm2837'
 SOURCES = {PROVIDER, COMMON, RECOUNT, MACHINE, 'osfmk/kern/processor.h', 'osfmk/kern/recount.h'}
 CONSUMERS = ('CpuFreqProbe', 'ThermalProbe')
+FRAME = 'NuwaAdaptiveFrame.h'
 
 
 def check_consumers(device, profile):
@@ -69,8 +70,16 @@ def prepare(args, profile, work):
     sources = [(work / name).read_text('utf8') for name in SOURCES]
     for name in CONSUMERS:
         sources.append((args.device / 'package' / f'{name}.cpp').read_text('utf8'))
+    # Make the real board header visible to the C++ preprocessor, not a
+    # textual substitution: comments, #if and include guards matter. The
+    # previous governor does not import this file or need it to be present.
+    header = args.device / 'package' / FRAME
+    if header.is_file():
+        (work / FRAME).write_bytes(header.read_bytes())
     # As in xnu_pages, type-only dependencies are empty and searched last.
     for name in set(re.findall(r'^#\s*include\s*[<"]([\w./-]+)[>"]', '\n'.join(sources), re.M)):
+        if name == FRAME:
+            continue
         path = work / 'decls' / name
         require(path.resolve().is_relative_to(work / 'decls'), f'bad include {name}')
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -114,7 +123,9 @@ static cpu_data_t slots[8];
 static cpu_data_entry_t CpuDataEntries[8];
 '''
 DRIVER = r'''
-void governor(unsigned *domain, uint32_t *shares);
+// The first call reports the source shape. Later calls report sampling (1),
+// unstable idle (2), cleared adaptive state (4) and cleared feedback (8).
+unsigned governor(unsigned *domain, uint32_t *shares, unsigned mode);
 bool thermal(unsigned *domain);
 int main(void) {
     unsigned freq[3], temp[3]; uint32_t per_cpu[8];
@@ -128,7 +139,7 @@ int main(void) {
     }
     assert(!thermal(temp));
     assert(!thermal(temp));  // same timestamp, no measured interval
-    governor(NULL, NULL);
+    const unsigned adaptive = governor(NULL, NULL, 0);
     for (int test = 0; test < 8; test++) {
         struct recount_snap stamp = {.rsn_time_mach = now};
         uint64_t saved[8];
@@ -146,7 +157,7 @@ int main(void) {
             assert(sheng_cpu_idle_mach(i) == expected); // settled and ongoing idle
             assert(sheng_cpu_idle_mach(i) == expected); // reads must not accrue twice
         }
-        governor(freq, per_cpu);
+        assert(governor(freq, per_cpu, 2) == 1);
         assert(thermal(temp));
         for (int d = 0; d < 3; d++) {
             const int selected = d == (test < 3 ? 0 : test < 7 ? 1 : 2);
@@ -159,10 +170,33 @@ int main(void) {
             if (i != test) recount_processor_run(&slots[i].processor.pr_recount, &stamp);
         }
         now += 71;
-        governor(freq, per_cpu);
+        assert(governor(freq, per_cpu, 2) == 1);
         assert(thermal(temp));
         for (int d = 0; d < 3; d++) assert(freq[d] == 1000 && temp[d] == 1000);
     }
+    // A repeated timestamp skips the sample, but the adaptive reset happens
+    // first. A backward clock resets both states; the stock unsigned dt is
+    // still nonzero. Do not manufacture a positive dt on either path.
+    const unsigned reset = adaptive ? 12u : 0u, unstable = adaptive ? 3u : 1u;
+    assert(governor(freq, per_cpu, 2) == reset);
+    assert(governor(freq, per_cpu, 0) == 0);
+    --now;
+    assert(governor(freq, per_cpu, 1) == (1u | reset));
+    // All processors are running. A jump of exactly 125% is tolerated; one
+    // tick more, rollback, and an empty prior counter each veto adaptation.
+    struct recount_processor *r = &slots[7].processor.pr_recount;
+    now += 100; r->rpr_idle_time_mach += 125;
+    assert(governor(freq, per_cpu, 2) == 1 && per_cpu[7] == 0);
+    now += 100; r->rpr_idle_time_mach += 126;
+    assert(governor(freq, per_cpu, 2) == unstable && per_cpu[7] == 0);
+    now += 100; r->rpr_idle_time_mach = 0;
+    assert(governor(freq, per_cpu, 1) == unstable);
+    now += 100; r->rpr_idle_time_mach = 25;
+    assert(governor(freq, per_cpu, 2) == unstable && per_cpu[7] == 750);
+    now += 100; r->rpr_idle_time_mach += 126;
+    assert(governor(freq, per_cpu, 0) == 1);
+    now += 100; r->rpr_idle_time_mach += 50;
+    assert(governor(freq, per_cpu, 2) == 1 && per_cpu[7] == 500);
     return 0;
 }
 '''
@@ -201,10 +235,92 @@ def provider(work, cc, flags, shift):
                       function(recount, 'recount_processor_usage'), helper, DRIVER])
 
 
+def sampling(body, adaptive):
+    """Validate the ordered, preprocessed thread before projecting a single iteration.
+
+    Only the legacy and paired adaptive forms are supported. Match complete
+    statement spans, not an arbitrary gap between dt and lastT or inside the loop.
+    """
+    def between(left, right):
+        require(body.count(left) == body.count(right) == 1, f'nonunique governor boundary: {left}')
+        begin = body.index(left) + len(left)
+        end = body.index(right)
+        require(begin < end, f'reversed governor boundary: {left}')
+        return body[begin:end].strip()
+
+    init = between('void governorThread(void *, wait_result_t) {', 'unsigned cur[3] = {};')
+    clock = between('IOSleep(sleepMs); }', 'const uint32_t nowHid = hidActivity();')
+    sample = between('prevBoost = boost;', 'uint32_t sumBusy = 0;')
+    loop = 'for (unsigned c = 0; c < kCpus; ++c) '
+    require(init == 'uint64_t lastIdle[kCpus] = {}, lastT = mach_absolute_time(); ' + loop +
+            'lastIdle[c] = sheng_cpu_idle_mach((int)c);', 'unexpected governor initialization')
+    reset = 'if (adaptiveMode && t <= lastT) { adaptive = {}; sawPrimeFeedback = false; } ' if adaptive else ''
+    require(clock == 'const uint64_t t = mach_absolute_time(), dt = t - lastT; ' + reset +
+            'lastT = t; if (!dt) continue;', 'unexpected governor time update')
+    stable = 'bool idleStable = true; ' if adaptive else ''
+    veto = ('if (adaptiveMode && (!lastIdle[c] || idle < lastIdle[c] || '
+            '(di > dt && di - dt > dt / 4))) idleStable = false; ') if adaptive else ''
+    require(sample == 'uint64_t busy[3] = {}; uint32_t cpuBusy[kCpus] = {}; ' + stable + loop +
+            '{ const uint64_t idle = sheng_cpu_idle_mach((int)c), di = idle - lastIdle[c]; ' + veto +
+            'lastIdle[c] = idle; const uint64_t b = di >= dt ? 0 : (dt - di) * 1000 / dt; '
+            'const int d = kCpuDomain[c]; cpuBusy[c] = (uint32_t)b; if (b > busy[d]) busy[d] = b; }',
+            'unexpected governor idle sample')
+    require(body.index(init) < body.index('for (;;) {') < body.index(clock) < body.index(sample) and
+            body.count('lastIdle') == (6 if adaptive else 4) and body.count('lastT') == (4 if adaptive else 3),
+            'governor sampling order or history changed')
+    require(between('uint32_t sumBusy = 0;', 'const bool heavyFraming =') == loop + 'sumBusy += cpuBusy[c];',
+            'unexpected governor busy reduction')
+    require(('adaptiveMode' in body) == adaptive and body.count('idleStable') == (3 if adaptive else 0),
+            'mixed governor paths')
+    # No other history accesses or early exits may sit between the verified
+    # clock and counters. In particular an injected continue must not vanish
+    # when the unrelated HID/graphics bookkeeping is omitted on the host.
+    iteration = between('for (;;) {', 'uint32_t sumBusy = 0;')
+    gap = between('const uint32_t nowHid = hidActivity();', 'prevBoost = boost;')
+    require(re.findall(r'\b(?:return|continue|break|goto)\b', iteration) == ['continue'] and
+            not re.search(r'\b(?:dt|lastIdle|lastT|adaptive|sawPrimeFeedback)\b', gap),
+            'governor sampling interrupted')
+    if adaptive:
+        mode = between('char adaptiveArg[4] = {};', 'nuwa_frame::State adaptive = {};')
+        require(mode == 'const unsigned adaptiveMode = gMode == 4 && !gThermalLegacy && frameAbs && '
+                'PE_parse_boot_arg_str("cpufreq-adaptive", adaptiveArg, sizeof(adaptiveArg)) && !adaptiveArg[1] '
+                "? nuwa_frame::normalize(static_cast<unsigned>(adaptiveArg[0] - '0')) : 0u;",
+                'unexpected adaptive mode source')
+        gate = 'bool valid = sources && !dispSleep && schedReady && idleStable && feedbackValid &&'
+        require(body.index('nuwa_frame::State adaptive = {};') < body.index(clock) and
+                body.index(sample) < body.index(gate) < body.index('nuwa_frame::step(') and
+                'submits, frames, hid, generation, valid});' in body and
+                len(re.findall(r'\bvalid\s*=(?!=)', body)) == 4 and '||' not in between(gate, 'const int32_t levelState ='),
+                'wrong idleStable gate')
+    return init.split('; ', 1), clock, sample
+
+
+def sampling_controls(body, adaptive):
+    bad = [('lastT = t; if (!dt) continue;', 'if (!dt) continue; lastT = t;'),
+           ('dt = t - lastT;', 'dt = lastT - t;'),
+           ('di = idle - lastIdle[c];', 'di = lastIdle[c] - idle;'),
+           ('lastIdle[c] = idle;', 'lastIdle[c] = 0;'),
+           ('prevBoost = boost;', 'continue; prevBoost = boost;'),
+           ('uint32_t sumBusy = 0;', 'uint32_t sumBusy = 0; busy[0] = 0;')]
+    if adaptive:
+        bad.extend([('adaptiveMode = gMode', 'adaptiveMode = false && gMode'), ('t <= lastT', 't < lastT'),
+                    ('sawPrimeFeedback = false; } lastT', 'sawPrimeFeedback = true; } lastT'),
+                    ('di - dt > dt / 4', 'di - dt >= dt / 4'), ('idleStable = false;', 'idleStable = true;'),
+                    ('schedReady && idleStable', 'schedReady || idleStable')])
+    for old, new in bad:
+        require(body.count(old) == 1, f'missing negative-control site: {old}')
+        try:
+            sampling(body.replace(old, new), adaptive)
+        except ValueError:
+            continue
+        raise ValueError(f'accepted broken governor sampling: {new}')
+
+
 def consumer(work, args, flags, shift, std, name):
     code = (args.device / 'package' / f'{name}.cpp').read_text('utf8')
     unit = ('#ifndef __has_feature\n#define __has_feature(x) 0\n#endif\n#include <arm64/proc_reg.h>\n'
-            + code + '\nIDLE_PAGE_SHIFT ARM_PGSHIFT\n')
+            + code + '\n#ifdef NUWA_ADAPTIVE_FRAME_H\nIDLE_FRAME 1\n#else\nIDLE_FRAME 0\n#endif\n'
+            'IDLE_PAGE_SHIFT ARM_PGSHIFT\n')
     src = sp.check_output([args.cxx, '-std=' + std, '-E', '-P', '-x', 'c++', '-nostdinc', '-nostdinc++',
                            '-I.', '-Iosfmk', '-Ipexpert', '-Idecls', '-U__x86_64__', '-D__arm64__', '-D__arm64e__',
                            '-DKERNEL_PRIVATE', '-DXNU_KERNEL_PRIVATE', *flags, '-'], cwd=work,
@@ -231,21 +347,45 @@ def consumer(work, args, flags, shift, std, name):
                           one(src, r'^uint64_t gLastAbs, gLastIdle\[kCpus\];'), sample,
                           'extern "C" bool thermal(unsigned *busy) { return busyShares(busy); }'])
     domains = one(src, r'^constexpr int kCpuDomain\[\] = [^;]+;\s*constexpr unsigned kCpus = [^;]+;')
-    init = one(src, r'for \(unsigned c = 0; c < kCpus; \+\+c\) lastIdle\[c\] = sheng_cpu_idle_mach\(\(int\)c\);')
-    sample = one(src, r'uint64_t busy\[3\] = \{\};[\s\S]*?\n\s*\}')
-    require('for (unsigned c = 0; c < kCpus; ++c)' in sample and 'sheng_cpu_idle_mach((int)c)' in sample,
-            'unexpected governor index')
+    adaptive = one(src, r'^IDLE_FRAME ([01])$') == '1'
+    directives = re.findall(rf'^[ \t]*#[ \t]*include[ \t]*["<]{re.escape(FRAME)}[">]', code, re.M)
+    require(len(directives) == int(adaptive), 'inactive or repeated adaptive frame include')
+    body = ' '.join(one(src, r'^void governorThread\([^;{}]*\)\s*\{[\s\S]*?^\}').split())
+    (decl, init), clock, sample = sampling(body, adaptive)
+    sampling_controls(body, adaptive)
+    if adaptive:
+        # Only the active State declaration is used by the sampling slice;
+        # the separate governor replay compiles the complete policy.
+        state = one(src, r'^struct State \{[^{}]+\};')
+        require(src.index('namespace nuwa_frame {') < src.index(state) < src.index('void governorThread('),
+                'adaptive state declaration must precede use')
+        head += 'namespace nuwa_frame {\n' + state + '\n}\n'
+    # Seed nonempty state so omitting either reset cannot look like success.
+    seed = ('nuwa_frame::State adaptive = {}; adaptive.sustainedNs = 1; bool sawPrimeFeedback = true;'
+            if adaptive else '(void)adaptiveMode;')
+    observe = 'if (!idleStable) result |= 2;' if adaptive else ''
+    resets = ('if (!adaptive.sustainedNs) result |= 4;\nif (!sawPrimeFeedback) result |= 8;' if adaptive else '')
     return head + domains + '''
 static_assert(kCpus == 8 && kCpuDomain[0] == 0 && kCpuDomain[1] == 0 && kCpuDomain[2] == 0 &&
               kCpuDomain[3] == 1 && kCpuDomain[4] == 1 && kCpuDomain[5] == 1 && kCpuDomain[6] == 1 &&
               kCpuDomain[7] == 2, "unexpected governor domains");
-extern "C" void governor(unsigned *domains, uint32_t *shares) {
-    static uint64_t lastIdle[kCpus], lastT;
-    if (!lastT) { lastT = mach_absolute_time();
-''' + init + '\nreturn; }\n' + one(src, r'const uint64_t t = mach_absolute_time\(\), dt = t - lastT;\s*lastT = t;') + sample + '''
-    for (unsigned i = 0; i < kCpus; ++i) shares[i] = cpuBusy[i];
-    for (int d = 0; d < 3; ++d) domains[d] = (unsigned)busy[d];
-}
+extern "C" unsigned governor(unsigned *domains, uint32_t *shares, unsigned adaptiveMode) {
+    static bool first = true;
+''' + f'''    static {decl};
+    if (first) {{ first = false; {init} return {int(adaptive)}; }}
+    unsigned result = 0;
+    {seed}
+    do {{
+        {clock}
+        {sample}
+        for (unsigned i = 0; i < kCpus; ++i) shares[i] = cpuBusy[i];
+        for (int d = 0; d < 3; ++d) domains[d] = (unsigned)busy[d];
+        result = 1;
+        {observe}
+    }} while (false);
+    {resets}
+    return result;
+}}
 '''
 
 
