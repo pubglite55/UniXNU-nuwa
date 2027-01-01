@@ -11,6 +11,7 @@ device:patches/xnu-11417/native-4k-bootstrap-capacity.patch
 device:patches/xnu-11417/nuwa-8gib-bootstrap-tables.patch
 device:patches/xnu-11417/native-dt-panic-region.patch
 device:patches/xnu-11417/zzx-pmap-sync-64bit-pa.patch
+device:patches/xnu-11417/no-apple-cpu-counters.patch
 device:patches/xnu-11417/native-4k-user-abi.patch
 device:patches/xnu-11417/native-4k-block-split.patch
 device:patches/xnu-11417/native-smp-secondary.patch

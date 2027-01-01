@@ -64,7 +64,9 @@ P2 在 D64AP 与 D93AP 中各引用一次同一 [kmem 修正](../../patches/xnu-
 
 [高位物理地址回归](d93ap.md) 在 D93AP 增加同一份已用于 D64AP 的 64 位转换补丁后，检查两种页大小下各 13 个地址和同步长度。D64AP 清单仍为 139 项。`dc72f2c` 的 D93AP 是 16 项预检，`78ec66c` 加入辅核复位标识匹配后为 17 项；`ce69567` 加入 [CPU 空闲计时与两个强引用的宿主编链回归](d93ap.md#cpu-idle-accounting) 后为 18 项。`6068a2c` 的 19 项再复用 [非活动 L2 块拆分时保留邻接映射的处理](d93ap.md#inactive-l2-block-splits)，覆盖 4/16 KiB，空表不预填。该布局条件未在 #38 的 16 KiB 内核文本投影中触发；这不是 D93AP 实机修复证据。空闲计时仅检验合法的 0–7 号 CPU；未完成 Darwin 链接、调度或硬件验证。Bitrise #38 的真实 16 KiB 构建与离线组件证据仅属于 `dc72f2c` 的 D64AP，不覆盖此后续提交。
 
-D93AP 第 20 项是 [独立的 E/P 板头适配](d93ap.md#sm8550-topology-and-native-ep-registration)：原 19 个共享补丁保持原序，另在末尾选择 D93AP 专用项。nuwa 的 3E/5P 是调度分组，调频与温控仍按 3/4/1 三个频域。宿主核验不能替代 MIDR 实测、目标链接或内核运行。此配置改变结构布局，必须独立重建 SDK 头、OBJROOT、依赖归档和两档 `assym.s` 与 RELEASE 参考。
+`3eb8b7b` 的 D93AP 第 20 项是 [独立的 E/P 板头适配](d93ap.md#sm8550-topology-and-native-ep-registration)：原 19 个共享补丁保持原序，另在末尾选择 D93AP 专用项。nuwa 的 3E/5P 是调度分组，调频与温控仍按 3/4/1 三个频域。
+
+当前 21 项在共享段中按 D64 顺序复用 [非 Apple 的 CPU 计数能力选择](d93ap.md#sm8550-cpu-counter-capabilities)，仍以 D93AP 专用项结尾。19/20 项的固定计数路径不能由 KPC 返回不支持来排除。能源字段或估算参数不是硬件能耗读数。两个阶段都改变结构布局，须各自独立重建 SDK 头、OBJROOT、依赖归档和两档 `assym.s` 与 RELEASE 参考。宿主投影不等同于 MIDR、汇编偏移、实际目标链接或设备测量。
 
 ## 启动遥测：缺行不等于通过
 
