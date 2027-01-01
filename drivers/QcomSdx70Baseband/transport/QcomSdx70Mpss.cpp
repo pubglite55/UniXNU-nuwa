@@ -2837,8 +2837,10 @@ extern "C" int qcom_sdx70_start(const struct qcom_sdx70_config *cfg)
 
     thread_t worker = nullptr;
     if (kernel_thread_start(mpssWorkerMain, nullptr, &worker) != KERN_SUCCESS) {
-        gStarted = false;
         nuwa_baseband_ipcc_armed = 0;
+        IOLockFree(gTxLock);
+        gTxLock = nullptr;
+        gStarted = false;
         return EIO;
     }
     thread_deallocate(worker);

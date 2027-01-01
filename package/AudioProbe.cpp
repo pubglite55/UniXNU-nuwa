@@ -199,6 +199,7 @@ struct Audio {
     NuwaAudioDsp dsp;
     uint32_t effectsMode;
 #ifdef NUWA_AUDIO_CS35L41
+    NuwaAmpRoutePlan ampRoute;
     NuwaAmpFaultState ampFault[CS35_AMPS];
     uint64_t ampProgress;
     bool outputFault, ampBlocked;
@@ -547,13 +548,26 @@ bool setupAmps() {
     Cs35Run run;
     int32_t found = 0;
 #ifdef NUWA_AUDIO_CS35L41
-    for (unsigned amp = 0; amp < CS35_AMPS; ++amp) nuwa_amp_fault_init(&gAudio.ampFault[amp]);
+    static_assert(kAmpCount == NUWA_AMP_ROUTE_COUNT, "nuwa amplifier map");
+    unsigned route = NUWA_AMP_ROUTE_DEFAULT;
+    PE_parse_boot_argn("audio-route", &route, sizeof route);
+    native_audio_stats[6] = 0;
+    // No HALO fast-switch loader yet. Never play speaker-level audio for a handset request.
+    if (!nuwa_amp_route_plan(route, &gAudio.ampRoute) ||
+        !nuwa_amp_route_activate(&gAudio.ampRoute, 0, route == NUWA_AMP_ROUTE_TOP_HANDSET)) {
+        IOLog("[audio] route=%u unavailable: handset firmware not loaded\n", route);
+        return false;
+    }
+    for (unsigned amp = 0; amp < kAmpCount; ++amp)
+        nuwa_amp_route_fault_init(&gAudio.ampRoute, amp, &gAudio.ampFault[amp]);
 #endif
     for (unsigned amp = 0; amp < kAmpCount; ++amp) {
 #ifdef NUWA_AUDIO_CS35L41
         // nuwa-sm8550.dtsi: 0x40 (amp 0, B/bottom) carries cirrus,right-channel-amp -> I2S slot 1 (Right);
         //                   0x42 (amp 1, T/top) is the left-channel amp -> I2S slot 0 (Left).
+        if (!(gAudio.ampRoute.active_mask & (1u << amp))) continue;
         const unsigned slot = amp == 0 ? 1u : 0u;
+        if (gAudio.ampRoute.slot[amp] != slot) return false;
 #else
         const unsigned slot = cs35_slot(amp);
 #endif
@@ -587,7 +601,7 @@ bool readAmpStatus() {
         if (run.reads[0] & NUWA_CS35L41_ERROR_MASK) errors |= 1 << amp;
         const uint32_t action = nuwa_amp_fault_update(&gAudio.ampFault[amp], run.reads[0]);
         if (action == NuwaAmpFaultStepDown || action == NuwaAmpFaultRecover) {
-            const unsigned gain = cs35_gain_program(steps, gAudio.ampFault[amp].gainDb);
+            const unsigned gain = nuwa_amp_route_gain_program(&gAudio.ampRoute, amp, gAudio.ampFault[amp].gainDb, steps);
             const bool written = gain && runProgram(amp, steps, gain, run);
             if (!written) fault = true;
             IOLog("[audio-fault] amp=%u action=%u gain_db=%u ok=%u\n", amp, action,
@@ -627,6 +641,8 @@ void powerDownAmps() {
     Cs35Run run;
     for (unsigned amp = 0; amp < kAmpCount; ++amp) {
         if (!(native_audio_stats[6] & (1 << amp))) continue;
+        // A route's power_down_mask parks inactive channels on entry. On stop,
+        // shut down every detected amp, even after a partially failed start.
         runProgram(amp, steps, cs35_power_down_program(steps), run);
     }
 }
@@ -806,11 +822,24 @@ bool graphs(uint32_t opcode) {
     return a && c;
 }
 
-void powerUpAmps() {
+bool powerUpAmps() {
     Cs35Step steps[CS35_MAX_STEPS];
     Cs35Run run;
-    for (unsigned amp = 0; amp < kAmpCount; ++amp)
-        if (native_audio_stats[6] & (1 << amp)) runProgram(amp, steps, cs35_power_up_program(steps), run);
+    bool any = false;
+    for (unsigned amp = 0; amp < kAmpCount; ++amp) {
+        if (!(native_audio_stats[6] & (1 << amp))) continue;
+#ifdef NUWA_AUDIO_CS35L41
+        const unsigned n = nuwa_amp_route_power_program(&gAudio.ampRoute, amp, 0, steps);
+#else
+        const unsigned n = cs35_power_up_program(steps);
+#endif
+        if (!n || !runProgram(amp, steps, n, run)) {
+            powerDownAmps();
+            return false;
+        }
+        any = true;
+    }
+    return any;
 }
 
 void startOutput() {
@@ -819,7 +848,12 @@ void startOutput() {
     if (gAudio.ampBlocked) return;
     gAudio.outputFault = false;
 #endif
-    powerUpAmps();
+    if (!powerUpAmps()) {
+#ifdef NUWA_AUDIO_CS35L41
+        gAudio.ampBlocked = true;
+#endif
+        return;
+    }
     if (!graphs(AR_OP_GRAPH_PREPARE) || !graphs(AR_OP_GRAPH_START)) {powerDownAmps(); return;}
     // The DSP plays the first period at once, so it is the period of the timeline that plays now; the ones queued behind it follow in
     // order. (i533 labelled it kLeadFrames later, so every period was taken before the audio server wrote it: gaps, stutter and pops.)

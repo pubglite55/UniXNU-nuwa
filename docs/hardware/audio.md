@@ -11,7 +11,7 @@
 | 48 kHz 定点 DSP（`audio-eq=1..3`）与 EINT 故障降级 | 是（DSP 默认 `0` 旁路） | 是（`check-audio-dsp-host`） | 是 | 是 | **未验证** | 无实机听感与故障注入验收 |
 | 本地回铃音下行混音（`NuwaVoiceCall` + `AudioProbe`） | 是（仅 local ringback；无 VCPM/上行/完整通话音频） | 是（`test_nuwa_voice_call.py` 30 例：10 case × 3 编译器） | 源码已接入（未重建） | 否 | **未验证** | 无 |
 | 副麦诊断/双麦采集（`audio-mic=1/2`） | 是（默认 `0` 关；硬件映射未验证） | 是（`check-nuwa-audio-gaps-host`、`audioreach_host` 212 项） | 是（默认关） | 是（默认关） | **未验证** | 无 |
-| 听筒单扬声器（`NuwaAmpRoute.h`）& USB-C 模拟耳机（`NuwaHeadsetCore.h`） | **仅 host scaffold（未接入 `AudioProbe.cpp`）** | 是（`check-nuwa-audio-gaps-host`） | **未接入生产逻辑** | 否 | **未适配** | 无 |
+| 听筒单扬声器（`NuwaAmpRoute.h`）& USB-C 模拟耳机（`NuwaHeadsetCore.h`） | 双功放已接路由，听筒与耳机不可用 | 是（`check-audio-dsp-host`、`check-nuwa-audio-gaps-host`） | 听筒无固件时拒绝，耳机仅宿主模型 | 否 | **未适配** | 无 |
 | 蓝牙音频（`BTAudioHALPlugin.driver`） | 仅暂存系统插件 | 打包哈希检查 | 是 | 是 | **未验证** | 无 A2DP/HFP-SCO 实机验收 |
 | USB-C 数字音频（UAC） | **未适配** | — | 否（prelink 无 UAC kext） | 否 | **未适配** | 无 |
 
@@ -35,7 +35,7 @@
   - `package/AudioProbe.cpp`、`package/NuwaCs35l41.{c,h}`、`package/GeniI2c.{c,h}`、`package/ShengAudioService.cpp`、`package/ShengGpr.c`、`package/ShengAudioReach.c`（已修正 `RD_SH_MEM_EP_DATA_BUFFER_DONE_V2` 偏移为 0）。
   - 通话回铃音（r5，宿主验证）：`package/NuwaVoiceCall.c` 增加 `nuwa_voice_mix_ringback()`，在 `NuwaVoiceLocalRingback` 阶段把 48 kHz 单声道回铃以饱和叠加写入交错立体声；`package/AudioProbe.cpp` 在非测试音播放 period 中通过 weak_import 调用它。`nuwa_voice_audio_available()` 仍为 0。
   - 核心策略头文件：`NuwaAudioDsp.h`（纯定点 Q30/Q8 48kHz：95Hz 二阶 Butterworth HPF、平衡/人声 biquad、220Hz 分频、2:1 压缩器、-1 dBFS 限幅器）、`NuwaAudioI2cClock.h`、`NuwaAudioPd.h`、`NuwaAudioRetry.h`、`NuwaMicRoute.h`、`NuwaWcd938xMic.h`、`AudioI2cDiag.h`。
-  - 未接入生产代码的 scaffold 头文件：`NuwaAmpRoute.h`、`NuwaHeadsetCore.h`（仅列在哈希清单与宿主测试中）。
+  - r6：`AudioProbe.cpp` 用 `NuwaAmpRoute.h` 约束声道、增益与上电；默认 `audio-route=0` 立体声。`audio-route=1` 缺 HALO 固件时在初始化功放前拒绝，不用外放代替听筒。部分上电失败时尝试关闭所有已探测功放。`NuwaHeadsetCore.h` 仅宿主测试，不操作 GPIO7/FSA4480。
 - **用户态 HAL 与系统修补**：
   - `hal/ShengAudioPlugIn.c`（`scripts/build-sheng-audio-hal.py`，`arm64e-apple-ios18.0`）+ `board.toml` `audio_system_plugins = ["BTAudioHALPlugin.driver"]`。
   - ADT `[adt.product.audio.u32] acoustic-id = 8004`。

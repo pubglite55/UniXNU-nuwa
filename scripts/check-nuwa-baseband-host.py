@@ -42,6 +42,120 @@ def run(cmd):
     subprocess.run([str(c) for c in cmd], check=True)
 
 
+def check_mpss_start(out, cc, cxx, flags, gate_obj, ext):
+    """Compile the actual MPSS start and policy functions, not the MMIO worker."""
+    mpss = (DRV / 'transport/QcomSdx70Mpss.cpp').read_text(encoding='utf-8')
+    voice = (DRV / 'ims/QcomSystemCall.inc').read_text(encoding='utf-8')
+    ims = (DRV / 'ims/QcomImsBearer.inc').read_text(encoding='utf-8')
+
+    def function(source, signature):
+        pos = source.index(signature)
+        return source[pos:source.index('\n}', pos) + 2] + '\n'
+
+    # Use the driver's real telemetry extents and board structs. Simulate only
+    # kernel boundary calls (no modem, physical memory or worker is accessed).
+    prefix = r'''
+#include <cassert>
+#include <cerrno>
+#include <cstring>
+#include "QcomSdx70Baseband.h"
+#include "NuwaBasebandGate.h"
+#include "NuwaVoiceCall.h"
+static int master = -1;
+static const char *disabled;
+static bool PE_parse_boot_argn(const char *key, void *dst, size_t n) {
+    assert(n == sizeof(unsigned));
+    unsigned value;
+    if (!strcmp(key, "baseband") && master >= 0) value = (unsigned)master;
+    else if (disabled && !strcmp(key, disabled)) value = 0;
+    else return false;
+    memcpy(dst, &value, n);
+    return true;
+}
+static unsigned services, liveLocks, spawned, released;
+static bool failLock, failThread;
+static void startMarbleCell() { ++services; }
+struct IOLock {};
+static IOLock lock;
+static IOLock *IOLockAlloc() {
+    if (failLock) return nullptr;
+    assert(!liveLocks); ++liveLocks; return &lock;
+}
+static void IOLockFree(IOLock *p) { assert(p == &lock && liveLocks == 1); --liveLocks; }
+using thread_t = void *;
+constexpr int KERN_SUCCESS = 0;
+static void mpssWorkerMain(void *, int) { assert(false); }
+static int kernel_thread_start(void (*fn)(void *, int), void *ctx, thread_t *th) {
+    assert(fn == mpssWorkerMain && !ctx && liveLocks == 1);
+    if (failThread) return 1;
+    *th = &spawned; ++spawned; return KERN_SUCCESS;
+}
+static void thread_deallocate(thread_t th) { assert(th == &spawned); ++released; }
+static bool gStarted;
+static volatile int nuwa_baseband_ipcc_armed;
+'''
+    declarations = mpss[mpss.index('volatile uint32_t native_xigua_abp['):
+                        mpss.index('\n}', mpss.index('volatile int32_t native_ipa_notify['))]
+    declarations += '\n' + mpss[mpss.index('static qcom_sdx70_config gCfg;'):mpss.index('static bool gStarted,')]
+    for src, symbol in ((ims, 'volatile int32_t native_xigua_ims2['),
+                        (voice, 'static struct qcom_sdx70_voice_callbacks gVoiceCallbacks =')):
+        pos = src.index(symbol)
+        declarations += src[pos:src.index('\n', pos)] + '\n'
+    body = (function(voice, 'extern "C" void qcom_sdx70_set_voice_callbacks(') +
+            function(mpss, 'static bool sdx70BoolFlag(') + function(mpss, 'static void initRuntimeFlags()') +
+            function(mpss, 'extern "C" void qcom_sdx70_set_gnss_callbacks(') +
+            function(mpss, 'extern "C" int qcom_sdx70_start('))
+    tests = r'''
+int main() {
+    qcom_sdx70_config cfg = {};
+    assert(qcom_sdx70_start(nullptr) == 0);
+    master = 0; assert(qcom_sdx70_start(&cfg) == 0 && !liveLocks && !spawned);
+    master = 1; assert(qcom_sdx70_start(nullptr) == EINVAL);
+    assert(qcom_sdx70_start(&cfg) == EBUSY);
+    cfg.smmu.lock = [](void *) { return true; };
+    assert(qcom_sdx70_start(&cfg) == EBUSY && !liveLocks);
+    cfg.smmu.unlock = [](void *) {};
+    cfg.voice = *nuwa_voice_callbacks(); cfg.gnss.context = &cfg;
+    failLock = true; assert(qcom_sdx70_start(&cfg) == ENOMEM && !gStarted && !gTxLock);
+    failLock = false; failThread = true;
+    assert(qcom_sdx70_start(&cfg) == EIO && !gStarted && !nuwa_baseband_ipcc_armed);
+    assert(!liveLocks && !gTxLock && !released);
+    failThread = false; assert(qcom_sdx70_start(&cfg) == 0);
+    assert(gStarted && nuwa_baseband_ipcc_armed && liveLocks == 1 && spawned == 1 && released == 1);
+    assert(qcom_sdx70_start(&cfg) == EALREADY && spawned == 1);
+    assert(gGnssCb.context == &cfg && gCfg.cbs_chip_id == QCOM_SDX70_DEFAULT_CHIP_ID);
+    assert(gVoiceCallbacks.on_local_ringback && gVoiceCallbacks.on_call_end);
+    int16_t pcm[64] = {};
+    gVoiceCallbacks.on_local_ringback(nullptr, 0x100000001ull, 0, true);
+    assert(nuwa_voice_mix_ringback(pcm, 32) == 32);
+    gVoiceCallbacks.on_call_end(nullptr); assert(!nuwa_voice_mix_ringback(pcm, 32));
+    for (unsigned mask = 0; mask < 8; ++mask) {
+        gCfg.enable_wan = mask & 1; gCfg.enable_ims = mask & 2; gCfg.enable_ims_sim2 = mask & 4;
+        initRuntimeFlags();
+        assert(!!native_xigua_wan[0] == gCfg.enable_wan);
+        assert(!!native_xigua_dcm[0] == gCfg.enable_ims && !!native_xigua_ims[0] == gCfg.enable_ims);
+        assert(!!native_xigua_ims2[0] == (gCfg.enable_ims && gCfg.enable_ims_sim2));
+        assert(native_xigua_voice[37] == -1 && native_xigua_voice2[37] == -1);
+    }
+    disabled = "sdx70-service"; initRuntimeFlags(); assert(services == 8);
+    disabled = "sdx70-ipa"; initRuntimeFlags(); assert(!native_xigua_wan[0] && !native_ipa_complete[0]);
+    disabled = "sdx70-wan"; initRuntimeFlags(); assert(!native_xigua_wan[0] && native_ipa_complete[0]);
+    disabled = "sdx70-dcm"; initRuntimeFlags(); assert(!native_xigua_ims[0] && !native_xigua_ims2[0]);
+    disabled = "sdx70-ims2"; initRuntimeFlags(); assert(native_xigua_ims[0] && !native_xigua_ims2[0]);
+    disabled = "sdx70-voice"; initRuntimeFlags(); assert(!native_xigua_voice[0] && !native_xigua_voice2[0]);
+}
+'''
+    src = out / 'mpss-start.cpp'
+    src.write_text(prefix + declarations + body + tests, encoding='utf-8')
+    obj = out / 'voice.o'
+    run([cc, *flags, '-c', PKG / 'NuwaVoiceCall.c', '-o', obj])
+    for std in ('c++17', 'gnu++2b'):
+        exe = out / ('mpss-' + std + ext)
+        run([cxx, '-std=' + std, *flags[1:], src, gate_obj, obj, '-o', exe])
+        run([exe])
+        print('PASS MPSS extracted start/retry, WAN/IMS gates and real voice callbacks:', std)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cc", default=None)
@@ -67,6 +181,7 @@ def main():
         stage = out / ("test_nuwa_stage1" + ext)
         run([cc, *cflags, DRV / "tests" / "test_nuwa_stage1.c", *objs, "-o", stage])
         run([stage])
+        check_mpss_start(out, cc, cxx, cflags, out / 'NuwaBasebandGate.o', ext)
 
         # Imported protocol suite. gcc -Wextra rejects two pre-existing header patterns
         # (misleading-indentation, unsigned type-limits) that clang accepts.
@@ -140,7 +255,7 @@ def main():
                 "ArmSmmu4K.c", "ArmSmmu4KContext.c", "ArmSmmu4KProgram.c"):
         if dup in block:
             raise SystemExit(f"Stage 1B baseband block compiles a duplicated source: {dup}")
-    for needed in ("QcomGlink", "QcomQrtr", "QcomRmtfs", "QcomTftp", "QcomIpaSmmu.c"):
+    for needed in ("QcomGlink", "QcomQrtr", "QcomRmtfs", "QcomTftp", "QcomIpaSmmu.c", "NuwaVoiceCall.c", "NuwaVoiceCall.o"):
         if needed not in block:
             raise SystemExit(f"Stage 1B baseband block missing source: {needed}")
     glink_h = (DRV / "transport" / "QcomGlink.h").read_text(encoding="utf-8")

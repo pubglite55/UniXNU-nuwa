@@ -671,6 +671,9 @@ def check_host_tests():
     if cxx:
         bb_cmd += ['--cxx', cxx]
     print(f'  {run_cmd(bb_cmd).strip().splitlines()[-1]}')
+    if cxx:
+        voice_cmd = [sys.executable, str(DEVICE / 'tests/test_nuwa_voice_call.py'), '--cc', cc, '--cxx', cxx]
+        print(f'  {run_cmd(voice_cmd).strip().splitlines()[-1]}')
     redwood_nacd = run_cmd([sys.executable, str(DEVICE / 'scripts/check-nuwa-redwood-nacd-host.py')]).strip().splitlines()[-1]
     print(f'  {redwood_nacd}')
     fairplay_kernel = run_cmd([sys.executable, str(DEVICE / 'scripts/check-nuwa-fairplay-kernel-host.py')]).strip().splitlines()[-1]

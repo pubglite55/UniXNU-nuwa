@@ -62,14 +62,25 @@ def main():
     marker = '#ifdef NUWA_AUDIO_CS35L41\nbool readAmpStatus() {'
     start = audio.index(marker) + len('#ifdef NUWA_AUDIO_CS35L41\n')
     end = audio.index('\n#else\nvoid readAmpStatus()', start)
-    read_status = audio[start:end]
+    read_status = audio[audio.index('bool setupAmps() {'):audio.index(marker)] + audio[start:end]
+    read_status += audio[audio.index('void powerDownAmps() {'):audio.index('bool waitUp(')]
+    read_status += audio[audio.index('bool powerUpAmps() {'):audio.index('void startOutput() {')]
     harness_prefix = r'''#define NUWA_AUDIO_CS35L41 1
 #include <cassert>
 #include <cstdint>
 #include <cstdio>
 #include "NuwaAudioPd.h"
 #include "NuwaCs35l41.h"
-struct { NuwaAmpFaultState ampFault[CS35_AMPS]; bool outputFault; } gAudio;
+#include "NuwaAmpRoute.h"
+#include <cstring>
+struct { NuwaAmpRoutePlan ampRoute; NuwaAmpFaultState ampFault[CS35_AMPS]; bool outputFault; } gAudio;
+static unsigned routeArg, missingMask, failUp, upMask, downMask, initCount;
+static bool PE_parse_boot_argn(const char *name, unsigned *arg, size_t len) {
+    assert(!strcmp(name, "audio-route") && len == sizeof(*arg));
+    if (routeArg == ~0u) return false;
+    *arg = routeArg;
+    return true;
+}
 volatile int32_t native_audio_stats[16];
 volatile uint32_t native_audio_amps[CS35_AMPS][4];
 static constexpr unsigned kAmpCount = 2;
@@ -77,8 +88,21 @@ static uint32_t status1[2], status3[2];
 static unsigned gainWrites[2], statusReads[2], failProgram;
 static uint32_t lastGain;
 static void IOLog(const char *, ...) {}
-static bool runProgram(unsigned amp, const Cs35Step *steps, unsigned count, Cs35Run &run) {
-    (void)count;
+static bool runProgram(unsigned amp, const Cs35Step *steps, unsigned count, Cs35Run &run, bool first = false) {
+    assert(count && amp < 2);
+    if (first) {
+        ++initCount;
+        run.reads[0] = 1; run.reads[1] = 2;
+        return !(missingMask & (1u << amp));
+    }
+    if (steps[0].reg == CS35_ASP_ENABLES1) {
+        upMask |= 1u << amp;
+        return !(failUp & (1u << amp));
+    }
+    if (steps[0].reg == CS35_BLOCK_ENABLES) {
+        downMask |= 1u << amp;
+        return true;
+    }
     if (steps[0].reg == CS35_AMP_GAIN) {
         if (failProgram) return false;
         assert(steps[0].op == Cs35Update && steps[0].mask == 0x3e0u);
@@ -103,9 +127,21 @@ static void reset(void) {
     }
     gAudio.outputFault = false;
     failProgram = 0; lastGain = 0;
-    native_audio_stats[6] = 3;
+    routeArg = ~0u;
+    missingMask = failUp = upMask = downMask = initCount = 0;
+    assert(setupAmps() && native_audio_stats[6] == 3 && gAudio.ampRoute.route == 0);
 }
 int main(void) {
+    reset();
+    assert(powerUpAmps() && upMask == 3 && !downMask);
+    powerDownAmps(); assert(downMask == 3);
+    reset(); failUp = 2;
+    assert(!powerUpAmps() && upMask == 3 && downMask == 3);
+    reset(); routeArg = 1; initCount = 0;
+    assert(!setupAmps() && !initCount && !native_audio_stats[6] && !powerUpAmps() && !upMask);
+    routeArg = 99; missingMask = 1;
+    assert(setupAmps() && gAudio.ampRoute.route == 0 && powerUpAmps() && upMask == 2);
+    powerDownAmps(); assert(downMask == 2);
     reset();
     assert(readAmpStatus() && !gAudio.outputFault && native_audio_stats[7] == 3 && native_audio_stats[8] == 0);
     assert(statusReads[0] == 1 && statusReads[1] == 1 && gainWrites[0] == 0);
@@ -124,7 +160,7 @@ int main(void) {
     reset();
     status1[0] = NUWA_CS35L41_EINT1_TEMP_WARN; failProgram = 1;
     assert(!readAmpStatus() && gAudio.outputFault);
-    puts("PASS actual AudioProbe readAmpStatus EINT step-down/stop/recover");
+    puts("PASS actual AudioProbe route, partial power rollback, EINT step-down/stop/recover");
     return 0;
 }
 '''
