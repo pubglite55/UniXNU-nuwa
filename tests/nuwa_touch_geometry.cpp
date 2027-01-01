@@ -405,15 +405,30 @@ struct Scanout {
     bool srcOrigin;        // srcRect[0]==0 && srcRect[1]==0
     bool half;             // half-float surface
     bool gpuBypass;
+    bool latchPending;     // latchRequest != nullptr (previous direct flip not yet latched)
+    bool bootFlushPending; // returning to the boot buffer, flush not yet latched
 };
 
-// Mirrors NativeLegacyDisplay.cpp startDirect()/handleTransfer() branch selection.
+// Hand-written mirror of NativeLegacyDisplay.cpp startDirect()/handleTransfer()/
+// kickOnce() branch conditions. It does not execute target code or registers.
 Branch select_branch(const Canvas &c, const Scanout &in, ScaleGeometry *geom) {
-    if (!in.videoPanelOk || in.rotated) return Branch::None;  // transfer rejects v_rotate
-    const bool dpuScale = in.directOn && in.dpuScaleArg && in.topologyOk;
-    const bool directFault = in.directOn && in.dpuScaleArg && !in.topologyOk;
     const ScaleGeometry cover = native_dpu_geom::computeScaleGeometry(c.w, c.h, kPanelW, kPanelH, in.aspectArg);
     const ScaleGeometry full = native_dpu_geom::computeScaleGeometry(c.w, c.h, kPanelW, kPanelH, false);
+    if (!in.videoPanelOk || in.rotated) return Branch::None;  // transfer rejects v_rotate
+    if (in.bootFlushPending) return Branch::None;             // kickOnce stat(2): boot flush pending
+    if (in.latchPending) {
+        // kickOnce defers or stages a new swap while a latch is pending, and the
+        // direct/cover branch itself requires !latchRequest. A frame that does
+        // reach the transfer body falls through to directToBoot() and the
+        // boot-buffer full-frame copy/GPU offer, never flipScaled().
+        if (in.dstFull && in.srcOrigin) {
+            *geom = full;
+            return Branch::FullFrame;
+        }
+        return Branch::None;
+    }
+    const bool dpuScale = in.directOn && in.dpuScaleArg && in.topologyOk;
+    const bool directFault = in.directOn && in.dpuScaleArg && !in.topologyOk;
     const bool nativeFull = (c.w == kPanelW && c.h == kPanelH);
     const bool scaledOk = dpuScale && !nativeFull && in.dstFull && in.srcOrigin && in.surfaceStrideOk &&
                           c.h <= kPanelH && native_dpu_geom::geometryValid(cover, c.w, c.h);
@@ -430,7 +445,7 @@ Branch select_branch(const Canvas &c, const Scanout &in, ScaleGeometry *geom) {
 
 void test_branches() {
     ScaleGeometry g{};
-    const Scanout base{true, true, true, true, false, true, true, true, true, false, false};
+    const Scanout base{true, true, true, true, false, true, true, true, true, false, false, false, false};
 
     // Defaults (board.toml: dpu-scanout=2, no dpu-scale/dpu-aspect override) and
     // the stock two-pipe topology: cover crop.
@@ -495,6 +510,52 @@ void test_branches() {
     CHECK(g.srcX == 0u && g.srcW == 1440u && alignment_num(panel, g, 720u) == 0);
 }
 
+void test_latch_and_rotation_contrast() {
+    ScaleGeometry g{};
+    const Scanout base{true, true, true, true, false, true, true, true, true, false, false, false, false};
+
+    // latchRequest transient: the direct/cover branch requires !latchRequest, so a
+    // pending latch sends the transfer through directToBoot() and the boot-buffer
+    // full-frame copy/GPU offer. That mapping is aligned with linear touch; the
+    // staged flip later (flipStagedNow) keeps the geometry chosen at stage time.
+    Scanout s = base;
+    s.latchPending = true;
+    CHECK(select_branch(kD93, s, &g) == Branch::FullFrame);
+    CHECK(g.srcX == 0u && g.srcW == 1206u && g.srcH == 2622u);
+    CHECK(alignment_num(kD93, g, 0u) == 0 && alignment_num(kD93, g, kPanelW) == 0);
+    CHECK(select_branch(kD64, s, &g) == Branch::FullFrame);
+    CHECK(g.srcX == 0u && alignment_num(kD64, g, kPanelW) == 0);
+    // Staging preserves the cover geometry (flipStagedNow uses stagedScaled/stagedW/H).
+    const ScaleGeometry staged = cover_geom(kD93);
+    CHECK(staged.srcX == 13u && staged.srcW == 1180u);
+    CHECK(alignment_num(kD93, staged, 0u) == -static_cast<int64_t>(staged.srcX) * kPanelW);
+
+    // Boot flush pending: kickOnce returns stat(2), no scanout in this call.
+    s = base;
+    s.bootFlushPending = true;
+    CHECK(select_branch(kD93, s, &g) == Branch::None);
+
+    // Rotation rejected: video.v_rotate != 0 makes handleTransfer return NotReady
+    // and keeps startDirect's dpuScale unarmed. Non-rotated fallbacks still scan.
+    s = base;
+    s.rotated = true;
+    CHECK(select_branch(kD93, s, &g) == Branch::None);
+    CHECK(select_branch(kD64, s, &g) == Branch::None);
+    s = base;
+    s.rotated = false;
+    s.topologyOk = false;  // non-rotated fallback after a rejected scaler topology
+    CHECK(select_branch(kD93, s, &g) == Branch::FullFrame);
+    CHECK(g.srcX == 0u && alignment_num(kD93, g, 0u) == 0 && alignment_num(kD93, g, kPanelW) == 0);
+    s = base;
+    s.dpuScaleArg = false;  // non-rotated fallback with the scaler switched off
+    CHECK(select_branch(kD93, s, &g) == Branch::FullFrame);
+    CHECK(g.srcX == 0u && alignment_num(kD93, g, kPanelW) == 0);
+    // Non-rotated, scaler on, stock two-pipe topology: the only cover branch.
+    s = base;
+    CHECK(select_branch(kD93, s, &g) == Branch::Cover);
+    CHECK(g.srcX == 13u && alignment_num(kD93, g, 0u) == -13 * static_cast<int64_t>(kPanelW));
+}
+
 void test_scaled_surface_gate() {
     // Mirrors NativeLegacyDisplay::scaledSurface() plus geometryValid().
     auto ok = [](const Canvas &c, uint64_t stride, bool dpuScale, bool aspect) {
@@ -525,7 +586,9 @@ int main() {
     test_alignment();
     test_unconditional_crop_rejected();
     test_branches();
+    test_latch_and_rotation_contrast();
     test_scaled_surface_gate();
+    std::printf("MODEL: hand-written mirror of NativeLegacyDisplay.cpp branch conditions; no target code executed\n");
     std::printf("PASS: nuwa_touch_geometry_host (%u checks)\n", checks);
     return 0;
 }

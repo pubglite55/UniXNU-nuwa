@@ -22,11 +22,22 @@ Verifies, from source and pure headers only (no device, USB, IOKit or target):
     sources must not contain such a constant.
   * Preserved behaviour: +-1 HID X keep-alive dither, tap-to-wake in physical
     panel space, wake/sleep hooks and the touch-flip/super calibration args.
+
+HID normalization has two explicitly separated modes:
+  * default: model verification. If the pinned drivers/ShengHidInput checkout is
+    not present locally, the 30480x20320 -> 0..32767 mapping is only modelled and
+    the output says so; a non-pinned local copy is checked for the markers but is
+    still reported as non-pinned (model evidence only).
+  * --strict-hid: requires the pinned commit's NativeHidInput.cpp to be present
+    locally and its version provable (git HEAD of the submodule checkout, or
+    --hid-src inside a checkout at the expected commit). Missing, unversioned or
+    mismatched sources fail clearly. Nothing is fetched from the network.
 """
 import argparse
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess as sp
 import sys
 import tempfile
@@ -58,6 +69,25 @@ GOP_MARKERS = (
     'scanDst[0]=0;scanDst[1]=0;scanDst[2]=dstW;scanDst[3]=dstH;',
     'flipScaled(directSlots[slot].iova,uint32_t(sourceStride),srcW,srcH);',
     'if(!native_dpu_geom::geometryValid(geom,canvasW,canvasH))return;',
+    # latchRequest transient: the direct/cover branch requires !latchRequest and
+    # kickOnce defers/stages while a latch is pending; rotation is rejected.
+    'sourceStride<=0xffffu && !latchRequest) {',
+    'if(!nativeFull && !fenceChecked && (!fullSourceCanvas || gpuBypass)',
+    'if(latchRequest) {stat(2);return;}',
+    'if(!latchRequest && !snapshotPin.hasDeferredRetire())flipStagedNow();',
+    'if(gopDirectPipeline)tryStageNext();',
+    'video.v_depth!=32 || video.v_rotate ||',
+)
+
+# Pinned drivers/ShengHidInput gitlink at bd6aa29 and the markers the pinned
+# NativeHidInput.cpp must carry for the model to be pinned-source evidence.
+PINNED_HID_COMMIT = '114061452959a547aaa08f9ca5aa54033394ca2f'
+HID_MARKERS = (
+    'transformCoordinate(xs[i],30480)',
+    'transformCoordinate(ys[i],20320)',
+    '(long long)value*32767/(maximum-1)',
+    '0x26,0xff,0x7f',
+    'normalised to 0..32767',
 )
 
 # Touch sources must stay in physical-panel space: no canvas/crop constants.
@@ -204,17 +234,104 @@ def check_board(device):
                 f'{name}: unexpected scaler override')
 
 
-def check_native_hid(device):
-    path = device / 'drivers/ShengHidInput/NativeHidInput.cpp'
-    if not path.is_file():
-        print('  NOTE: drivers/ShengHidInput submodule not checked out; '
-              'HID normalization modelled from the pinned 30480x20320 -> 0..32767 mapping')
+def git_out(args, cwd=None):
+    if shutil.which('git') is None:
+        return None
+    try:
+        proc = sp.run(['git', *args], capture_output=True, text=True, cwd=cwd, timeout=15)
+    except (OSError, sp.SubprocessError):
+        return None
+    return proc.stdout.strip() if proc.returncode == 0 else None
+
+
+def gitlink_commit(device):
+    out = git_out(['-C', str(device), 'ls-tree', 'HEAD', '--', 'drivers/ShengHidInput'])
+    if not out:
+        return None
+    m = re.match(r'160000 commit ([0-9a-f]{40})\tdrivers/ShengHidInput', out)
+    return m.group(1) if m else None
+
+
+def hid_source_version(src):
+    """Return (commit, how) when src lives in a git checkout rooted at its own dir."""
+    top = git_out(['-C', str(src.parent), 'rev-parse', '--show-toplevel'])
+    if not top:
+        return None, 'no local git metadata'
+    if os.path.normcase(str(Path(top).resolve())) != os.path.normcase(str(src.parent.resolve())):
+        return None, f'tracked by outer repo {Path(top).name}, not its own checkout'
+    sha = git_out(['-C', str(src.parent), 'rev-parse', 'HEAD'])
+    return (sha, 'submodule HEAD') if sha else (None, 'git HEAD unreadable')
+
+
+def verify_hid_source(src, expected, strict, quiet=False):
+    """Separate pinned-source verification from model-only evidence."""
+    def say(msg):
+        if not quiet:
+            print(msg)
+    if not src.is_file():
+        if strict:
+            raise SystemExit(f'FAIL: strict HID: pinned NativeHidInput.cpp not found locally at {src} '
+                             f'(expected commit {expected}); local sources only, no fetch')
+        say(f'  NOTE: HID model-only: pinned drivers/ShengHidInput {expected[:12]} is not checked out at {src}; '
+            'normalization modelled as 30480x20320 -> 0..32767')
+        return 'model-only'
+    text = src.read_text(encoding='utf-8', errors='replace')
+    missing = [m for m in HID_MARKERS if m not in text]
+    if missing:
+        raise SystemExit(f'FAIL: {src}: HID normalization markers missing: {missing}')
+    sha, how = hid_source_version(src)
+    if sha == expected:
+        say(f'  HID: pinned-source-verified ({src} @ {sha}, {how})')
+        return 'pinned-source-verified'
+    if strict:
+        raise SystemExit(f'FAIL: strict HID: source at {src} is not pinned commit {expected} '
+                         f'(found: {sha or "unknown"} — {how}); local sources only, no fetch')
+    say(f'  NOTE: HID model-only: markers verified on non-pinned source ({sha or "unversioned"}, {how}); '
+        f'pinned {expected[:12]} not available locally')
+    return 'non-pinned-version'
+
+
+def self_test_strict_hid():
+    """Prove the strict/mismatch/missing/unversioned behaviour on a synthetic local fixture."""
+    if shutil.which('git') is None:
+        print('  NOTE: strict-HID self-test skipped (git not on PATH)')
         return
-    text = path.read_text(encoding='utf-8', errors='replace')
-    for marker in ('transformCoordinate(xs[i],30480)', 'transformCoordinate(ys[i],20320)',
-                   '(long long)value*32767/(maximum-1)', '0x26,0xff,0x7f',
-                   'normalised to 0..32767'):
-        require(marker in text, f'NativeHidInput.cpp: HID normalization marker missing: {marker!r}')
+    fixture = '// synthetic fixture for strict-HID mode tests only\n' + '\n'.join(f'// {m}' for m in HID_MARKERS) + '\n'
+    with tempfile.TemporaryDirectory(prefix='nuwa-touch-hid-') as tmp:
+        work = Path(tmp).resolve()
+        repo = work / 'hid'
+        repo.mkdir()
+        sp.run(['git', '-C', str(repo), 'init', '-q'], check=True, capture_output=True)
+        src = repo / 'NativeHidInput.cpp'
+        src.write_text(fixture, encoding='utf-8', newline='\n')
+        sp.run(['git', '-C', str(repo), 'add', 'NativeHidInput.cpp'], check=True, capture_output=True)
+        sp.run(['git', '-C', str(repo), '-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid',
+                '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'fixture'], check=True, capture_output=True)
+        head = git_out(['-C', str(repo), 'rev-parse', 'HEAD'])
+        require(head, 'strict-HID self-test: fixture commit failed')
+        require(verify_hid_source(src, head, strict=True, quiet=True) == 'pinned-source-verified',
+                'strict-HID self-test: matching fixture not verified')
+        for label, fn in (
+            ('mismatched commit', lambda: verify_hid_source(src, '0' * 40, strict=True, quiet=True)),
+            ('missing file', lambda: verify_hid_source(work / 'absent.cpp', head, strict=True, quiet=True)),
+        ):
+            try:
+                fn()
+            except SystemExit as e:
+                require('FAIL: strict HID' in str(e), f'strict-HID self-test: {label} wrong error')
+            else:
+                raise SystemExit(f'FAIL: strict-HID self-test: {label} was accepted')
+        loose = work / 'loose.cpp'
+        loose.write_text(fixture, encoding='utf-8', newline='\n')
+        require(verify_hid_source(loose, head, strict=False, quiet=True) == 'non-pinned-version',
+                'strict-HID self-test: unversioned copy not reported as non-pinned')
+        try:
+            verify_hid_source(loose, head, strict=True, quiet=True)
+        except SystemExit as e:
+            require('FAIL: strict HID' in str(e), 'strict-HID self-test: unversioned strict wrong error')
+        else:
+            raise SystemExit('FAIL: strict-HID self-test: unversioned copy accepted in strict mode')
+    print('  strict-HID self-test: verified/mismatch/missing/unversioned behave as specified (synthetic fixture)')
 
 
 def run(cmd, cwd):
@@ -254,20 +371,36 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--device', type=Path, default=ROOT)
     parser.add_argument('--gop', type=Path, help='Optional patched GopFramebuffer checkout')
+    parser.add_argument('--hid-src', type=Path,
+                        help='NativeHidInput.cpp to verify (default: <device>/drivers/ShengHidInput/NativeHidInput.cpp)')
+    parser.add_argument('--hid-commit', default=None,
+                        help=f'expected drivers/ShengHidInput commit (default: device gitlink or {PINNED_HID_COMMIT})')
+    parser.add_argument('--strict-hid', action='store_true',
+                        help='require the pinned NativeHidInput.cpp locally; fail on missing, unversioned or mismatch')
     parser.add_argument('--cc', default=os.environ.get('CC', 'gcc'))
     parser.add_argument('--cxx', default=os.environ.get('CXX', 'g++'))
     args = parser.parse_args()
     device = args.device.resolve()
     patches = patch_texts(device)
+    gitlink = gitlink_commit(device)
+    expected = args.hid_commit or gitlink or PINNED_HID_COMMIT
+    pin_source = '--hid-commit' if args.hid_commit else ('device gitlink' if gitlink else 'constant')
+    if gitlink and expected != gitlink:
+        raise SystemExit(f'FAIL: expected HID commit {expected} disagrees with device gitlink {gitlink}')
+    print(f'  HID expected pin: {expected} ({pin_source}); mode: '
+          f'{"strict pinned-source" if args.strict_hid else "model-allowed"}')
+    hid_src = (args.hid_src.resolve() if args.hid_src
+               else device / 'drivers/ShengHidInput/NativeHidInput.cpp')
+    hid_status = verify_hid_source(hid_src, expected, args.strict_hid)
+    self_test_strict_hid()
     with tempfile.TemporaryDirectory(prefix='nuwa-touch-geom-hdr-') as tmp:
         header = extract_geometry_header(patches, Path(tmp).resolve())
         check_geometry_header(header)
         check_gop_sources(device, patches, args.gop.resolve() if args.gop else None)
         check_touch_sources(device)
         check_board(device)
-        check_native_hid(device)
         build_and_run(device, header.parent, args.cc, args.cxx)
-    print('PASS: nuwa touch/display geometry host checks (source + pure headers only; '
+    print(f'PASS: nuwa touch/display geometry host checks (HID: {hid_status}; source + pure headers only; '
           'no device, target link or hardware verified)')
 
 
