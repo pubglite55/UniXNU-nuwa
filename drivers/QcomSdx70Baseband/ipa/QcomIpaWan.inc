@@ -132,7 +132,7 @@ static void mwPostRx() {
         auto *tre = reinterpret_cast<uint32_t *>(mwBuffer(mwRing(r.transfer[2] - MwIova, p.produced)));
         slot[MwRxBytes] = MwGuard;
         cleanToPoc(slot, MwRxStride);
-        tre[0] = MwIova + off; tre[1] = 0; tre[2] = MwRxBytes; tre[3] = 0x20700;
+        tre[0] = MwIova + off; tre[1] = 0; tre[2] = MwRxBytes; tre[3] = MwRxFlags;
         cleanToPoc(tre, 16);
         ++p.produced;
     }

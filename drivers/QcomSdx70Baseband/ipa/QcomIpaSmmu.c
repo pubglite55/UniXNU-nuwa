@@ -211,7 +211,7 @@ int qcom_ipa_v55_ap_ranges(ArmSmmu4KRange *out, uint16_t sid, unsigned output_bi
     if (!smem_offset || (smem_offset & 7u) || smem_size != QCOM_IPA_V55_SMEM_SIZE ||
         smem_offset > QCOM_IPA_V55_SMEM_WINDOW - smem_size)
         return -1;
-    /* Guard against overlap with SM8550 SMEM (0x81d00000..0x81f00000) or IPA IMEM (0x14688000..0x1468a000). */
+    /* Guard against overlap with SM8550 SMEM (0x81d00000..0x81f00000) or IPA IMEM (0x146a8000..0x146aa000). */
     if ((arena_pa < QCOM_IPA_V55_SMEM_BASE + QCOM_IPA_V55_SMEM_WINDOW &&
          arena_pa + bytes > QCOM_IPA_V55_SMEM_BASE) ||
         (arena_pa < QCOM_IPA_V55_IMEM_ADDR + QCOM_IPA_V55_IMEM_SIZE &&

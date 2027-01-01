@@ -24,22 +24,25 @@ enum {
     MwRxStride = 65536,
     MwRxBytes = 65535,
     MwGuard = 0xa5,
+    MwRxFlags = (2 << 16) | (1 << 9),   /* gsi_trans.c gsi_tre_flags: a transfer, the last of its packet (IEOT) */
     MwArena = MwRxBase + MwRxCount * MwRxStride,
     MwIova = 0x20000000,
     MwMtu = 1500
 };
 
 #ifdef __cplusplus
-static_assert(MwTxBase + MwTxCount * MwTxStride <= MwRxBase && MwArena <= 0x200000, "WAN layout");
+static_assert(MwTxBase + MwTxCount * MwTxStride <= 0x14000 &&
+              0x14000 + 0x4000 <= MwRxBase && MwArena <= 0x200000, "WAN layout");
 #endif
 
 struct MwRegister { unsigned offset, value; };
 
 static const struct MwRegister mwProducer[] = {
-    {8,0},{12,0},{16,0x44},{20,1},{32,0},{36,0},{52,0},{56,0},{60,4},{64,0}
+    {8,0},{12,0},{16,0x44},{20,1},{32,0},{36,0},{52,0},{56,0},{60,4},{64,QCOM_IPA_V55_WAN_TX_STATUS}
 };
 static const struct MwRegister mwConsumer[] = {
-    {8,0},{16,0x2800c4},{20,0xb},{24,0xff000000},{36,0},{44,0},{56,0},{64,0}
+    {8,0},{16,0x2800c4},{20,0xb},{24,0xff000000},{36,0},{44,0},{56,1},{64,0},
+    {QCOM_IPA_ENDP_INIT_PROD_CFG,QCOM_IPA_V55_TX_INSTANCE_DL}
 };
 /* AP WAN consumer uses generator 1 (1 ms) with 31 ms head-of-line timeout.
  * IPA v5.5 QTIME_TIMESTAMP_CFG (0x4ac): bits 7:0 are reserved RO=0 (DPL fields
@@ -52,6 +55,28 @@ static const struct MwRegister mwConsumer[] = {
 static const struct MwRegister mwHolb[] = {
     {0x2c, 0}, {0x30, (1u << 8) | 31u}, {0x2c, 1}, {0x2c, 1}
 };
+
+/* Compile-time register write counts matching mwOpen() -> mwProgram() so
+ * MarbleWdsOwner.inc::marbleTransport() can never drift from the tables. */
+#define QCOM_IPA_WAN_BASE_REG_COUNT \
+    ((unsigned)(sizeof(mwProducer) / sizeof(*mwProducer)) + \
+     (unsigned)(sizeof(mwConsumer) / sizeof(*mwConsumer)))
+#define QCOM_IPA_WAN_TIMERS_REG_COUNT \
+    (QCOM_IPA_WAN_BASE_REG_COUNT + (unsigned)(sizeof(mwHolb) / sizeof(*mwHolb)))
+
+static inline unsigned mwExpectedRegCount(int timers)
+{
+    return timers ? QCOM_IPA_WAN_TIMERS_REG_COUNT : QCOM_IPA_WAN_BASE_REG_COUNT;
+}
+
+static inline int mwTransportReady(const volatile uint32_t *wan, const volatile uint32_t *timers)
+{
+    if (!wan || !timers) return 0;
+    return wan[1] == 5u && !wan[2] &&
+           wan[3] == mwExpectedRegCount(timers[0] != 0u) &&
+           (!timers[0] || (timers[7] && timers[11])) &&
+           wan[7] == 2u && wan[8] == 2u;
+}
 
 static inline uint32_t mwDivider(uint32_t prior, int enable)
 {

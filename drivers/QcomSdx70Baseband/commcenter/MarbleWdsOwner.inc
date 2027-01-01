@@ -2,6 +2,7 @@
 // One ordinary bearer follows the modem-confirmed default subscription.
 // All session mutations are made by the MPSS worker under the bridge lock.
 #include "../ims/QcomModemWdsSession.h"
+#include "../ipa/QcomIpaWan.h"
 #include "MarbleWdsStats.h"
 extern "C" {
 extern volatile int32_t native_xigua_wds[32],native_radio_status[4][8],native_xigua_uim[11],native_xigua_nas[16];
@@ -17,9 +18,8 @@ static bool bb_cellular_has_time(uint32_t now,unsigned need) {
 }
 static bool marbleTransport(unsigned now) {
     return xigua_baseband_control_context_ready(bb_native_control,now) &&
-        cbd_format_ready(&bb_data) && native_xigua_wan[1]==5 && !native_xigua_wan[2] &&
-        native_xigua_wan[3]==(native_xigua_timers[0]?22u:18u) &&
-        (!native_xigua_timers[0] || (native_xigua_timers[7] && native_xigua_timers[11])) && native_xigua_wan[7]==2 && native_xigua_wan[8]==2;
+        cbd_format_ready(&bb_data) &&
+        mwTransportReady(native_xigua_wan,native_xigua_timers);
 }
 static bool marbleRegistered() {
     const auto *d=native_radio_status[0],*r=native_radio_status[2];

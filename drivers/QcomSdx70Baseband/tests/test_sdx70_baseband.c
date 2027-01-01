@@ -127,7 +127,7 @@ static void test_ipa_v55(void)
     CHECK(QCOM_IPA_V55_REG_BASE == 0x03f40000ull);
     CHECK(QCOM_IPA_V55_SHARED_BASE == 0x03f50000ull);
     CHECK(QCOM_IPA_V55_GSI_BASE == 0x03e04000ull);
-    CHECK(QCOM_IPA_V55_IMEM_ADDR == 0x14688000u && QCOM_IPA_V55_IMEM_SIZE == 0x2000u);
+    CHECK(QCOM_IPA_V55_IMEM_ADDR == 0x146a8000u && QCOM_IPA_V55_IMEM_SIZE == 0x2000u);
     CHECK(QCOM_IPA_V55_SMEM_BASE == 0x81d00000u && QCOM_IPA_V55_SMEM_ITEM == 497u && QCOM_IPA_V55_SMEM_SIZE == 0xb000u);
     CHECK(QCOM_IPA_V55_SID_AP == 0x04a0u && QCOM_IPA_V55_SID_UC == 0x04a2u);
     CHECK(QCOM_IPA_V55_MODEM_ROUTE_COUNT == 11u);
@@ -158,6 +158,8 @@ static void test_ipa_v55(void)
     CHECK(QcomGsiTypeIrq == 0x25080 && QcomGsiTypeIrqMsk == 0x25088);
     CHECK(QcomGsiChIrq == 0x25090 && QcomGsiChClear == 0x25098);
     CHECK(QcomGsiEvIrq == 0x2509c && QcomGsiEvClear == 0x250a4);
+    CHECK(QcomGsiIeobIrq == 0x250a8 && QcomGsiIeobIrqMsk == 0x250ac && QcomGsiIeobClear == 0x250b0);
+    CHECK(QcomGsiTypeIeob == (1u << 3) && QcomGsiEvModt == 32);
     CHECK(QcomGsiGlobIrq == 0x25200 && QcomGsiErrorLog == 0x25240);
     /* SM8550 apps_smmu context bank GIC INTID mapping (sm8550.dtsi) */
     CHECK(qcom_ipa_v55_smmu_cb_intid(0u) == 129u);
@@ -214,6 +216,42 @@ static void test_ipa_v55(void)
     CHECK(rings[2].channel == 11u && rings[2].endpoint == 2u  && rings[2].tx == 1u);
     CHECK(rings[3].channel == 1u  && rings[3].endpoint == 24u && rings[3].tx == 0u);
     CHECK(QCOM_IPA_V55_EP_MODEM_AP_RX == 22u && QCOM_IPA_V55_EP_WAN_RX == 24u);
+    CHECK(QCOM_IPA_V55_GSI_INTID == 464u && QCOM_IPA_REG_IRQ_STTS == 0xc008u);
+    CHECK(QCOM_IPA_ENDP_INIT_CTRL_STATUS == 0x68u && QCOM_IPA_ENDP_INIT_PROD_CFG == 0x6cu);
+    CHECK(QCOM_IPA_V55_TX_INSTANCE_UL == 0u && QCOM_IPA_V55_TX_INSTANCE_DL == 1u);
+    CHECK(QCOM_IPA_V55_WAN_TX_STATUS == 0x22du && MwRxFlags == 0x20200u);
+    CHECK(QCOM_IPA_WAN_BASE_REG_COUNT == 19u && QCOM_IPA_WAN_TIMERS_REG_COUNT == 23u);
+    CHECK(mwExpectedRegCount(0) == 19u && mwExpectedRegCount(1) == 23u);
+    {
+        volatile uint32_t wan[32], timers[12];
+        memset((void *)wan, 0, sizeof(wan));
+        memset((void *)timers, 0, sizeof(timers));
+        wan[1] = 5u; wan[7] = 2u; wan[8] = 2u;
+        timers[0] = 1u; timers[7] = 1u; timers[11] = 1u;
+        wan[3] = 22u;
+        CHECK(mwTransportReady(wan, timers) == 0);
+        wan[3] = 23u;
+        CHECK(mwTransportReady(wan, timers) == 1);
+        timers[0] = 0u; timers[7] = 0u; timers[11] = 0u;
+        wan[3] = 18u;
+        CHECK(mwTransportReady(wan, timers) == 0);
+        wan[3] = 19u;
+        CHECK(mwTransportReady(wan, timers) == 1);
+    }
+    {
+        unsigned found_status = 0u, found_rsrc = 0u, found_prod_cfg = 0u;
+        for (unsigned i = 0; i < sizeof(mwProducer) / sizeof(*mwProducer); ++i)
+            if (mwProducer[i].offset == 64u) {
+                CHECK(mwProducer[i].value == 0x22du); found_status++;
+            }
+        for (unsigned i = 0; i < sizeof(mwConsumer) / sizeof(*mwConsumer); ++i) {
+            if (mwConsumer[i].offset == 56u) { CHECK(mwConsumer[i].value == 1u); found_rsrc++; }
+            if (mwConsumer[i].offset == QCOM_IPA_ENDP_INIT_PROD_CFG) {
+                CHECK(mwConsumer[i].value == QCOM_IPA_V55_TX_INSTANCE_DL); found_prod_cfg++;
+            }
+        }
+        CHECK(found_status == 1u && found_rsrc == 1u && found_prod_cfg == 1u);
+    }
 
     /* IPA v5.5 INIT_DRIVER QMI message TLVs (cold boot omits TLV 0x18 is_ssr_bootup) */
     uint8_t qmi[256];
@@ -674,6 +712,7 @@ static void test_smmu_4k_sid_0x4a0(void)
     const uint64_t fuxi_pa = 0x8d4000000ull; /* 36-bit high DRAM on 12 GB SM8550 */
     CHECK(qcom_ipa_v55_ap_ranges(ranges, QCOM_IPA_V55_SID_AP, 36u, fuxi_pa, MwArena, 0x10000u, QCOM_IPA_V55_SMEM_SIZE) == 0);
     CHECK(ranges[0].iova == QCOM_IPA_V55_IMEM_ADDR && ranges[0].physical == QCOM_IPA_V55_IMEM_ADDR && ranges[0].bytes == 0x2000u);
+    CHECK(0x146a9080u >= ranges[0].iova && 0x146a9080u < ranges[0].iova + ranges[0].bytes);
     CHECK(ranges[1].iova == 0x20000000u && ranges[1].physical == fuxi_pa && ranges[1].bytes == MwArena);
     CHECK(ranges[2].iova == QCOM_IPA_V55_SMEM_BASE + 0x10000u && ranges[2].bytes == QCOM_IPA_V55_SMEM_SIZE);
 

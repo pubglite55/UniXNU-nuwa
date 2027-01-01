@@ -21,8 +21,12 @@ extern "C" {
 #define QCOM_IPA_V55_GSI_BASE        0x03e04000ull
 #define QCOM_IPA_V55_GSI_SIZE        0x000fc000ull
 
-/* IMEM & SMEM windows */
-#define QCOM_IPA_V55_IMEM_ADDR       0x14688000u
+/* IMEM & SMEM windows
+ * kalama-ipa.dtsi / kalamap-qcs.dtsi in the local Lineage devicetree tree list
+ * qcom,additional-mapping = <0x146A8000 0x146A8000 0x2000>; the mainline
+ * 0x14688000 value is off by 0x20000. Host-side record only; the nuwa DTBO
+ * was not decoded in this tree. */
+#define QCOM_IPA_V55_IMEM_ADDR       0x146a8000u
 #define QCOM_IPA_V55_IMEM_SIZE       0x00002000u
 #define QCOM_IPA_V55_SMEM_BASE       0x81d00000u
 #define QCOM_IPA_V55_SMEM_WINDOW     0x00200000u
@@ -38,6 +42,7 @@ extern "C" {
 /* GIC SPIs (SM8550) */
 #define QCOM_IPA_V55_SPI_IPA         654u
 #define QCOM_IPA_V55_SPI_GSI         432u
+#define QCOM_IPA_V55_GSI_INTID       (32u + QCOM_IPA_V55_SPI_GSI)
 
 /* IPA v5.5 routing / endpoint parameters */
 #define QCOM_IPA_V55_MODEM_ROUTE_COUNT  11u
@@ -77,6 +82,15 @@ extern "C" {
 #define QCOM_IPA_REG_DST_RSRC_BASE        0x0600u
 #define QCOM_IPA_REG_ENDP_BASE            0x1000u
 #define QCOM_IPA_REG_ENDP_STRIDE          0x0080u
+/* IPA v5.5 per-endpoint sub-offsets shifted +4 B from v5.0 */
+#define QCOM_IPA_ENDP_INIT_CTRL_STATUS    0x0068u
+#define QCOM_IPA_ENDP_INIT_PROD_CFG       0x006cu
+#define QCOM_IPA_V55_TX_INSTANCE_UL       0u
+#define QCOM_IPA_V55_TX_INSTANCE_DL       1u
+/* APPS_WAN_PROD (ep 2) ENDP_STATUS_n (+0x40): STATUS_EN=1 | STATUS_ENDP=22 | STATUS_PKT_SUPPRESS=1. */
+#define QCOM_IPA_V55_WAN_TX_STATUS        (1u | (QCOM_IPA_V55_EP_MODEM_AP_RX << 1) | (1u << 9))
+/* AP EE0 IPA_IRQ_STTS */
+#define QCOM_IPA_REG_IRQ_STTS             0x0000c008u
 
 /* SM8550 apps_smmu (0x15000000) context bank fault GIC INTID (32 + SPI).
  * Verified against torvalds/linux/arch/arm64/boot/dts/qcom/sm8550.dtsi:
@@ -225,6 +239,11 @@ enum {
     QcomGsiEvIrq      = 0x2509c,
     QcomGsiEvIrqMsk   = 0x250a0,
     QcomGsiEvClear    = 0x250a4,
+    QcomGsiIeobIrq    = 0x250a8,
+    QcomGsiIeobIrqMsk = 0x250ac,
+    QcomGsiIeobClear  = 0x250b0,
+    QcomGsiTypeIeob   = 1u << 3,
+    QcomGsiEvModt     = 32,
     QcomGsiGlobIrq    = 0x25200,
     QcomGsiErrorLog   = 0x25240
 };
