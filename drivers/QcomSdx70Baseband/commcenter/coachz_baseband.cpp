@@ -389,6 +389,17 @@ static void bb_pdp_note(uint32_t local_port, uint32_t cid, uint32_t channel, con
 extern "C" { volatile uint32_t native_xigua_voice_host[2][12]; }
 #include "MarbleVoiceBindings.inc"
 #include "MarblePdc.inc"
+#include "CommCenterAttachProfile.inc"
+static OSData *bb_chosen(const char *path, const char *key)
+{
+  IORegistryEntry *entry = IORegistryEntry::fromPath(path, gIODTPlane);
+  if (!entry) return nullptr;
+  OSData *value = OSDynamicCast(OSData, entry->getProperty(key));
+  if (value) value->retain();
+  entry->release();
+  return value;
+}
+#include "CommCenterUimRecovery.inc"
 static void bb_sim_request(const struct cbq_result &r, const uint8_t *sdu);
 
 // A request for the modem, with the data port named as this modem has it.
@@ -402,6 +413,7 @@ static void bb_to_modem(const struct cbq_result &r, const uint8_t *sdu)
     if (n) bb_push(r.channel ? CBH_QMUX2 : CBH_QMUX1,bb_out,n);
     return;
   }
+  if (bb_attach_answer(r, sdu)) return;
   if (mdHost(r,sdu) || marbleNasHost(r, sdu)) return;
   if (r.service == CBD_SVC_WDS) bb_pdp_note(r.local_port, r.cid, r.channel, sdu, r.len);
   if (r.service == CBE_SVC_UIM && bb_esim.route_failed) {
@@ -427,7 +439,9 @@ static void bb_to_modem(const struct cbq_result &r, const uint8_t *sdu)
   const struct cbd_fix f = cbd_endpoint_fix(r.service, sdu, r.len, bb_fix, sizeof bb_fix);
   if (!f.len) {
     if (bb_queue_tx(r.local_port, r.node, r.port, sdu, r.len)) {
+      bb_attach_record_request(r, sdu);
       bb_sim_request(r, sdu);
+      bb_uim_recovery_request(r, sdu);
       bb_voice_bind_sent(r, sdu, sdu);
     }
     return;
@@ -459,6 +473,7 @@ static void bb_esim_step(void)
       const cbq_result request = {CBQ_TO_MODEM, held.len, held.node, held.port, held.local_port,
                                   client.channel, client.service, client.cid};
       bb_sim_request(request, held.data);
+      bb_uim_recovery_request(request, held.data);
       bb_pending_add(held);
     } else IOFreeData(held.data, held.len);
     bb_uim_head = (bb_uim_head + 1) % BB_TX; bb_uim_count--;
@@ -1612,12 +1627,15 @@ extern "C" void coachz_baseband_del_server(uint32_t service, uint32_t node, uint
   if (service==0x24 || service==CBD_SVC_UIM) mpClear();
   if (service == CBD_SVC_UIM) {
     const auto *server=cbq_server_find(&bb_qmux, service);
-    if (server && server->node==node && server->port==port) mcUimGone();
+    if (server && server->node==node && server->port==port) { bb_uim_recovery_reset(); mcUimGone(); }
   }
   marbleNasServiceGone(service, node, port);
   cbq_server_del(&bb_qmux, service, node, port);
   if (service==CBD_SVC_DPM || service==CBD_SVC_WDA) marble_data_retire();
-  if (service == CBD_SVC_WDS) bzero(bb_pdp_clients, sizeof bb_pdp_clients);
+  if (service == CBD_SVC_WDS) {
+    bb_attach_peer_removed(node, port);
+    bzero(bb_pdp_clients, sizeof bb_pdp_clients);
+  }
   IOLockUnlock(bb_lock);
 }
 
@@ -1636,7 +1654,8 @@ extern "C" int coachz_baseband_qrtr(uint32_t dst_port, uint32_t src_node, uint32
   const struct cbq_result r = cbq_from_modem(&bb_qmux, dst_port, src_node, static_cast<const uint8_t *>(body), size, bb_out, BB_FRAME_MAX);
   if (r.kind == CBQ_TO_HOST && r.channel == CBQ_INTERNAL) {
     bb_trace("int-rx", 0, r.service, r.cid, static_cast<const uint8_t *>(body), size);
-    if (mcReadReply(r,src_node,src_port,static_cast<const uint8_t *>(body),size) ||
+    if (bb_uim_recovery_reply(r,src_node,src_port,static_cast<const uint8_t *>(body),size) ||
+        mcReadReply(r,src_node,src_port,static_cast<const uint8_t *>(body),size) ||
         mdReply(r,src_port,static_cast<const uint8_t *>(body),size) ||
         maReply(r,static_cast<const uint8_t *>(body),size) ||
         bb_nas_state_reply(r,src_node,src_port,static_cast<const uint8_t *>(body),size) ||
@@ -1652,7 +1671,11 @@ extern "C" int coachz_baseband_qrtr(uint32_t dst_port, uint32_t src_node, uint32
       marble_data_answer(r.service,static_cast<const uint8_t *>(body),size);
     }
   } else if (r.kind == CBQ_TO_HOST) {
-    if (r.service == CBD_SVC_WDS) bb_pdp_note(dst_port, r.cid, r.channel, static_cast<const uint8_t *>(body), size);
+    if (r.service == CBD_SVC_WDS) {
+      bb_pdp_note(dst_port, r.cid, r.channel, static_cast<const uint8_t *>(body), size);
+      bb_attach_observe(r, src_port, static_cast<const uint8_t *>(body), size);
+    }
+    bb_uim_recovery_observe(r,src_node,src_port,static_cast<const uint8_t *>(body),size);
     mdObserve(r,src_port,static_cast<const uint8_t *>(body),size);
     mpObserve(r,src_port,static_cast<const uint8_t *>(body),size);
     bb_voice_status_reply(r,src_node,src_port,bb_out+CBQ_HDR,size);
@@ -1671,6 +1694,7 @@ extern "C" int coachz_baseband_qrtr(uint32_t dst_port, uint32_t src_node, uint32
     const uint8_t *view=fixed?bb_fix:sdu;
     uint32_t bytes=fixed?fixed:size;
     if (r.service==CBE_SVC_UIM) {
+      if (!bb_esim.freeze && !bb_esim.route_failed) bb_uim_recovery_card(view, bytes);
       const uint32_t out=mcUsimView(view,bytes,bb_csim_fix,sizeof bb_csim_fix);
       if (out) { view=bb_csim_fix; bytes=out; }
     }
@@ -1698,6 +1722,7 @@ extern "C" void coachz_baseband_poll(void)
   const unsigned boot_message=maBootEvent(bb_native_boot_event());
   IOService *reset_service=bb_baseband_service;
   bb_esim_step();
+  if (!bb_esim.freeze && !bb_esim.route_failed) bb_uim_recovery_poll();
   // Drain the old modem lifetimes before submitting replacement client DATA.
   while (bb_del_client && r < 16 && (port = cbq_next_release(&bb_qmux))) released[r++] = port;
   while (!r && bb_tx_count && n < 16) {

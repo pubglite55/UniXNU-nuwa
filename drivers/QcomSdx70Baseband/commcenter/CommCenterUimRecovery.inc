@@ -1,11 +1,12 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
 /* Dual-slot UIM GW provisioning recovery after CommCenter's UIM 0x6e transition request. */
+#include "MarbleReinsertPolicy.h"
 namespace {
 constexpr unsigned kUimTransitionRequest = 0x6e;
-constexpr unsigned kUimChangeProvisioning = 0x38;
+constexpr unsigned kUimChangeProvisioning = MR_UIM_CHANGE_PROVISIONING;
 constexpr uint32_t kUimRecoveryWindowMs = 8000;
 constexpr uint32_t kUimRecoverySettleMs = 400;
-constexpr uint32_t kUimRecoveryReplyMs = 4000;
+constexpr uint32_t kUimRecoveryReplyMs = MR_REPLY_TIMEOUT_MS;
 
 struct UsimSlotBinding {
     const uint8_t *aid;
@@ -31,7 +32,7 @@ static bool bb_uim_decode_dual(const uint8_t *p, unsigned n, UsimSlotBinding out
         const unsigned count = p[at++];
         if (count > 5 || n - at < 2u * count) return false;
         for (unsigned i = 0; i < count; ++i, at += 2) {
-            const uint16_t index = (uint16_t)xbs_u16(p + at);
+            const uint16_t index = cbd_rd16(p + at);
             if (family == 0 && i < 2) gw[i] = index;
         }
     }
@@ -54,7 +55,8 @@ static bool bb_uim_decode_dual(const uint8_t *p, unsigned n, UsimSlotBinding out
             const uint8_t app_state = p[at + 1];
             const unsigned aid_bytes = p[at + 6];
             if (aid_bytes > 32 || n - at < 14u + aid_bytes) return false;
-            if (s < 2 && state == 1 && app_type == 2 && aid_bytes > 0) {
+            if (s < 2 && state == 1 && app_type == 2 && aid_bytes >= 5 &&
+                mr_pin_safe(p[at + 8 + aid_bytes])) {
                 const bool bound_here = gw[s] == ((s << 8) | app);
                 if (bound_here && app_state == 7) {
                     out[s].aid = p + at + 7;
@@ -79,6 +81,7 @@ static bool bb_uim_decode_dual(const uint8_t *p, unsigned n, UsimSlotBinding out
 }
 
 /* Fallback card_state parser for legacy TLV 0x10 when extended TLV is absent. */
+__attribute__((unused))
 static bool bb_uim_extract_card_states(const uint8_t *sdu, unsigned n, uint8_t states[2], unsigned *count_out)
 {
     states[0] = states[1] = 0;
@@ -123,6 +126,13 @@ struct UimSlotRecovery {
     bool attempted, recovered;
 };
 
+static unsigned bb_uim_recovery_encode(unsigned sim_index, const UimSlotRecovery &st, uint8_t *request)
+{
+    return mr_encode_change_provisioning(uint16_t(0x8f00u + sim_index), sim_index,
+                                         st.aid, st.aid_bytes, request);
+}
+
+#ifndef QCOM_UIM_RECOVERY_HOST_PURE
 struct UimRecovery {
     UimSlotRecovery sim[2];
     uint32_t reset_at, reset_local, node, port, deadline;
@@ -137,14 +147,11 @@ static bool bb_uim_recovery_enabled()
 {
     static int selected = -1;
     if (selected >= 0) return selected != 0;
-    DTEntry chosen;
-    const void *property = nullptr;
-    unsigned size = 0;
-    uint32_t flag = 0;
-    if (SecureDTLookupEntry(nullptr, "/chosen", &chosen) == kSuccess &&
-        SecureDTGetProperty(chosen, "xigua-uim-reprovision", &property, &size) == kSuccess &&
-        property && size == sizeof flag)
-        memcpy(&flag, property, sizeof flag);
+    uint32_t flag = 0; // nuwa: explicit board opt-in; never switch slots on discovery.
+    OSData *value = bb_chosen("/chosen", "xigua-uim-reprovision");
+    if (value && value->getLength() == sizeof flag)
+        memcpy(&flag, value->getBytesNoCopy(), sizeof flag);
+    OSSafeReleaseNULL(value);
     selected = flag == 1;
     return selected != 0;
 }
@@ -152,6 +159,9 @@ static bool bb_uim_recovery_enabled()
 static void bb_uim_recovery_card(const uint8_t *sdu, unsigned n)
 {
     if (!bb_uim_recovery_enabled()) return;
+    if (!sdu || n < 7 || !cbd_sdu_ok(sdu, n)) return;
+    const unsigned msg = cbd_rd16(sdu + 3);
+    if (!((sdu[0] == 2 && msg == 0x2f) || (sdu[0] == 4 && msg == 0x32))) return;
     auto &r = bb_uim_recovery;
     unsigned bytes = 0;
     const auto *extended = cbd_find(sdu, n, sdu[0] == 2 ? 0x13 : 0x12, &bytes);
@@ -180,6 +190,10 @@ static void bb_uim_recovery_card(const uint8_t *sdu, unsigned n)
                 memcpy(st.aid, card.aid, card.aid_bytes);
                 st.aid_bytes = (uint8_t)card.aid_bytes;
             }
+        } else if (!card.unbound || card.aid_bytes != st.aid_bytes ||
+                   memcmp(st.aid, card.aid, card.aid_bytes)) {
+            // The latest status supersedes a pending restore, including PIN/PUK or a different USIM.
+            st = {};
         } else if (card.unbound && r.reset_at && now - r.reset_at <= kUimRecoveryWindowMs &&
                    !st.unbound_at && !st.recovered &&
                    st.aid_bytes && card.aid_bytes == st.aid_bytes &&
@@ -197,7 +211,7 @@ static void bb_uim_recovery_request(const cbq_result &wire, const uint8_t *sdu)
         cbd_rd16(sdu + 3) != kUimTransitionRequest || !cbd_sdu_ok(sdu, wire.len)) return;
     if (!r.sim[0].aid_bytes && !r.sim[1].aid_bytes) return;
     const uint32_t now = bb_now_ms();
-    if (r.reset_at && now - r.reset_at <= kUimRecoveryWindowMs) return;
+    if (r.client_slot >= 0 || (r.reset_at && now - r.reset_at <= kUimRecoveryWindowMs)) return;
     r.reset_at = now;
     r.reset_local = wire.local_port;
     r.reset_transaction = cbd_rd16(sdu + 1);
@@ -223,18 +237,11 @@ static void bb_uim_recovery_observe(const cbq_result &wire, unsigned source_node
     r.reset_accepted = cbd_error(sdu, n) == 0;
 }
 
-static unsigned bb_uim_recovery_encode(unsigned sim_index, const UimSlotRecovery &st, uint8_t *request)
+static void bb_uim_recovery_reset()
 {
-    const uint8_t session_type = sim_index == 0 ? 0u : 2u; /* 0 = Primary GW, 2 = Secondary GW */
-    const uint8_t slot_id = uint8_t(sim_index + 1u);       /* 1-based physical slot */
-    const uint8_t txn_lo = uint8_t(sim_index);
-    const uint8_t header[] = {
-        0, txn_lo, 0x8f, uint8_t(kUimChangeProvisioning), 0, uint8_t(10 + st.aid_bytes), 0,
-        1, 2, 0, session_type, 1, 0x10, uint8_t(2 + st.aid_bytes), 0, slot_id, st.aid_bytes,
-    };
-    memcpy(request, header, sizeof header);
-    memcpy(request + sizeof header, st.aid, st.aid_bytes);
-    return sizeof header + st.aid_bytes;
+    if (bb_uim_recovery.client_slot >= 0)
+        cbq_client_free(&bb_qmux, unsigned(bb_uim_recovery.client_slot));
+    bb_uim_recovery = UimRecovery{};
 }
 
 static void bb_uim_recovery_poll()
@@ -250,7 +257,8 @@ static void bb_uim_recovery_poll()
         }
         return;
     }
-    if (!r.reset_accepted || now - r.reset_at > kUimRecoveryWindowMs) return;
+    if (now - r.reset_at > kUimRecoveryWindowMs) { r.reset_at = 0; return; }
+    if (!r.reset_accepted) return;
     const auto *peer = cbq_server_find(&bb_qmux, CBE_SVC_UIM);
     if (!peer || peer->node != r.node || peer->port != r.port) return;
     for (unsigned s = 0; s < 2; ++s) {
@@ -260,10 +268,10 @@ static void bb_uim_recovery_poll()
             continue;
         const int client = cbq_client_alloc(&bb_qmux, CBQ_INTERNAL, CBE_SVC_UIM);
         if (client < 0) return;
-        uint8_t request[49];
+        uint8_t request[MR_REQ_MAX_LEN];
         const unsigned bytes = bb_uim_recovery_encode(s, st, request);
         st.attempted = true;
-        if (!bb_queue_tx(CBQ_PORT_BASE + unsigned(client), r.node, r.port, request, bytes)) {
+        if (!bytes || !bb_queue_tx(CBQ_PORT_BASE + unsigned(client), r.node, r.port, request, bytes)) {
             cbq_client_free(&bb_qmux, unsigned(client));
             printf("XIGUA UIM: slot=%u GW reprovisioning queue refused\n", s + 1u);
             return;
@@ -283,13 +291,14 @@ static bool bb_uim_recovery_reply(const cbq_result &wire, unsigned source_node, 
     if (r.client_slot < 0 || wire.local_port != CBQ_PORT_BASE + unsigned(r.client_slot)) return false;
     const uint16_t expected_txn = uint16_t(0x8f00u + r.inflight_sim);
     if (wire.service != CBE_SVC_UIM || source_node != r.node || source_port != r.port ||
-        n != 14 || sdu[0] != 2 || cbd_rd16(sdu + 3) != kUimChangeProvisioning ||
-        cbd_rd16(sdu + 1) != expected_txn || !cbd_sdu_ok(sdu, n))
+        !sdu || n < 14 || !cbd_sdu_ok(sdu, n))
         return true;
-    const unsigned error = cbd_error(sdu, n);
+    const int error = mr_decode_change_provisioning_reply(expected_txn, sdu, n);
+    if (error < 0) return true;
     cbq_client_free(&bb_qmux, unsigned(r.client_slot));
     r.client_slot = -1;
-    printf("XIGUA UIM: slot=%u GW provisioning response error=%u\n", r.inflight_sim + 1u, error);
+    printf("XIGUA UIM: slot=%u GW provisioning response error=%d\n", r.inflight_sim + 1u, error);
     return true;
 }
+#endif /* QCOM_UIM_RECOVERY_HOST_PURE */
 }

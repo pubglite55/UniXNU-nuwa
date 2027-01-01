@@ -1,6 +1,10 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
 /* One IPv4 bearer on the existing bridge and packet interface. */
 namespace {
+#ifndef QCOM_WDS_SET_ATTACH_PROFILE_DEFINED
+#define QCOM_WDS_SET_ATTACH_PROFILE_DEFINED 1
+constexpr uint16_t kWdsSetAttachProfile = 0x00c8;
+#endif
 constexpr uint32_t kRatRetryDelayMs=3000;
 constexpr unsigned kRatRetryLimit=2;
 constexpr unsigned kQmiCallFailed=14;
@@ -18,6 +22,7 @@ struct EmbeddedBearer {
 EmbeddedBearer bb_embedded;
 void bb_embedded_withdraw_ifnet();
 bool bb_embedded_active();
+bool bb_attach_before_bearer(uint32_t now);
 bool bb_embedded_selected() { return native_xigua_wds[0]!=0; }
 
 bool bb_embedded_host_allowed(uint32_t service,const uint8_t *sdu,unsigned bytes)
@@ -26,7 +31,8 @@ bool bb_embedded_host_allowed(uint32_t service,const uint8_t *sdu,unsigned bytes
     switch(cbd_rd16(sdu+3)){
     case 0x01: case 0x03: case 0x22: case 0x2a: case 0x2b: case QmWdsSettings:
     case 0x30: case 0x37: case QmWdsFamily: case 0x85: case 0x91:
-    case QmWdsBindMux: case QmWdsBindSubscription: case QmWdsGetSubscription: case 0xcd:
+    case QmWdsBindMux: case QmWdsBindSubscription: case QmWdsGetSubscription:
+    case kWdsSetAttachProfile: case 0xcd:
     case 0x555b: case 0x5564:
         return true;
     default:
@@ -82,7 +88,7 @@ void bb_embedded_poll()
         if(!bb_nr_ready())return;
 #endif
         if(!peer||!bb_embedded.admitted||!bb_embedded.epoch||
-           !marbleCanStart())return;
+           !bb_attach_before_bearer(now)||!marbleCanStart())return;
         int slot=cbq_client_alloc(&bb_qmux,CBQ_INTERNAL,CBD_SVC_WDS);
         if(slot<0){bb_embedded.error=ENOSPC;bb_embedded.closed=true;return;}
         QmWdsConfig config={};
