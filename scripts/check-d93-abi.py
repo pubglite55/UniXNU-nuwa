@@ -15,6 +15,7 @@ PROFILE = SCRIPTS.parent / 'os-profiles/ios-18.6.2-22G100-d93ap/profile.toml'
 GPU = 'data/ioaccelerator-base-abi'
 TABLES = {'legacy-display': 368, 'hid-device': 207, 'hid-event': 220,
           'usb-xdci': 273, 'usb-xhci': 308, GPU: 168}
+SYMBOLS = 'fileset-22G100-d93ap-symbols.json'
 
 
 def require(ok, message):
@@ -71,6 +72,34 @@ def check_table(name, record, image, fixups, kernel, gpu):
             require((target, diversity) == (int(va, 16), int(original, 16)), f'{name} slot {i}: target or diversity')
 
 
+def check_fileset_symbols(image, image_cls):
+    kernel = image_cls(image.data, image.entries['com.apple.kernel'][1])
+    seg = next(s for s in kernel.segments if s['name'] == '__TEXT_EXEC')
+    lo, hi = seg['va'], seg['va'] + seg['filesize']
+    starts = sorted(a for a in set(kernel.function_starts()) if lo <= a < hi)
+    ends = {a: (starts[i + 1] if i + 1 < len(starts) else hi) for i, a in enumerate(starts)}
+    record = json.loads((SCRIPTS / SYMBOLS).read_bytes())
+    require(record['inputs'] == {'kernelcache_sha256': D93_PIN, 'entry': 'com.apple.kernel'},
+            'fileset symbol pin')
+    require(record.get('data') == [] and record.get('sites') == [],
+            'partial symbol fixture must not invent data or sites')
+    addresses, symbols = set(), set()
+    for entry in record['functions']:
+        va = int(entry['original'], 16)
+        symbol = entry['native_symbol']
+        require(va not in addresses and symbol not in symbols,
+                f'fileset symbol {symbol}: duplicate address or symbol')
+        addresses.add(va)
+        symbols.add(symbol)
+        require(va in ends, f'fileset symbol {symbol}: not a function start')
+        size = ends[va] - va
+        require(size == entry['original_size'], f'fileset symbol {symbol}: size differs')
+        require(hashlib.sha256(kernel.read(va, size)).hexdigest() == entry['original_sha256'],
+                f'fileset symbol {symbol}: bytes differ')
+        require(bool(entry.get('evidence')), f'fileset symbol {symbol}: missing evidence')
+    return len(record['functions'])
+
+
 def check(raw, image_cls):
     require(hashlib.sha256(raw).hexdigest() == D93_PIN, 'wrong D93AP decoded kernelcache')
     profile = load_profile('22G100', PROFILE)
@@ -87,8 +116,10 @@ def check(raw, image_cls):
     require(records['usb-xhci']['kernel_text'] == list(map(hex, kernel)), 'wrong XHCI kernel range')
     require(records['usb-xdci']['pure_virtual_target'] == display['pure_target'], 'pure virtual target mismatch')
     check_callers(image, display, family)
+    fileset_functions = check_fileset_symbols(image, image_cls)
     return dict(status='static-only', kernelcache_sha256=D93_PIN, slots=TABLES,
-                total=sum(TABLES.values()), target_link_verified=False, runtime_verified=False)
+                total=sum(TABLES.values()), fileset_functions=fileset_functions,
+                target_link_verified=False, runtime_verified=False)
 
 
 def main():

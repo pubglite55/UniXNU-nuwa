@@ -19,7 +19,7 @@ and to everyone whose work this port builds on, including the BC1.2 CDP
 work in wh1stl3/UniXNU-nuwa that `package/NuwaUsbHotplugCore.h` was
 ported from (attribution retained in that file's header).
 
-## Files (289)
+## Files (290)
 
 - `.github/CODEOWNERS`
 - `.github/ISSUE_TEMPLATE/bug_report.yml`
@@ -249,6 +249,7 @@ ported from (attribution retained in that file's header).
 - `scripts/extract-fp-engines.py`
 - `scripts/extract-ios18-abi.py`
 - `scripts/fileset-22G100-d64ap-symbols.json`
+- `scripts/fileset-22G100-d93ap-symbols.json`
 - `scripts/fileset-24A446-d94ap-symbols.json`
 - `scripts/hid-device-22G100-d64ap.json`
 - `scripts/hid-device-22G100-d93ap.json`

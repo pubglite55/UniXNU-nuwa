@@ -444,6 +444,7 @@ workflows:
                 python3 scripts/test-rust-pac-rewrite.py
                 cp ../device/scripts/fileset-24A446-d94ap-symbols.json kits/XnuPrelink/fixtures/
                 cp ../device/scripts/fileset-22G100-d64ap-symbols.json kits/XnuPrelink/fixtures/
+                cp ../device/scripts/fileset-22G100-d93ap-symbols.json kits/XnuPrelink/fixtures/
                 for p in ../device/patches/xnuprelink/*.patch; do
                   [ -e "$p" ] || continue
                   echo "apply XnuPrelink $p"

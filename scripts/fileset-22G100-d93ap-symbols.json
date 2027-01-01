@@ -1,0 +1,521 @@
+{
+ "inputs": {
+  "kernelcache_sha256": "f9be85ea9e2e6d802e767067037b1504e15460aa0d0b777b932559f0be7c59fa",
+  "entry": "com.apple.kernel"
+ },
+ "functions": [
+  {
+   "original": "0xfffffff0081439e4",
+   "original_size": 104,
+   "original_sha256": "95cf8849b1efbdf3bd1b17f3e1b555c61c30a8f2399204cd535dc1c8d6d8fedc",
+   "native_symbol": "_kdp_register_callout",
+   "evidence": "D64AP reviewed entry 0xfffffff007f0de44 (104 B) uniquely matched in D93AP com.apple.kernel __TEXT_EXEC at 0xfffffff0081439e4 by masked 16-instruction window search (same function size and start); D93AP original bytes pinned."
+  },
+  {
+   "original": "0xfffffff0081a1be4",
+   "original_size": 784,
+   "original_sha256": "5beb96a93690824be5df764580d27096e3626c93e9fbba956f89e79711db6b45",
+   "native_symbol": "_sched_disable_acc_rail",
+   "evidence": "D64AP reviewed entry 0xfffffff007f44cd4 (784 B) uniquely matched in D93AP com.apple.kernel __TEXT_EXEC at 0xfffffff0081a1be4 by masked 16-instruction window search (same function size and start); D93AP original bytes pinned."
+  },
+  {
+   "original": "0xfffffff0081a6f14",
+   "original_size": 44,
+   "original_sha256": "e998cbcaf691a3974cc26f134af4d67a7f8e209cc3698a28f99ac54ebe52c5c5",
+   "native_symbol": "_smr_hash_init_empty",
+   "evidence": "D64AP reviewed entry 0xfffffff007f4a178 (44 B) uniquely matched in D93AP com.apple.kernel __TEXT_EXEC at 0xfffffff0081a6f14 by masked 16-instruction window search (same function size and start); D93AP original bytes pinned."
+  },
+  {
+   "original": "0xfffffff0081e6cec",
+   "original_size": 124,
+   "original_sha256": "d41e3f8958c12476c7f5d380123e335e5e9acfaea3cebe727f75c72bc3b60f84",
+   "native_symbol": "_zone_require_ro",
+   "evidence": "D64AP reviewed entry 0xfffffff007f88bfc (124 B) uniquely matched in D93AP com.apple.kernel __TEXT_EXEC at 0xfffffff0081e6cec by masked 16-instruction window search (same function size and start); D93AP original bytes pinned."
+  },
+  {
+   "original": "0xfffffff0081ea4c4",
+   "original_size": 44,
+   "original_sha256": "847cc0a5a040b3bdf7382a8f9e7481e846a1b04f890f7e71bd7720834cf94d12",
+   "native_symbol": "_get_task_map",
+   "evidence": "D64AP reviewed entry 0xfffffff007f8c3d4 (44 B) uniquely matched in D93AP com.apple.kernel __TEXT_EXEC at 0xfffffff0081ea4c4 by masked 16-instruction window search (same function size and start); D93AP original bytes pinned."
+  },
+  {
+   "original": "0xfffffff0082b4b84",
+   "original_size": 56,
+   "original_sha256": "8f9dea6ab67998eeb37603b9ab95b3998ce6ad4c077c0535b5a89f33970f4ec9",
+   "native_symbol": "_pmap_claim_reserved_ppl_page",
+   "evidence": "D64AP reviewed entry 0xfffffff008055ef4 (56 B) uniquely matched in D93AP com.apple.kernel __TEXT_EXEC at 0xfffffff0082b4b84 by masked 16-instruction window search (same function size and start); D93AP original bytes pinned."
+  },
+  {
+   "original": "0xfffffff0082b4bbc",
+   "original_size": 56,
+   "original_sha256": "6d6095b39eb8af5433ff2f8200bbfd384275aa958ef11d0e5b59f1cdbb45a2c2",
+   "native_symbol": "_pmap_free_reserved_ppl_page",
+   "evidence": "D64AP reviewed entry 0xfffffff008055f2c (56 B) uniquely matched in D93AP com.apple.kernel __TEXT_EXEC at 0xfffffff0082b4bbc by masked 16-instruction window search (same function size and start); D93AP original bytes pinned."
+  },
+  {
+   "original": "0xfffffff0082bcfcc",
+   "original_size": 16,
+   "original_sha256": "e8fc4d70d39b812b71033a2b5c3482c312925636a422082de75fde7ba1f8544a",
+   "native_symbol": "_ml_get_wake_timebase",
+   "evidence": "D64AP reviewed entry 0xfffffff00805e1d4 (16 B) uniquely matched in D93AP com.apple.kernel __TEXT_EXEC at 0xfffffff0082bcfcc by masked 16-instruction window search (same function size and start); D93AP original bytes pinned."
+  },
+  {
+   "original": "0xfffffff0082c41e0",
+   "original_size": 60,
+   "original_sha256": "b2abba24172aa23b5c8b4a6573d9aa3f23a7a0a65a3328d891d0ff84d882bac8",
+   "native_symbol": "_ml_cpu_signal",
+   "evidence": "D64AP reviewed entry 0xfffffff00806546c (60 B) uniquely matched in D93AP com.apple.kernel __TEXT_EXEC at 0xfffffff0082c41e0 by masked 16-instruction window search (same function size and start); D93AP original bytes pinned."
+  },
+  {
+   "original": "0xfffffff0082c57f4",
+   "original_size": 20,
+   "original_sha256": "8628795ab2899ce4051ed5d2f5dded2199922e0fedd3882971c875bf5f1dff5d",
+   "native_symbol": "_ml_get_cpu_count",
+   "evidence": "D64AP reviewed entry 0xfffffff008066a54 (20 B) uniquely matched in D93AP com.apple.kernel __TEXT_EXEC at 0xfffffff0082c57f4 by masked 16-instruction window search (same function size and start); D93AP original bytes pinned."
+  },
+  {
+   "original": "0xfffffff0082c5808",
+   "original_size": 24,
+   "original_sha256": "03a29f6e0aac0150ac40c70a3b81c3a0e4e07a7bab9162ad8d00c36580b15c27",
+   "native_symbol": "_ml_get_boot_cpu_number",
+   "evidence": "D64AP reviewed entry 0xfffffff008066a68 (24 B) uniquely matched in D93AP com.apple.kernel __TEXT_EXEC at 0xfffffff0082c5808 by masked 16-instruction window search (same function size and start); D93AP original bytes pinned."
+  },
+  {
+   "original": "0xfffffff0082c5820",
+   "original_size": 72,
+   "original_sha256": "ae461ed3809ec20f521125239dd52d768290a7eeea9a116fc9c81ad0d69d2069",
+   "native_symbol": "_ml_get_cpu_number",
+   "evidence": "D64AP reviewed entry 0xfffffff008066a80 (72 B) uniquely matched in D93AP com.apple.kernel __TEXT_EXEC at 0xfffffff0082c5820 by masked 16-instruction window search (same function size and start); D93AP original bytes pinned."
+  },
+  {
+   "original": "0xfffffff0082c5868",
+   "original_size": 100,
+   "original_sha256": "099eeef4cde23efe899100193f4e48cfcc9f575c0f8d1fd132dc81edd9226274",
+   "native_symbol": "_ml_get_cluster_number",
+   "evidence": "D64AP reviewed entry 0xfffffff008066ac8 (100 B) uniquely matched in D93AP com.apple.kernel __TEXT_EXEC at 0xfffffff0082c5868 by masked 16-instruction window search (same function size and start); D93AP original bytes pinned."
+  },
+  {
+   "original": "0xfffffff0082c58cc",
+   "original_size": 72,
+   "original_sha256": "3a32e3583f55f8b80aaadefed1a8c581dcffc47ccff03881d6760f611d745430",
+   "native_symbol": "_ml_get_cpu_number_local",
+   "evidence": "D64AP reviewed entry 0xfffffff008066b2c (72 B) uniquely matched in D93AP com.apple.kernel __TEXT_EXEC at 0xfffffff0082c58cc by masked 16-instruction window search (same function size and start); D93AP original bytes pinned."
+  },
+  {
+   "original": "0xfffffff0082c5914",
+   "original_size": 104,
+   "original_sha256": "27b82c14237ba46666f9fe56f7b6adb8ee007452b5841bdfb64db9512dcc7bcf",
+   "native_symbol": "_ml_get_cluster_number_local",
+   "evidence": "D64AP reviewed entry 0xfffffff008066b74 (104 B) uniquely matched in D93AP com.apple.kernel __TEXT_EXEC at 0xfffffff0082c5914 by masked 16-instruction window search (same function size and start); D93AP original bytes pinned."
+  },
+  {
+   "original": "0xfffffff0082c597c",
+   "original_size": 20,
+   "original_sha256": "5516b43aba0688c3439f4d01445f8ef5dcf927e12a356b6d54d69fa9ffbcdca0",
+   "native_symbol": "_ml_get_max_cpu_number",
+   "evidence": "D64AP reviewed entry 0xfffffff008066bdc (20 B) uniquely matched in D93AP com.apple.kernel __TEXT_EXEC at 0xfffffff0082c597c by masked 16-instruction window search (same function size and start); D93AP original bytes pinned."
+  },
+  {
+   "original": "0xfffffff0082e586c",
+   "original_size": 56,
+   "original_sha256": "ad377784f3bf4555a871b06d9bc3d0775431411d9b5e0f1c48900482c6fb8bc8",
+   "native_symbol": "_crc32",
+   "evidence": "D64AP reviewed entry 0xfffffff008082ea4 (56 B) uniquely matched in D93AP com.apple.kernel __TEXT_EXEC at 0xfffffff0082e586c by masked 16-instruction window search (same function size and start); D93AP original bytes pinned."
+  },
+  {
+   "original": "0xfffffff0082e5920",
+   "original_size": 84,
+   "original_sha256": "cb1b402d1678c1e4c949753cccf6374d30b91d1d628589968af180845c3f0ddc",
+   "native_symbol": "_strsep",
+   "evidence": "D64AP reviewed entry 0xfffffff008082f58 (84 B) uniquely matched in D93AP com.apple.kernel __TEXT_EXEC at 0xfffffff0082e5920 by masked 16-instruction window search (same function size and start); D93AP original bytes pinned."
+  },
+  {
+   "original": "0xfffffff0082e5974",
+   "original_size": 56,
+   "original_sha256": "d89cde705609f351b93bb89af3746b8603f44c4aeab72cd0f608b5dd92c8c53b",
+   "native_symbol": "_memchr",
+   "evidence": "D64AP reviewed entry 0xfffffff008082fac (56 B) uniquely matched in D93AP com.apple.kernel __TEXT_EXEC at 0xfffffff0082e5974 by masked 16-instruction window search (same function size and start); D93AP original bytes pinned."
+  },
+  {
+   "original": "0xfffffff0082fa84c",
+   "original_size": 120,
+   "original_sha256": "7da45cf26c966a8332a64fd985c76ba2d44a6312aea0608b11197a3d94954083",
+   "native_symbol": "_cluster_max_io_size",
+   "evidence": "D64AP reviewed entry 0xfffffff008097e84 (120 B) uniquely matched in D93AP com.apple.kernel __TEXT_EXEC at 0xfffffff0082fa84c by masked 16-instruction window search (same function size and start); D93AP original bytes pinned."
+  },
+  {
+   "original": "0xfffffff00830f79c",
+   "original_size": 92,
+   "original_sha256": "4a3f3cc6e4484e0e4ae93704c4f517d69d3c3ec6f1ecd714ec3ea67dc9fd4382",
+   "native_symbol": "_vnode_hasdirtyblks",
+   "evidence": "D64AP reviewed entry 0xfffffff0080acdd0 (92 B) uniquely matched in D93AP com.apple.kernel __TEXT_EXEC at 0xfffffff00830f79c by masked 16-instruction window search (same function size and start); D93AP original bytes pinned."
+  },
+  {
+   "original": "0xfffffff00833aee8",
+   "original_size": 76,
+   "original_sha256": "b2413fc4022d1618c232598d4ba50b4ef0db28f8a657316fddc42a8940fee437",
+   "native_symbol": "_vnode_setasnamedstream",
+   "evidence": "D64AP reviewed entry 0xfffffff0080d8374 (76 B) uniquely matched in D93AP com.apple.kernel __TEXT_EXEC at 0xfffffff00833aee8 by masked 16-instruction window search (same function size and start); D93AP original bytes pinned."
+  },
+  {
+   "original": "0xfffffff00833cea0",
+   "original_size": 48,
+   "original_sha256": "346d6f2383975948d7028e8c36633bb1378e9c4d050e76bc0cdc9e7ef51c51ff",
+   "native_symbol": "_vfs_name",
+   "evidence": "D64AP reviewed entry 0xfffffff0080da32c (48 B) uniquely matched in D93AP com.apple.kernel __TEXT_EXEC at 0xfffffff00833cea0 by masked 16-instruction window search (same function size and start); D93AP original bytes pinned."
+  },
+  {
+   "original": "0xfffffff00833ced0",
+   "original_size": 32,
+   "original_sha256": "14497bded76776602cdfc665192b290b9fb304daefd4b99fc28299f00791deb0",
+   "native_symbol": "_vfs_typenum",
+   "evidence": "D64AP reviewed entry 0xfffffff0080da35c (32 B) uniquely matched in D93AP com.apple.kernel __TEXT_EXEC at 0xfffffff00833ced0 by masked 16-instruction window search (same function size and start); D93AP original bytes pinned."
+  },
+  {
+   "original": "0xfffffff00833ed44",
+   "original_size": 44,
+   "original_sha256": "3de2a270f449471fb5c30ee95f7701fdcd445ba56ed58feb16596aeb90139c75",
+   "native_symbol": "_vnode_mount",
+   "evidence": "D64AP reviewed entry 0xfffffff0080dc1d0 (44 B) uniquely matched in D93AP com.apple.kernel __TEXT_EXEC at 0xfffffff00833ed44 by masked 16-instruction window search (same function size and start); D93AP original bytes pinned."
+  },
+  {
+   "original": "0xfffffff00833ed70",
+   "original_size": 60,
+   "original_sha256": "42e793ff00a6ecdfba4620612f508b9b91f5c2b5c7bc66ca2e423a871b9de6d6",
+   "native_symbol": "_vnode_isonexternalstorage",
+   "evidence": "D64AP reviewed entry 0xfffffff0080dc1fc (60 B) uniquely matched in D93AP com.apple.kernel __TEXT_EXEC at 0xfffffff00833ed70 by masked 16-instruction window search (same function size and start); D93AP original bytes pinned."
+  },
+  {
+   "original": "0xfffffff00833ee6c",
+   "original_size": 32,
+   "original_sha256": "54bec542aa77910375fd80ae79707bf09b2fe51f33fb3f37d83016b0f45eeef3",
+   "native_symbol": "_vnode_specrdev",
+   "evidence": "D64AP reviewed entry 0xfffffff0080dc2f8 (32 B) uniquely matched in D93AP com.apple.kernel __TEXT_EXEC at 0xfffffff00833ee6c by masked 16-instruction window search (same function size and start); D93AP original bytes pinned."
+  },
+  {
+   "original": "0xfffffff00833faa0",
+   "original_size": 44,
+   "original_sha256": "85f796e76b0f137af0edb791a065dbf399773681398d639be589ef1c3e7204a3",
+   "native_symbol": "_vnode_parent",
+   "evidence": "D64AP reviewed entry 0xfffffff0080dcf2c (44 B) uniquely matched in D93AP com.apple.kernel __TEXT_EXEC at 0xfffffff00833faa0 by masked 16-instruction window search (same function size and start); D93AP original bytes pinned."
+  },
+  {
+   "original": "0xfffffff00834cc10",
+   "original_size": 480,
+   "original_sha256": "0bacc1eea3e002567100f4ba6cd16b2b987fe2cb32d78ee9d3b6325f9478ed1b",
+   "native_symbol": "_fifo_ioctl",
+   "evidence": "D64AP reviewed entry 0xfffffff0080e6f18 (480 B) uniquely matched in D93AP com.apple.kernel __TEXT_EXEC at 0xfffffff00834cc10 by masked 16-instruction window search (same function size and start); D93AP original bytes pinned."
+  },
+  {
+   "original": "0xfffffff0085e3068",
+   "original_size": 48,
+   "original_sha256": "702961c441fb73c981734b45af92c125c4d8fe9bc0b6dd95cf3d19e41ff36e1f",
+   "native_symbol": "_csblob_get_trust_level",
+   "evidence": "D64AP reviewed entry 0xfffffff00837d4a4 (48 B) uniquely matched in D93AP com.apple.kernel __TEXT_EXEC at 0xfffffff0085e3068 by masked 16-instruction window search (same function size and start); D93AP original bytes pinned."
+  },
+  {
+   "original": "0xfffffff0085e31b4",
+   "original_size": 144,
+   "original_sha256": "6e8e1ab74dafe1b4751d6c1127cb436c3fc5a1e4100afa75177aae45b65d3b59",
+   "native_symbol": "_csblob_os_entitlements_copy",
+   "evidence": "D64AP reviewed entry 0xfffffff00837d5f0 (144 B) uniquely matched in D93AP com.apple.kernel __TEXT_EXEC at 0xfffffff0085e31b4 by masked 16-instruction window search (same function size and start); D93AP original bytes pinned."
+  },
+  {
+   "original": "0xfffffff0085e3244",
+   "original_size": 44,
+   "original_sha256": "aa687a232110c37fa4a8981de12172ed6cf18efd5b5d92142f579a3835c455f7",
+   "native_symbol": "_csblob_os_entitlements_get",
+   "evidence": "D64AP reviewed entry 0xfffffff00837d680 (44 B) uniquely matched in D93AP com.apple.kernel __TEXT_EXEC at 0xfffffff0085e3244 by masked 16-instruction window search (same function size and start); D93AP original bytes pinned."
+  },
+  {
+   "original": "0xfffffff0085e3c98",
+   "original_size": 92,
+   "original_sha256": "b01a02de9c844366cd7b00ac631a428ed3bfb70349b34ea97a343f75cbf19bf7",
+   "native_symbol": "_csfg_get_csblob",
+   "evidence": "D64AP reviewed entry 0xfffffff00837e0d4 (92 B) uniquely matched in D93AP com.apple.kernel __TEXT_EXEC at 0xfffffff0085e3c98 by masked 16-instruction window search (same function size and start); D93AP original bytes pinned."
+  },
+  {
+   "original": "0xfffffff008621e20",
+   "original_size": 12,
+   "original_sha256": "6093fdd3d959ebd2e704ba0b530470ceee27b3b2f81d673ccc8cdddeed17b8da",
+   "native_symbol": "_proc_pgrpid",
+   "evidence": "D64AP reviewed entry 0xfffffff0083bbfcc (12 B) uniquely matched in D93AP com.apple.kernel __TEXT_EXEC at 0xfffffff008621e20 by masked 16-instruction window search (same function size and start); D93AP original bytes pinned."
+  },
+  {
+   "original": "0xfffffff0086225ec",
+   "original_size": 248,
+   "original_sha256": "5c9a63b6ad28484516c3ce1d0a5294f90e97d9e20948c28661db22a98e8184e5",
+   "native_symbol": "_proc_get_syscall_filter_mask",
+   "evidence": "D64AP reviewed entry 0xfffffff0083bc798 (248 B) uniquely matched in D93AP com.apple.kernel __TEXT_EXEC at 0xfffffff0086225ec by masked 16-instruction window search (same function size and start); D93AP original bytes pinned."
+  },
+  {
+   "original": "0xfffffff008639568",
+   "original_size": 128,
+   "original_sha256": "6a60420abb167cd0490c14ac86d48fd70d4112284df11dde1489d7b4921c0078",
+   "native_symbol": "_sysctl_handle_opaque",
+   "evidence": "D64AP reviewed entry 0xfffffff0083d360c (128 B) uniquely matched in D93AP com.apple.kernel __TEXT_EXEC at 0xfffffff008639568 by masked 16-instruction window search (same function size and start); D93AP original bytes pinned."
+  },
+  {
+   "original": "0xfffffff008650368",
+   "original_size": 72,
+   "original_sha256": "4b548ea45c4230d2ff93a7fbaa0dddf74206bdbbad339fbeade3a7ae7bc83008",
+   "native_symbol": "_mbuf_data",
+   "evidence": "D64AP reviewed entry 0xfffffff0083ea40c (72 B) uniquely matched in D93AP com.apple.kernel __TEXT_EXEC at 0xfffffff008650368 by masked 16-instruction window search (same function size and start); D93AP original bytes pinned."
+  },
+  {
+   "original": "0xfffffff0086503b0",
+   "original_size": 48,
+   "original_sha256": "5487a428059967eb73ab77fef42a7d891f13c33f388e803d39e313fe761c2ecb",
+   "native_symbol": "_mbuf_datastart",
+   "evidence": "D64AP reviewed entry 0xfffffff0083ea454 (48 B) uniquely matched in D93AP com.apple.kernel __TEXT_EXEC at 0xfffffff0086503b0 by masked 16-instruction window search (same function size and start); D93AP original bytes pinned."
+  },
+  {
+   "original": "0xfffffff0086503e0",
+   "original_size": 104,
+   "original_sha256": "a16963aa216c0455647b6cdd03895bbb0eb25b9fcefe07fe74e15fe097d90dd0",
+   "native_symbol": "_mbuf_setdata",
+   "evidence": "D64AP reviewed entry 0xfffffff0083ea484 (104 B) uniquely matched in D93AP com.apple.kernel __TEXT_EXEC at 0xfffffff0086503e0 by masked 16-instruction window search (same function size and start); D93AP original bytes pinned."
+  },
+  {
+   "original": "0xfffffff008654858",
+   "original_size": 128,
+   "original_sha256": "9818a663a1fbfa092f46fd808d14512ae77a00ec715609d385ec83c26c4563bb",
+   "native_symbol": "_check_trust_cache_runtime_for_uuid",
+   "evidence": "D64AP reviewed entry 0xfffffff0083ee8fc (128 B) uniquely matched in D93AP com.apple.kernel __TEXT_EXEC at 0xfffffff008654858 by masked 16-instruction window search (same function size and start); D93AP original bytes pinned."
+  },
+  {
+   "original": "0xfffffff0086550e4",
+   "original_size": 168,
+   "original_sha256": "4b02dfb2e03eb4927ec330bec239790c9c951cd387608abd585ee1864093dfda",
+   "native_symbol": "_query_trust_cache",
+   "evidence": "D64AP reviewed entry 0xfffffff0083ef188 (168 B) uniquely matched in D93AP com.apple.kernel __TEXT_EXEC at 0xfffffff0086550e4 by masked 16-instruction window search (same function size and start); D93AP original bytes pinned."
+  },
+  {
+   "original": "0xfffffff00865518c",
+   "original_size": 124,
+   "original_sha256": "300e272b90fb99fbf167f1367404e179898d7dc2b0b20e050906ff4c1e6a3e79",
+   "native_symbol": "_query_trust_cache_for_rem",
+   "evidence": "D64AP reviewed entry 0xfffffff0083ef230 (124 B) uniquely matched in D93AP com.apple.kernel __TEXT_EXEC at 0xfffffff00865518c by masked 16-instruction window search (same function size and start); D93AP original bytes pinned."
+  },
+  {
+   "original": "0xfffffff008655790",
+   "original_size": 240,
+   "original_sha256": "2e29b7b5a53c2de7a8b48a7766ed939d898dc07468eb5acad7855b16cdc47de5",
+   "native_symbol": "_code_signing_configuration",
+   "evidence": "D64AP reviewed entry 0xfffffff0083ef834 (240 B) uniquely matched in D93AP com.apple.kernel __TEXT_EXEC at 0xfffffff008655790 by masked 16-instruction window search (same function size and start); D93AP original bytes pinned."
+  },
+  {
+   "original": "0xfffffff00865594c",
+   "original_size": 80,
+   "original_sha256": "fec7844b12fac120f699b22997986cd2f556fc33de414fe4c2d43fd939bb2d51",
+   "native_symbol": "_enable_developer_mode",
+   "evidence": "D64AP reviewed entry 0xfffffff0083ef9f0 (80 B) uniquely matched in D93AP com.apple.kernel __TEXT_EXEC at 0xfffffff00865594c by masked 16-instruction window search (same function size and start); D93AP original bytes pinned."
+  },
+  {
+   "original": "0xfffffff00865599c",
+   "original_size": 80,
+   "original_sha256": "769ce42386a94f509d48ed1577ad9c932d1b23a3bd95ccf7500b318dfcd25c20",
+   "native_symbol": "_disable_developer_mode",
+   "evidence": "D64AP reviewed entry 0xfffffff0083efa40 (80 B) uniquely matched in D93AP com.apple.kernel __TEXT_EXEC at 0xfffffff00865599c by masked 16-instruction window search (same function size and start); D93AP original bytes pinned."
+  },
+  {
+   "original": "0xfffffff008655a08",
+   "original_size": 64,
+   "original_sha256": "a24fb92931cd1c2cdb32b724b162264c9f2313f06257220770b6567a01ca6eaa",
+   "native_symbol": "_restricted_execution_mode_enable",
+   "evidence": "D64AP reviewed entry 0xfffffff0083efaac (64 B) uniquely matched in D93AP com.apple.kernel __TEXT_EXEC at 0xfffffff008655a08 by masked 16-instruction window search (same function size and start); D93AP original bytes pinned."
+  },
+  {
+   "original": "0xfffffff008655a48",
+   "original_size": 44,
+   "original_sha256": "069678e716e722df07cb1712ff8c84d54ed65e4449a98bcd47d185bd3b52cdef",
+   "native_symbol": "_restricted_execution_mode_state",
+   "evidence": "D64AP reviewed entry 0xfffffff0083efaec (44 B) uniquely matched in D93AP com.apple.kernel __TEXT_EXEC at 0xfffffff008655a48 by masked 16-instruction window search (same function size and start); D93AP original bytes pinned."
+  },
+  {
+   "original": "0xfffffff008655a74",
+   "original_size": 72,
+   "original_sha256": "3773169c4d50fa805a55e72d9e674b6c3fa5c4be142298ddd5cb665c754f9df1",
+   "native_symbol": "_update_csm_device_state",
+   "evidence": "D64AP reviewed entry 0xfffffff0083efb18 (72 B) uniquely matched in D93AP com.apple.kernel __TEXT_EXEC at 0xfffffff008655a74 by masked 16-instruction window search (same function size and start); D93AP original bytes pinned."
+  },
+  {
+   "original": "0xfffffff008655abc",
+   "original_size": 100,
+   "original_sha256": "d0d4c88a59352a8591ed667ad737241c13fb6b337769c3bdabbe3850eb756212",
+   "native_symbol": "_complete_security_boot_mode",
+   "evidence": "D64AP reviewed entry 0xfffffff0083efb60 (100 B) uniquely matched in D93AP com.apple.kernel __TEXT_EXEC at 0xfffffff008655abc by masked 16-instruction window search (same function size and start); D93AP original bytes pinned."
+  },
+  {
+   "original": "0xfffffff008655b20",
+   "original_size": 8,
+   "original_sha256": "224d4df0836ae187285a713f6eab38d506f106d5205135a58ab1548d5684fce9",
+   "native_symbol": "_garbage_collect_provisioning_profiles",
+   "evidence": "D64AP reviewed entry 0xfffffff0083efbc4 (8 B) uniquely matched in D93AP com.apple.kernel __TEXT_EXEC at 0xfffffff008655b20 by masked 16-instruction window search (same function size and start); D93AP original bytes pinned."
+  },
+  {
+   "original": "0xfffffff0086561b8",
+   "original_size": 8,
+   "original_sha256": "ddc868264a321e8bfdfdded1b25065c5e30d891e760d746bf466846cde374c47",
+   "native_symbol": "_set_compilation_service_cdhash",
+   "evidence": "D64AP reviewed entry 0xfffffff0083f025c (8 B) uniquely matched in D93AP com.apple.kernel __TEXT_EXEC at 0xfffffff0086561b8 by masked 16-instruction window search (same function size and start); D93AP original bytes pinned."
+  },
+  {
+   "original": "0xfffffff0086561c0",
+   "original_size": 8,
+   "original_sha256": "c7ddd1885d2cdaef7ca7903a3e149cab26aaee3fc9e8a9b21fb9839291333791",
+   "native_symbol": "_match_compilation_service_cdhash",
+   "evidence": "D64AP reviewed entry 0xfffffff0083f0264 (8 B) uniquely matched in D93AP com.apple.kernel __TEXT_EXEC at 0xfffffff0086561c0 by masked 16-instruction window search (same function size and start); D93AP original bytes pinned."
+  },
+  {
+   "original": "0xfffffff0086561c8",
+   "original_size": 76,
+   "original_sha256": "46735b6a369a3503573b6b8b89f8c9a70823d81710679a35e41b86022fe00c2c",
+   "native_symbol": "_set_local_signing_public_key",
+   "evidence": "D64AP reviewed entry 0xfffffff0083f026c (76 B) uniquely matched in D93AP com.apple.kernel __TEXT_EXEC at 0xfffffff0086561c8 by masked 16-instruction window search (same function size and start); D93AP original bytes pinned."
+  },
+  {
+   "original": "0xfffffff008656214",
+   "original_size": 84,
+   "original_sha256": "d17741967cb0de51349e9ba09bc95cf2034e2fc41cdcabfcc0ad78ecca93771f",
+   "native_symbol": "_get_local_signing_public_key",
+   "evidence": "D64AP reviewed entry 0xfffffff0083f02b8 (84 B) uniquely matched in D93AP com.apple.kernel __TEXT_EXEC at 0xfffffff008656214 by masked 16-instruction window search (same function size and start); D93AP original bytes pinned."
+  },
+  {
+   "original": "0xfffffff008656268",
+   "original_size": 76,
+   "original_sha256": "118503c57bf01b6fb54929de5f38ac3beee19813b999206b525c86fbf7a082e4",
+   "native_symbol": "_unrestrict_local_signing_cdhash",
+   "evidence": "D64AP reviewed entry 0xfffffff0083f030c (76 B) uniquely matched in D93AP com.apple.kernel __TEXT_EXEC at 0xfffffff008656268 by masked 16-instruction window search (same function size and start); D93AP original bytes pinned."
+  },
+  {
+   "original": "0xfffffff0086562b4",
+   "original_size": 256,
+   "original_sha256": "0b5048225a21d048d1c857c0f761271abbbc7e0ce19b729d0579a214932a39d6",
+   "native_symbol": "_csm_resolve_os_entitlements_from_proc",
+   "evidence": "D64AP reviewed entry 0xfffffff0083f0358 (256 B) uniquely matched in D93AP com.apple.kernel __TEXT_EXEC at 0xfffffff0086562b4 by masked 16-instruction window search (same function size and start); D93AP original bytes pinned."
+  },
+  {
+   "original": "0xfffffff008656818",
+   "original_size": 16,
+   "original_sha256": "f53684b3842e4c56cd10b48bfbc7e5aee6270d6adacfbc0eb4f3e4315389301a",
+   "native_symbol": "_kernel_image4_get_monitor_exports",
+   "evidence": "D64AP reviewed entry 0xfffffff0083f08bc (16 B) uniquely matched in D93AP com.apple.kernel __TEXT_EXEC at 0xfffffff008656818 by masked 16-instruction window search (same function size and start); D93AP original bytes pinned."
+  },
+  {
+   "original": "0xfffffff0086752d4",
+   "original_size": 156,
+   "original_sha256": "c23f36c0f38f9d4e24e40a2556a3984199c0c704efdfee94121f5ecf0927d71f",
+   "native_symbol": "_csblob_register_profile",
+   "evidence": "D64AP reviewed entry 0xfffffff00840f408 (156 B) uniquely matched in D93AP com.apple.kernel __TEXT_EXEC at 0xfffffff0086752d4 by masked 16-instruction window search (same function size and start); D93AP original bytes pinned."
+  },
+  {
+   "original": "0xfffffff008675e34",
+   "original_size": 64,
+   "original_sha256": "03f40e32ee8bae493027c0a8c1793676c6bbb761a0dd11be28f0069313b569bb",
+   "native_symbol": "_ubc_getsize",
+   "evidence": "D64AP reviewed entry 0xfffffff00840ff68 (64 B) uniquely matched in D93AP com.apple.kernel __TEXT_EXEC at 0xfffffff008675e34 by masked 16-instruction window search (same function size and start); D93AP original bytes pinned."
+  },
+  {
+   "original": "0xfffffff008676cd4",
+   "original_size": 8,
+   "original_sha256": "c86bce826e6abe8435dbed3b53962069f330760e7448336e00359d29f2e6d131",
+   "native_symbol": "_ubc_upl_range_needed",
+   "evidence": "D64AP reviewed entry 0xfffffff008410e08 (8 B) uniquely matched in D93AP com.apple.kernel __TEXT_EXEC at 0xfffffff008676cd4 by masked 16-instruction window search (same function size and start); D93AP original bytes pinned."
+  },
+  {
+   "original": "0xfffffff008676cdc",
+   "original_size": 84,
+   "original_sha256": "454b0f7c7a4f988a0ddc6453c4e598f807e987834aa582226ae82c82df2ce5dc",
+   "native_symbol": "_ubc_is_mapped",
+   "evidence": "D64AP reviewed entry 0xfffffff008410e10 (84 B) uniquely matched in D93AP com.apple.kernel __TEXT_EXEC at 0xfffffff008676cdc by masked 16-instruction window search (same function size and start); D93AP original bytes pinned."
+  },
+  {
+   "original": "0xfffffff008676d30",
+   "original_size": 76,
+   "original_sha256": "07c0533f1168df79720bbfd8822fa271d933ef9db5a0a37b455e530e8c675743",
+   "native_symbol": "_ubc_is_mapped_writable",
+   "evidence": "D64AP reviewed entry 0xfffffff008410e64 (76 B) uniquely matched in D93AP com.apple.kernel __TEXT_EXEC at 0xfffffff008676d30 by masked 16-instruction window search (same function size and start); D93AP original bytes pinned."
+  },
+  {
+   "original": "0xfffffff008676d7c",
+   "original_size": 76,
+   "original_sha256": "4a685be5d86515858b43e853d173448f4de1f7ace2fdd1e181904d76fbfbea1b",
+   "native_symbol": "_ubc_was_mapped_writable",
+   "evidence": "D64AP reviewed entry 0xfffffff008410eb0 (76 B) uniquely matched in D93AP com.apple.kernel __TEXT_EXEC at 0xfffffff008676d7c by masked 16-instruction window search (same function size and start); D93AP original bytes pinned."
+  },
+  {
+   "original": "0xfffffff0086b0898",
+   "original_size": 304,
+   "original_sha256": "0e6ed8f4f2ae9341230936b3714704a3cb4bf5eee44655ce99c87737c0cafd3a",
+   "native_symbol": "_sock_getsockname",
+   "evidence": "D64AP reviewed entry 0xfffffff00844a9cc (304 B) uniquely matched in D93AP com.apple.kernel __TEXT_EXEC at 0xfffffff0086b0898 by masked 16-instruction window search (same function size and start); D93AP original bytes pinned."
+  },
+  {
+   "original": "0xfffffff008753630",
+   "original_size": 84,
+   "original_sha256": "e3624b4da0addc617f2a3e84e587dd23c0cc4e9c7bbf791e23912353e8cb9542",
+   "native_symbol": "_OSTestAndSet",
+   "evidence": "D64AP reviewed entry 0xfffffff0084ed790 (84 B) uniquely matched in D93AP com.apple.kernel __TEXT_EXEC at 0xfffffff008753630 by masked 16-instruction window search (same function size and start); D93AP original bytes pinned."
+  },
+  {
+   "original": "0xfffffff008753684",
+   "original_size": 88,
+   "original_sha256": "b2fe90ac243df688d0bda2ad2c745c45c3415de159be1b0e2dac4d3426fb8406",
+   "native_symbol": "_OSTestAndClear",
+   "evidence": "D64AP reviewed entry 0xfffffff0084ed7e4 (88 B) uniquely matched in D93AP com.apple.kernel __TEXT_EXEC at 0xfffffff008753684 by masked 16-instruction window search (same function size and start); D93AP original bytes pinned."
+  },
+  {
+   "original": "0xfffffff0087eb048",
+   "original_size": 704,
+   "original_sha256": "5fded28218524ffd172cc769b43f89bcda1cf92242373d134798971667f95238",
+   "native_symbol": "__ZN9IOService12updateReportEP19IOReportChannelListjPvS2_",
+   "evidence": "D64AP reviewed entry 0xfffffff008584ebc (704 B) uniquely matched in D93AP com.apple.kernel __TEXT_EXEC at 0xfffffff0087eb048 by masked 16-instruction window search (same function size and start); D93AP original bytes pinned."
+  },
+  {
+   "original": "0xfffffff0087f56f4",
+   "original_size": 204,
+   "original_sha256": "40c005acd269b024a6b3f5c74fa16a940979507c69ac1123a6169bebffb97ec9",
+   "native_symbol": "__ZN9IOService15publishResourceEPK8OSSymbolP8OSObject",
+   "evidence": "D64AP reviewed entry 0xfffffff00858f4b0 (204 B) uniquely matched in D93AP com.apple.kernel __TEXT_EXEC at 0xfffffff0087f56f4 by masked 16-instruction window search (same function size and start); D93AP original bytes pinned."
+  },
+  {
+   "original": "0xfffffff0088800f8",
+   "original_size": 732,
+   "original_sha256": "1f7640fbd2179c3af4b1eef52ed9e1af49500cccc4f6bdc0800698bee1d08a9f",
+   "native_symbol": "__ZN10IOReporter16updateAllReportsEP5OSSetP19IOReportChannelListjPvS4_",
+   "evidence": "D64AP reviewed entry 0xfffffff008619eb4 (732 B) uniquely matched in D93AP com.apple.kernel __TEXT_EXEC at 0xfffffff0088800f8 by masked 16-instruction window search (same function size and start); D93AP original bytes pinned."
+  },
+  {
+   "original": "0xfffffff0088803d4",
+   "original_size": 312,
+   "original_sha256": "d4f4848f8d353cf11b4da6db294a32cb6a57c29557fe06c03a5f182b2d96fe89",
+   "native_symbol": "__ZN10IOReporter12updateReportEP19IOReportChannelListjPvS2_",
+   "evidence": "D64AP reviewed entry 0xfffffff00861a190 (312 B) uniquely matched in D93AP com.apple.kernel __TEXT_EXEC at 0xfffffff0088803d4 by masked 16-instruction window search (same function size and start); D93AP original bytes pinned."
+  },
+  {
+   "original": "0xfffffff0088dfc44",
+   "original_size": 40,
+   "original_sha256": "49ddd6237d4d0e3566ff0d28c66a8a0857eed6f20a7d1fcaa9d0f43346f7b071",
+   "native_symbol": "_PE_parse_boot_argn",
+   "evidence": "D64AP reviewed entry 0xfffffff0086762ac (40 B) uniquely matched in D93AP com.apple.kernel __TEXT_EXEC at 0xfffffff0088dfc44 by masked 16-instruction window search (same function size and start); D93AP original bytes pinned."
+  },
+  {
+   "original": "0xfffffff0088e1db8",
+   "original_size": 44,
+   "original_sha256": "d407a71a2419e991227e40e668b77b6c0a16c3235989592bc96f8dd8690dae5b",
+   "native_symbol": "_PE_i_can_has_debugger",
+   "evidence": "D64AP reviewed entry 0xfffffff008678420 (44 B) uniquely matched in D93AP com.apple.kernel __TEXT_EXEC at 0xfffffff0088e1db8 by masked 16-instruction window search (same function size and start); D93AP original bytes pinned."
+  },
+  {
+   "original": "0xfffffff0088e21ac",
+   "original_size": 404,
+   "original_sha256": "3c0c9391e56af002f551c96adb699346273818e02aa70a0c195e108e3f6661f4",
+   "native_symbol": "_kprintf",
+   "evidence": "D64AP reviewed entry 0xfffffff008678814 (404 B) uniquely matched in D93AP com.apple.kernel __TEXT_EXEC at 0xfffffff0088e21ac by masked 16-instruction window search (same function size and start); D93AP original bytes pinned."
+  }
+ ],
+ "data": [],
+ "sites": []
+}

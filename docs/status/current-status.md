@@ -5,7 +5,7 @@
 
 ## 默认供体 · iPhone 16 Pro（2027-01-02）
 
-默认选择 `ios-18.6.2-22G100-d93ap`（`iPhone17,1`，请求 16 KiB CPU 页，4 KiB 外设页与 UFS 块）。硬件仍为 Xiaomi 13 Pro / SM8550。D64AP 已停用打包；Bitrise #39 是旧供体，不是 D93AP 镜像。已补六组静态驱动/加速器 ABI 夹具（1,544 槽）和按 profile 隔离的构建输入；仍缺独立根卷、策略、完整运行时补丁栈、目标链接与 prelink 0/0。2027-01-02 已通过 Bitrise MCP 更新云端保存配置（默认 D93AP；fileset/runtime/uefi 缓存限 24A446；返回无配置警告，回读确认已生效，未触发构建）。
+默认选择 `ios-18.6.2-22G100-d93ap`（`iPhone17,1`，请求 16 KiB CPU 页，4 KiB 外设页与 UFS 块）。硬件仍为 Xiaomi 13 Pro / SM8550。D64AP 已停用打包；Bitrise #39 是旧供体，不是 D93AP 镜像。已补六组静态驱动/加速器 ABI 夹具（1,544 槽）、73 条 D93AP 内核函数符号锚点和按 profile 隔离的构建输入；仍缺独立根卷、策略、完整运行时补丁栈、目标链接与 prelink 0/0。2027-01-02 已通过 Bitrise MCP 更新云端保存配置（默认 D93AP；fileset/runtime/uefi 缓存限 24A446；返回无配置警告，回读确认已生效，未触发构建）。
 
 ## 16k 分支 · PR #3 集成（2027-01-01，r5–r6）
 
