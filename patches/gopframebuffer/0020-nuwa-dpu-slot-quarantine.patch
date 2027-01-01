@@ -1,0 +1,226 @@
+diff --git a/NativeLegacyDisplay.cpp b/NativeLegacyDisplay.cpp
+index b9e7603..9525987 100644
+--- a/NativeLegacyDisplay.cpp
++++ b/NativeLegacyDisplay.cpp
+@@ -476,6 +476,23 @@ static const NativeDpuBackendOps *gDpuBackendOps=nullptr;
+ extern "C" volatile uint64_t native_legacy_relbuf_notified=0;
+ extern "C" volatile uint64_t native_legacy_latchup_broken=0;
+ extern "C" IOReturn native_legacy_relbuf_notify(void *display,uint32_t swapID,uint64_t time1,uint64_t time2);
++// Direct-scanout slot safety: native_ufs_dpu_map() writes the display bank's L3
++// page-table entries and overwrites its slot page count before the TLB sync can
++// fail, so a returned 0 may already have replaced the slot's mapping. Only one
++// directSlot() may map at a time, and the first map failure latches forever:
++// the slot is never reused, rolled back through map(slot,nullptr,0) (which only
++// flushes the overwritten count), or released. Slot-cache hits, pre-staging and
++// staged flips all check the latch; an already pending swap keeps its latch and
++// fallback path.
++static volatile uint32_t gDpuSlotMapClaim=0;
++static volatile uint32_t gDpuSlotLatched=0;
++static bool dpuSlotClaimMap() {
++    uint32_t expected=0;
++    return __atomic_compare_exchange_n(&gDpuSlotMapClaim,&expected,1u,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE);
++}
++static void dpuSlotReleaseMap() {__atomic_store_n(&gDpuSlotMapClaim,0u,__ATOMIC_RELEASE);}
++static bool dpuSlotLatchedNow() {return __atomic_load_n(&gDpuSlotLatched,__ATOMIC_ACQUIRE)!=0u;}
++static void dpuSlotLatchFailure() {__atomic_store_n(&gDpuSlotLatched,1u,__ATOMIC_RELEASE);}
+ class NativeLegacyDisplay;
+ static NativeLegacyDisplay *gDirectDisplay=nullptr;
+ static IOLock *gSnapshotLock=nullptr;
+@@ -516,7 +533,7 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
+             IOMemoryDescriptor *memory=surface?native_legacy_surface_descriptor(surface):nullptr;
+             uint64_t physical=0;
+             // Validation precedes prepare(). Only a retained direct slot owns wired pages.
+-            for(const auto &wired:directSlots)if(wired.surface==surface && wired.memory==memory){physical=wired.physical;break;}
++            for(const auto &wired:directSlots)if(!wired.quarantined && wired.surface==surface && wired.memory==memory){physical=wired.physical;break;}
+             gpuTraceEvent(GpuTraceDisplay,0,traceId(request),event,uint64_t(uintptr_t(request)),uint64_t(uintptr_t(surface)),physical,
+                           slot,shownSlot,pendingSlot,validatedCount());
+             if(surface && (event==1 || event==4))gpuTraceEvent(GpuTraceDisplaySurface,0,traceId(request),physical,native_legacy_surface_width(surface),
+@@ -593,9 +610,13 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
+         uint32_t pages;
+         uint64_t used,physical,midPhysical,lastPhysical,anchorPhysical;
+         native_dpu::UbwcInfo ubwc;
++        bool quarantined;
+     };
+     static constexpr unsigned kDirectSlots=4;
+     DirectSlot directSlots[kDirectSlots]={};
++    // A failed candidate stays pinned here: the page table may already reference
++    // its pages even though map returned 0. Never released or reused.
++    DirectSlot dpuQuarantine={};
+     IOMemoryMap *mdpMap=nullptr;
+     volatile uint32_t *mdp=nullptr;
+     uint64_t *directPages=nullptr;
+@@ -1152,20 +1173,35 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
+                w<=u.pixelPitch/4u && h<=(u.totalBytes-u.pixelOffset)/u.pixelPitch &&
+                (w+15u)/16u<=u.flagPitch && (h+3u)/4u<=u.pixelOffset/u.flagPitch;
+     }
++    // Guard for cached slot hits, pre-staging and staged flips. A latched map
++    // failure or a quarantined slot must never reach a flip or be released.
++    bool dpuSlotUsable(int slot) const {
++        return slot>=0 && slot<int(kDirectSlots) && !dpuSlotLatchedNow() &&
++               !directSlots[slot].quarantined && directSlots[slot].surface && directSlots[slot].iova;
++    }
+     // The slot that holds this surface, mapping it into a free one (never the one on screen or the one waiting to latch) the first time.
++    // Runs on the display work loop; the global CAS claim also rejects a concurrent or re-entrant caller.
++    // Build an independent candidate before touching the selected slot: native_ufs_dpu_map() can write the
++    // slot's L3 entries and page count before its TLB sync fails, so the old slot stays pinned until a
++    // successful map is committed and a failure latches instead of rolling back.
+     int directSlot(OSObject *surface,IOMemoryDescriptor *memory) {
++        if(!surface || !memory || dpuSlotLatchedNow())return -1;
++        if(!dpuSlotClaimMap())return -1;
+         ++directClock;
+         int pick=-1;
+         for(unsigned k=0;k<kDirectSlots;++k) {
++            if(directSlots[k].quarantined)continue;
+             if(directSlots[k].surface==surface && directSlots[k].memory==memory) {
++                if(!directSlots[k].iova)continue;
+                 const bool stale=(&native_dpu_ubwc_companion_matches &&
+                                   !native_dpu_ubwc_companion_matches(directSlots[k].anchorPhysical,
+                                                                      directSlots[k].compMemory,
+                                                                      directSlots[k].ubwc.active));
+-                if(!stale){directSlots[k].used=directClock;return int(k);}
++                if(!stale){directSlots[k].used=directClock;dpuSlotReleaseMap();return int(k);}
+                 if(int(k)==shownSlot || int(k)==pendingSlot || int(k)==stagedSlot || snapshotPin.isPinnedSlot(int(k))) {
+                     // Wait until the live/pending linear slot retires before remapping to its UBWC4 companion.
+                     directSlots[k].used=directClock;
++                    dpuSlotReleaseMap();
+                     return int(k);
+                 }
+                 pick=int(k);
+@@ -1174,20 +1210,18 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
+         }
+         if(pick<0) {
+             for(unsigned k=0;k<kDirectSlots;++k) {
++                if(directSlots[k].quarantined)continue;
+                 if(int(k)==shownSlot || int(k)==pendingSlot || int(k)==stagedSlot || snapshotPin.isPinnedSlot(int(k)))continue;
+-                if(pick<0 || !directSlots[k].surface || (directSlots[pick].surface && directSlots[k].used<directSlots[pick].used))pick=int(k);
++                if(pick<0 || !directSlots[pick].surface || (directSlots[k].surface && directSlots[k].used<directSlots[pick].used))pick=int(k);
+             }
+         }
+-        if(pick<0)return -1;
++        if(pick<0){dpuSlotReleaseMap();return -1;}
+         DirectSlot &slot=directSlots[pick];
+-        if(slot.surface) {
+-            if(&native_dpu_set_scanout_slot)native_dpu_set_scanout_slot(unsigned(pick),0u);
+-            if(slot.compMemory){slot.compMemory->complete();OSSafeReleaseNULL(slot.compMemory);}
+-            slot.memory->complete();OSSafeReleaseNULL(slot.memory);OSSafeReleaseNULL(slot.surface);
+-            slot={};
+-            native_legacy_direct[6]=native_legacy_direct[6]+1;
++        if(memory->getLength()>8192ull*4096 || memory->prepare()!=kIOReturnSuccess){
++            native_legacy_direct[2]=native_legacy_direct[2]+1;
++            dpuSlotReleaseMap();
++            return -1;
+         }
+-        if(memory->getLength()>8192ull*4096 || memory->prepare()!=kIOReturnSuccess){native_legacy_direct[2]=native_legacy_direct[2]+1;return -1;}
+         IOByteCount seg0Len=0;
+         const addr64_t anchorPa=memory->getPhysicalSegment(0,&seg0Len,kIOMemoryMapperNone);
+         IOMemoryDescriptor *compMem=nullptr;
+@@ -1212,23 +1246,57 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
+             IOByteCount length=0;
+             const addr64_t pa=mapMem->getPhysicalSegment(offset,&length,kIOMemoryMapperNone);
+             if(!pa || (pa&0xfff) || !length){ok=false;break;}
+-            for(IOByteCount at=0;at<length && offset+at<mapMem->getLength();at+=4096)directPages[count++]=pa+at;
+-            offset+=length;
++            const IOByteCount remaining=mapMem->getLength()-offset;
++            const IOByteCount run=length<remaining?length:remaining;
++            for(IOByteCount at=0;at<run;at+=4096) {
++                if(count>=8192u){ok=false;break;}
++                directPages[count++]=pa+at;
++            }
++            if(!ok)break;
++            offset+=run;
+         }
+-        const uint32_t iova=ok?native_ufs_dpu_map(unsigned(pick),directPages,count):0;
+-        if(!iova) {
++        if(!ok) {
+             if(compMem){compMem->complete();compMem->release();}
+             memory->complete();
+             native_legacy_direct[2]=native_legacy_direct[2]+1;
++            dpuSlotReleaseMap();
++            return -1;
++        }
++        // Map into the selected slot only after the candidate is complete. The old slot's
++        // descriptors stay prepared and retained until this returns a usable IOVA.
++        const uint32_t iova=native_ufs_dpu_map(unsigned(pick),directPages,count);
++        if(!iova) {
++            // native_ufs_dpu_map() may already have written this slot's page table and
++            // replaced its page count before returning 0. Keep both the old slot and the
++            // candidate pinned and latch direct scanout: re-entry exits without mapping
++            // again, and map(slot,nullptr,0) cannot restore the lost previous count.
++            dpuSlotLatchFailure();
++            slot.quarantined=true;
++            dpuQuarantine={surface,memory,compMem,0u,count,directClock,
++                           count?directPages[0]:0,count?directPages[count/2]:0,
++                           count?directPages[count-1]:0,anchorPa,ubwc,true};
++            surface->retain();memory->retain();
++            hasBackendLayout=false;
++            native_legacy_direct[2]=native_legacy_direct[2]+1;
++            dpuSlotReleaseMap();
+             return -1;
+         }
+-        surface->retain();memory->retain();
+         const uint64_t firstPa=count?directPages[0]:0;
+         const uint64_t midPa=count?directPages[count/2]:0;
+         const uint64_t lastPa=count?directPages[count-1]:0;
+-        slot={surface,memory,compMem,iova,count,directClock,firstPa,midPa,lastPa,anchorPa,ubwc};
++        surface->retain();memory->retain();
++        // The map synced the slot up to max(old,new) pages, so the old mapping is no
++        // longer referenced. Release it only now, after the successful switch.
++        if(slot.surface) {
++            if(slot.compMemory){slot.compMemory->complete();OSSafeReleaseNULL(slot.compMemory);}
++            if(slot.memory){slot.memory->complete();OSSafeReleaseNULL(slot.memory);}
++            OSSafeReleaseNULL(slot.surface);
++            native_legacy_direct[6]=native_legacy_direct[6]+1;
++        }
++        slot={surface,memory,compMem,iova,count,directClock,firstPa,midPa,lastPa,anchorPa,ubwc,false};
+         if(&native_dpu_set_scanout_slot)native_dpu_set_scanout_slot(unsigned(pick),anchorPa);
+         native_legacy_direct[1]=native_legacy_direct[1]+1;
++        dpuSlotReleaseMap();
+         return pick;
+     }
+     // A provider's failed query is not completion. Poll without blocking the display work loop;
+@@ -1434,6 +1502,14 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
+     }
+     void flipStagedNow() {
+         if(!stagedRequest || stagedSlot<0)return;
++        if(!dpuSlotUsable(stagedSlot)) {
++            // Latched or quarantined slot: never flip it; hand the request back to the
++            // normal latch/fallback path.
++            untake(stagedRequest);
++            clearStaged();
++            if(!latchRequest) {transferred=false;kickSwapQueue();}
++            return;
++        }
+         if(stagedRequest!=pendingSwapRequest()) {
+             untake(stagedRequest);
+             clearStaged();
+@@ -1481,6 +1557,12 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
+     }
+     void advanceStagedFence() {
+         if(!stagedRequest || stagedSlot<0 || stagedReady)return;
++        if(!dpuSlotUsable(stagedSlot)) {
++            untake(stagedRequest);
++            clearStaged();
++            if(!latchRequest) {transferred=false;kickSwapQueue();}
++            return;
++        }
+         if(!gpuWrote(stagedRequest,&directSlots[stagedSlot],&stagedE1))return;
+         stagedFenceWaitUs=lastFenceWaitUs;
+         if(phase1) {
+@@ -1497,7 +1579,7 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
+         if(!latchRequest && !snapshotPin.hasDeferredRetire())flipStagedNow();
+     }
+     void tryStageNext() {
+-        if(!gopDirectPipeline || !directOn || directFault || bootFlushPending || !latchRequest || stagedRequest || gpuBypass)return;
++        if(dpuSlotLatchedNow() || !gopDirectPipeline || !directOn || directFault || bootFlushPending || !latchRequest || stagedRequest || gpuBypass)return;
+         if(!logicalPM || !bootMapping || !primary)return;
+         const OriginalLegacySwapRequest *next=firstUntaken();
+         if(!next || !isValidated(next))return;
+@@ -2191,7 +2273,7 @@ public:
+         bool fenceChecked=false;
+         // dpu-scale=1: a canvas smaller than the panel is not a reason to refuse the display path. The pipes upscale it themselves.
+         if((nativeFull || dpuScaled) && directOn && !directFault && !half && !gpuBypass && sourceStride<=0xffffu && !latchRequest) {
+-            const int slot=directSlot(surface,memory);
++            const int slot=dpuSlotLatchedNow()?-1:directSlot(surface,memory);
+             if(!gpuWrote(request,slot>=0?&directSlots[slot]:nullptr,&pendingE1)) {transferred=true;return;}
+             fenceChecked=true;
+             if(slot>=0) {

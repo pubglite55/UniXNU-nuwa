@@ -32,6 +32,7 @@ GOP_PATCHES = (
     '0017-120fps-vblank-latch-pacing.patch',
     '0018-surface-fence-unmatched-global-fallback.patch',
     '0019-nuwa-dual-vig-scaler-continuity.patch',
+    '0020-nuwa-dpu-slot-quarantine.patch',
 )
 GOP_PATCH_MARKERS = (
     'publishDisplayAttributesIOS',
@@ -55,6 +56,11 @@ GOP_PATCH_MARKERS = (
     'phaseInitX',
     'phaseStepX',
     'seamPhaseErrorX',
+    'gDpuSlotMapClaim',
+    'gDpuSlotLatched',
+    'dpuSlotLatchFailure',
+    'dpuSlotUsable',
+    'dpuQuarantine',
 )
 GOP_UPSTREAM_MARKERS = (
     'NATIVE_LEGACY_PROTECTION_BITS',

@@ -19,7 +19,7 @@ and to everyone whose work this port builds on, including the BC1.2 CDP
 work in wh1stl3/UniXNU-nuwa that `package/NuwaUsbHotplugCore.h` was
 ported from (attribution retained in that file's header).
 
-## Files (275)
+## Files (277)
 
 - `.github/CODEOWNERS`
 - `.github/ISSUE_TEMPLATE/bug_report.yml`
@@ -274,6 +274,7 @@ ported from (attribution retained in that file's header).
 - `scripts/xnu_pages.py`
 - `tests/nuwa_adaptive_frame.cpp`
 - `tests/nuwa_cpufreq_lookup.cpp`
+- `tests/nuwa_dpu_slot.cpp`
 - `tests/nuwa_touch_core_c.c`
 - `tests/nuwa_touch_geometry.cpp`
 - `tests/run_xnu_host.py`
@@ -284,6 +285,7 @@ ported from (attribution retained in that file's header).
 - `tests/test_nuwa_adaptive_frame.py`
 - `tests/test_nuwa_audio_profile.py`
 - `tests/test_nuwa_cpufreq_lookup.py`
+- `tests/test_nuwa_dpu_slot.py`
 - `tests/test_nuwa_startup.py`
 - `tests/test_nuwa_touch_geometry.py`
 - `tests/test_probe_pages.py`
