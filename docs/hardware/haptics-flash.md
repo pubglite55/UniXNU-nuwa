@@ -34,6 +34,7 @@
 - **控制器**：Qualcomm PM8550 4 通道闪光灯（SPMI SID 1，外设 `0xee00`，`PPID 0x1ee`，`type=0x18`、`subtype=0x07`）。
 - **Torch 参数**：双通道掩码 `0x03`（`led-sources = <1>, <2>`）、`5 mA` IRES 步进、联合最大电流 `500 mA`、`TORCH_CLAMP = 49`、软件电平触发（无安全定时器）。（拍照闪光 12.5 mA IRES / 1500 mA / 1280 ms 仅硬件常量存在，未接入相机曝光同步。）
 - **SPMI 并发防竞态**：马达、红外与手电筒共享 SPMI Arbiter / 开机探针窗口，通过错峰启动（马达 18 s、红外 20 s、手电筒 21 s）与 SPMI 锁消除早期 `rc=2` 并发写故障。
+- **16 KiB CPU 页与睡眠关断**：`NuwaFlashProbe.cpp` 的 `mapWindow` 按 `max(PAGE_SIZE, 0x4000)` 对齐映射并加页内偏移；注册 PM 睡眠兴趣，在 `kIOMessageSystemWillSleep` / `kIOMessageSystemWillPowerOff` 且 `torch_on` 时调用 `nuwa_flash_shutdown` 关断双通道，避免无软件监控时 LED 常亮。宿主 `nuwa_flash_host` 119 项通过；真机未验证。
 
 ---
 
@@ -62,6 +63,7 @@
 | 2026-12-15 / `22G100` | `1241e0c` + 热补丁 | PM8550B 初始化 + `/product/haptics` + `2800 mV` 手感 | `HAP525_HV ready apid=(631,632,556) rev=(4.0,ptn=4,hbst=0x2) fault=0x0`；用户确认震感正常（随后代码改为 `2200 mV`） | 实机日志 + 用户反馈（历史开发与实机归档） | 当前 `2200 mV` 档位、`#16` 与 Flash 共存复测 |
 | 2026-12-23 / `22G100` | `2868920` 前序 | 锁屏界面手电筒开关 | 用户确认锁屏手电筒可点亮/关闭；反馈控制中心缺少入口 | 用户反馈（历史开发与实机归档） | 多档亮度、控制中心入口、`#16` 复测 |
 | 2026-12-16–28 / Host | `6e93e6f` 前序 | `nuwa_haptics_host` (69 项) & `nuwa_flash_host` (45 项) | 全绿 PASS | 宿主单测 | 非实机震感/光强/温升验证 |
+| 2027-01-01 / Host | r4 | 16K `mapWindow` 对齐、睡眠/关机 torch 关断、`nuwa_flash_host` | `nuwa_flash_host` 119 checks PASS | 宿主单测 | 非实机 16K 映射、睡眠关断或光强/温升验证 |
 
 ---
 

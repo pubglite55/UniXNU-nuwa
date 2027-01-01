@@ -7,9 +7,13 @@
 // Runtime control: sysctl kern.nuwa_flash (0 = off, 1..500 = torch current in mA).
 #include <IOKit/IOLib.h>
 #include <IOKit/IOLocks.h>
+#include <IOKit/IOService.h>
+#include <IOKit/IOMessage.h>
 #include <IOKit/IOMemoryDescriptor.h>
 #include <IOKit/IODeviceMemory.h>
+#include <IOKit/pwr_mgt/RootDomain.h>
 #include <kern/thread.h>
+#include <mach/vm_param.h>
 #include <pexpert/pexpert.h>
 #include <sys/errno.h>
 #include <sys/sysctl.h>
@@ -43,12 +47,23 @@ uint32_t gApids;
 int gApid = -1, gOwner = -1;
 nuwa_flash_dev_t gDev;
 IOLock *gLock = nullptr;
+IONotifier *gSleepNotifier = nullptr;
+
+// 16 KiB CPU pages: every MMIO window must be mapped on PAGE_SIZE boundaries.
+inline uint64_t mmioPageSize() {
+    const uint64_t ps = static_cast<uint64_t>(PAGE_SIZE);
+    return (ps > 0x4000ULL) ? ps : 0x4000ULL;
+}
 
 bool mapWindow(Window &w, uint64_t base, uint64_t size) {
-    IODeviceMemory *mem = IODeviceMemory::withRange(base, size);
+    const uint64_t pageMask = mmioPageSize() - 1ULL;
+    const uint64_t alignedBase = base & ~pageMask;
+    const uint64_t pageOff = base & pageMask;
+    const uint64_t alignedSize = (pageOff + size + pageMask) & ~pageMask;
+    IODeviceMemory *mem = IODeviceMemory::withRange(alignedBase, alignedSize);
     w.map = mem ? mem->map(kIOMapAnywhere | kIOMapInhibitCache) : nullptr;
     if (mem) mem->release();
-    w.va = w.map ? reinterpret_cast<volatile uint32_t *>(w.map->getVirtualAddress()) : nullptr;
+    w.va = w.map ? reinterpret_cast<volatile uint32_t *>(w.map->getVirtualAddress() + pageOff) : nullptr;
     return w.va != nullptr;
 }
 
@@ -130,11 +145,34 @@ int setTorch(uint32_t ma) {
     return rc;
 }
 
+// Force the torch off before platform sleep / power-off so the LED cannot stay
+// lit with no software to service the 2 s fault watchdog.
+IOReturn flashSleepWake(void *, void *, natural_t message, IOService *, void *, vm_size_t) {
+    switch (message) {
+    case kIOMessageSystemWillSleep:
+    case kIOMessageSystemWillPowerOff:
+        if (gLock) {
+            IOLockLock(gLock);
+            if (__atomic_load_n(&native_flash_stats[0], __ATOMIC_ACQUIRE) == 2 && gDev.torch_on) {
+                const int rc = nuwa_flash_shutdown(&gDev);
+                syncStats(rc);
+            }
+            IOLockUnlock(gLock);
+        }
+        break;
+    default:
+        break;
+    }
+    return kIOReturnSuccess;
+}
+
 // Periodic safety poll for an active torch: only reads status while torch_on
 // (zero SPMI traffic when off) and forces the LED off on a hardware fault.
 void monitorThread(void *, wait_result_t) {
     thread_set_thread_name(current_thread(), "nuwa-flash-mon");
     for (;;) {
+        if (!gSleepNotifier && IOService::getPMRootDomain())
+            gSleepNotifier = registerSleepWakeInterest(flashSleepWake, nullptr, nullptr);
         IOSleep(2000);
         if (!gLock) continue;
         IOLockLock(gLock);
