@@ -19,7 +19,7 @@ and to everyone whose work this port builds on, including the BC1.2 CDP
 work in wh1stl3/UniXNU-nuwa that `package/NuwaUsbHotplugCore.h` was
 ported from (attribution retained in that file's header).
 
-## Files (261)
+## Files (265)
 
 - `.github/CODEOWNERS`
 - `.github/ISSUE_TEMPLATE/bug_report.yml`
@@ -62,6 +62,7 @@ ported from (attribution retained in that file's header).
 - `docs/hardware/usb.md`
 - `docs/hardware/video-iris.md`
 - `docs/hardware/wifi-and-bluetooth.md`
+- `docs/status/adaptive-frame.md`
 - `docs/status/current-status.md`
 - `docs/status/d93ap.md`
 - `docs/status/evidence-index.md`
@@ -80,6 +81,7 @@ ported from (attribution retained in that file's header).
 - `package/GpuDcvsPolicy.h`
 - `package/GpuIfpc.h`
 - `package/GpuLlcc.h`
+- `package/NuwaAdaptiveFrame.h`
 - `package/NuwaAmpRoute.h`
 - `package/NuwaAudioDsp.h`
 - `package/NuwaAudioI2cClock.h`
@@ -269,10 +271,12 @@ ported from (attribution retained in that file's header).
 - `scripts/usb-xdci-22G100.json`
 - `scripts/usb-xhci-22G100.json`
 - `scripts/xnu_pages.py`
+- `tests/nuwa_adaptive_frame.cpp`
 - `tests/run_xnu_host.py`
 - `tests/test_build_pages.py`
 - `tests/test_kernel_pages.py`
 - `tests/test_memory_sdk.py`
+- `tests/test_nuwa_adaptive_frame.py`
 - `tests/test_probe_pages.py`
 - `tests/test_run_xnu_host.py`
 - `tests/test_xnu_block_split.py`

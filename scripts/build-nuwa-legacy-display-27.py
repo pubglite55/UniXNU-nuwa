@@ -1054,6 +1054,7 @@ sources = [
     KITS / 'AppsSmmuLock.h',
     KITS / 'CpuFreqProbe.cpp',
     KITS / 'CpuFreqSnapshot.h',
+    KITS / 'NuwaAdaptiveFrame.h',
     KITS / 'ThermalPolicy.h',
     KITS / 'ThermalProbe.cpp',
     KITS / 'ThermalProbe.h',
