@@ -13,7 +13,7 @@ This is a **host preflight**, not a bootable package. Select the exact profile `
 
 ## What the preflight covers
 
-The local D93AP follow-up is an ordered **17-patch subset** of the unchanged 139 D64AP entries. It remains guarded by `board.example = true`. Bitrise #38 and its offline component checks belong only to the D64AP build at `dc72f2c`; they do not qualify this follow-up. The [high-physical-address fix](../../patches/xnu-11417/zzx-pmap-sync-64bit-pa.patch) already existed on D64AP. In the earlier 15-entry subset, shifting the 32-bit `ppnum_t` before widening truncated `0x8c0004000` to `0xc0004000` in both page modes. The common fix widens before shifting. The host test compiles the real `flush_dcache` arguments at 13 addresses per mode, including endpoints, carries and same-low-word aliases. BCM2837 selects `osfmk/arm/pmap/pmap.c` (`nos_arm_pmap`); the SPTM expression is checked only for arithmetic consistency. This is not a cache-coherency or boot test.
+The local D93AP follow-up is an ordered **18-patch subset** of the unchanged 139 D64AP entries. It remains guarded by `board.example = true`. Bitrise #38 and its offline component checks belong only to the D64AP build at `dc72f2c`; they do not qualify this follow-up. The [high-physical-address fix](../../patches/xnu-11417/zzx-pmap-sync-64bit-pa.patch) already existed on D64AP. In the earlier 15-entry subset, shifting the 32-bit `ppnum_t` before widening truncated `0x8c0004000` to `0xc0004000` in both page modes. The common fix widens before shifting. The host test compiles the real `flush_dcache` arguments at 13 addresses per mode, including endpoints, carries and same-low-word aliases. BCM2837 selects `osfmk/arm/pmap/pmap.c` (`nos_arm_pmap`); the SPTM expression is checked only for arithmetic consistency. This is not a cache-coherency or boot test.
 
 ### Secondary CPU identity at reset
 
@@ -21,7 +21,11 @@ The 16-entry D93AP preflight at `dc72f2c` masked MPIDR to its low byte, collapsi
 
 [The host regression](../../tests/test_xnu_mpidr.py) checks the compiled hardware FDT, the generated ADT CPU `reg` fields, the ArmCpu registration and copy widths, and the actual preprocessed reset search loop. The modeled lookup runs D64AP and D93AP, DEVELOPMENT and RELEASE, 4 KiB and 16 KiB, in forward and reverse order plus sparse slots. It varies flag bits above Aff2, not Aff2 itself. Passing does **not** execute privileged instructions or validate the final `CPU_PHYS_ID` offset, hardware bring-up, wake or CPU idle.
 
-The CPU-frequency and thermal probes reference `sheng_cpu_idle_mach`, whose D64AP implementation is not in this preflight series. Resolve the dependency before a full D93AP link. No D93AP target link or hardware failure is claimed here.
+### CPU idle accounting
+
+The 17-entry subset at `78ec66c` lacked `sheng_cpu_idle_mach`. D93AP now selects the [same implementation as D64AP](../../patches/xnu-11417/zzye-sheng-cpu-idle.patch). The [idle regression](../../tests/test_xnu_idle.py) checks the selected defconfig, build recipe and both archive inputs, then compiles real fragments from `CpuFreqProbe` and `ThermalProbe` against one strong C definition. Omitting that definition must fail the host link. The test covers slots 0–7, including empty slots, busy and completed or ongoing idle periods, using a simulated clock and layout. An empty slot is not an out-of-range CPU index: invalid signed indices are outside the contract and are not executed.
+
+This tests a dependency, not a full Darwin link. D93AP processor-set initialization for the E/P topology, target ABI and hardware behavior remain separate checks.
 
 ## Reproduce without a device
 
@@ -53,6 +57,19 @@ python3 -B tests/test_xnu_mpidr.py --xnu "$XNU" --cc gcc --unixnu "$U" --armcpu 
 ```
 
 The expected new result is eight passes, each selecting `0–7`, with 256/256 order-and-flag comparisons and 64/64 sparse matches. The old D93AP selection resolves to eight zeroes (32/256 and 8/64); both 4 KiB and 16 KiB show the same collision.
+
+### Reproduce the idle dependency check
+
+With XNU `43a9088`, GCC, G++ and `nm` on PATH, run both Python modes explicitly. Set `OLD_IDLE` to a separate, unchanged device checkout of `78ec66c` for the negative control.
+
+```sh
+python3 -B tests/test_xnu_idle.py --xnu "$XNU" --cc gcc --cxx g++
+python3 -B -O tests/test_xnu_idle.py --xnu "$XNU" --cc gcc --cxx g++
+# Expected exit 1: all four D93AP groups lack the provider; D64AP still passes.
+python3 -B tests/test_xnu_idle.py --xnu "$XNU" --cc gcc --cxx g++ --device "$OLD_IDLE"
+```
+
+Each positive run covers D64AP/D93AP × DEVELOPMENT/RELEASE × 4/16 KiB × C++17/GNU++2b (16 combinations). The clock, per-CPU addressing and unrelated active accounting are modeled. The check does not exercise invalid indices or verify concurrency, scheduler behavior or actual power use.
 
 ### Optional complete restore validation
 

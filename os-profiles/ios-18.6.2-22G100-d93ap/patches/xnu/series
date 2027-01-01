@@ -13,6 +13,7 @@ device:patches/xnu-11417/native-dt-panic-region.patch
 device:patches/xnu-11417/zzx-pmap-sync-64bit-pa.patch
 device:patches/xnu-11417/native-4k-user-abi.patch
 device:patches/xnu-11417/native-smp-secondary.patch
+device:patches/xnu-11417/zzye-sheng-cpu-idle.patch
 device:patches/xnu-11417/arm64-pmap-remove-batch.patch
 device:patches/xnu-11417/arm64-ccidx-cache-info.patch
 device:patches/xnu-11417/nuwa-32k-kernel-stack.patch
