@@ -19,7 +19,7 @@ and to everyone whose work this port builds on, including the BC1.2 CDP
 work in wh1stl3/UniXNU-nuwa that `package/NuwaUsbHotplugCore.h` was
 ported from (attribution retained in that file's header).
 
-## Files (267)
+## Files (270)
 
 - `.github/CODEOWNERS`
 - `.github/ISSUE_TEMPLATE/bug_report.yml`
@@ -47,6 +47,7 @@ ported from (attribution retained in that file's header).
 - `docs/architecture/build-ci-flash.md`
 - `docs/architecture/firmware-and-submodules.md`
 - `docs/architecture/memory-cpu-scheduling.md`
+- `docs/architecture/smmu-coexistence-gate.md`
 - `docs/hardware/audio.md`
 - `docs/hardware/baseband-gnss.md`
 - `docs/hardware/camera.md`
@@ -274,6 +275,7 @@ ported from (attribution retained in that file's header).
 - `tests/nuwa_adaptive_frame.cpp`
 - `tests/nuwa_cpufreq_lookup.cpp`
 - `tests/run_xnu_host.py`
+- `tests/smmu_coexistence_probe.cpp`
 - `tests/test_build_pages.py`
 - `tests/test_kernel_pages.py`
 - `tests/test_memory_sdk.py`
@@ -281,6 +283,7 @@ ported from (attribution retained in that file's header).
 - `tests/test_nuwa_cpufreq_lookup.py`
 - `tests/test_probe_pages.py`
 - `tests/test_run_xnu_host.py`
+- `tests/test_smmu_coexistence_gate.py`
 - `tests/test_xnu_block_split.py`
 - `tests/test_xnu_clusters.py`
 - `tests/test_xnu_counters.py`
