@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fast local pre-push gate for UniXNU-nuwa (iOS 18.6.2 22G100 / D64AP) to catch CI failures early.
+"""Fast local pre-push gate for UniXNU-nuwa (D93AP preflight and historical reference checks).
 
 Checks:
   1. board.toml / feeds.toml / firmware manifests / HAL plist sanity (kernel_args < 1000 B, text_fixups, ADT audio/haptics)
@@ -138,7 +138,7 @@ def check_configs():
     if 'AHSFirmwareReadyNotifier' not in audio_svc_src:
         raise CheckFailure('package/ShengAudioService.cpp must publish AHSFirmwareReadyNotifier for AudioToolbox HapticServerManager')
 
-    print(f'  OK: kernel_args={len(cmdline)}/1000 B, {len(ios18_fixups)} ios18 text_fixups, manifests & HAL plist valid')
+    print(f'  OK: D64AP reference kernel_args={len(cmdline)}/1000 B, {len(ios18_fixups)} reference text_fixups, manifests & HAL plist valid')
 
 
 def check_patches():

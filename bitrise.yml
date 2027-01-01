@@ -11,7 +11,7 @@ meta:
 
 app:
   envs:
-    - OS_PROFILE: "ios-18.6.2-22G100"
+    - OS_PROFILE: "ios-18.6.2-22G100-d93ap"
     - NUWA_BASEBAND: "true"
     - NUWA_REDWOOD_NACD: "true"
     - NUWA_USB_DEBUG: "false"
@@ -139,7 +139,7 @@ workflows:
             - is_enable_public_page: "false"
 
   build_nuwa:
-    summary: Full macOS build for Xiaomi 13 Pro (nuwa) iOS 18.6.2 (22G100) with 6 GB RAM concurrency throttling
+    summary: Xiaomi 13 Pro (nuwa) packaging. D93AP is preflight-only and D64AP is retired.
     steps:
       - activate-ssh-key@4:
           run_if: '{{getenv "SSH_RSA_PRIVATE_KEY" | ne ""}}'
@@ -157,14 +157,14 @@ workflows:
                 #!/usr/bin/env bash
                 set -euo pipefail
 
-                git -C "$BITRISE_SOURCE_DIR/device" submodule update --init --recursive
-
-                OS_PROFILE="${OS_PROFILE:-ios-18.6.2-22G100}"
+                OS_PROFILE="${OS_PROFILE:-ios-18.6.2-22G100-d93ap}"
                 case "$OS_PROFILE" in
-                  ios-18.6.2-22G100|ios-27.0.1-24A446) ;;
+                  ios-27.0.1-24A446) ;;
                   ios-18.6.2-22G100-d93ap) echo 'D93AP: host preflight only; missing raw root and ABI pins' >&2; exit 1 ;;
+                  ios-18.6.2-22G100) echo 'D64AP is retired for iPhone 13 Pro Max; use ios-18.6.2-22G100-d93ap' >&2; exit 1 ;;
                   *) echo 'Unknown package OS profile' >&2; exit 1 ;;
                 esac
+                git -C "$BITRISE_SOURCE_DIR/device" submodule update --init --recursive
                 if [ "$OS_PROFILE" = "ios-27.0.1-24A446" ]; then
                   DEFCONFIG_STEM="nuwa_ios27"
                   SEED_PREFIX="nuwa-ios27-data-seed-v2"

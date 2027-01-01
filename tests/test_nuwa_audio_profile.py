@@ -96,7 +96,7 @@ def resolve(unixnu, soc, device, name):
 
 def check_overlay(board):
     """Raw board.toml separation: D64AP keeps its audio profile, D93AP carries none of it."""
-    require(board['board']['os_profile'] == D64 and not board['board'].get('example'),
+    require(board['board']['os_profile'] == D93 and not board['board'].get('example'),
             'default profile or example flag changed')
     runtime = board['payload']['runtime']
     require(runtime['audio_tool'] == 'scripts/build-sheng-audio-hal.py', 'D64AP audio HAL tool changed')
@@ -133,7 +133,7 @@ def check_resolved(args):
     """Resolve both profiles through UniXNU: the HAL and audio boot arg exist only on D64AP."""
     d64 = resolve(args.unixnu, args.soc, args.device, D64)
     d93 = resolve(args.unixnu, args.soc, args.device, D93)
-    require(not d64.example and d93.example, 'only D93AP may stay behind board.example')
+    require(d64.example and d93.example, 'retired D64AP and unqualified D93AP must both block release')
     require(d64.board['board']['os_profile'] == D64 and d93.board['board']['os_profile'] == D93,
             'resolved profile selection changed')
 

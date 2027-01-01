@@ -34,7 +34,8 @@ def read_toml(path):
 def check_overlay(board):
     """Cheap checks run from check-board-overrides.py, without a UniXNU checkout."""
     profile = read_toml(PROFILE / 'profile.toml')
-    require(board['board']['os_profile'] == D64 and not board['board'].get('example'), 'default changed')
+    require(board['board']['os_profile'] == D93 and not board['board'].get('example'), 'default must be D93AP')
+    require(board['os_overrides'][D64]['board']['example'] is True, 'D64AP must remain reference-only')
     require(board['package']['defconfig'][D93] == board['package']['defconfig'][D64] == CONFIG,
             'both iOS 18 builds use the same 16K defconfig')
     require(board['package']['defconfig'][D94] == 'nuwa_ios27_defconfig', 'lost iOS 27')
@@ -80,9 +81,16 @@ def check_resolved(unixnu, soc):
     from unixnu import cli, config, patches, profiles
     from unixnu.util import Error
     require(Path(config.__file__).resolve().parent == unixnu / 'scripts/unixnu', 'unexpected resolver')
-    options = ['status', '-D', str(DEVICE), '--local-module', f'soc:sm8550={soc}', '--os', D93]
+    options = ['status', '-D', str(DEVICE), '--local-module', f'soc:sm8550={soc}']
     try:
         ctx = config.Context(cli.parser().parse_args(options))
+        for selector in ('ios-18', 'ios-18.6', 'ios-18.6.2', D93):
+            explicit = config.Context(cli.parser().parse_args(options + ['--os', selector]))
+            require(explicit.board == ctx.board and explicit.config_name == ctx.config_name,
+                    f'--os {selector} differs from default; apply the current unixnu-patches')
+        retired = config.Context(cli.parser().parse_args(options + ['--os', D64]))
+        require(retired.example and retired.board['ipsw']['device_class'] == 'd64ap',
+                'explicit D64AP must be reference-only')
         require(ctx.profile_roots['os'].resolve() == PROFILE, 'another profile shadows the device donor')
         b = ctx.board
         require(ctx.example and b['board']['os_profile'] == D93 and ctx.config_name == CONFIG, 'wrong selection')
@@ -103,6 +111,7 @@ def check_resolved(unixnu, soc):
         plan = patches.plan(ctx, {})
         require(any(p.name == 'nuwa-32k-kernel-stack.patch' for p in plan) and
                 all('d64' not in p.name.lower() for p in plan), 'unexpected D93AP patch selection')
+        require(len(plan) == 23, 'unexpected preflight patch count')
         return b, len(plan)
     except Error as exc:
         raise ValueError(str(exc)) from exc
@@ -155,7 +164,9 @@ def main():
     try:
         profile = check_overlay(read_toml(DEVICE / 'board.toml'))
         board, count = check_resolved(args.unixnu.resolve(), args.soc.resolve())
-        report = dict(profile=D93, preflight_only=True, patch_count=count, donor_samples=None, stock_archive_bytes=None,
+        report = dict(profile=D93, product=board['ipsw']['product'], device_class=board['ipsw']['device_class'],
+                      requested_cpu_page=board['arch']['page_size'], ufs_lba=board['userdata']['lba_bytes'],
+                      preflight_only=True, patch_count=count, donor_samples=None, stock_archive_bytes=None,
                       root_verified=False, prelink_verified=False, hardware_verified=False, flash_ready=False)
         if args.samples:
             report['donor_samples'] = verify_samples(args.samples, board, args.unixnu.resolve(), DEVICE)

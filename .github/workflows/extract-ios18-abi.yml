@@ -11,15 +11,15 @@ on:
       profile:
         description: "Target iOS 18 IPSW profile to inspect"
         type: choice
-        options: ["iPhone14,3-22G100", "iPhone11,6-22H384"]
-        default: "iPhone14,3-22G100"
+        options: ["iPhone17,1-22G100", "iPhone11,6-22H384"]
+        default: "iPhone17,1-22G100"
       runner:
         description: "Runner image (macos-15-intel avoids arm64 queue timeouts)"
         type: choice
         options: ["macos-15-intel", "macos-15", "macos-26"]
         default: "macos-15-intel"
       fast_abi:
-        description: "Skip 8 GB OS download/policy generation (extract & port KernelCache + SystemOS only)"
+        description: "Skip OS download and policy generation; inspect KernelCache and SystemOS only"
         type: boolean
         default: true
 
@@ -55,7 +55,7 @@ jobs:
         run: |
           df -h
           mkdir -p "$PWD/extract-out"
-          args=(--profile "${{ inputs.profile || 'iPhone14,3-22G100' }}" --unixnu "$PWD/UniXNU" --out "$PWD/extract-out")
+          args=(--profile "${{ inputs.profile || 'iPhone17,1-22G100' }}" --unixnu "$PWD/UniXNU" --out "$PWD/extract-out")
           if [ "${{ inputs.fast_abi }}" != "false" ]; then
             args+=(--fast-abi)
           fi
@@ -64,7 +64,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: ios18-abi-${{ inputs.profile || 'iPhone14,3-22G100' }}
+          name: ios18-abi-${{ inputs.profile || 'iPhone17,1-22G100' }}
           retention-days: 3
           if-no-files-found: warn
           path: extract-out

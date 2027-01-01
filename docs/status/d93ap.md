@@ -2,7 +2,7 @@
 <!-- Copyright (c) 2026 pubglite55 -->
 # iPhone 16 Pro donor: 18.6.2 / 22G100 / D93AP
 
-This is a **host preflight**, not a bootable package. Select the exact profile `ios-18.6.2-22G100-d93ap`. The default and the short selector `ios-18` still resolve to D64AP. D94AP is the 16 Pro **Max** on a different OS. The three outputs are separate; use a dedicated `--out` for D93 because UniXNU also has an IPSW cache keyed only by build number.
+This is a **host preflight**, not a bootable package. The default is `ios-18.6.2-22G100-d93ap`. With `unixnu-patches/0015` applied, `--os ios-18`, `ios-18.6` and `ios-18.6.2` resolve to this same device profile. The unsuffixed full name `ios-18.6.2-22G100` is a retired D64AP reference. D94AP is the 16 Pro **Max** on a different OS. The three outputs are separate; use a dedicated `--out` for D93 because UniXNU also has an IPSW cache keyed only by build number.
 
 ## What is pinned
 
@@ -13,7 +13,7 @@ This is a **host preflight**, not a bootable package. Select the exact profile `
 
 ## What the preflight covers
 
-The local D93AP preflight has **23 patches**: 20 ordered D64AP references, a single D93AP-only board-header adaptation, `offline-legacy-start.patch` to start the late probes, and `nuwa-d93-platform-sleep.patch` appended after it to supply the platform-sleep hook, rootDomain gate and bounded signal recovery. `6068a2c` shared 19 entries; `3eb8b7b` appended the board adaptation. This stage inserts one existing SM8550 hardware selection in the shared portion. The 139-entry D64AP series is unchanged. Only D93AP remains guarded by `board.example = true`. Bitrise #38 and its offline component checks belong only to the D64AP build at `dc72f2c`; they do not qualify this follow-up. The [high-physical-address fix](../../patches/xnu-11417/zzx-pmap-sync-64bit-pa.patch) already existed on D64AP. In the earlier 15-entry subset, shifting the 32-bit `ppnum_t` before widening truncated `0x8c0004000` to `0xc0004000` in both page modes. The common fix widens before shifting. The host test compiles the real `flush_dcache` arguments at 13 addresses per mode, including endpoints, carries and same-low-word aliases. BCM2837 selects `osfmk/arm/pmap/pmap.c` (`nos_arm_pmap`); the SPTM expression is checked only for arithmetic consistency. This is not a cache-coherency or boot test.
+The local D93AP preflight has **23 patches**: 20 ordered D64AP references, a single D93AP-only board-header adaptation, `offline-legacy-start.patch` to start the late probes, and `nuwa-d93-platform-sleep.patch` appended after it to supply the platform-sleep hook, rootDomain gate and bounded signal recovery. `6068a2c` shared 19 entries; `3eb8b7b` appended the board adaptation. This stage inserts one existing SM8550 hardware selection in the shared portion. The 139-entry D64AP series is unchanged. Both iOS 18 profiles have `board.example = true`: D93AP is not yet qualified and D64AP is retired. Bitrise #38 and its offline component checks belong only to the D64AP build at `dc72f2c`; they do not qualify this follow-up. The [high-physical-address fix](../../patches/xnu-11417/zzx-pmap-sync-64bit-pa.patch) already existed on D64AP. In the earlier 15-entry subset, shifting the 32-bit `ppnum_t` before widening truncated `0x8c0004000` to `0xc0004000` in both page modes. The common fix widens before shifting. The host test compiles the real `flush_dcache` arguments at 13 addresses per mode, including endpoints, carries and same-low-word aliases. BCM2837 selects `osfmk/arm/pmap/pmap.c` (`nos_arm_pmap`); the SPTM expression is checked only for arithmetic consistency. This is not a cache-coherency or boot test.
 
 ### Secondary CPU identity at reset
 
@@ -205,7 +205,7 @@ python3 -B scripts/d93_profile.py --unixnu "$U" --soc "$SOC" --samples "$SAMPLES
 
 The [public IPSW catalog](https://api.ipsw.me/v4/ipsw/iPhone17,1/22G100) identifies the original Apple CDN file by length and SHA-256. For the two `.aea` files the SHA-384 of the entire ZIP member **does not equal** the corresponding BuildManifest `Digest`. Keep those manifest fields as separately checked metadata; do not infer the byte range they cover. `--ipsw` first checks the entire file against the catalog pin and the embedded manifest against its pin. `--archives` additionally compares each extracted file to the byte stream in that validated ZIP. Neither test decrypts the members or authenticates their APFS contents.
 
-A configured status is expected; `board.example = true` on the D93AP override instructs the upstream build and release commands to stop. The CI package selectors also reject this profile rather than selecting the D64AP seed and root policy. The two old profiles keep their own menus. D93AP inherits the three extra entries: default 678 B, confirm 691 B, USB debug 694 B, IDS 689 B, daily 698 B.
+A configured status is expected; `board.example = true` on the D93AP override instructs the upstream build and release commands to stop. Repository package workflows default to D93AP and reject both iOS 18 profiles before selecting a seed or root policy. Check the saved Bitrise Cloud graph separately. Build #39 was for D64AP. Never reuse its cache or output for D93AP. D93AP inherits the three extra entries: default 678 B, confirm 691 B, USB debug 694 B, IDS 689 B, daily 698 B.
 
 ## Remaining evidence
 

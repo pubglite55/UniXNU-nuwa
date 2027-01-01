@@ -1,0 +1,22 @@
+Subject: [nuwa] Prefer the board's device-local 22G100 donor for iOS 18 shorthand
+
+Exact names remain available for historical comparisons. Do not change the
+selection policy of other devices, iPadOS, macOS or the iOS 27 profile.
+
+diff --git a/scripts/unixnu/profiles.py b/scripts/unixnu/profiles.py
+--- a/scripts/unixnu/profiles.py
++++ b/scripts/unixnu/profiles.py
+@@ -27,6 +27,13 @@ def resolve_os(ctx, wanted):
+     device_names = sorted(path.name for path in device_os_dir.iterdir() if path.is_dir()) if device_os_dir.is_dir() else []
+     if wanted in device_names:
+         return wanted
++    board = ctx.raw_board.get('board', {})
++    if (board.get('name') == 'nuwa' and board.get('os_profile') == 'ios-18.6.2-22G100-d93ap'
++            and wanted in ('ios-18', 'ios-18.6', 'ios-18.6.2')):
++        donor = board['os_profile']
++        if donor not in device_names or donor in names:
++            raise Error(f'--os {wanted}: missing or shadowed nuwa donor {donor}')
++        return donor
+     family, version = 'ipados-', wanted
+     for prefix in ('ipados-', 'macos-', 'ios-'):
+         if wanted.startswith(prefix):

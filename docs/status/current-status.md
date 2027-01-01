@@ -3,9 +3,13 @@
 
 # 16k 分支当前状态与历史交接基线
 
+## 默认供体 · iPhone 16 Pro（2027-01-02）
+
+默认选择 `ios-18.6.2-22G100-d93ap`（`iPhone17,1`，请求 16 KiB CPU 页，4 KiB 外设页与 UFS 块）。硬件仍为 Xiaomi 13 Pro / SM8550。D64AP 已停用打包；Bitrise #39 是旧供体，不是 D93AP 镜像。新供体尚缺独立根卷、策略、ABI、完整补丁栈及 prelink 0/0。仓库工作流切换不代表 Bitrise 云端已同步。
+
 ## 16k 分支 · PR #3 集成（2027-01-01，r5–r6）
 
-当前整机构建仍使用 D64AP 22G100（`CONFIG_XNU_ARM64_16K_PAGES=y`）。[D93AP](d93ap.md) 的 23 条补丁和启动依赖 14/14 在宿主预检通过，但 `example=true`，不能直接打包。Bitrise [#38](https://app.bitrise.io/app/a7d56baf-d421-46bc-9c94-d90bc0f541e8/build/aa4ce537-e4ed-4589-b197-ecda5be0928f) 通过的是 `dc72f2c`，不包含本次改动。
+[D93AP](d93ap.md) 的 23 条补丁和启动依赖 14/14 在宿主预检通过，但 `example=true`，不能直接打包。Bitrise [#38](https://app.bitrise.io/app/a7d56baf-d421-46bc-9c94-d90bc0f541e8/build/aa4ce537-e4ed-4589-b197-ecda5be0928f) 通过的是 `dc72f2c`，不包含本次改动。
 
 - 基带：WDS attach、UIM 恢复策略、IPA WAN 更新、MPSS 启动失败清理和重试均有宿主测试。不代表已驻网、拨通或可上网。
 - 音频：双 CS35L41 使用路由计划，部分上电失败时尝试关闭所有已发现功放；本地回铃只能混入已有播放流。听筒固件、模拟耳机后端和双向通话音频仍缺。

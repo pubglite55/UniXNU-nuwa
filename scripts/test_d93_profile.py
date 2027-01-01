@@ -4,6 +4,7 @@
 """Negative checks for D93AP profile separation. No Apple firmware or network needed."""
 from copy import deepcopy
 import hashlib
+import runpy
 import tempfile
 from pathlib import Path
 import unittest
@@ -23,6 +24,49 @@ class DonorTest(unittest.TestCase):
         self.assertNotIn('root', self.profile)
         self.assertNotIn('root_match_volume_uuid', self.profile.get('payload', {}).get('adt', {}))
         self.assertNotIn('--allow-missing', self.profile['kernel']['prelink']['extra_args'])
+
+    def test_retired_profile_cannot_be_default_or_packaged(self):
+        board = deepcopy(self.board)
+        board['board']['os_profile'] = pro.D64
+        with self.assertRaisesRegex(ValueError, 'default must be D93AP'):
+            pro.check_overlay(board)
+        board = deepcopy(self.board)
+        board['os_overrides'][pro.D64]['board']['example'] = False
+        with self.assertRaisesRegex(ValueError, 'reference-only'):
+            pro.check_overlay(board)
+
+    def test_ci_donor_defaults_and_package_guards(self):
+        # Pre-push runs with the standard library only. Check the selectors and
+        # the first package switch, not historical references in later steps.
+        workflows = pro.DEVICE / '.github/workflows'
+        cloud = (pro.DEVICE / 'bitrise.yml').read_text(encoding='utf-8')
+        package = (workflows / 'package.yml').read_text(encoding='utf-8')
+        self.assertIn(f'- OS_PROFILE: "{pro.D93}"', cloud)
+        self.assertIn('OS_PROFILE="${OS_PROFILE:-' + pro.D93 + '}"', cloud)
+        self.assertIn("OS_PROFILE: ${{ inputs.os || '" + pro.D93 + "' }}", package)
+        for source in (cloud, package):
+            switch = source.split('case "$OS_PROFILE" in', 1)[1].split('esac', 1)[0]
+            for profile in (pro.D93, pro.D64):
+                self.assertIn('exit 1', switch.split(profile + ')', 1)[1].split(';;', 1)[0])
+        for name in ('package.yml', 'symbolicate.yml'):
+            selector = (workflows / name).read_text(encoding='utf-8').split('      os:\n', 1)[1].split('\n      runner:', 1)[0]
+            self.assertIn(f'default: "{pro.D93}"', selector)
+            self.assertNotIn(f'"{pro.D64}"', selector)
+        abi = (workflows / 'extract-ios18-abi.yml').read_text(encoding='utf-8')
+        self.assertIn('default: "iPhone17,1-22G100"', abi)
+        self.assertNotIn('iPhone14,3-22G100', abi)
+
+    def test_extraction_uses_pinned_donor_and_separate_cache(self):
+        extract = runpy.run_path(str(pro.DEVICE / 'scripts/extract-ios18-abi.py'))
+        self.assertEqual(extract['DEFAULT_PROFILE'], 'iPhone17,1-22G100')
+        ctx = extract['extraction_context'](extract['DEFAULT_PROFILE'], Path('tree'))
+        old = extract['extraction_context']('iPhone14,3-22G100', Path('tree'))
+        self.assertNotEqual(ctx.out_root, old.out_root)
+        self.assertEqual(ctx.board['ipsw'], self.profile['ipsw'])
+        self.assertEqual(ctx.board['kernel']['prelink'], self.profile['kernel']['prelink'])
+        roots = ctx.board['kernel']['prelink']['roots']
+        self.assertEqual(sum(not root.startswith('!') for root in roots), 41)
+        self.assertNotIn('com.apple.iokit.IOHIDEventDriver', roots)
 
     def test_no_cross_donor_fallback(self):
         for field, wrong in [('board.example', False), ('payload.adt.chip_id', '8110'),

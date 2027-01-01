@@ -6,8 +6,8 @@ on:
       os:
         description: "OS profile"
         type: choice
-        options: ["ios-18.6.2-22G100", "ios-27.0.1-24A446"]
-        default: "ios-18.6.2-22G100"
+        options: ["ios-18.6.2-22G100-d93ap", "ios-27.0.1-24A446"]
+        default: "ios-18.6.2-22G100-d93ap"
       runner:
         description: "GitHub Actions macOS runner"
         type: choice

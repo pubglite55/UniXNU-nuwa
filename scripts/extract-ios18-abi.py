@@ -16,11 +16,14 @@ import struct
 import subprocess
 import sys
 import tempfile
+import tomllib
 import urllib.request
 import uuid
 from pathlib import Path
 
+DEFAULT_PROFILE = 'iPhone17,1-22G100'
 PROFILES = {
+    DEFAULT_PROFILE: {'os_profile': 'ios-18.6.2-22G100-d93ap'},
     'iPhone14,3-22G100': {
         'os_profile': 'ios-18.6.2-22G100',
         'url': 'https://updates.cdn-apple.com/2025SummerFCS/fullrestores/093-21153/ED308811-5B2F-4A08-A50A-CCA10C7C9A8C/iPhone14,3_18.6.2_22G100_Restore.ipsw',
@@ -43,7 +46,7 @@ PROFILES = {
     },
 }
 
-EXPECTED_ROOTS = [
+LEGACY_ROOTS = [
     'com.apple.AppleFSCompression.AppleFSCompressionTypeZlib',
     'com.apple.driver.AppleARMPlatform',
     'com.apple.driver.AppleARMWatchdogTimer',
@@ -104,6 +107,34 @@ class MiniCtx:
 
     def option_text(self, _name: str, env_name: str | None = None) -> str | None:
         return os.environ.get(env_name) if env_name else None
+
+
+def extraction_context(profile: str, unixnu: Path) -> MiniCtx:
+    spec = PROFILES[profile]
+    name = spec['os_profile']
+    if profile == DEFAULT_PROFILE:
+        # Unlike the historical profiles, D93AP has device-owned hashes and roots.
+        path = Path(__file__).resolve().parents[1] / 'os-profiles' / name / 'profile.toml'
+        with path.open('rb') as stream:
+            donor = tomllib.load(stream)
+        ipsw = donor['ipsw']
+        prelink = donor['kernel']['prelink']
+        if (donor['os']['name'], ipsw['product'], ipsw['build'], ipsw['device_class'],
+                ipsw['chip_id'], ipsw['board_id']) != (name, 'iPhone17,1', '22G100', 'd93ap', 0x8140, 12):
+            raise ValueError('D93AP extraction profile mismatch')
+        if not prelink.get('kernelcache_sha256') or not prelink.get('roots'):
+            raise ValueError('missing D93AP kernelcache pin or roots')
+    else:
+        ipsw = {k: v for k, v in spec.items() if k != 'os_profile'}
+        prelink = {'roots': LEGACY_ROOTS}
+    board = {
+        'ipsw': ipsw, 'kernel': {'prelink': prelink},
+        'userdata': {'windows': [{'name': 'OS', 'component': 'OS'},
+                                 {'name': 'SystemOS', 'component': 'Cryptex1,SystemOS', 'optional': True}]},
+        'root': {},
+    }
+    # Upstream caches by build only. D64AP and D93AP both use 22G100.
+    return MiniCtx(board, unixnu / 'out' / name)
 
 
 def parse_adt(data: bytes, offset: int = 0) -> tuple[dict, int]:
@@ -415,14 +446,15 @@ def dump_22g100_target_ranges(kc_path: Path, out_dir: Path, kc_image_mod) -> dic
     return {k: {kk: vv for kk, vv in v.items() if kk != 'slots'} for k, v in resolved.items()}
 
 
-def inspect_kernelcache(kc_path: Path, out_dir: Path, kc_image_mod) -> dict:
+def inspect_kernelcache(kc_path: Path, out_dir: Path, kc_image_mod, roots: list[str]) -> dict:
     kc_bytes = kc_path.read_bytes()
     kc_sha = sha256_file(kc_path)
     top = kc_image_mod.Image(kc_bytes)
     fixups = top.fixups()
 
     entries_list = sorted(top.entries.keys())
-    roots_check = {r: (r in top.entries) for r in EXPECTED_ROOTS}
+    # A !name excludes a root from prelink, not from the stock fileset.
+    roots_check = {r: (r in top.entries) for r in roots if not r.startswith('!')}
 
     interesting = [
         'com.apple.kernel',
@@ -914,14 +946,16 @@ def inspect_quartzcore(mount_points: list[Path], out_dir: Path) -> dict:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--profile', choices=sorted(PROFILES.keys()), default='iPhone14,3-22G100')
+    parser.add_argument('--profile', choices=sorted(PROFILES), default=DEFAULT_PROFILE)
     parser.add_argument('--unixnu', type=Path, required=True, help='Path to checked-out UniXNU tree')
     parser.add_argument('--out', type=Path, required=True, help='Output directory for extracted metadata/policies')
-    parser.add_argument('--fast-abi', action='store_true', help='Skip 8 GB OS image/policies; extract & port kernelcache + Cryptex1,SystemOS only')
+    parser.add_argument('--fast-abi', action='store_true', help='Skip OS image/policies; inspect KernelCache and SystemOS only')
     args = parser.parse_args()
 
-    prof = PROFILES[args.profile]
     unixnu = args.unixnu.resolve()
+    ctx = extraction_context(args.profile, unixnu)
+    prof = ctx.board['ipsw']
+    work_root = ctx.out_root
     out_dir = args.out.resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -931,16 +965,8 @@ def main() -> int:
     import unixnu.userdata as ud_mod
     import kc_image as kc_image_mod
 
-    board = {
-        'ipsw': {k: prof[k] for k in ('url', 'product', 'version', 'build', 'device_class', 'chip_id', 'board_id')},
-        'kernel': {'prelink': {}},
-        'userdata': {'windows': [{'name': 'OS', 'component': 'OS'},
-                                 {'name': 'SystemOS', 'component': 'Cryptex1,SystemOS', 'optional': True}]},
-        'root': {},
-    }
-    work_root = unixnu / 'out'
-    ctx = MiniCtx(board, work_root)
-    summary: dict = {'profile': args.profile, 'os_profile': prof['os_profile'], 'fast_abi': args.fast_abi, 'gates': {}}
+    os_profile = PROFILES[args.profile]['os_profile']
+    summary: dict = {'profile': args.profile, 'os_profile': os_profile, 'fast_abi': args.fast_abi, 'gates': {}}
 
     src = ipsw_mod.Ipsw(ctx)
 
@@ -972,17 +998,27 @@ def main() -> int:
 
         # Gate B: KernelCache MH_FILESET + 22H384 ABI Port
         kc_path = ipsw_mod.kernelcache(ctx, src)
-        kc_sum = inspect_kernelcache(kc_path, out_dir, kc_image_mod)
-        port_sum = run_22h384_port(kc_path, work_root, out_dir, ipsw_mod, kc_image_mod, prof)
-        resolved_22g100 = dump_22g100_target_ranges(kc_path, out_dir, kc_image_mod) if prof['build'] == '22G100' else {}
+        kc_sum = inspect_kernelcache(kc_path, out_dir, kc_image_mod, ctx.board['kernel']['prelink']['roots'])
+        if args.profile == DEFAULT_PROFILE:
+            port_summary = {'skipped': 'D93AP requires independent ABI qualification'}
+            resolved_22g100 = {}
+        else:
+            port_sum = run_22h384_port(kc_path, work_root, out_dir, ipsw_mod, kc_image_mod, prof)
+            port_summary = {k: port_sum[k] for k in ('ok', 'problems', 'amfi_early_security_init', 'ioaccelerator', 'iohid', 'iomfb_vtable')}
+            resolved_22g100 = dump_22g100_target_ranges(kc_path, out_dir, kc_image_mod) if prof['build'] == '22G100' else {}
         summary['gates']['kernelcache'] = {
-            'ok': True,
+            'ok': not kc_sum['missing_roots'],
+            'device_class': prof['device_class'],
+            'root_count': len(kc_sum['roots_check']),
             'sha256': kc_sum['kernelcache_sha256'],
             'entry_count': kc_sum['entry_count'],
             'missing_roots': kc_sum['missing_roots'],
-            'port_summary': {k: port_sum[k] for k in ('ok', 'problems', 'amfi_early_security_init', 'ioaccelerator', 'iohid', 'iomfb_vtable')},
+            'port_summary': port_summary,
             'resolved_22g100': resolved_22g100,
         }
+
+        if args.profile == DEFAULT_PROFILE and kc_sum['missing_roots']:
+            raise RuntimeError(f'D93AP missing fileset roots: {kc_sum["missing_roots"]}')
 
         # Gate A: AEA Decryption + APFS Volume UUIDs + VerifiedRoot Policies (skipped in --fast-abi once verified)
         raw_dir = work_root / 'raw-images'
@@ -1007,7 +1043,7 @@ def main() -> int:
             if not os_uuid or not sysos_uuid:
                 raise RuntimeError(f'Missing APFS Volume UUID: OS={os_info["volumes"]} SystemOS={sysos_info["volumes"]}')
 
-            pol_dir = out_dir / 'policies' / prof['os_profile']
+            pol_dir = out_dir / 'policies' / os_profile
             run_cmd([
                 sys.executable, str(unixnu / 'scripts/make-root-policies.py'),
                 '--tree', str(unixnu),
