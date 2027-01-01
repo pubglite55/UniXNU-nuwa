@@ -100,9 +100,9 @@ class BuildPages(unittest.TestCase):
             self.assertEqual(cmd[3:], ['--xnu', str(self.built / self.checkout), '--cc', 'clang'])
         return subprocess.CompletedProcess(cmd, int(script in self.fail))
 
-    def verify(self, success=False):
+    def verify(self, success=False, profile=gate.PROFILE):
         with patch.object(subprocess, 'run', self.fake_checker), patch.object(gate, 'host_compiler', return_value=('clang', 'synthetic')):
-            result = gate.check_build(self.built, 16384, 'clang')
+            result = gate.check_build(self.built, 16384, 'clang', profile)
         self.assertEqual(result, json.loads((self.evidence / 'summary.json').read_bytes()))
         self.assertIs(result['ok'], success, result)
         self.assertIsNone(result['runtime_cpu_page'])
@@ -182,6 +182,51 @@ class BuildPages(unittest.TestCase):
     def test_d93_is_not_a_candidate(self):
         write(self.manifest, {**gate.document(self.manifest), 'os_profile': gate.PROFILE + '-d93ap'})
         self.verify()
+
+    def d93_inputs(self):
+        import tomllib
+        write(self.manifest, {**gate.document(self.manifest), 'os_profile': gate.D93})
+        spec = gate.SCRIPTS.parent / 'os-profiles' / gate.D93 / 'profile.toml'
+        pin = tomllib.loads(spec.read_text(encoding='utf-8'))['kernel']['prelink']['kernelcache_sha256']
+        inputs = {'scripts/' + path.name: gate.sha256(path) for path in gate.SCRIPTS.glob('*-22G100-d93ap.json')}
+        gpu = gate.SCRIPTS / 'data/ioaccelerator-base-abi-22G100-d93ap.json'
+        write(self.built / 'tree/build/adreno740-accelerator/build-report.json',
+              dict(original_abi_sha256=gate.sha256(gpu)))
+        return write(self.built / 'tree/build/native-legacy-display/build-report.json',
+                     dict(os_profile=gate.D93, kernelcache_sha256=pin, source_sha256=inputs))
+
+    def test_explicit_d93(self):
+        self.d93_inputs()
+        self.assertEqual(self.verify(True, gate.D93)['os_profile'], gate.D93)
+
+    def test_relabelled_d64_archive(self):
+        path = self.d93_inputs()
+        write(path, dict(os_profile=gate.D93, kernelcache_sha256='0' * 64))
+        self.assertIn('donor: wrong display archive profile or donor', self.verify(profile=gate.D93)['errors'])
+
+    def test_d93_rejects_mixed_gpu(self):
+        self.d93_inputs()
+        write(self.built / 'tree/build/adreno740-accelerator/build-report.json', dict(original_abi_sha256='0' * 64))
+        self.assertIn('donor: wrong GPU archive donor', self.verify(profile=gate.D93)['errors'])
+
+    def test_d93_requires_both_usb_inputs(self):
+        path = self.d93_inputs()
+        report = gate.document(path)
+        del report['source_sha256']['scripts/usb-xhci-22G100-d93ap.json']
+        write(path, report)
+        self.assertIn('donor: usb-xhci: missing or mismatched D93AP archive input',
+                      self.verify(profile=gate.D93)['errors'])
+
+    def test_explicit_d93_needs_d93_manifest(self):
+        self.d93_inputs()
+        write(self.manifest, {**gate.document(self.manifest), 'os_profile': gate.PROFILE})
+        self.assertIn('package: wrong device, profile or defconfig', self.verify(profile=gate.D93)['errors'])
+
+    def test_d93_no_4k_or_unknown_profile(self):
+        for size, profile in ((4096, gate.D93), (16384, 'ios18')):
+            with self.subTest(profile=profile), self.assertRaises(gate.InvalidEvidence):
+                gate.check_build(self.built, size, 'clang', profile)
+        self.assertFalse(self.evidence.exists())
 
     def test_cust_image_changed(self):
         write(self.built / gate.IMAGES['cust'], 'corrupt')

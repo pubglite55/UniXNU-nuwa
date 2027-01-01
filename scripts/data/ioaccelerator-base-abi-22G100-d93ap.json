@@ -1,0 +1,21 @@
+{
+ "kernelcache_sha256": "f9be85ea9e2e6d802e767067037b1504e15460aa0d0b777b932559f0be7c59fa",
+ "collection_slide": "0x0",
+ "metaclass": "0xfffffff00b03a238",
+ "instance_bytes": 136,
+ "virtual_entries": 168,
+ "operational_overrides": [],
+ "metadata_overrides": [
+  0,
+  1,
+  7
+ ],
+ "protected_compatible_constructor_aliases": [
+  "0xfffffff00a18cbd0",
+  "0xfffffff00a18cc04"
+ ],
+ "nondeleting_destructor": "0xfffffff00a18cc38",
+ "get_meta_class": "0xfffffff00a18cca4",
+ "vptr": "0xfffffff007f98eb0",
+ "evidence": "D93AP (iPhone17,1 / 22G100), stock IOGPUFamily IOAcceleratorES: 0x88-byte instance, 168 chained entries at 0xfffffff007f98eb0, only slots 0/1/7 in IOGPUFamily. Static donor evidence only."
+}

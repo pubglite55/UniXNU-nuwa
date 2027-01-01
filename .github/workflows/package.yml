@@ -288,7 +288,7 @@ jobs:
             echo "apply XnuPrelink $p"
             git -C kits/XnuPrelink apply "$PWD/$p"
           done
-          cp ../device/scripts/data/ioaccelerator-base-abi-22G100.json scripts/data/
+          cp ../device/scripts/data/ioaccelerator-base-abi-22G100{,-d93ap}.json scripts/data/
           for p in ../device/patches/nativemetal/*.patch; do
             [ -e "$p" ] || continue
             echo "apply NativeMetal $p"

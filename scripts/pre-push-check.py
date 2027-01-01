@@ -647,9 +647,9 @@ def check_host_tests():
         run_cmd([sys.executable, '-B', str(DEVICE / 'scripts' / script)], capture=False)
     checkdirs = run_cmd([sys.executable, str(DEVICE / 'scripts/check-union-root-checkdirs-host.py')]).strip().splitlines()[-1]
     print(f'  {checkdirs}')
-    for suite in ('test_d93_profile.py', 'test_check_d93_root.py'):
+    for suite in ('test_d93_profile.py', 'test_check_d93_root.py', 'test_d93_abi.py', 'test_check_d93_interfaces.py'):
         run_cmd([sys.executable, '-B', str(DEVICE / 'scripts' / suite)])
-    print('  PASS: D93AP profile and raw window unit tests')
+    print('  PASS: D93AP profile, raw window, ABI and interface unit tests')
     board_overrides = run_cmd([sys.executable, str(DEVICE / 'scripts/check-board-overrides.py')]).strip().splitlines()[-1]
     print(f'  {board_overrides}')
     nm_mig = run_cmd([sys.executable, str(DEVICE / 'scripts/check-nativemetal-migration.py')]).strip().splitlines()[-1]
