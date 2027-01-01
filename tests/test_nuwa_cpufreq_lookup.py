@@ -10,6 +10,7 @@ import argparse
 from hashlib import sha256
 import os
 from pathlib import Path
+import re
 import subprocess as sp
 import sys
 import tempfile
@@ -81,6 +82,32 @@ def replay(work, flags, sources, board):
     print(f'governor: 5 table scenarios x 3 modes x {len(ticks)} identical samples, busy 499/500/849/850')
 
 
+def d0_framing_floor(work, flags, old, current, board):
+    """Reach the d0 framing while loop with a row inside [1017600, 1075200)."""
+    ticks = frame.trace(16, 'd0:600', d1=100, d2=100, methods=1, frames=1)
+
+    def build(source, name):
+        frame.project(source, work, True)
+        exe = work / name
+        sp.run([*flags, '-DCURRENT=1', HERE / 'nuwa_adaptive_frame.cpp', '-o', exe], check=True, cwd=work)
+        return frame.simulate(exe, [*board, 'host-lut=d0near'], ticks, touch=False)[0]
+
+    baseline_rows = build(old, 'd0-old.exe')
+    current_rows = build(current, 'd0-current.exe')
+    frame.check(current_rows == baseline_rows, 'd0 framing floor changed governor output')
+    frame.check(baseline_rows[1].request0 == 1036800,
+                f'd0 framing branch not reached: request0={baseline_rows[1].request0}')
+    frame.check(any(r.vote0 == 1036800 for r in baseline_rows), 'd0 framing floor was never voted')
+    thresholds = re.findall(r'l\.khz\[want\] < (\d+)u', current)
+    frame.check(len(thresholds) == 1, 'expected one numeric d0 framing threshold')
+    literal = f'l.khz[want] < {thresholds[0]}u'
+    equivalent = build(current.replace(literal, 'l.khz[want] < 1017000u'), 'd0-equiv.exe')
+    frame.check(equivalent == baseline_rows, 'equivalent d0 threshold mutation was rejected')
+    changed = build(current.replace(literal, 'l.khz[want] < 1075200u'), 'd0-real.exe')
+    frame.check(changed != baseline_rows, 'real d0 threshold mutation survived')
+    print('d0 floor: row 1036800 reached, equivalent 1017000 accepted, 1075200 rejected')
+
+
 MUTANTS = [
     ('upper_bound', 'if (l.khz[mid] < need) lo = mid + 1;', 'if (l.khz[mid] <= need) lo = mid + 1;'),
     ('first_equal_skipped', 'if (l.count <= 1 || l.khz[0] >= need) return 0;',
@@ -139,6 +166,7 @@ def main():
                 sp.run([*flags, HERE / 'nuwa_cpufreq_lookup.cpp', '-o', exe], check=True, cwd=work)
                 sp.run([exe], check=True, timeout=10)
                 replay(work, flags, (old, current), board)
+                d0_framing_floor(work, flags, old, current, board)
         mutations(work, args.cxx, args.device, helper, old, current)
     print('PASS: host projections only; key inspections are not CPU time, energy or device measurements.')
 

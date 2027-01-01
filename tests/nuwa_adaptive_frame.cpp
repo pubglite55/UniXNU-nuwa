@@ -249,6 +249,8 @@ static uint32_t rd32(uintptr_t id, uint32_t reg) {
         if (table("zeroXO") && at == 2) return 1u << 30;
         if (table("dirty") && at == 2) return UINT32_MAX;
         if (table("unsorted")) return (1u << 30) | (at == 0 ? 60u : at == 1 ? 110u : 80u);
+        // Small-core rows bracketing the d0 framing floor: 960000, 1036800, 1152000 kHz.
+        if (table("d0near")) return (1u << 30) | (at == 0 ? 50u : at == 1 ? 54u : 60u);
     }
     // Data beyond the first adjacent duplicate cannot raise or invalidate the peak.
     if (at > count + 1) return UINT32_MAX;
