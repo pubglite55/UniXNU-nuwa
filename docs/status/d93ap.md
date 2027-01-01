@@ -13,7 +13,7 @@ This is a **host preflight**, not a bootable package. Select the exact profile `
 
 ## What the preflight covers
 
-The local D93AP follow-up is an ordered **18-patch subset** of the unchanged 139 D64AP entries. It remains guarded by `board.example = true`. Bitrise #38 and its offline component checks belong only to the D64AP build at `dc72f2c`; they do not qualify this follow-up. The [high-physical-address fix](../../patches/xnu-11417/zzx-pmap-sync-64bit-pa.patch) already existed on D64AP. In the earlier 15-entry subset, shifting the 32-bit `ppnum_t` before widening truncated `0x8c0004000` to `0xc0004000` in both page modes. The common fix widens before shifting. The host test compiles the real `flush_dcache` arguments at 13 addresses per mode, including endpoints, carries and same-low-word aliases. BCM2837 selects `osfmk/arm/pmap/pmap.c` (`nos_arm_pmap`); the SPTM expression is checked only for arithmetic consistency. This is not a cache-coherency or boot test.
+The local D93AP follow-up is an ordered **19-patch subset** of the unchanged 139 D64AP entries. It remains guarded by `board.example = true`. Bitrise #38 and its offline component checks belong only to the D64AP build at `dc72f2c`; they do not qualify this follow-up. The [high-physical-address fix](../../patches/xnu-11417/zzx-pmap-sync-64bit-pa.patch) already existed on D64AP. In the earlier 15-entry subset, shifting the 32-bit `ppnum_t` before widening truncated `0x8c0004000` to `0xc0004000` in both page modes. The common fix widens before shifting. The host test compiles the real `flush_dcache` arguments at 13 addresses per mode, including endpoints, carries and same-low-word aliases. BCM2837 selects `osfmk/arm/pmap/pmap.c` (`nos_arm_pmap`); the SPTM expression is checked only for arithmetic consistency. This is not a cache-coherency or boot test.
 
 ### Secondary CPU identity at reset
 
@@ -25,7 +25,13 @@ The 16-entry D93AP preflight at `dc72f2c` masked MPIDR to its low byte, collapsi
 
 The 17-entry subset at `78ec66c` lacked `sheng_cpu_idle_mach`. D93AP now selects the [same implementation as D64AP](../../patches/xnu-11417/zzye-sheng-cpu-idle.patch). The [idle regression](../../tests/test_xnu_idle.py) checks the selected defconfig, build recipe and both archive inputs, then compiles real fragments from `CpuFreqProbe` and `ThermalProbe` against one strong C definition. Omitting that definition must fail the host link. The test covers slots 0–7, including empty slots, busy and completed or ongoing idle periods, using a simulated clock and layout. An empty slot is not an out-of-range CPU index: invalid signed indices are outside the contract and are not executed.
 
-This tests a dependency, not a full Darwin link. D93AP processor-set initialization for the E/P topology, target ABI and hardware behavior remain separate checks.
+This tests a dependency, not a full Darwin link. **The separate E/P registration host check did not pass.** With the 3E/5P tree and the ArmCpu source used by D64AP #38 (`13a27d4`), the projected cluster IDs are 0 for the E cores and 1 for the P cores. With only the initial cluster-0 processor set, the first P core reaching registration needs a type conversion before set creation. The 17-, 18- and 19-entry D93AP source subsets expose only the SMP case there. That is a conditional incompatibility, not a confirmed D93AP target link, hardware crash or a page-size regression. Validate the final D93AP driver, scheduler configuration and topology separately. No processor type, scheduling policy or assertion is changed here.
+
+### Inactive L2 block splits
+
+The 18-entry subset at `ce69567` and its 17-entry predecessor omitted D64AP's [existing split handling](../../patches/xnu-11417/native-4k-block-split.patch). Its filename is historical. When a valid L2 block must be split in an **inactive** table to update only part of its range, neighboring L3 entries must keep their original physical addresses and attributes, not those of the requested mapping. The descriptor type is re-encoded and the block hint is not copied. An empty table must not gain mappings outside the request. An existing L3 table follows the previous path. The implementation, permission checks and assertions have not changed.
+
+The [host regression](../../tests/test_xnu_block_split.py) checks both 512-entry (4 KiB) and 2048-entry (16 KiB) geometries, including cross-block updates, distinct old and new physical addresses, memory attributes and a synthetic hint bit. An overlap alone is not evidence that a block existed before a split. The D64AP #38 inner text layout did not exhibit the required prior full block in the 16 KiB projection. This does not qualify a D93AP layout or change the separate `__LAST` / `__LASTDATA_CONST` containment requirements.
 
 ## Reproduce without a device
 
@@ -70,6 +76,19 @@ python3 -B tests/test_xnu_idle.py --xnu "$XNU" --cc gcc --cxx g++ --device "$OLD
 ```
 
 Each positive run covers D64AP/D93AP × DEVELOPMENT/RELEASE × 4/16 KiB × C++17/GNU++2b (16 combinations). The clock, per-CPU addressing and unrelated active accounting are modeled. The check does not exercise invalid indices or verify concurrency, scheduler behavior or actual power use.
+
+### Reproduce the block-split check
+
+Set `OLD_SPLIT` to a separate, unchanged device checkout of `ce69567` (18 entries) or `78ec66c` (17 entries).
+
+```sh
+python3 -B tests/test_xnu_block_split.py --xnu "$XNU" --cc gcc
+python3 -B -O tests/test_xnu_block_split.py --xnu "$XNU" --cc gcc
+# Expected exit 1 on either old subset: all four D93AP groups fail, D64AP passes.
+python3 -B tests/test_xnu_block_split.py --xnu "$XNU" --cc gcc --device "$OLD_SPLIT"
+```
+
+Expect 55 cases in each of eight groups (both profiles, DEVELOPMENT and RELEASE, both CPU page sizes). The selected implementation must lose no neighboring pages. The unpatched comparison must reproduce the old loss. These are inactive, synthetic tables; the test cannot establish a target boot failure or a runtime fix.
 
 ### Optional complete restore validation
 
