@@ -375,6 +375,85 @@ static void test_ipa_tables_wan_and_handshake(void)
     uint8_t notif_rsp[32];
     const size_t nrsp_len = ci_success_rsp(notif_rsp, sizeof(notif_rsp), 2u, 0x24u);
     CHECK(marble_ipa_notify_reply(notif_rsp, nrsp_len) == 0);
+
+    /* 2b. Scalar TLVs 0x11..0x13, 0x16 alias, bank 1 staging, notify txn, ring wrap, 0-rule clear, error reply */
+    {
+        uint8_t r16[1 + MarbleRuleSize];
+        memset(r16, 0, sizeof(r16));
+        r16[0] = 1u;
+        r16[1 + 4] = 0x02u; r16[1 + 8] = 1u; r16[1 + 9] = 17u;
+        r16[1 + 158] = 1u; r16[1 + 159] = 2u; r16[1 + 168] = 0x51u;
+        uint8_t req2[512];
+        memset(req2, 0, sizeof(req2));
+        struct ci_buf b2 = { req2, sizeof(req2), 0, 0 };
+        ci_header(&b2, CI_QMI_REQUEST, 8u, 0x23u);
+        ci_tlv_u32(&b2, 0x11u, QCOM_IPA_V55_EP_WAN_TX);
+        ci_tlv_u32(&b2, 0x12u, 1u);
+        ci_tlv_u32(&b2, 0x13u, 0u);
+        ci_u8(&b2, 0x16u); ci_u16(&b2, (uint16_t)sizeof(r16)); ci_put(&b2, r16, sizeof(r16));
+        const size_t req2_len = ci_finish(&b2);
+        struct ci_msg m2;
+        CHECK(req2_len && ci_parse(req2, req2_len, &m2));
+        CHECK(marble_stage_filters(&cache, &m2) == 0);
+        CHECK(cache.count == 1u && cache.generation == 2u);
+        unsigned used2[4] = { 0, 0, 0, 0 };
+        CHECK(marble_ipa_rule_tables(&cache, ((uint8_t *)arena) + marble_wan_bank_offset(1u),
+                                     MarbleWanBankBytes, used2) == 0);
+        CHECK(used2[0] > 0u && (used2[0] & 7u) == 0u);
+        struct MarbleIpaImmediate wan2[5];
+        memset(wan2, 0, sizeof(wan2));
+        CHECK(marble_wan_commands_bank(arena, MwArena, 1u, used2, wan2) == 0);
+        CHECK(arena[0xb000 / 8u] == 0x20014000u && arena[0xb000 / 8u + 1u] == 0x10001u);
+        CHECK(marble_ipa_table_tre((uint32_t *)arena, MwArena, 13u, &wan2[0]) == 0);
+        CHECK(marble_ipa_table_tre((uint32_t *)arena, MwArena, 256u, &wan2[0]) == 0);
+        {
+            const uint32_t *tre13 = ((const uint32_t *)arena) + 4u * 13u;
+            CHECK(tre13[0] == 0x20008000u + 32u * 13u && tre13[2] == 12u);
+            const uint32_t *tre256 = (const uint32_t *)arena;
+            CHECK(tre256[0] == 0x20008000u && tre256[2] == 12u);
+        }
+        volatile int32_t pub2[12] = { 1, 1, 0, 0, 0, 0, 12, 0, 5, 4, 2, 0 };
+        uint8_t n2[128];
+        const size_t n2_len = marble_ipa_notify_txn(&cache, pub2, 3u, n2, sizeof(n2));
+        CHECK(n2_len > 20u);
+        struct ci_msg mn2;
+        CHECK(ci_parse(n2, n2_len, &mn2) && mn2.txn == 3u && mn2.id == 0x24u);
+        uint8_t rsp2[32];
+        const size_t rsp2_len = ci_success_rsp(rsp2, sizeof(rsp2), 3u, 0x24u);
+        CHECK(marble_ipa_notify_reply_txn(rsp2, rsp2_len, 3u) == 0);
+        CHECK(marble_ipa_notify_reply(rsp2, rsp2_len) == -2);
+        uint8_t clr[32];
+        struct ci_buf bc = { clr, sizeof(clr), 0, 0 };
+        ci_header(&bc, CI_QMI_REQUEST, 9u, 0x23u);
+        ci_tlv_u32(&bc, 0x11u, QCOM_IPA_V55_EP_WAN_TX);
+        ci_tlv_u32(&bc, 0x12u, 0u);
+        ci_tlv_u32(&bc, 0x13u, 0u);
+        const size_t clr_len = ci_finish(&bc);
+        struct ci_msg mc;
+        CHECK(clr_len && ci_parse(clr, clr_len, &mc));
+        CHECK(marble_stage_filters(&cache, &mc) == 0);
+        CHECK(cache.count == 0u && cache.generation == 3u);
+        unsigned used3[4] = { 0, 0, 0, 0 };
+        CHECK(marble_ipa_rule_tables(&cache, ((uint8_t *)arena) + marble_wan_bank_offset(0u),
+                                     MarbleWanBankBytes, used3) == 0);
+        CHECK(used3[0] == 0u && used3[1] == 0u && used3[2] == 0u && used3[3] == 0u);
+        volatile int32_t pub3[12] = { 1, 1, 0, 0, 0, 0, 12, 0, 5, 4, 3, 0 };
+        CHECK(marble_ipa_notify_txn(&cache, pub3, 4u, n2, sizeof(n2)) > 16u);
+        uint8_t bad[32];
+        struct ci_buf bb = { bad, sizeof(bad), 0, 0 };
+        ci_header(&bb, CI_QMI_REQUEST, 10u, 0x23u);
+        ci_tlv_u32(&bb, 0x11u, QCOM_IPA_V55_EP_WAN_TX);
+        const size_t bad_len = ci_finish(&bb);
+        struct ci_msg mb;
+        CHECK(bad_len && ci_parse(bad, bad_len, &mb));
+        CHECK(marble_stage_filters(&cache, &mb) == -3);
+        uint8_t err[32];
+        const size_t err_len = marble_filter_error_reply(11u, 0u, err, sizeof(err));
+        struct ci_msg me;
+        uint16_t qerr = 0xffffu;
+        CHECK(err_len && ci_parse(err, err_len, &me) && me.txn == 11u && me.id == 0x23u &&
+              me.type == CI_QMI_RESPONSE && ci_result(&me, &qerr) != 0 && qerr == MarbleQmiErrInternal);
+    }
     free(arena);
 
     /* 3. Handshake deadlock regression: modem sends 0x20 + 0x35 BEFORE 0x21 reply */

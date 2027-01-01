@@ -36,20 +36,24 @@ static inline int marble_ipa_tables(uint64_t *arena, size_t bytes, struct Marble
     return 0;
 }
 
-// The NOP occupies slot zero. The initial seven table commands are single
-// transactions. Slots 8..12 are reserved for one WAN publication.
+// The NOP occupies slot zero. Initial seven table commands occupy slots 1..7.
+// Subsequent WAN filter publications advance monotonically across the 256-entry
+// CMD_TX ring (wrapping ring index mod 256 and 32B payload slot mod 128 in 0x8000..0x8fff).
 static inline int marble_ipa_table_tre(uint32_t *arena, size_t bytes, unsigned slot,
                                        const struct MarbleIpaImmediate *cmd)
 {
-    if (!arena || !cmd || bytes<0xb000 || slot<1 || slot>12 || (slot>7 && (bytes<0x10000 || cmd->opcode!=(slot==8?12u:19u)))) return -1;
-    const unsigned payload=0x8000+32*slot;
+    if (!arena || !cmd || bytes<0xb000 || slot<1 ||
+        (slot>7 && (bytes<0x10000 || (cmd->opcode!=12u && cmd->opcode!=19u))))
+        return -1;
+    const unsigned ring_idx=slot&255u;
+    const unsigned payload=0x8000u+32u*(slot&127u);
     for (unsigned i=0;i<3;++i) {
         arena[payload/4+2*i]=(uint32_t)cmd->data[i];
         arena[payload/4+2*i+1]=(uint32_t)(cmd->data[i]>>32);
     }
-    arena[4*slot]=0x20000000u+payload;
-    arena[4*slot+1]=0;
-    arena[4*slot+2]=cmd->opcode;
-    arena[4*slot+3]=0x30600;
+    arena[4*ring_idx]=0x20000000u+payload;
+    arena[4*ring_idx+1]=0;
+    arena[4*ring_idx+2]=cmd->opcode;
+    arena[4*ring_idx+3]=0x30600;
     return 0;
 }
