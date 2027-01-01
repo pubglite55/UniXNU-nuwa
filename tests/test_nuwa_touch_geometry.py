@@ -234,14 +234,20 @@ def check_board(device):
                 f'{name}: unexpected scaler override')
 
 
-def git_out(args, cwd=None):
+def git_status(args, cwd=None):
+    """Return (returncode, stdout) or (None, None) when git is unavailable."""
     if shutil.which('git') is None:
-        return None
+        return None, None
     try:
         proc = sp.run(['git', *args], capture_output=True, text=True, cwd=cwd, timeout=15)
     except (OSError, sp.SubprocessError):
-        return None
-    return proc.stdout.strip() if proc.returncode == 0 else None
+        return None, None
+    return proc.returncode, proc.stdout.strip()
+
+
+def git_out(args, cwd=None):
+    rc, out = git_status(args, cwd)
+    return out if rc == 0 else None
 
 
 def gitlink_commit(device):
@@ -253,14 +259,28 @@ def gitlink_commit(device):
 
 
 def hid_source_version(src):
-    """Return (commit, how) when src lives in a git checkout rooted at its own dir."""
+    """Return (commit, how) only for a clean, tracked NativeHidInput.cpp of its own checkout.
+
+    Commit equality alone is not enough: a dirty worktree file or an untracked /
+    differently named file in a pinned repository must not pass as pinned source.
+    """
+    if src.name != 'NativeHidInput.cpp':
+        return None, f'file name {src.name!r} is not NativeHidInput.cpp'
     top = git_out(['-C', str(src.parent), 'rev-parse', '--show-toplevel'])
     if not top:
         return None, 'no local git metadata'
-    if os.path.normcase(str(Path(top).resolve())) != os.path.normcase(str(src.parent.resolve())):
-        return None, f'tracked by outer repo {Path(top).name}, not its own checkout'
-    sha = git_out(['-C', str(src.parent), 'rev-parse', 'HEAD'])
-    return (sha, 'submodule HEAD') if sha else (None, 'git HEAD unreadable')
+    root = Path(top).resolve()
+    if os.path.normcase(str(root)) != os.path.normcase(str(src.parent.resolve())):
+        return None, f'tracked by outer repo {root.name}, not its own checkout'
+    rel = src.resolve().relative_to(root).as_posix()
+    rc, _ = git_status(['-C', str(root), 'ls-files', '--error-unmatch', '--', rel])
+    if rc != 0:
+        return None, f'{rel} is not tracked in this checkout'
+    rc, _ = git_status(['-C', str(root), 'diff', '--quiet', 'HEAD', '--', rel])
+    if rc != 0:
+        return None, f'{rel} differs from HEAD (uncommitted or staged change)'
+    sha = git_out(['-C', str(root), 'rev-parse', 'HEAD'])
+    return (sha, 'clean tracked submodule HEAD') if sha else (None, 'git HEAD unreadable')
 
 
 def verify_hid_source(src, expected, strict, quiet=False):
@@ -309,29 +329,58 @@ def self_test_strict_hid():
                 '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'fixture'], check=True, capture_output=True)
         head = git_out(['-C', str(repo), 'rev-parse', 'HEAD'])
         require(head, 'strict-HID self-test: fixture commit failed')
-        require(verify_hid_source(src, head, strict=True, quiet=True) == 'pinned-source-verified',
-                'strict-HID self-test: matching fixture not verified')
-        for label, fn in (
-            ('mismatched commit', lambda: verify_hid_source(src, '0' * 40, strict=True, quiet=True)),
-            ('missing file', lambda: verify_hid_source(work / 'absent.cpp', head, strict=True, quiet=True)),
-        ):
+
+        def expect_reject(label, fn):
             try:
                 fn()
             except SystemExit as e:
                 require('FAIL: strict HID' in str(e), f'strict-HID self-test: {label} wrong error')
             else:
                 raise SystemExit(f'FAIL: strict-HID self-test: {label} was accepted')
+
+        require(verify_hid_source(src, head, strict=True, quiet=True) == 'pinned-source-verified',
+                'strict-HID self-test: matching fixture not verified')
+        expect_reject('mismatched commit', lambda: verify_hid_source(src, '0' * 40, strict=True, quiet=True))
+        expect_reject('missing file', lambda: verify_hid_source(work / 'absent.cpp', head, strict=True, quiet=True))
+
+        # HEAD matches the pin, but the worktree file was edited (markers kept):
+        # commit equality alone must not count as pinned-source verification.
+        src.write_text(fixture + '// dirty edit\n', encoding='utf-8', newline='\n')
+        expect_reject('dirty worktree', lambda: verify_hid_source(src, head, strict=True, quiet=True))
+        require(verify_hid_source(src, head, strict=False, quiet=True) == 'non-pinned-version',
+                'strict-HID self-test: dirty worktree not reported as non-pinned in default mode')
+        # Staged change (index differs from HEAD) is not pinned source either.
+        sp.run(['git', '-C', str(repo), 'add', 'NativeHidInput.cpp'], check=True, capture_output=True)
+        expect_reject('staged change', lambda: verify_hid_source(src, head, strict=True, quiet=True))
+        sp.run(['git', '-C', str(repo), 'reset', '-q', 'HEAD', '--', 'NativeHidInput.cpp'],
+               check=True, capture_output=True)
+        src.write_text(fixture, encoding='utf-8', newline='\n')
+        require(verify_hid_source(src, head, strict=True, quiet=True) == 'pinned-source-verified',
+                'strict-HID self-test: restored fixture not verified')
+
+        # Untracked file with the same content and markers inside the pinned repo.
+        other = repo / 'NotTheSource.cpp'
+        other.write_text(fixture, encoding='utf-8', newline='\n')
+        expect_reject('untracked other file', lambda: verify_hid_source(other, head, strict=True, quiet=True))
+        # Tracked but wrongly named file in the same pinned repository.
+        sp.run(['git', '-C', str(repo), 'add', 'NotTheSource.cpp'], check=True, capture_output=True)
+        sp.run(['git', '-C', str(repo), '-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid',
+                '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'other'], check=True, capture_output=True)
+        head2 = git_out(['-C', str(repo), 'rev-parse', 'HEAD'])
+        require(head2, 'strict-HID self-test: second fixture commit failed')
+        expect_reject('tracked other file', lambda: verify_hid_source(other, head2, strict=True, quiet=True))
+        require(verify_hid_source(other, head2, strict=False, quiet=True) == 'non-pinned-version',
+                'strict-HID self-test: wrong file name not reported as non-pinned')
+        require(verify_hid_source(src, head2, strict=True, quiet=True) == 'pinned-source-verified',
+                'strict-HID self-test: clean tracked source rejected after second commit')
+
+        # Local copy outside any checkout stays model-only in default mode.
         loose = work / 'loose.cpp'
         loose.write_text(fixture, encoding='utf-8', newline='\n')
-        require(verify_hid_source(loose, head, strict=False, quiet=True) == 'non-pinned-version',
+        require(verify_hid_source(loose, head2, strict=False, quiet=True) == 'non-pinned-version',
                 'strict-HID self-test: unversioned copy not reported as non-pinned')
-        try:
-            verify_hid_source(loose, head, strict=True, quiet=True)
-        except SystemExit as e:
-            require('FAIL: strict HID' in str(e), 'strict-HID self-test: unversioned strict wrong error')
-        else:
-            raise SystemExit('FAIL: strict-HID self-test: unversioned copy accepted in strict mode')
-    print('  strict-HID self-test: verified/mismatch/missing/unversioned behave as specified (synthetic fixture)')
+        expect_reject('unversioned strict', lambda: verify_hid_source(loose, head2, strict=True, quiet=True))
+    print('  strict-HID self-test: verified/mismatch/missing/dirty/staged/wrong-file/unversioned all behave as specified (synthetic fixture)')
 
 
 def run(cmd, cwd):
