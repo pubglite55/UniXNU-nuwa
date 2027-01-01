@@ -1,5 +1,10 @@
 # UniXNU nuwa
 
+## ❤️ 感谢名单
+
+> [!TIP]
+> 特别感谢 [**huangjunsen0406**](https://github.com/huangjunsen0406) 赞助 **Codex Token**，支持本项目的开发与维护！
+
 Board support for Xiaomi 13 Pro (`nuwa`, Qualcomm SM8550). This repository owns board configuration, peripherals, firmware selection, partition layout, and image packaging. Shared SM8550 support belongs to [UniXNU-sm8550-common](https://github.com/UniXNU/UniXNU-sm8550-common); generic tools and OS profiles belong to [UniXNU](https://github.com/UniXNU/UniXNU).
 
 ## Project history and current target
