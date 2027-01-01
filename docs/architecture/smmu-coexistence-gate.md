@@ -39,7 +39,18 @@
 - **固件 handoff 证据**（补丁注释，Hardware 2026-10-23 / 2026-11-28）：只有 slot 2、`SMR=0x80000060`、`S2CR=2`。
   **没有接管瞬间该 bank 的 SCTLR/CBAR/CBA2R 三元组观测值**。
 
-## 4. 场景矩阵（15 个场景 × 两种调用顺序 × 真实调用者）
+## 4. S2CR 解码交叉核对（与场景矩阵分开验证）
+
+- ARM SMMUv2（ARM IHI 0062D.c）S2CR：`TYPE` = bits [17:16]（`0b00` Translation、`0b01` Bypass、`0b10` Fault、
+  `0b11` Reserved），`CBNDX` = bits [7:0]。
+- 固定版 `SmmuTakeover.h` 读的正是这两个字段：`bool translates = ((s2cr >> 16) & 3) == 0;` 与 `(s2cr & 255)`。
+- `package/SmmuBypass.h` 注释：bypass 流用 `S2CR TYPE=TRANSLATE`；`TYPE=BYPASS` 的 S2CR 在本固件读回 FAULT。
+- 因此 **`S2CR=0` 是 TYPE=Translation、CBNDX=0，不是 Bypass**；旧补丁接管 bank 0 来自 `s2cr & 255`，
+  不是来自 bypass 解释。`TYPE=1` 才是架构上的 Bypass。
+- 探针 `decode` 行与 `own-type1/2/3` 场景验证行为：本流 SMR 匹配时 TYPE=0（handoff、s2cr-zero）被当作 translating
+  （stock 拒绝、旧补丁接管）；TYPE=1/2/3 两个构建都拒绝 `conflicting UFS stream mapping`。
+
+## 5. 场景矩阵（18 个场景 × 两种调用顺序 × 真实调用者）
 
 寄存器文件：IDR0=`0x40000080`、IDR1=`0x60000046`（70 banks / 128 pages）、IDR2=`0x5111`。
 顺序：`main` = `hostBringUp`（UFS start=1 → Wi-Fi start=1 → 传感器 → 音频）；
@@ -54,8 +65,9 @@ UFS DMA 输入取历史地址 `0x8cb5e9000`，字节数取真实三个尺寸（`
 | `firmware-bank-out-of-range`（S2CR bank 80 ≥ 70） | `conflicting UFS stream mapping` | `firmware stream bank out of range` | 边界拒绝 |
 | `firmware-handoff-shared-first`（其他流 0x61 在更低 slot 同 bank 2） | 拒绝 | `adopted context bank shared with another stream` | 顺序相关拒绝 |
 | `firmware-handoff-shared-last`（其他流 0x61 在更高 slot 同 bank 2） | 拒绝 | `reserved context bank already used` | 顺序相关拒绝 |
-| `firmware-handoff-shared-bypass`（另一流 S2CR TYPE=1 指 bank 2） | 拒绝 | 仍接管 bank 2（共享检查只数 TYPE=0） | 边界缺口 |
-| `s2cr-zero`（SMR 匹配但 S2CR=0） | 拒绝 | 接管 bank 0（写 CBNDX=0） | 泛收 TRANS |
+| `firmware-handoff-shared-type1`（另一流 S2CR TYPE=1 即架构 Bypass 指 bank 2） | 拒绝 | 仍接管 bank 2（共享检查只数 TYPE=0） | 边界缺口 |
+| `s2cr-zero`（SMR 匹配但 S2CR=0，即 TYPE=Translation/CBNDX 0，非 Bypass） | 拒绝 | 接管 bank 0（写 CBNDX=0） | 泛收 TRANS |
+| `own-type1` / `own-type2` / `own-type3`（本流 S2CR TYPE=1/2/3） | 拒绝 | 拒绝 | 解码边界（不变项） |
 | `low-bank`（本流已在 bank 1） | 拒绝（上游测试 L25 专例） | 接管 bank 1 | 泛收 TRANS + 破坏上游测试 |
 | `top-ours-bypass`（本流在 top bank 69、干净 bypass） | 移到 68 | 接管 69（占用共享 bypass bank） | 最高 bank 冲突风险 |
 | `top-ours-stage1`（本流在 69 且 SCTLR.M=1） | `main` 移到 68，传感器随后 `reserved context bank is not a bypass bank`；`diag` 拒绝 | 接管 69 并清零 SCTLR=0x61；传感器/音频随后落 69 | 最高 bank 冲突风险 |
@@ -64,16 +76,16 @@ UFS DMA 输入取历史地址 `0x8cb5e9000`，字节数取真实三个尺寸（`
 | `masked`（SMR mask=1） | 拒绝 | 拒绝 | 不变项 |
 | `duplicate`（两条 0x60） | 拒绝 | 拒绝 | 不变项 |
 
-探针每个构建 255 行；完整矩阵按 `(build, scenario)` 的 sha256 摘要固定在测试里，任一行漂移即失败。
+探针每个构建 306 行；完整矩阵按 `(build, scenario)` 的 sha256 摘要固定在测试里，任一行漂移即失败。
 
-## 5. 上游原测试（未修改）
+## 6. 上游原测试（未修改）
 
 - d9cdb02 + stock 头：`g++ -std=c++17 -O2 -Wall -Wextra -Werror tests\SmmuTakeover.cpp` → **PASS**。
 - 同一文件 + 旧板补丁头：在 `SmmuTakeover.cpp, line 25`（低 bank 1 专例 `assert(plan().error)`）断言失败；
   过了它，`:156` 的 `leave(5,0x60,1,0); assert(dedicated().error);` 也会失败。
   门禁把这条失败作为**独立事实**记录，不改上游测试、不改低 bank 专例。
 
-## 6. 命令与结果（宿主；Windows，g++ 16.2.0 / Python 3.14.8）
+## 7. 命令与结果（宿主；Windows，g++ 16.2.0 / Python 3.14.8）
 
 ```powershell
 cd work\nuwa-off-ufs
@@ -81,17 +93,17 @@ python -B tests\test_smmu_coexistence_gate.py
 ```
 
 输出：`GATE: PASS (host-only; no safe takeover proven, old patch remains blocked)`；
-`probe_rows` stock/patched 各 255；`handoff_register_triple_observed: false`；
+`probe_rows` stock/patched 各 306；`handoff_register_triple_observed: false`；
 `upstream_test` stock `PASS` / patched `FAIL at SmmuTakeover.cpp line 25`。
 
-## 7. 未验证 / 阻断项
+## 8. 未验证 / 阻断项
 
 - 接管瞬间 bank 2 的 SCTLR/CBAR/CBA2R 三元组无任何观测证据；补丁“按新 bank 重编程”是假设，
   且 `write(cb,0)` 会直接清掉该 bank 上已有的 stage-1。
 - Wi-Fi 0x1401 与传感器流在接管时刻的 SMMU 状态同样没有实机证据；`hostStopQueue` 只覆盖 UFS 控制器。
 - 本门禁是宿主只读规划，不是实机验证，也不提出生产修改。
 
-## 8. 运行依赖
+## 9. 运行依赖
 
 - 本机 g++（或 `CXX`）与一个已检出 d9cdb02 的 ShengUfs：本工作树 `drivers/ShengUfs` 为空时，
   自动在同级 worktree 中查找校验通过的检出；也可设 `SHENGUFS_DIR`。

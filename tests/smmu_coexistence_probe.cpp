@@ -208,6 +208,20 @@ static void traceUfsWrites(const char *scenario, std::initializer_list<Entry> it
   }
 }
 
+// S2CR decode cross-check, separate from the scenario matrix. ARM SMMUv2 (ARM IHI 0062D.c)
+// S2CR: TYPE = bits [17:16] (0b00 Translation, 0b01 Bypass, 0b10 Fault, 0b11 Reserved),
+// CBNDX = bits [7:0]. The pinned SmmuTakeover.h reads exactly these fields
+// (translates = ((s2cr >> 16) & 3) == 0; bank = s2cr & 255).
+static void decodeTable() {
+  struct Case { const char *name; uint32_t s2cr; };
+  const Case cases[] = {{"zero", 0u}, {"handoff", 2u}, {"type1-bypass", (1u << 16) | 2u},
+                        {"type2-fault", (2u << 16) | 2u}, {"type3-reserved", (3u << 16) | 2u}};
+  for (const Case &c : cases) {
+    std::printf("decode,%s,%x,type=%u,cbndx=%u\n", c.name, c.s2cr,
+                (c.s2cr >> 16) & 3u, c.s2cr & 255u);
+  }
+}
+
 int main() {
   runScenario("clean", {});
   // Historical hardware handoff (2026-10-23 / 2026-11-28): slot 2, SMR=0x80000060, S2CR=2.
@@ -219,11 +233,16 @@ int main() {
   runScenario("firmware-bank-out-of-range", {stream(2, 0x60, 80)});
   runScenario("firmware-handoff-shared-first", {stream(0, 0x61, 2), stream(2, 0x60, 2)});
   runScenario("firmware-handoff-shared-last", {stream(2, 0x60, 2), stream(3, 0x61, 2)});
-  // Another stream on the same bank whose S2CR is TYPE=1 (not translating): the old patch's
+  // Another stream on the same bank whose S2CR TYPE=1 (architectural Bypass; the pinned
+  // SmmuBypass.h notes TYPE=BYPASS reads back as FAULT on this firmware). The old patch's
   // share check only counts TYPE=0 entries.
-  runScenario("firmware-handoff-shared-bypass", {raw(0, 0x80000061u, (1u << 16) | 2u), stream(2, 0x60, 2)});
-  // Unobserved handoff shape: SMR matches our SID, S2CR=0 (CBNDX 0).
+  runScenario("firmware-handoff-shared-type1", {raw(0, 0x80000061u, (1u << 16) | 2u), stream(2, 0x60, 2)});
+  // Unobserved handoff shape: SMR matches our SID, S2CR=0 -> TYPE=Translation, CBNDX 0 (not Bypass).
   runScenario("s2cr-zero", {raw(2, 0x80000060u, 0u)});
+  // Decode boundary: our own stream with S2CR TYPE=1/2/3 (Bypass/Fault/Reserved, not Translation).
+  runScenario("own-type1", {raw(2, 0x80000060u, (1u << 16) | 2u)});
+  runScenario("own-type2", {raw(2, 0x80000060u, (2u << 16) | 2u)});
+  runScenario("own-type3", {raw(2, 0x80000060u, (3u << 16) | 2u)});
   // Firmware hands over both UFS (bank 2) and the Wi-Fi stream (bank 3): UFS + Wi-Fi coexist.
   runScenario("firmware-handoff-both", {stream(2, 0x60, 2), stream(3, 0x1401, 3)});
   runScenario("top-ours-bypass", {stream(5, 0x60, 69, -1, 0)});
@@ -240,5 +259,6 @@ int main() {
   traceUfsWrites("s2cr-zero", {raw(2, 0x80000060u, 0u)}, 1);
   traceUfsWrites("low-bank", {stream(0, 0x60, 1, -1, 0)}, 0);
   traceUfsWrites("top-ours-stage1", {stream(5, 0x60, 69, -1, 0x61)}, 1);
+  decodeTable();
   return 0;
 }
