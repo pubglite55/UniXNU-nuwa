@@ -1,5 +1,10 @@
 # UniXNU nuwa
 
+## ❤️ 感谢名单
+
+> [!TIP]
+> 特别感谢 [**huangjunsen0406**](https://github.com/huangjunsen0406) 赞助 **Codex Token**，支持本项目的开发与维护！
+
 Format 2 device support for Xiaomi 13 Pro (`nuwa`, Qualcomm SM8550), targeting `ios-27.0.1-24A446` (`iPhone17,2` / `D94AP`, `xnu-12377`, `arm64e`) on branch `a-track-format2`. Working B-track iOS 16.7.16 remains on `main` / `b-track-ios16`.
 
 ## Structure
