@@ -9,6 +9,7 @@ Shared SM8550 platform code lives in [UniXNU-sm8550-common](https://github.com/U
 - **原厂机 / 没有 `unixnu`** → [先识别分区、备份、准备双系统布局及核对回退条件](docs/guides/nuwa-4k-partitions.md)。原厂没有 `unixnu`；仅记录过一种 256 GB 布局，改分区不是无损升级。
 - **已有匹配布局 / 只想编译** → [GitHub Actions 构建、离线封包、首装或更新与回退](docs/guides/ios18-4k-build-and-flash.md)。[分区工具](scripts/dual-system-gpt.py) 和[封包工具](scripts/prepare-usb-flash.py) 均不写手机。
 - **512 GB 适配任务书** → [给执行 AI 的 512 GB 双系统适配与刷机教程](docs/guides/nuwa-512gb-4k-ai-guide.md)。这是待执行方案，不是已适配代码；当前只验证了 256 GB 布局。
+- **只备份 GPT（Recovery 只读）** → [在 Recovery 中备份分区表（256 GB / 512 GB）](docs/guides/nuwa-gpt-backup.md)。只读头尾窗口，不写手机；备份含本机 GUID，不要公开。
 
 ## Targets and Version Boundaries
 

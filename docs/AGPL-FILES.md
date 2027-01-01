@@ -19,7 +19,7 @@ and to everyone whose work this port builds on, including the BC1.2 CDP
 work in wh1stl3/UniXNU-nuwa that `package/NuwaUsbHotplugCore.h` was
 ported from (attribution retained in that file's header).
 
-## Files (233)
+## Files (234)
 
 - `.github/CODEOWNERS`
 - `.github/ISSUE_TEMPLATE/bug_report.yml`
@@ -50,6 +50,7 @@ ported from (attribution retained in that file's header).
 - `docs/guides/ios18-4k-build-and-flash.md`
 - `docs/guides/nuwa-4k-partitions.md`
 - `docs/guides/nuwa-512gb-4k-ai-guide.md`
+- `docs/guides/nuwa-gpt-backup.md`
 - `docs/hardware/audio.md`
 - `docs/hardware/baseband-gnss.md`
 - `docs/hardware/camera.md`
