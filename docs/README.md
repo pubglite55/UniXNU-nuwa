@@ -3,7 +3,7 @@
 
 # nuwa（小米 13 Pro / SM8550）UniXNU 技术文档总览
 
-**第一次构建或更新？** 先看 [4K 分支：GitHub Actions 构建、离线封包、双系统刷入和回退](guides/ios18-4k-build-and-flash.md)。[封包工具](../scripts/prepare-usb-flash.py) 随 `a-track-ios18` 提供，下面的历史快照不代替本次验收。
+**第一次接触？** 原厂机先看 [4K 分区准备与恢复](guides/nuwa-4k-partitions.md)，再看 [GitHub Actions 构建、离线封包、双系统刷入和回退](guides/ios18-4k-build-and-flash.md)。[封包工具](../scripts/prepare-usb-flash.py) 随 `a-track-ios18` 提供，下面的历史快照不代替本次验收。
 
 以下历史参考文档基于本仓库 `a-track-ios18` 分支代码基线（提交 `6e93e6f685d7bd3236bbeffd123dcdebc49dd11a`）、Bitrise `#16` 离线核验结果，以及经核对的历史实机证据编写。
 

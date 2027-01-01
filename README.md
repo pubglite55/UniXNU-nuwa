@@ -4,7 +4,10 @@ Board support for **Xiaomi 13 Pro (`nuwa`, Qualcomm SM8550)** under UniXNU Forma
 
 Shared SM8550 platform code lives in [UniXNU-sm8550-common](https://github.com/UniXNU/UniXNU-sm8550-common) (pinned in `feeds.toml`); generic tooling and OS profiles live in [UniXNU](https://github.com/UniXNU/UniXNU).
 
-**[小米 13 Pro · iOS 18.6.2（4K）中文教程](docs/guides/ios18-4k-build-and-flash.md)** — GitHub Actions 构建 → [仓内离线封包工具](scripts/prepare-usb-flash.py) → 双系统首装或更新与回退。先确认独立 `unixnu` 分区和备份，不直接刷 CI 原件。
+**小米 13 Pro · iOS 18.6.2（4K）中文教程**
+
+- **原厂机 / 没有 `unixnu`** → [先识别分区、备份、准备双系统布局及核对回退条件](docs/guides/nuwa-4k-partitions.md)。原厂没有 `unixnu`；仅记录过一种 256 GB 布局，改分区不是无损升级。
+- **已有匹配布局 / 只想编译** → [GitHub Actions 构建、离线封包、首装或更新与回退](docs/guides/ios18-4k-build-and-flash.md)。[分区工具](scripts/dual-system-gpt.py) 和[封包工具](scripts/prepare-usb-flash.py) 均不写手机。
 
 ## Targets and Version Boundaries
 
@@ -21,7 +24,7 @@ Shared SM8550 platform code lives in [UniXNU-sm8550-common](https://github.com/U
 - **XNU patch stack**: 137 ordered patches (`patches/xnu-11417/series`), `prelink` requirement: `0 unresolved closure references; 0 stubbed functions`.
 - **Page size & memory**: Explicit `[arch] page_size = 4096` (never 16 KiB); 8 GiB software DRAM window (`0x8c0004000`, `0x200000000`) inside the SM8550 12 GiB high bank.
 - **Dual-system partition layout**:
-  - Android remains untouched on `boot_a`, `super`, `recovery_*`, and Android `userdata`.
+  - After partition preparation, iOS updates leave `boot_a`, `super`, `recovery_*`, and Android `userdata` untouched. This is not a claim of lossless stock-to-dual conversion.
   - iOS uses `boot_b` (192 MiB Android v3 boot container: BootShim + UEFI FD + payload ramdisk), `cust` (2 GiB: 2032 MiB 4 KiB FAT32 `NUWAESP` + 16 MiB raw SHLOG001 tail), and `unixnu` (~114 GiB SHNGROOT v2 + SHNGDATA; referenced in `board.toml [userdata]` LBA `31946752..61850618` — **not** Android `userdata`).
 - **Kernel boot-arg budget (`< 1000 B`)**:
   - `board.toml` default `kernel_args` = `714 B` (`baseband=1` is CI opt-in only, `725 B`; never commit `baseband=1` into default `board.toml`).
@@ -44,7 +47,7 @@ All on-device items below reflect **historical 22G100 evidence**; revision `6e93
 
 ## Technical Documentation & Project Ops
 
-- **Full documentation index**: [docs/README.md](docs/README.md) (4K installation guide and 25 reference documents with six distinct evidence states)
+- **Full documentation index**: [docs/README.md](docs/README.md) (two 4K guides and 25 reference documents with six distinct evidence states)
 - **Current baseline & open issues**: [docs/status/current-status.md](docs/status/current-status.md)
 - **27-item hardware adaptation matrix**: [docs/status/hardware-matrix.md](docs/status/hardware-matrix.md)
 - **Build & historical device evidence index**: [docs/status/evidence-index.md](docs/status/evidence-index.md)

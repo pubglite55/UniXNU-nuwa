@@ -28,7 +28,7 @@ Xiaomi 13 Pro（`nuwa` / SM8550）的 Qualcomm ABL 要求 Android boot header **
 
 ## 3. 双系统分区布局（2026-12-19 起启用）
 
-当前布局实现 Android 与 iOS 物理分区完全隔离，**彻底取代早期 `boot_a`/`boot_b` 双槽同写 iOS 的旧方案**：
+下表描述**改造后的项目样机**，不是小米出厂布局。参考机原厂 GPT 32 项已满，独立 `unixnu` 来自原 `userdata` 尾部。首次准备与回退见 [4K 分区指南](../guides/nuwa-4k-partitions.md)。完成改造后，Android 和 iOS 分开存放，取代早期 `boot_a`/`boot_b` 同写 iOS 的方案：
 
 | 分区 | 归属 | 规格与内容 | 写入策略 |
 | --- | --- | --- | --- |

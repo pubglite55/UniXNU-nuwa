@@ -19,7 +19,7 @@ and to everyone whose work this port builds on, including the BC1.2 CDP
 work in wh1stl3/UniXNU-nuwa that `package/NuwaUsbHotplugCore.h` was
 ported from (attribution retained in that file's header).
 
-## Files (229)
+## Files (232)
 
 - `.github/CODEOWNERS`
 - `.github/ISSUE_TEMPLATE/bug_report.yml`
@@ -48,6 +48,7 @@ ported from (attribution retained in that file's header).
 - `docs/architecture/firmware-and-submodules.md`
 - `docs/architecture/memory-cpu-scheduling.md`
 - `docs/guides/ios18-4k-build-and-flash.md`
+- `docs/guides/nuwa-4k-partitions.md`
 - `docs/hardware/audio.md`
 - `docs/hardware/baseband-gnss.md`
 - `docs/hardware/camera.md`
@@ -223,6 +224,7 @@ ported from (attribution retained in that file's header).
 - `scripts/data/bluetooth-22G100-sites.json`
 - `scripts/data/ioaccelerator-base-abi-22G100.json`
 - `scripts/data/ioaccelerator-base-abi-24A446.json`
+- `scripts/dual-system-gpt.py`
 - `scripts/extract-fp-engines.py`
 - `scripts/extract-ios18-abi.py`
 - `scripts/fileset-22G100-d64ap-symbols.json`
@@ -249,4 +251,5 @@ ported from (attribution retained in that file's header).
 - `scripts/test-native-ios18-bt.py`
 - `scripts/usb-xdci-22G100.json`
 - `scripts/usb-xhci-22G100.json`
+- `tests/test_dual_system_gpt.py`
 - `tests/test_prepare_usb_flash.py`

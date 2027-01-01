@@ -8,7 +8,7 @@
 在 GitHub 的 macOS runner 编译，在 Windows 下载并离线封包，最后才接手机。用的是本分支的 [package 工作流](../../.github/workflows/package.yml)、[封包工具](../../scripts/prepare-usb-flash.py) 和[输入检查模块](../../scripts/nuwa_flash_inputs.py)，不需要作者电脑上的脚本或 Mac。只想编译、验包可停在第 5 节。
 
 > [!IMPORTANT]
-> “从零”指从空目录和自己的 GitHub 仓库开始。**原厂分区表不是本教程的刷入起点**。必须已有解锁、可从 A 槽启动 Android、具备下表独立 `unixnu` 分区的设备。没有这个布局，或不知道该分区是否空白，就不要写入。本文不改 GPT、不解锁、不擦除或使用 Android `userdata`。
+> **原厂机没有 `unixnu`，GitHub Actions 和封包工具也不会自动创建。** 第一次请先看 [第 0 步：原厂分区识别、备份、双系统准备和恢复](nuwa-4k-partitions.md)。可以先完成本文第 1–5 节，在改动设备前确认构建材料齐全。第 6 节起只适用于已解锁、A 槽 Android 正常、已完成分区验收的设备。不能把分区名改成 Android `userdata`。
 
 ## 1. 先分清首装和更新
 
@@ -236,6 +236,8 @@ ci-<RunID>/
 
 ## 6. 写入前只读检查
 
+原厂机需先在单独窗口完成[分区准备与现场回读](nuwa-4k-partitions.md)。已有安装不要重复分区。只有一份电脑上生成的 GPT 方案，不代表设备已经完成改造。
+
 用手机按键进入 bootloader fastboot，先确认已备份、A 槽 Android 正常，电脑只接这一台。不要在 fastbootd 或挂载数据的恢复环境中操作。序列号用自己的设备记录核对，不要把终端输出公开。
 
 ```powershell
@@ -266,7 +268,7 @@ ci-<RunID>/
     Check-Var 'is-userspace' 'no'
     Check-Var 'current-slot' 'a'
     Check-Var 'slot-unbootable:a' 'no'
-    $Sizes = @{ boot_b = 201326592; cust = 2147483648; unixnu = 122486239232 }
+    $Sizes = @{ boot_b = 201326592; cust = 2147483648; userdata = 118111338496; unixnu = 122486239232 }
     foreach ($Part in $Sizes.Keys) {
         $Hex = Read-BootVar "partition-size:$Part"
         if ($Hex -notmatch '^0x[0-9a-f]+$' -or [Convert]::ToUInt64($Hex, 16) -ne $Sizes[$Part]) {
@@ -430,4 +432,4 @@ ci-<RunID>/
 | 找不到制品、同名文件不唯一 | 核对 Run ID、保留期和下载层级。用新目录完整下载，不把不同运行的目录合并。 |
 | `prelink` 非零、编译参数或 SHA 不匹配 | 停止；检查是否拿错 4K 提交、是否勾了调试参数、文件是否完整。不要改报告、删检查或刷原件。 |
 | Data 身份不匹配 | 恢复原仓库的安装种子与平台种子，对照原始 `inputs.json`、`data.dbr`，不要重置 Data。 |
-| 设备没有 `unixnu`、容量不对、getvar 无结果 | 只保留构建和验包结果，不能据此刷入。 |
+| 设备没有 `unixnu`、容量不对、getvar 无结果 | 暂停刷入，先按[分区准备与恢复](nuwa-4k-partitions.md)核实原厂表或双系统表，不能用同名分区或别人的 GPT 替代。 |
