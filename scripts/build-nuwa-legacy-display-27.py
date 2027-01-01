@@ -1093,6 +1093,8 @@ sources = [
     KITS / 'ShengBattery.cpp',
     KITS / 'ShengBattmgr.c',
     KITS / 'ShengBattmgr.h',
+    KITS / 'ShengChargeThermal.h',
+    KITS / 'ShengAdc5Gen3.h',
     KITS / 'ShengChargeAuth.c',
     KITS / 'ShengChargeAuth.h',
     KITS / 'NuwaUsbHotplugCore.h',
