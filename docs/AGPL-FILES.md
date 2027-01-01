@@ -19,7 +19,7 @@ and to everyone whose work this port builds on, including the BC1.2 CDP
 work in wh1stl3/UniXNU-nuwa that `package/NuwaUsbHotplugCore.h` was
 ported from (attribution retained in that file's header).
 
-## Files (225)
+## Files (229)
 
 - `.github/CODEOWNERS`
 - `.github/ISSUE_TEMPLATE/bug_report.yml`
@@ -47,6 +47,7 @@ ported from (attribution retained in that file's header).
 - `docs/architecture/build-ci-flash.md`
 - `docs/architecture/firmware-and-submodules.md`
 - `docs/architecture/memory-cpu-scheduling.md`
+- `docs/guides/ios18-4k-build-and-flash.md`
 - `docs/hardware/audio.md`
 - `docs/hardware/baseband-gnss.md`
 - `docs/hardware/camera.md`
@@ -234,11 +235,13 @@ ported from (attribution retained in that file's header).
 - `scripts/legacy-display-24A446-d94ap.json`
 - `scripts/native_ios18_bt.py`
 - `scripts/nuwa-asset-crypt.py`
+- `scripts/nuwa_flash_inputs.py`
 - `scripts/policies/ios-18.6.2-22G100/OS/verification.json`
 - `scripts/policies/ios-18.6.2-22G100/SystemOS/verification.json`
 - `scripts/policies/ios-27.0.1-24A446/OS/verification.json`
 - `scripts/policies/ios-27.0.1-24A446/SystemOS/verification.json`
 - `scripts/prepare-nuwa-firmware-dtb.py`
+- `scripts/prepare-usb-flash.py`
 - `scripts/run-bitrise-step.py`
 - `scripts/sanitize-camera-d64.py`
 - `scripts/stage-sensors-pack.py`
@@ -246,3 +249,4 @@ ported from (attribution retained in that file's header).
 - `scripts/test-native-ios18-bt.py`
 - `scripts/usb-xdci-22G100.json`
 - `scripts/usb-xhci-22G100.json`
+- `tests/test_prepare_usb_flash.py`

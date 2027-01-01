@@ -4,6 +4,8 @@ Board support for **Xiaomi 13 Pro (`nuwa`, Qualcomm SM8550)** under UniXNU Forma
 
 Shared SM8550 platform code lives in [UniXNU-sm8550-common](https://github.com/UniXNU/UniXNU-sm8550-common) (pinned in `feeds.toml`); generic tooling and OS profiles live in [UniXNU](https://github.com/UniXNU/UniXNU).
 
+**[小米 13 Pro · iOS 18.6.2（4K）中文教程](docs/guides/ios18-4k-build-and-flash.md)** — GitHub Actions 构建 → [仓内离线封包工具](scripts/prepare-usb-flash.py) → 双系统首装或更新与回退。先确认独立 `unixnu` 分区和备份，不直接刷 CI 原件。
+
 ## Targets and Version Boundaries
 
 | Target OS | Donor Identity | XNU Source | Defconfig | Role & Boundary |
@@ -42,7 +44,7 @@ All on-device items below reflect **historical 22G100 evidence**; revision `6e93
 
 ## Technical Documentation & Project Ops
 
-- **Full documentation index**: [docs/README.md](docs/README.md) (25 modular technical docs with strict 6-state evidence separation)
+- **Full documentation index**: [docs/README.md](docs/README.md) (4K installation guide and 25 reference documents with six distinct evidence states)
 - **Current baseline & open issues**: [docs/status/current-status.md](docs/status/current-status.md)
 - **27-item hardware adaptation matrix**: [docs/status/hardware-matrix.md](docs/status/hardware-matrix.md)
 - **Build & historical device evidence index**: [docs/status/evidence-index.md](docs/status/evidence-index.md)
