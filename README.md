@@ -56,7 +56,6 @@ Shared SM8550 platform code lives in [UniXNU-sm8550-common](https://github.com/U
 
 ### 已实现 / 已编译但未实机验证
 
-- **四摄实景出图**：`QcomCamera` CAMSS + `H16ISP.mediacapture` ABI v2 已编译，历史记录为 **0/4 真实出图**，`#16` 未验证；芯片 ID、首帧/连拍、5 s 超时、镜头切换均未验收。3A、AF/OIS/EEPROM/strobe、录像属于未适配，见下表。
 - **Wi-Fi 5 GHz**：监管快照同步已实现；WPA3、6 GHz、Wi-Fi 6/7、吞吐未验收。
 - **蓝牙音频与共存**：A2DP、HFP/SCO、HID 外设、重连、与 Wi-Fi 共存未验收。
 - **显示 120 Hz / 120fps**：120 Hz LTPO 动态切换、VBlank latch、EM-cycle 背光去抖、120fps 节奏控制未实机验收；偶发洋红横带暂搁置。
