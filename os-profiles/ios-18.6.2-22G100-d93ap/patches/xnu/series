@@ -23,3 +23,4 @@ device:patches/xnu-11417/arm64-bcm2837-16k-option.patch
 device:patches/xnu-11417/nuwa-16k-kmem-fronts.patch
 device:patches/xnu-11417/nuwa-d93-amp.patch
 device:patches/xnu-11417/offline-legacy-start.patch
+device:patches/xnu-11417/nuwa-d93-platform-sleep.patch
