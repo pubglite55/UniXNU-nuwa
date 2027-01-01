@@ -9,8 +9,9 @@
 | --- | --- | --- | --- | --- | --- | --- |
 | 双 CS35L41 立体声扬声器 + 底部主麦（AMIC1） | 是 | 是（`check-audio-dsp/mix/init-flow/clock/pd`、`AudioI2cDiagTests`） | 是 | 是 | **未验证** | 12-15 实机确认左右均衡（左 0.107 / 右 0.117 RMS）与底部主麦 `StartIO DigitalMic r=0`；12-23 反馈音频稳定 |
 | 48 kHz 定点 DSP（`audio-eq=1..3`）与 EINT 故障降级 | 是（DSP 默认 `0` 旁路） | 是（`check-audio-dsp-host`） | 是 | 是 | **未验证** | 无实机听感与故障注入验收 |
+| 本地回铃音下行混音（`NuwaVoiceCall` + `AudioProbe`） | 是（仅 local ringback；无 VCPM/上行/完整通话音频） | 是（`test_nuwa_voice_call.py` 30 例：10 case × 3 编译器） | 源码已接入（未重建） | 否 | **未验证** | 无 |
 | 副麦诊断/双麦采集（`audio-mic=1/2`） | 是（默认 `0` 关；硬件映射未验证） | 是（`check-nuwa-audio-gaps-host`、`audioreach_host` 212 项） | 是（默认关） | 是（默认关） | **未验证** | 无 |
-| 听筒单扬声器（`NuwaAmpRoute.h`）& USB-C 模拟耳机（`NuwaHeadsetCore.h`） | **仅 host scaffold（未接入 `AudioProbe.cpp`）** | 是（`check-nuwa-audio-gaps-host`） | **未接入生产逻辑** | 否 | **未适配** | 无 |
+| 听筒单扬声器（`NuwaAmpRoute.h`）& USB-C 模拟耳机（`NuwaHeadsetCore.h`） | 双功放已接路由，听筒与耳机不可用 | 是（`check-audio-dsp-host`、`check-nuwa-audio-gaps-host`） | 听筒无固件时拒绝，耳机仅宿主模型 | 否 | **未适配** | 无 |
 | 蓝牙音频（`BTAudioHALPlugin.driver`） | 仅暂存系统插件 | 打包哈希检查 | 是 | 是 | **未验证** | 无 A2DP/HFP-SCO 实机验收 |
 | USB-C 数字音频（UAC） | **未适配** | — | 否（prelink 无 UAC kext） | 否 | **未适配** | 无 |
 
@@ -32,8 +33,9 @@
 
 - **内核（已编入 `#16`，`build-nuwa-legacy-display-27.py` 传入 `-DNUWA_AUDIO_CS35L41=1`）**：
   - `package/AudioProbe.cpp`、`package/NuwaCs35l41.{c,h}`、`package/GeniI2c.{c,h}`、`package/ShengAudioService.cpp`、`package/ShengGpr.c`、`package/ShengAudioReach.c`（已修正 `RD_SH_MEM_EP_DATA_BUFFER_DONE_V2` 偏移为 0）。
+  - 通话回铃音（r5，宿主验证）：`package/NuwaVoiceCall.c` 增加 `nuwa_voice_mix_ringback()`，在 `NuwaVoiceLocalRingback` 阶段把 48 kHz 单声道回铃以饱和叠加写入交错立体声；`package/AudioProbe.cpp` 在非测试音播放 period 中通过 weak_import 调用它。`nuwa_voice_audio_available()` 仍为 0。
   - 核心策略头文件：`NuwaAudioDsp.h`（纯定点 Q30/Q8 48kHz：95Hz 二阶 Butterworth HPF、平衡/人声 biquad、220Hz 分频、2:1 压缩器、-1 dBFS 限幅器）、`NuwaAudioI2cClock.h`、`NuwaAudioPd.h`、`NuwaAudioRetry.h`、`NuwaMicRoute.h`、`NuwaWcd938xMic.h`、`AudioI2cDiag.h`。
-  - 未接入生产代码的 scaffold 头文件：`NuwaAmpRoute.h`、`NuwaHeadsetCore.h`（仅列在哈希清单与宿主测试中）。
+  - r6：`AudioProbe.cpp` 用 `NuwaAmpRoute.h` 约束声道、增益与上电；默认 `audio-route=0` 立体声。`audio-route=1` 缺 HALO 固件时在初始化功放前拒绝，不用外放代替听筒。部分上电失败时尝试关闭所有已探测功放。`NuwaHeadsetCore.h` 仅宿主测试，不操作 GPIO7/FSA4480。
 - **用户态 HAL 与系统修补**：
   - `hal/ShengAudioPlugIn.c`（`scripts/build-sheng-audio-hal.py`，`arm64e-apple-ios18.0`）+ `board.toml` `audio_system_plugins = ["BTAudioHALPlugin.driver"]`。
   - ADT `[adt.product.audio.u32] acoustic-id = 8004`。
@@ -62,6 +64,7 @@
 | 2026-12-15 / `22G100` | `1241e0c` + 热补丁 | 双扬声器左/中/右分声道录屏与底部主麦 | 左 RMS 0.107 / 右 0.117 / 双声道 0.155，用户确认正常；`StartIO DigitalMic r=0` | 实机日志 + 录屏频谱（历史开发与实机归档） | `#16` 回归、DSP、EINT、400kHz I2C |
 | 2026-12-23 / `22G100` | `2868920` 前序 | 日常使用音频反馈 | 用户确认音频整体稳定 | 用户反馈（历史开发与实机归档） | 听筒、副麦、耳机、BT/USB-C 音频 |
 | 2026-12-22–28 / Host | `6e93e6f` 前序 | DSP/EINT/I2C/AudioReach/audio-gaps 宿主套件 | 全绿 PASS | 宿主单测 | 非硬件波形或声学验收 |
+| 2027-01-01 / Host | r5 | 本地回铃音混音与停音路径 | `test_nuwa_voice_call.py --cc gcc --cxx g++`：30 cases PASS（C11 + C++17/gnu++2b，-Werror），21 个回铃采样与公式一致；`check-audio-dsp-host.py`、`check-nuwa-audio-gaps-host.py`、`check-audioreach-host.py`（212 checks）、`test_nuwa_audio_profile.py`（43 cases）PASS | 宿主单测 | 非实机通话音频、VCPM、上行/下行路由或声学验证 |
 
 ---
 
@@ -70,6 +73,7 @@
 1. **硬件确认缺口**：`400 kHz` I2C 时序（`0x21`/`0x503018`）与首读 NACK 彻底消除需在 `#16` 核查 `[audio-i2c-clock]` 结果 0 与真实 DEVID；`audio-eq=1..3` 听感与 EINT 温控降增益（18 dB → 8 dB，每 2 dB 步降、8 次健康轮询恢复）未实测。
 2. **未适配音频路由**：顶部听筒模式、双麦降噪/波束成形、USB-C 模拟耳机（FSA4480 寄存器仍为占位）、USB-C UAC 数字耳机。
 3. **厂商校准依赖**：无 ACDB（`Forte_acdb_cal.acdb`）与 CS35L41 DSP 固件（`spk-cali`/`spk-prot`/`T-handset.txt`）加载器，原厂音频 blobs 不入仓。
+4. **通话音频仍未适配**：r5 仅把本地回铃音混入已有立体声播放 period，没有 AudioReach VCPM 语音图、VOICEMMODE 子图、ACDB 校准或上行/下行通话路由；`nuwa_voice_audio_available()` 恒为 0，不能据此声称通话音频可用。
 
 ---
 
@@ -83,4 +87,4 @@
 ## 8. 实机验收标准与反例
 
 - **通过条件**：`[audio-i2c-clock]` 返回 `0`、两颗 CS35L41 读出真实 DEVID/REVID 且零 NACK；左右分声道播放音量/相位一致；录音回放主麦清晰无爆音；蓝牙配对后单独记录 A2DP 与 HFP/SCO。
-- **反例**：`audio=5` 开启、`ShengAudioService` 启动或单次无 NACK 探针不等于双声道/录音/蓝牙音频通过；历史 12-15 录屏不替代 `#16` 复测。
+- **反例**：`audio=5` 开启、`ShengAudioService` 启动或单次无 NACK 探针不等于双声道/录音/蓝牙音频通过；本地回铃音混音通过不代表通话音频或 VoLTE 可用；历史 12-15 录屏不替代 `#16` 复测。

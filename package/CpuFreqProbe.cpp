@@ -13,6 +13,7 @@
 #include <string.h>
 #include "AppsSmmuLock.h"
 #include "CpuFreqSnapshot.h"
+#include "NuwaAdaptiveFrame.h"
 #include "QcomRpmh.h"
 #include "ThermalProbe.h"
 #include "ThermalPolicy.h"
@@ -37,6 +38,13 @@ volatile uint32_t native_cpufreq_count;
 extern volatile uint32_t native_adreno_method_stats[20][4];
 extern volatile uint32_t native_hid_input_events[8];
 extern volatile int32_t native_thermal_now[8];
+// Optional vetoes only. A weak zero for sleeping or panel-off is not evidence of activity.
+extern volatile uint32_t native_legacy_swapstat[16] __attribute__((weak_import));
+extern volatile uint32_t native_legacy_panel_off __attribute__((weak_import));
+extern volatile uint32_t sheng_system_sleeping __attribute__((weak_import));
+extern volatile int32_t sheng_sleep_stats[8] __attribute__((weak_import));
+extern volatile int32_t native_thermal_level_state __attribute__((weak_import));
+extern volatile uint32_t native_thermal_lmh[3][8] __attribute__((weak_import));
 bool sheng_thermal_boost_snapshot(ShengThermalBoostSnapshot *out);
 extern volatile uint32_t armcpu_cpu_init_completed;
 void sched_perfcontrol_update_recommended_cores(uint32_t recommended_cores);
@@ -208,7 +216,22 @@ struct Levels {
     bool hasBoost;
     uint8_t boostIndex;
     uint32_t boostKHz;
+    uint32_t feedbackMaxKHz; // raw LUT peak rounded up to an EPSS state tick, zero if unknown
 };
+
+// buildLevels sorts the non-turbo rows. Keep the first equal row and use
+// the last row as the ceiling when demand exceeds the table.
+unsigned demandLevel(const Levels &l, uint64_t need) {
+    if (l.count <= 1 || l.khz[0] >= need) return 0;
+    unsigned lo = 1, hi = l.count - 1;
+    while (lo < hi) {
+        const unsigned mid = lo + (hi - lo) / 2;
+        if (l.khz[mid] < need) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo;
+}
+
 Levels gLevels[3];
 uint32_t gFloorKHz;
 uint32_t gEFloorKHz = 768000;
@@ -679,9 +702,16 @@ void buildLevels(unsigned d) {
     uint32_t prev = 0;
     unsigned rows = 0;
     uint32_t lastRow = 0, lastKHz = 0;
+    uint32_t rawPeak = 0, seenBits = 0;
+    bool known = true;
     for (unsigned i = 0; i < kLutEntries; ++i) {
         const uint32_t row = rd32(gDomain[d].va, kRegFreqLut + i * 4), khz = lutKHz(row);
         if (i > 0 && khz == prev) break;
+        // Bound feedback before filtering turbo, cap or floor. All-zero MMIO otherwise
+        // masquerades as a valid single GPLL row. Never change the original voting LUT.
+        seenBits |= row;
+        if (!khz || khz == 0xffu * kXoKHz) known = false;
+        if (khz > rawPeak) rawPeak = khz;
         prev = khz;
         rows = i + 1;
         lastRow = row;
@@ -691,6 +721,7 @@ void buildLevels(unsigned d) {
         while (at > 0 && l.khz[at - 1] > khz) {l.khz[at] = l.khz[at - 1]; l.index[at] = l.index[at - 1]; --at;}
         l.khz[at] = khz; l.index[at] = (uint8_t)i; ++l.count;
     }
+    l.feedbackMaxKHz = known && seenBits ? ((rawPeak + kXoKHz - 1u) / kXoKHz) * kXoKHz : 0u;
     unsigned first = 0;
     while (first + 1 < l.count && l.khz[first] < gFloorKHz) ++first;
     for (unsigned i = first; i < l.count; ++i) {l.khz[i - first] = l.khz[i]; l.index[i - first] = l.index[i];}
@@ -734,6 +765,16 @@ void governorThread(void *, wait_result_t) {
     uint32_t hidCount = hidActivity();
     uint64_t frameAbs = 0, frameEnd = 0;
     nanoseconds_to_absolutetime((uint64_t)gFrameMs * 1000000, &frameAbs);
+    // Require a single digit: an oversized numeric boot argument must not truncate to mode 2.
+    char adaptiveArg[4] = {};
+    const unsigned adaptiveMode = gMode == 4 && !gThermalLegacy && frameAbs &&
+        PE_parse_boot_arg_str("cpufreq-adaptive", adaptiveArg, sizeof(adaptiveArg)) && !adaptiveArg[1]
+        ? nuwa_frame::normalize(static_cast<unsigned>(adaptiveArg[0] - '0')) : 0u;
+    nuwa_frame::State adaptive = {};
+    bool awaitPrimeFeedback = false; // Inhibits turbo only. Never carries frame eligibility across a reset.
+    bool sawPrimeFeedback = false;
+    uint32_t feedbackGeneration = 0;
+    unsigned candidateMin = gPrimeFramePct, appliedMin = gPrimeFramePct;
     unsigned framingMemMin = 0;
     PE_parse_boot_argn("cpufreq-mem-tier-framing-min", &framingMemMin, sizeof(framingMemMin));
     if (framingMemMin > 2u) framingMemMin = 2u;
@@ -773,6 +814,10 @@ void governorThread(void *, wait_result_t) {
             IOSleep(sleepMs);
         }
         const uint64_t t = mach_absolute_time(), dt = t - lastT;
+        if (adaptiveMode && t <= lastT) {
+            adaptive = {};
+            sawPrimeFeedback = false;
+        }
         lastT = t;
         if (!dt) continue;
         const uint32_t nowHid = hidActivity();
@@ -801,8 +846,11 @@ void governorThread(void *, wait_result_t) {
         prevBoost = boost;
         uint64_t busy[3] = {};
         uint32_t cpuBusy[kCpus] = {};
+        bool idleStable = true;
         for (unsigned c = 0; c < kCpus; ++c) {
             const uint64_t idle = sheng_cpu_idle_mach((int)c), di = idle - lastIdle[c];
+            // An empty counter resembles a saturated CPU; do not treat it as evidence of Gold load.
+            if (adaptiveMode && (!lastIdle[c] || idle < lastIdle[c] || (di > dt && di - dt > dt / 4))) idleStable = false;
             lastIdle[c] = idle;
             const uint64_t b = di >= dt ? 0 : (dt - di) * 1000 / dt;
             const int d = kCpuDomain[c];
@@ -878,6 +926,7 @@ void governorThread(void *, wait_result_t) {
             heavyFraming ? 1 : 0, (uint32_t)busy[2],
             d2Clipped ? 1 : 0, d2Stage2Clip ? 1 : 0, d1HotCores,
             capSnap ? capSnap->pressure_level : 0u, ns);
+        bool adaptiveSampled = false, feedbackValid = true;
         for (unsigned d = 0; d < 3; ++d) {
             Window &w = gDomain[d];
             if (!w.va || !(rd32(w.va, kRegEnable) & 1)) {
@@ -896,11 +945,15 @@ void governorThread(void *, wait_result_t) {
             const unsigned nonTurboMax = l.count - 1;
             const uint32_t curKHz = levelKHz(l, cur[d]);
             const uint32_t stateKHz = (rd32(w.va, kRegDomainState) & 0xff) * kXoKHz;
+            // Veto missing or low feedback against the pre-update vote. A low reading while
+            // idle is not proof of clipping; it is simply not evidence for adaptation.
+            if (adaptiveMode && (!curKHz || w.voted < 0 || w.votedKHz != curKHz ||
+                !stateKHz || stateKHz == 0xffu * kXoKHz || stateKHz > l.feedbackMaxKHz ||
+                (uint64_t)stateKHz * 100ull < (uint64_t)curKHz * 88ull)) feedbackValid = false;
             unsigned want = nonTurboMax;
             if (busy[d] < 850) {
                 const uint64_t need = (uint64_t)curKHz * busy[d] * 125 / 100000;
-                want = 0;
-                while (want + 1 < l.count && l.khz[want] < need) ++want;
+                want = demandLevel(l, need);
                 if (d == 0 && !gThermalLegacy && heavyFraming && !d2Clipped && !d2SevereClip && !pLmhActive && busy[0] >= 500u) {
                     while (want + 1 < l.count && l.khz[want] < 1017600u) ++want;
                 }
@@ -919,8 +972,56 @@ void governorThread(void *, wait_result_t) {
                     fullState[d] += stateKHz / 1000;
                 }
             }
+            bool primeFeedback = false;
+            unsigned floorPct = (!gThermalLegacy && d == 2) ? gPrimeFramePct : gFramePct;
+            if (adaptiveMode && d == 2 && (heavyFraming || awaitPrimeFeedback)) {
+                const bool sources = &native_legacy_swapstat && &native_legacy_panel_off &&
+                    &sheng_system_sleeping && &sheng_sleep_stats && &native_thermal_level_state && &native_thermal_lmh;
+                bool valid = sources && !dispSleep && schedReady && idleStable && feedbackValid &&
+                    ns && ns <= nuwa_frame::kGapNs && !d2ClippedNow && !pLmhActive && cur[d] <= nonTurboMax &&
+                    !__atomic_load_n(&native_legacy_panel_off, __ATOMIC_ACQUIRE) &&
+                    !__atomic_load_n(&sheng_system_sleeping, __ATOMIC_ACQUIRE) &&
+                    __atomic_load_n(&sheng_sleep_stats[0], __ATOMIC_ACQUIRE) == 2;
+                // Do not use capSnap: its last-known value can outlive the sensor sample. A failed
+                // EPSS mapping can leave pending at zero, so require a positive domain enable too.
+                const int32_t levelState = valid ? __atomic_load_n(&native_thermal_level_state, __ATOMIC_ACQUIRE) : 0;
+                valid = valid && (levelState == 1 || levelState == 2) && tsnapFresh && tsnap.period_ms &&
+                    tsnap.sample_ns <= thermNowNs &&
+                    thermNowNs - tsnap.sample_ns <= (uint64_t)tsnap.period_ms * 3000000ull &&
+                    !tsnap.over_any && !tsnap.pressure_level && !gMemThermalActive &&
+                    tsnap.mem_mc > 0 && tsnap.mem_mc < 75000 && tsnap.gpu_mc > 0 && tsnap.gpu_mc < 76000;
+                for (unsigned p = 0; p < 3 && valid; ++p) {
+                    valid = tsnap.cpu_mc[p] > 0 && tsnap.cpu_mc[p] < gBoostMaxMc && tsnap.cpu_mc[p] < 68000 &&
+                        !tsnap.lmh_pending[p] && __atomic_load_n(&native_thermal_lmh[p][2], __ATOMIC_ACQUIRE) == 1u &&
+                        (p == d || gSnapshot.domain[p].ready);
+                }
+                // Adreno method activity includes failures. Require independent direct-display latch
+                // progress, not copies, attempted flips, a refresh-rate guess or an app identity.
+                const uint32_t frames = valid ? __atomic_load_n(&native_legacy_swapstat[10], __ATOMIC_ACQUIRE) : 0u;
+                const uint32_t sleeps = valid ? (uint32_t)__atomic_load_n(&sheng_sleep_stats[6], __ATOMIC_RELAXED) : 0u;
+                const uint32_t blanks = valid ? __atomic_load_n(&native_legacy_swapstat[8], __ATOMIC_RELAXED) : 0u;
+                const uint32_t generation = sleeps + blanks + __atomic_load_n(&gGovWakeSeq, __ATOMIC_ACQUIRE);
+                // Reacquire two fresh EPSS observations of the top non-turbo vote within the same
+                // wake epoch. A display/sleep pulse or a single stale or missing sample breaks the pair.
+                const bool atTop = awaitPrimeFeedback && valid && cur[d] == nonTurboMax &&
+                    w.voted == l.index[nonTurboMax] && (uint64_t)stateKHz * 100ull >= (uint64_t)curKHz * 98ull &&
+                    (uint64_t)stateKHz * 100ull <= (uint64_t)curKHz * 102ull;
+                primeFeedback = atTop && sawPrimeFeedback && generation == feedbackGeneration;
+                sawPrimeFeedback = atTop;
+                feedbackGeneration = generation;
+                const uint32_t hid = native_hid_input_events[4] + native_hid_input_events[5] + native_hid_input_events[6];
+                // Demand actual event activity (4/5/6), not the attach attempt (1) or a zero fallback.
+                valid = valid && heavyFraming && !boost && !goldShedSt.active && !d2Clipped &&
+                    hid != 0u && !native_hid_input_events[7];
+                const nuwa_frame::Decision decision = nuwa_frame::step(adaptive, {
+                    adaptiveMode, gFramePct, gPrimeFramePct, (unsigned)busy[1], (unsigned)busy[2], ns,
+                    submits, frames, hid, generation, valid});
+                adaptiveSampled = true;
+                if (decision.candidatePct < candidateMin) candidateMin = decision.candidatePct;
+                if (decision.appliedPct < appliedMin) appliedMin = decision.appliedPct;
+                floorPct = decision.appliedPct;
+            }
             if (heavyFraming && (d > 0 || gThermalLegacy)) {
-                const uint32_t floorPct = (!gThermalLegacy && d == 2) ? gPrimeFramePct : gFramePct;
                 while (want + 1 < l.count && (uint64_t)l.khz[want] * 100 < (uint64_t)l.khz[nonTurboMax] * floorPct) ++want;
             }
             if (d > 0) {
@@ -947,8 +1048,12 @@ void governorThread(void *, wait_result_t) {
                 boostAdmitted(d, thermNowNs, stateKHz, w.voted >= 0 ? w.votedKHz : 0, &tsnap, tsnapHave) &&
                 !d2MultiGoldRailBlock;
             const uint64_t boostBusyMin = (!gThermalLegacy && d == 2) ? 750ull : 900ull;
-            if (boostAllowed && busy[d] >= boostBusyMin)
-                want = l.count;
+            if (boostAllowed && busy[d] >= boostBusyMin) {
+                // A reduced vote makes weak feedback look sufficient to turbo admission. Only
+                // constrain an existing turbo request; never request a higher level for recovery.
+                if (d == 2 && awaitPrimeFeedback && primeFeedback) awaitPrimeFeedback = false;
+                want = d == 2 && awaitPrimeFeedback ? nonTurboMax : l.count;
+            }
             bool thermalUrgent = false;
             if (capSnap) {
                 if (gThermalLegacy) {
@@ -1004,6 +1109,11 @@ void governorThread(void *, wait_result_t) {
                 const uint64_t downHoldNs = (!gThermalLegacy && heavyFraming && d == 2) ? 160000000ull : 64000000ull;
                 if ((cur[d] == l.count && !boostAllowed) || thermalUrgent || downNs[d] >= downHoldNs) {
                     cur[d] = want; downNs[d] = 0; setLevel(d, want); ++changes[d];
+                    // Arm only on a written downvote below the original frame floor, not on a
+                    // candidate, a delayed decision, or a lower percentage mapping to the same row.
+                    if (adaptiveMode == 2u && d == 2 && floorPct < gPrimeFramePct && want < nonTurboMax &&
+                        (uint64_t)l.khz[want] * 100ull < (uint64_t)l.khz[nonTurboMax] * gPrimeFramePct)
+                        awaitPrimeFeedback = true;
                 }
             } else {
                 downNs[d] = 0;
@@ -1014,6 +1124,10 @@ void governorThread(void *, wait_result_t) {
             rec.vote_mhz[d] = (uint16_t)(levelKHz(l, cur[d]) / 1000);
             rec.state_mhz[d] = (uint16_t)(gSnapshot.domain[d].stateKHz / 1000);
             rec.busy_pm[d] = (uint16_t)busy[d];
+        }
+        if (adaptiveMode && !adaptiveSampled) { // lost framing or d2 unavailable
+            adaptive = {};
+            sawPrimeFeedback = false;
         }
         const uint32_t wantTier = sheng_cpufreq_mem_tier_framing_floor(
             sheng_cpufreq_mem_tier(
@@ -1077,7 +1191,12 @@ void governorThread(void *, wait_result_t) {
                        native_thermal_now[0] == kThermalNone ? -1 : native_thermal_now[0] / 1000,
                        native_thermal_now[1] == kThermalNone ? -1 : native_thermal_now[1] / 1000,
                        native_thermal_now[2] == kThermalNone ? -1 : native_thermal_now[2] / 1000);
+                if (adaptiveMode) {
+                    printf("[nuwa-frame] mode=%u d2 min_candidate_pct=%u min_applied_pct=%u\n",
+                           adaptiveMode, candidateMin, appliedMin);
+                }
             }
+            if (adaptiveMode) candidateMin = appliedMin = gPrimeFramePct;
             winNs = 0;
         }
     }

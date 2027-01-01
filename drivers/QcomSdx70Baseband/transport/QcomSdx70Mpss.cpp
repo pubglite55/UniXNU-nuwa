@@ -111,6 +111,7 @@ volatile int32_t native_xigua_voice2[40] = { 1 };
 volatile uint32_t native_xigua_voice_events[12];
 volatile uint32_t native_xigua_voice_events2[12];
 volatile uint32_t native_xigua_wan[32] = { 1 };
+volatile uint32_t native_xigua_wan_irq[4];
 volatile int32_t native_xigua_wds[32] = { 1 };
 volatile int32_t native_xigua_dcm[20] = { 1 };
 volatile int32_t native_xigua_sim_slots[48] = { 1 };
@@ -312,6 +313,14 @@ static struct qcom_tftp_state gTftp;
 static struct ci_handshake gIpaHs;
 static struct MarbleIpaConfig ipaPeripheral;
 static struct MarbleFilterCache ipaFilters;
+static struct MarbleFilterCache ipaFiltersStage;
+static uint32_t gIpaCmdOrdinal = 8u;
+static unsigned gWanActiveBank = 0u;
+static unsigned gWanStagedBank = 0u;
+static uint32_t gWanPublishedPtrs[4] = { 0x10001u, 0x10001u, 0x10001u, 0x10001u };
+static uint16_t gIpaNotifyTxn = 1u;
+static uint32_t gIpaNotifyPendingGen = 0u;
+static uint32_t gIpaNotifyAckedGen = 0u;
 static struct QcomGsiRing ipaRings[4];
 static struct qcom_apps_smmu_domain ipaSmmuDom;
 static ArmSmmu4KContextConfig ipaCtx;
@@ -1735,20 +1744,17 @@ static int bringUpIpaStackV55()
     return 0;
 }
 
-/* WAN rule staging, one-shot slot 8..12 publication, and 0x24 notification (matching MarbleModem.cpp). */
-static void stageWanRules()
+/* WAN rule staging, double-buffered atomic publication, and 0x24 notification
+ * supporting repeated INSTALL_FILTER_RULE_REQ (0x23) updates from MPSS. */
+static int stageWanRulesInto(const struct MarbleFilterCache &filters, unsigned bank, unsigned used_out[4])
 {
-    auto *v = native_ipa_config;
-    if (!v[0] || !ipaDma.owner || !native_ipa_init[17] || observeIpaAp()) return;
-    auto *buf = static_cast<uint8_t *>(ipaDma.owner->getBytesNoCopy()) + 0xc000;
-    unsigned used[4] = {};
-    v[5] = marble_ipa_rule_tables(&ipaFilters, buf, 0x4000u, used);
-    for (unsigned i = 0; i < 4u; ++i) v[6 + i] = int32_t(used[i]);
-    v[10] = 0;
-    if (!v[5]) {
-        cleanToPoc(buf, 0x4000u);
-        v[10] = int32_t(ipaFilters.generation);
-    }
+    if (!native_ipa_config[0] || !ipaDma.owner || !native_ipa_init[17] || observeIpaAp())
+        return -EINVAL;
+    const unsigned off = marble_wan_bank_offset(bank);
+    auto *buf = static_cast<uint8_t *>(ipaDma.owner->getBytesNoCopy()) + off;
+    const int rc = marble_ipa_rule_tables(&filters, buf, MarbleWanBankBytes, used_out);
+    if (!rc) cleanToPoc(buf, MarbleWanBankBytes);
+    return rc;
 }
 
 static int publishWanRules()
@@ -1760,9 +1766,10 @@ static int publishWanRules()
     const uint32_t arena = uint32_t(native_ipa_dma[6]);
     const uint32_t flavor = rd(ipaConfig, QCOM_IPA_REG_FLAVOR_0);
     const uint32_t shared = rd(ipaConfig, QCOM_IPA_REG_SHARED_MEM_SIZE);
+    const unsigned wanState = qcom_gsi_state(rd(ipaGsi, ipaRings[2].ch_context));
     if (observeIpaAp() || !gIpaHs.indication_sent ||
-        qcom_gsi_state(rd(ipaGsi, ipaRings[2].ch_context)) != 1u ||
-        rd(ipaGsi, r.ev_context + 0x10u) != r.completion[2] + 128u)
+        (wanState != 1u && wanState != 2u) ||
+        rd(ipaGsi, r.ev_context + 0x10u) != mwRing(r.completion[2], gIpaCmdOrdinal))
         return -EINVAL;
     unsigned used[4] = {};
     for (unsigned i = 0; i < 4u; ++i) {
@@ -1770,59 +1777,73 @@ static int publishWanRules()
         v[3] = int32_t(i);
         v[4] = int32_t(ram[at]);
         v[5] = int32_t(ram[at + 1u]);
-        if (ram[at - 4u] != 0x94e6u || ram[at - 3u] || uint32_t(v[4]) != 0x10001u || v[5])
+        if (ram[at - 4u] != 0x94e6u || ram[at - 3u] ||
+            uint32_t(v[4]) != gWanPublishedPtrs[i] || v[5])
             return -EBUSY;
         used[i] = uint32_t(native_ipa_config[6 + i]);
     }
-    MarbleIpaImmediate cmd[5] = {};
-    if (marble_wan_commands(reinterpret_cast<uint64_t *>(a), arena, used, cmd)) return -EINVAL;
+    MarbleIpaImmediate cmd[6] = {};
+    if (marble_wan_commands_bank(reinterpret_cast<uint64_t *>(a), arena, gWanStagedBank, used, cmd))
+        return -EINVAL;
+    const unsigned cmdCount = (wanState == 2u) ? 6u : 5u;
+    if (cmdCount == 6u) cmd[5] = cmd[0];
     cleanToPoc(a + 0xb000 / 4, 32u);
-    for (unsigned i = 0; i < 5u; ++i) {
-        const unsigned slot = 8u + i, next = 16u * (slot + 1u);
-        v[6] = int32_t(slot);
-        if (marble_ipa_table_tre(a, arena, slot, cmd + i)) return -EINVAL;
-        cleanToPoc(a + 0x8000 / 4 + 8u * slot, 32u);
-        cleanToPoc(a + 4u * slot, 16u);
-        wr(ipaGsi, r.ch_db, r.transfer[2] + next);
+    v[8] = 0;
+    v[9] = 0;
+    for (unsigned i = 0; i < cmdCount; ++i) {
+        const unsigned ord = gIpaCmdOrdinal;
+        const unsigned ringIdx = ord & 255u;
+        const unsigned payload = 0x8000u + 32u * (ord & 127u);
+        const unsigned nextChDb = mwRing(r.transfer[2], ord + 1u);
+        const unsigned nextEvRp = mwRing(r.completion[2], ord + 1u);
+        v[6] = int32_t(ord);
+        if (marble_ipa_table_tre(a, arena, ord, cmd + i)) return -EINVAL;
+        cleanToPoc(a + payload / 4u, 32u);
+        cleanToPoc(a + 4u * ringIdx, 16u);
+        wr(ipaGsi, r.ch_db, nextChDb);
         for (unsigned retry = 0; retry < 100u; ++retry) {
             v[7] = int32_t(rd(ipaGsi, r.ev_context + 0x10u));
-            if (uint32_t(v[7]) == r.completion[2] + next || native_ipa_ap[11]) break;
+            if (uint32_t(v[7]) == nextEvRp || native_ipa_ap[11]) break;
             IOSleep(1);
         }
         __asm__ volatile("dsb sy" ::: "memory");
-        auto *ev = reinterpret_cast<volatile uint32_t *>(a + 4096 / 4 + 4u * slot);
+        auto *ev = reinterpret_cast<volatile uint32_t *>(a + 4096 / 4 + 4u * ringIdx);
         if (observeIpaAp() || (rd(ipaGsi, QcomGsiGlobIrq) & 1u)) return -EIO;
-        if (uint32_t(v[7]) != r.completion[2] + next) return -ETIMEDOUT;
-        if (ev[0] != r.transfer[2] + 16u * slot || ev[1] ||
+        if (uint32_t(v[7]) != nextEvRp) return -ETIMEDOUT;
+        if (ev[0] != mwRing(r.transfer[2], ord) || ev[1] ||
             (ev[2] >> 24) != 2u || (ev[3] >> 24) != 12u)
             return -EIO;
-        wr(ipaGsi, r.ev_db, r.completion[2] + 16u * slot);
+        wr(ipaGsi, r.ev_db, mwRing(r.completion[2], ord));
+        gIpaCmdOrdinal = ord + 1u;
         v[8] = int32_t(i + 1u);
         if (qcom_ipa_v55_sram_guards(ram, QCOM_IPA_V55_SHARED_SIZE, flavor, shared, 0))
             return -EIO;
-        if (i) {
+        if (i >= 1u && i <= 4u) {
             const unsigned at = marble_wan_header(i - 1u) / 4u;
             v[3] = int32_t(i - 1u);
             v[4] = int32_t(ram[at]);
             v[5] = int32_t(ram[at + 1u]);
             if (uint32_t(v[4]) != a[0xb000 / 4 + 2u * (i - 1u)] || v[5]) return -EIO;
+            gWanPublishedPtrs[i - 1u] = uint32_t(v[4]);
             v[9] = int32_t(i);
         }
     }
+    gWanActiveBank = gWanStagedBank;
     v[10] = int32_t(ipaFilters.generation);
-    IOLog("[sdx70] IPA WAN filter rules published (gen=%u count=%u)\n",
-          ipaFilters.generation, ipaFilters.count);
+    IOLog("[sdx70] IPA WAN filter rules published (gen=%u count=%u bank=%u live=%u)\n",
+          ipaFilters.generation, ipaFilters.count, gWanActiveBank, wanState == 2u ? 1u : 0u);
     return 0;
 }
 
 static void maybePublishWanRules()
 {
     auto *v = native_ipa_publish;
-    if (!v[0] || v[1] || gTxCount || !native_ipa_complete[17] || !native_ipa_config[4] ||
-        !ipaFilters.count || !ipaDma.owner || !native_ipa_config[10] ||
-        unsigned(native_ipa_config[10]) != ipaFilters.generation)
+    if (!v[0] || v[2] || gTxCount || !native_ipa_complete[17] || !native_ipa_config[4] ||
+        !ipaDma.owner || !native_ipa_config[10] ||
+        unsigned(native_ipa_config[10]) != ipaFilters.generation ||
+        unsigned(v[10]) == ipaFilters.generation)
         return;
-    v[1] = 1;
+    v[1] = v[1] + 1;
     v[2] = publishWanRules();
     if (v[2]) IOLog("[sdx70] IPA WAN filter publish failed rc=%d slot=%d\n", (int)v[2], (int)v[6]);
 }
@@ -1830,19 +1851,29 @@ static void maybePublishWanRules()
 static void notifyWanRules()
 {
     auto *v = native_ipa_notify;
-    if (!v[0] || v[1] || !native_ipa_publish[1] || gTxCount || !ipaSubscriber ||
+    if (!v[0] || gIpaNotifyPendingGen || !native_ipa_publish[1] || gTxCount || !ipaSubscriber ||
         !gIpaHs.indication_sent || !native_ipa_host[1] || !native_ipa_init[17] ||
-        native_ipa_publish[2] || observeIpaAp())
+        native_ipa_publish[2] || native_ipa_publish[11] || !native_ipa_publish[10] ||
+        unsigned(native_ipa_publish[10]) != ipaFilters.generation ||
+        gIpaNotifyAckedGen == unsigned(native_ipa_publish[10]) || observeIpaAp())
         return;
+    const uint16_t nextTxn = (gIpaNotifyTxn >= 0xfffeu || gIpaNotifyTxn < 1u)
+        ? 2u : uint16_t(gIpaNotifyTxn + 1u);
     uint8_t request[27 + 4 * MarbleRuleMax];
-    const size_t n = marble_ipa_notify(&ipaFilters, native_ipa_publish, request, sizeof(request));
+    const size_t n = marble_ipa_notify_txn(&ipaFilters, native_ipa_publish, nextTxn, request, sizeof(request));
     if (!n) return;
-    v[1] = 1;
+    const int rc = qrtrEmit(QCOM_QRTR_DATA, kIpaClientPort, gRemoteNode,
+                            uint32_t(native_ipa_host[1]), request, uint32_t(n));
+    v[1] = v[1] + 1;
     v[2] = int32_t(n);
     v[3] = native_ipa_host[1];
     v[4] = int32_t(ipaFilters.generation);
+    v[5] = rc;
     v[6] = -3;
-    v[5] = qrtrEmit(QCOM_QRTR_DATA, kIpaClientPort, gRemoteNode, uint32_t(v[3]), request, uint32_t(n));
+    if (!rc) {
+        gIpaNotifyTxn = nextTxn;
+        gIpaNotifyPendingGen = ipaFilters.generation;
+    }
 }
 
 static void ensureBasebandConfigured()
@@ -1908,7 +1939,8 @@ static void tryRadioOnline()
         !radioPeers[0].port || !radioPeers[1].port ||
         radioPeers[0].waiting || radioPeers[1].waiting || onlinePeer.waiting)
         return;
-    if (!marble_radio_can_online(native_radio_status[0], native_radio_status[1]) ||
+    if (!marble_radio_can_online_uim(native_radio_status[0], native_radio_status[1],
+                                     secondary ? 1u : 0u) ||
         !xiguaAdmitted || !native_xigua_control[10] || native_xigua_control[11] ||
         gRmtfs.opens < 2u || !gRmtfs.reads)
         return;
@@ -2034,26 +2066,62 @@ static bool handleIpaFilters(const struct ci_msg &msg, uint32_t node, uint32_t p
     }
     v[7] = int32_t(seen);
     if (native_ipa_filter[0]) {
-        if (native_ipa_publish[1]) {
-            native_ipa_publish[11] = native_ipa_publish[11] + 1;
-            return false;
-        }
         if (!native_ipa_init[17] || port != ipaSubscriber || observeIpaAp()) {
             native_ipa_filter[1] = -6;
             return false;
         }
-        const int rc = marble_stage_filters(&ipaFilters, &msg);
+        const bool alreadyPublished = native_ipa_publish[1] != 0;
+        struct MarbleFilterCache &next = ipaFiltersStage;
+        next = ipaFilters;
+        const int rc = marble_stage_filters(&next, &msg);
         native_ipa_filter[1] = rc;
-        if (rc) return false;
-        stageWanRules();
-        native_ipa_filter[2] = int32_t(ipaFilters.count);
-        native_ipa_filter[3] = int32_t(ipaFilters.generation);
+        if (rc) {
+            IOLog("[sdx70] IPA 0x23 filter stage rejected rc=%d (live=%d); replying QMI failure\n",
+                  rc, alreadyPublished ? 1 : 0);
+            uint8_t response[32];
+            const uint16_t qerr = (rc == -4 || rc == -5)
+                ? MarbleQmiErrNotSupported : MarbleQmiErrMalformed;
+            const size_t n = marble_filter_error_reply(msg.txn, qerr, response, sizeof(response));
+            native_ipa_filter[4] = int32_t(n);
+            if (!n) return false;
+            v[16] = qrtrEmit(QCOM_QRTR_DATA, kIpaHostPort, node, port, response, uint32_t(n));
+            return !v[16];
+        }
+        const unsigned targetBank = alreadyPublished ? (gWanActiveBank ^ 1u) : 0u;
+        unsigned used[4] = {};
+        const int tableRc = stageWanRulesInto(next, targetBank, used);
+        if (tableRc) {
+            if (!alreadyPublished) {
+                native_ipa_config[5] = tableRc;
+                for (unsigned i = 0; i < 4u; ++i) native_ipa_config[6 + i] = 0;
+                native_ipa_config[10] = 0;
+            }
+            IOLog("[sdx70] IPA 0x23 table stage failed rc=%d count=%u (live=%d gen=%u); replying QMI failure\n",
+                  tableRc, next.count, alreadyPublished ? 1 : 0, ipaFilters.generation);
+            uint8_t response[32];
+            const uint16_t qerr = (tableRc == -3)
+                ? MarbleQmiErrNotSupported : MarbleQmiErrInternal;
+            const size_t n = marble_filter_error_reply(msg.txn, qerr, response, sizeof(response));
+            native_ipa_filter[4] = int32_t(n);
+            if (!n) return false;
+            v[16] = qrtrEmit(QCOM_QRTR_DATA, kIpaHostPort, node, port, response, uint32_t(n));
+            return !v[16];
+        }
         uint8_t response[18 + 4 * MarbleRuleMax];
-        const size_t n = marble_filter_reply(&ipaFilters, msg.txn, response, sizeof(response));
+        const size_t n = marble_filter_reply(&next, msg.txn, response, sizeof(response));
         native_ipa_filter[4] = int32_t(n);
         if (!n) return false;
         v[16] = qrtrEmit(QCOM_QRTR_DATA, kIpaHostPort, node, port, response, uint32_t(n));
-        if (!v[16]) v[17] = v[17] + 1;
+        if (!v[16]) {
+            ipaFilters = next;
+            gWanStagedBank = targetBank;
+            native_ipa_config[5] = 0;
+            for (unsigned i = 0; i < 4u; ++i) native_ipa_config[6 + i] = int32_t(used[i]);
+            native_ipa_config[10] = int32_t(ipaFilters.generation);
+            native_ipa_filter[2] = int32_t(ipaFilters.count);
+            native_ipa_filter[3] = int32_t(ipaFilters.generation);
+            v[17] = v[17] + 1;
+        }
         return !v[16];
     }
     if (!empty || ((seen & 0x61u) != 0x20u && (seen & 0x61u) != 0x40u) || !native_ipa_init[17] || observeIpaAp())
@@ -2206,19 +2274,23 @@ static void ipaInitReply(uint32_t src_node, uint32_t src_port, const uint8_t *bo
     if (src_node != gRemoteNode || src_port != uint32_t(native_ipa_host[1]) || !src_port) return;
 
     auto *q = native_ipa_notify;
-    if (q[1] && !q[5] && q[6] == -3 && uint32_t(q[3]) == src_port &&
-        unsigned(q[4]) == ipaFilters.generation && !native_ipa_publish[11]) {
-        const int rc = marble_ipa_notify_reply(body, len);
+    if (gIpaNotifyPendingGen && !q[5] && q[6] == -3 && uint32_t(q[3]) == src_port &&
+        !native_ipa_publish[11]) {
+        const int rc = marble_ipa_notify_reply_txn(body, len, gIpaNotifyTxn);
         if (rc != -2) {
+            const uint32_t ackedGen = gIpaNotifyPendingGen;
+            gIpaNotifyPendingGen = 0u;
             q[6] = rc;
             q[7] = !rc;
             q[8] = int32_t(len);
             if (!rc) {
-                IOLog("[sdx70] IPA FILTER_INSTALLED_NOTIF (0x24) acknowledged (gen=%u)\n",
-                      ipaFilters.generation);
+                gIpaNotifyAckedGen = ackedGen;
+                IOLog("[sdx70] IPA FILTER_INSTALLED_NOTIF (0x24) acknowledged (gen=%u txn=%u)\n",
+                      ackedGen, (unsigned)gIpaNotifyTxn);
                 qcom_sdx70_wan_publication(1u);
             } else {
-                IOLog("[sdx70] IPA FILTER_INSTALLED_NOTIF (0x24) failed rc=%d\n", rc);
+                IOLog("[sdx70] IPA FILTER_INSTALLED_NOTIF (0x24) failed rc=%d (gen=%u txn=%u)\n",
+                      rc, ackedGen, (unsigned)gIpaNotifyTxn);
             }
             return;
         }
@@ -2311,6 +2383,8 @@ static void onQrtrDelServer(void *, uint32_t svc, uint32_t inst, uint32_t node, 
         updateImsDcmReady();
     if (svc == CI_IPA_SERVICE && node == gRemoteNode && port == uint32_t(native_ipa_host[1])) {
         native_ipa_notify[7] = 0;
+        gIpaNotifyPendingGen = 0u;
+        gIpaNotifyAckedGen = 0u;
         native_ipa_host[1] = 0;
         if (native_ipa_init[0] >= 4) {
             native_ipa_init[0] = 3;
@@ -2443,6 +2517,8 @@ static void onGlinkState(void *, QcomGlinkChannel *, int up)
         gImsDcmAnnounced = false;
         native_xigua_dcm[1] = 0;
         native_ipa_notify[7] = 0;
+        gIpaNotifyPendingGen = 0u;
+        gIpaNotifyAckedGen = 0u;
         native_xigua_uim[2] = 0;
         native_xigua_uim[3] = 0;
         ipaSubscriber = 0;
@@ -2761,8 +2837,10 @@ extern "C" int qcom_sdx70_start(const struct qcom_sdx70_config *cfg)
 
     thread_t worker = nullptr;
     if (kernel_thread_start(mpssWorkerMain, nullptr, &worker) != KERN_SUCCESS) {
-        gStarted = false;
         nuwa_baseband_ipcc_armed = 0;
+        IOLockFree(gTxLock);
+        gTxLock = nullptr;
+        gStarted = false;
         return EIO;
     }
     thread_deallocate(worker);

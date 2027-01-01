@@ -9,7 +9,7 @@
 | --- | --- | --- | --- | --- | --- | --- |
 | 四摄内核 CAMSS 驱动（`QcomCamera` + `QcomCameraDarwin`） | 是（Phase 2B RAW10 单流） | 是（`check-qcomcamera` 8 套 + Darwin + `nuwa-modes --check`） | 是 | 是 | **未验证** | **无任何真实传感器探测或出图记录** |
 | `AppleH16CamIn` 服务与 `H16ISP.mediacapture` HAL（ABI v2） | 是（单源多输出 + 8 项快门 FIFO + 5s 超时） | 是（`nuwa_camera_pattern_host` 242,112 项 + 4 套辅助 host 测试） | 是（`211,376 B`） | 是 | **未验证** | 早期 `d202b9c` 仅证 `cameracaptured` 加载旧 Mock HAL（全黑 `frames=0`），**零实景出图证据** |
-| 真实 3A 校准、AF 对焦、OIS 防抖、EEPROM、同步闪光、录像 | **未适配** | — | 否 | 否 | **未适配** | 无 |
+| 真实 3A 校准、AF 对焦、OIS 防抖、EEPROM、同步闪光、录像 | **未适配**（r5 仅增加默认关闭的 opt-in 定时脉冲接口，无曝光同步） | 闪光核心见 `nuwa_flash_host` 145 项 | 源码已接入（未重建） | 否 | **未适配/未验证** | 无 |
 
 ---
 
@@ -46,6 +46,7 @@
   - `drivers/QcomCamera/{include,src,kernel}`（`build-qcom-camera.py` + `QcomCameraDarwin.cpp`）：模式序列在 `src/QcomCamNuwaModes.h`（85,321 B，由 `tools/nuwa-modes.py` 从 4 份 ODM bin 生成）与 `src/QcomCamNuwaProgram.h`。
   - `package/NuwaCameraProbe.cpp` 与 `package/NuwaCameraService.cpp`：发布 `AppleH16CamIn` 及 UserClient，声明 `NativeSandboxGrantProcess="cameracaptured,mediaserverd"`、`NuwaCameraPhase="2-qcom-camss"`、`NuwaCameraStreaming=false`（直到首个有效 GRAB 才置 true）。
   - 采集防脏帧：`qcom_camera_copy_raw_new()` 前后比对 `ready_token`，失败返回 `-2`（注意旧直接 NV12/YUY2 路径无此保护）。复位后重读物理 ID，不匹配记 `probe_err=0xDEAD1000` 并返回 `-6`。
+  - 闪光脉冲（r5，宿主验证）：`NuwaCameraService.cpp` 增加 `NUWA_LIVE_SEL_TRIGGER_FLASH = 8` 与 `fuxi-flash-strobe`/`fuxi-flash-level` 属性，调用 weak_import `nuwa_flash_strobe`；后者默认由 `nuwa-strobe=0` 关闭，开启也限制 ≤500 mA / ≤200 ms，无曝光同步。
 - **用户态 HAL 与 D64 配置（已编入 `#16`）**：
   - `camera/NuwaIspCapture.m` + `camera/NuwaCameraLive.h` + `camera/NuwaCamera{Fill,Formats,DictMerge,Pattern,Timing}.h` → 由 `scripts/build-camera-hal.py` 编译为 `H16ISP.mediacapture`（`#16`：`211,376 B`，`cdhash=93e6f139886ed9f51f61bde57f0f34ce98bc4551`）。
   - `scripts/sanitize-camera-d64.py` 暂存 10 份 D64 plist；`patches/xnu-11417/nuwa-camera-d64-mount.patch` 负责挂载。
@@ -75,7 +76,7 @@
 
 1. **硬件参数待实机验证**：四颗芯片 ID（尤其 OV32C 候选 `0x563243`）、IMX989 3.0 Gsym/s PHY 档位（由 PLL 推断）、CSIPHY timer 400 MHz 时钟来源（主线 `camcc-sm8550` 与下游 `camcc-kalama` 存在分歧）、Bayer 相位与镜像方向。
 2. **上层交互缺口**：3A（AE/AF/AWB）仍为兼容 metadata 无校准回读；无 `StillImageRaw` 投递；HAL 5 秒超时仅释放排队 settings，未向上游 graph 发送拍照失败通知，上游超时行为待测；`NuwaCameraService` 沙箱授权范围与 D64 挂载待实机确认。
-3. **未适配伴随硬件**：EEPROM0..3、AF actuator0/2/3、OIS0/3 与拍照同步闪光（1500 mA / 1280 ms）未入驱动；录像、视频通话与第三方相机 App 均未验证。
+3. **未适配伴随硬件**：EEPROM0..3、AF actuator0/2/3、OIS0/3 与拍照曝光同步闪光（1500 mA / 1280 ms）未入驱动；r5 仅增加默认关闭的 opt-in 定时脉冲接口（≤500 mA / ≤200 ms，宿主模型），录像、视频通话与第三方相机 App 均未验证。
 4. **专有隔离**：4 份 ODM 模组 bin 与 83 项 QTI/小米专有相机文件均不在仓库且严禁提交。
 
 ---

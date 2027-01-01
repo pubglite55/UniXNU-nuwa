@@ -21,6 +21,7 @@ struct ImsDcmPdp {
     uint8_t ip_family, profile, slot_index;
     uint16_t failure;
     bool accepted, closing, completed, indicated;
+    bool up, deactivated; /* the modem was given an address / the modem asked for the end */
 };
 static ImsDcmPdp imsdcm_pdp[kImsDcmSlots];
 
@@ -78,14 +79,14 @@ static int imsdcm_reply(QmQrtr *q, uint32_t local, uint32_t node, uint32_t port,
     return qm_router_qrtr_send_data(q, local, node, port, reply, used);
 }
 
-static bool imsdcm_indicate(ImsDcmPdp &p)
+static bool imsdcm_indicate(const ImsDcmPdp &p, uint16_t error)
 {
     const uint8_t pdp_id = uint8_t(p.slot_index + 1);
     uint8_t packet[80];
-    unsigned used = imsdcm_result(packet, QM_ROUTER_QMI_INDICATION, uint16_t(pdp_id), kImsDcmActivate, p.failure);
+    unsigned used = imsdcm_result(packet, QM_ROUTER_QMI_INDICATION, uint16_t(pdp_id), kImsDcmActivate, error);
     imsdcm_tlv(packet, used, 1, pdp_id, 1);
     imsdcm_tlv(packet, used, 0x10, p.sequence, 4);
-    if (!p.failure) {
+    if (!error) {
         const auto &s = p.wds.settings;
         char address[40];
         int len;
@@ -116,7 +117,22 @@ static bool imsdcm_indicate(ImsDcmPdp &p)
     if (qm_router_qrtr_send_data(&router, p.dcm_port, p.requester_node, p.requester_port, packet, used))
         return false;
     printf("XIGUA IMSDCM PDP: slot=%u activate indication error=%u family=%u\n",
-           p.slot_index + 1u, p.failure, p.ip_family);
+           p.slot_index + 1u, error, p.ip_family);
+    return true;
+}
+
+/* The modem's IMS stack learns about this PDN only from the DCM service. A PDN that ends without a
+ * deactivate request is reported with the activate indication, QMI_ERR_NO_NETWORK and no address.
+ * Until then the modem stays registered over the dead PDN, and an SMS waits for SIP timer F (128 s).
+ * Returns false while the indication still has to be sent. */
+static bool imsdcm_end_reported(ImsDcmPdp &p)
+{
+    if (p.up && !p.deactivated && p.wds.epoch == xiguaEpoch) {
+        if (!imsdcm_indicate(p, kImsErrNoNetwork))
+            return false;
+        printf("XIGUA IMSDCM PDP: slot=%u end reported to the modem\n", p.slot_index + 1u);
+    }
+    p.up = false;
     return true;
 }
 
@@ -132,9 +148,15 @@ static void imsdcm_wds_receive(void *ctx, QmQrtr *, uint32_t local, uint32_t nod
         return;
     if (bytes >= QM_ROUTER_QMI_HEADER && data[0] == QM_ROUTER_QMI_INDICATION) {
         QmWdsPacketStatus status{};
-        if (s.ready && !qm_wds_packet_status_decode(0, data, bytes, &status) &&
-            (status.state != 2 || status.reconfigure))
+        if (s.ready && !p.closing && !qm_wds_packet_status_decode(0, data, bytes, &status) &&
+            (status.state != 2 || status.reconfigure)) {
+            const auto *end = mwds_field(data, bytes, 0x10, 2);
+            const auto *verbose = mwds_field(data, bytes, 0x11, 4);
+            printf("XIGUA IMSDCM WDS: slot=%u lost state=%u reconfigure=%u end=%u verbose=%u/%d\n",
+                   p.slot_index + 1u, status.state, status.reconfigure, end ? cbd_rd16(end) : 0u,
+                   verbose ? cbd_rd16(verbose) : 0u, verbose ? int(int16_t(cbd_rd16(verbose + 2))) : 0);
             p.closing = true;
+        }
         return;
     }
     const uint64_t epoch = imsdcm_packet_epoch();
@@ -182,7 +204,7 @@ static bool imsdcm_pdp_request(QmQrtr *q, uint32_t local, uint32_t node, uint32_
             }
         }
         if (!imsdcm_reply(q, local, node, from, m, 0, *id, p.instance))
-            p.closing = true;
+            p.closing = p.deactivated = true;
         return true;
     }
     if (m.message != kImsDcmActivate)
@@ -251,7 +273,8 @@ static void imsdcm_pdp_poll_one(unsigned slot)
     if (!p.accepted)
         return;
     if (p.completed && p.indicated) {
-        imsdcm_release_slot(p);
+        if (imsdcm_end_reported(p))
+            imsdcm_release_slot(p);
         return;
     }
     const uint64_t now = ms(), epoch = imsdcm_packet_epoch();
@@ -323,9 +346,10 @@ static void imsdcm_pdp_poll_one(unsigned slot)
     if (!p.indicated && (s.ready || p.failure || p.completed)) {
         if (!s.ready && !p.failure)
             p.failure = kImsErrAborted;
-        p.indicated = imsdcm_indicate(p);
+        p.indicated = imsdcm_indicate(p, p.failure);
+        p.up = p.indicated && !p.failure;
     }
-    if (p.completed && p.indicated)
+    if (p.completed && p.indicated && imsdcm_end_reported(p))
         imsdcm_release_slot(p);
 }
 

@@ -26,6 +26,9 @@
 extern "C" {
 #include "ShengAdsp.h"
 #include "ShengBattmgr.h"
+#include "ShengChargeThermal.h"
+extern volatile uint32_t native_legacy_panel_off __attribute__((weak_import));
+extern volatile uint32_t sheng_gpu_busy_pm __attribute__((weak_import));
 #include "ShengChargeAuth.h"
 }
 
@@ -47,7 +50,7 @@ extern "C" int sheng_adsp_send(ShengAdspChannel *, const void *, uint32_t) __att
 extern "C" {extern volatile int32_t native_battery_stats[16];}
 // The raw readings behind the values: [0] capacity property (hundredths of a percent), [1] gauge 1 remaining, [2] gauge 1 full, [3] gauge 2
 // remaining, [4] gauge 2 full, [5] temperature property, [6] current property (uA, discharge positive), [7] valid field bits, [8] the field
-// the last timeout skipped (-1 none)
+// the last timeout skipped (-1 none), [9] high valid field bits
 extern "C" {volatile int32_t native_battery_raw[10];}
 // The charger as the firmware reports it (-1 no reading): [0] USB online, [1] USB type, [2] adapter type, [3] the board's adapter type,
 // [4] input current limit mA, [5] the most the port offers mA, [6] USB mV, [7] USB mA, [8] battery status, [9] charge type, [10] thermal
@@ -91,6 +94,10 @@ class ShengBattery : public IOPMPowerSource {
     bool wasUp = false, published = false;
     uint32_t refreshes = 0;
     ShengBattmgr bm;
+    ShengChargeThermal chargeThermal{};
+    uint64_t thermalLastMs = 0;
+    bool thermalMonitor = false, cableDetached = false;
+    IOTimerEventSource *thermalTimer = nullptr;
     ShengChargeAuth auth;
     bool chargeAuthEnabled = true;
     bool cableKnown = false, usbDisconnected = false;
@@ -113,12 +120,15 @@ class ShengBattery : public IOPMPowerSource {
         if (!qcom_ucsi_connection || !qcom_ucsi_connection(&generation, &status)) return false;
         const uint64_t now = chargeNowMs();
         if (!cableKnown || generation != cableGeneration) {
+            resetThermal();
             cableKnown = true; cableGeneration = generation; usbDisconnected = false;
             sheng_charge_auth_reconnect(&auth, now);
             authTimer->cancelTimeout();
             sheng_battmgr_refresh(&bm, 1);
         }
         const int connected = ((status >> 19) & 1) && !usbDisconnected;
+        cableDetached = !connected;
+        if (cableDetached && thermalLastMs) resetThermal();
         const int pd_sink = ((status >> 16) & 7) == 3 && !((status >> 20) & 1);
         sheng_charge_auth_observe(&auth, connected, pd_sink ? 6 : 5, now);
         return true;
@@ -162,7 +172,7 @@ class ShengBattery : public IOPMPowerSource {
 
     void pump() {
         if (!wasUp) return;
-        if (auth.pending || bm.in_flight || bm.limit_in_flight || bm.keyboard_in_flight >= 0 || bm.mtbf_in_flight) return;
+        if (auth.pending || sheng_battmgr_busy(&bm)) return;
         uint8_t out[SHENG_CHARGE_REQUEST_BYTES];
         uint32_t n = sheng_battmgr_next(&bm, out);
         if (!n) {
@@ -196,6 +206,7 @@ class ShengBattery : public IOPMPowerSource {
         for (unsigned i = 0; i < 7; ++i) native_battery_raw[i] = (bm.valid >> fields[i]) & 1 ? bm.value[fields[i]] : -999999;
         native_battery_raw[7] = (int32_t)bm.valid;
         native_battery_raw[8] = bm.last_timeout;
+        native_battery_raw[9] = (int32_t)(bm.valid >> 32);
         static const int charger[13] = {BmUsbOnline, BmUsbType, BmUsbAdapter, BmRealType, BmUsbLimit, BmUsbMax, BmUsbVoltage, BmUsbCurrent,
                                         BmStatus, BmChargeType, BmThermalLevel, BmChargeCurrent, BmPowerMax};
         static const int milli[13] = {0, 0, 0, 0, 1, 1, 1, 1, 0, 0, 0, 1, 0};
@@ -224,9 +235,67 @@ class ShengBattery : public IOPMPowerSource {
         native_charger_mtbf[10] = (int32_t)(bm.mtbf_confirmed | (bm.mtbf_rejected << 1) | ((uint32_t)bm.mtbf_phase << 8) | ((uint32_t)bm.mtbf_in_flight << 16));
         native_charger_mtbf[11] = (int32_t)bm.mtbf_write_failures;
     }
+    void resetThermal() {
+        if (!thermalMonitor) return;
+        if (thermalTimer) thermalTimer->cancelTimeout();
+        thermalLastMs = 0;
+        sheng_ct_init(&chargeThermal);
+        removeProperty("NuwaThermalEstimateMC");
+        removeProperty("NuwaThermalModelLevel");
+        removeProperty("NuwaThermalModelFCCuA");
+        removeProperty("NuwaThermalProfile");
+        removeProperty("NuwaThermalJEITA");
+    }
+
+    // Evaluate only after a completed refresh. Never reuse the last known cable bit
+    // after a timeout or send sheng's ADC map / 22 A disconnect default to nuwa.
+    void observeThermal(const ShengBatterySnapshot &s) {
+        if (!thermalMonitor) return;
+        if (!((bm.valid >> BmUsbOnline) & 1u) || !s.external || usbDisconnected || (cableKnown && cableDetached) || !s.present) {
+            resetThermal();
+            return;
+        }
+        if (!s.temperature_valid) {
+            resetThermal();
+            thermalTimer->setTimeoutMS(SHENG_CT_POLL_MS);
+            return;
+        }
+        const uint64_t now = chargeNowMs();
+        if (thermalLastMs && now - thermalLastMs < SHENG_CT_POLL_MS) {
+            thermalTimer->setTimeoutMS(SHENG_CT_POLL_MS - static_cast<uint32_t>(now - thermalLastMs));
+            return;
+        }
+        ShengCtInput input{};
+        input.external = 1;
+        input.battery_mc = s.temperature * 10;  // hundredths C -> mC
+        input.panel_off = &native_legacy_panel_off && __atomic_load_n(&native_legacy_panel_off, __ATOMIC_ACQUIRE);
+        input.gpu_busy_pm = &sheng_gpu_busy_pm ? __atomic_load_n(&sheng_gpu_busy_pm, __ATOMIC_RELAXED) : 0;
+        input.max_level = sheng_battmgr_thermal_level_max(&bm);
+        input.dt_ms = SHENG_CT_POLL_MS;
+        // No verified board or connector NTC mapping. Keep both validity flags zero.
+        ShengCtOutput out{};
+        sheng_ct_step(&chargeThermal, &input, &out);
+        thermalLastMs = now;
+        // Use registry properties directly: resetThermal removes these same entries.
+        setProperty("NuwaThermalEstimateMC", static_cast<uint32_t>(out.virtual_mc), 32);
+        setProperty("NuwaThermalModelLevel", out.thermal_level, 32);
+        setProperty("NuwaThermalModelFCCuA", out.fcc_ua, 32);
+        setProperty("NuwaThermalProfile", out.profile, 32);
+        setProperty("NuwaThermalJEITA", out.jeita_tier, 32);
+        thermalTimer->setTimeoutMS(SHENG_CT_POLL_MS);
+    }
+
+    static void thermalAction(OSObject *owner, IOTimerEventSource *) {
+        ShengBattery *self = OSDynamicCast(ShengBattery, owner);
+        if (!self || !self->wasUp || self->usbDisconnected) return;
+        sheng_battmgr_refresh(&self->bm, 0);
+        self->handle(BmAnswer);
+    }
+
     void publish() {
         ShengBatterySnapshot s;
         sheng_battmgr_snapshot(&bm, &s);
+        observeThermal(s);
         setBatteryInstalled(s.present);
         if (s.external_known) {
             setExternalConnected(s.external);
@@ -329,6 +398,7 @@ class ShengBattery : public IOPMPowerSource {
                 self->request->cancelTimeout();
                 self->authTimer->cancelTimeout();
                 self->mtbfTimer->cancelTimeout();
+                self->resetThermal();
                 sheng_battmgr_init(&self->bm);
                 sheng_charge_auth_init(&self->auth, self->chargeAuthEnabled ? &kChargeCrypto : nullptr);
                 self->cableKnown = self->usbDisconnected = false;
@@ -354,6 +424,7 @@ class ShengBattery : public IOPMPowerSource {
             }
             if (!up && before) {
                 self->request->cancelTimeout(); self->authTimer->cancelTimeout(); self->mtbfTimer->cancelTimeout();
+                self->resetThermal();
                 sheng_battmgr_init(&self->bm); self->bm.sdp_limit_ua = self->sdpLimit;
                 self->bm.mtbf_target_ma = self->mtbfLimitMa;
                 self->bm.mtbf_prop = self->mtbfProp;
@@ -397,6 +468,7 @@ class ShengBattery : public IOPMPowerSource {
             if (onlineReply && (result == BmAnswer || result == BmCycleDone) && (self->bm.valid >> BmUsbOnline) & 1) {
                 self->usbDisconnected = self->bm.value[BmUsbOnline] == 0;
                 if (self->usbDisconnected) {
+                    self->resetThermal();
                     sheng_charge_auth_observe(&self->auth, 0, 0, chargeNowMs());
                     self->authTimer->cancelTimeout();
                 }
@@ -437,6 +509,10 @@ class ShengBattery : public IOPMPowerSource {
 public:
     bool startBattery() {
         sheng_battmgr_init(&bm);
+        uint32_t thermal = 0;
+        PE_parse_boot_argn("charge-thermal", &thermal, sizeof thermal);
+        thermalMonitor = thermal == 1u;  // shadow telemetry only, no OP_BATTERY_SET writes
+        sheng_ct_init(&chargeThermal);
         uint32_t authentication = 0;  // nuwa: pure read-only battmgr by default; opt-in via charge-auth=1
         PE_parse_boot_argn("charge-auth", &authentication, sizeof authentication);
         chargeAuthEnabled = authentication != 0;
@@ -468,6 +544,10 @@ public:
             loop->addEventSource(ucsiTimer) != kIOReturnSuccess || loop->addEventSource(authTimer) != kIOReturnSuccess ||
             loop->addEventSource(mtbfTimer) != kIOReturnSuccess)
             return false;
+        if (thermalMonitor) {
+            thermalTimer = IOTimerEventSource::timerEventSource(this, &ShengBattery::thermalAction);
+            if (!thermalTimer || loop->addEventSource(thermalTimer) != kIOReturnSuccess) thermalMonitor = false;
+        }
         native_battery_stats[0] = 1;
         const ShengAdspClient client = {&ShengBattery::dspState, &ShengBattery::dspReceive};
         channel = sheng_adsp_channel ? sheng_adsp_channel("PMIC_RTR_ADSP_APPS", 1024, 4, 0, &client, this) : nullptr;

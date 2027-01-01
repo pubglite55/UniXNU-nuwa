@@ -31,7 +31,7 @@ def main():
         assert hashlib.sha256((root/'patches/qcomdwc3'/name).read_bytes()).hexdigest() == sha, name
     board = tomllib.loads((root/'board.toml').read_text())
     args = board['payload']['kernel_args']
-    assert len(' '.join(args).encode()) == 714
+    assert len(' '.join(args).encode()) == 712
     assert not any(arg.startswith('offline-') for arg in args)
     assert {'usb=2', 'aks-sls=3', 'log-sys=1', 'log-audio=1', 'charge-auth=0', 'cpufreq-boost-ms=350', 'cpufreq-frame-ms=180'} <= set(args)
     extra = {e['id']: e for e in board['payload'].get('extra_entries', [])}

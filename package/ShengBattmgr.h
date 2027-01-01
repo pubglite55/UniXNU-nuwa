@@ -19,6 +19,13 @@ extern "C" {
 #define SHENG_BATTMGR_OP_REQUEST_NOTIFICATION 0x04u
 #define SHENG_BATTMGR_OP_NOTIFICATION 0x07u
 #define SHENG_BATTMGR_OP_BATTERY_GET 0x30u
+#define SHENG_BATTMGR_OP_BATTERY_SET 0x31u
+#define SHENG_BATTMGR_PROP_THERMAL_LEVEL 10u
+#define SHENG_BATTMGR_PROP_THERMAL_LEVEL_MAX 11u
+#define SHENG_BATTMGR_PROP_CHARGE_CURRENT 12u
+#define SHENG_BATTMGR_FCC_MIN_UA 300000u
+#define SHENG_BATTMGR_FCC_DEFAULT_UA 22000000u
+#define SHENG_BATTMGR_THERMAL_MAX_DEFAULT 15u
 #define SHENG_BATTMGR_OP_USB_GET 0x32u
 #define SHENG_BATTMGR_OP_USB_SET 0x33u
 #define SHENG_BATTMGR_OP_BOARD_GET 0x50u  /* the board's own properties, same request and answer shape: fuel gauges, charger state */
@@ -40,7 +47,7 @@ extern "C" {
 #define SHENG_BATTMGR_MTBF_MIN_UV 4600000
 #define SHENG_BATTMGR_MTBF_PLAUSIBLE_MAX 5000u
 
-/* The fields one refresh reads, in order (at most 32: valid has a bit per field). */
+/* The fields one refresh reads, in order (at most 64: valid has a bit per field). */
 enum {
     BmStatus, BmPresent, BmCapacity, BmVoltage, BmCurrent, BmTemperature, BmCharge, BmUsbOnline, BmUsbType, BmUsbVoltage,
     BmUsbCurrent, BmTimeToEmpty, BmTimeToFull, BmGauge1Remaining, BmGauge1Full, BmGauge2Remaining, BmGauge2Full, BmFull, BmDesign,
@@ -49,7 +56,7 @@ enum {
      * thermal level, the charge current the charger runs, the board's view of the adapter (type, watts, PD authenticated), battery
      * authentication of both cells, input suspended */
     BmUsbAdapter, BmUsbLimit, BmUsbMax, BmChargeType, BmThermalLevel, BmChargeCurrent, BmRealType, BmPowerMax, BmPdVerified,
-    BmAuthentic, BmSlaveAuthentic, BmInputSuspend, BmFields
+    BmAuthentic, BmSlaveAuthentic, BmInputSuspend, BmThermalLevelMax, BmFields
 };
 
 #define SHENG_BATTMGR_STATUS_HEARTBEAT_MS 30000u
@@ -63,8 +70,8 @@ typedef struct {
 
 typedef struct {
     int32_t value[BmFields];
-    uint32_t valid;               /* bit per field in the latest refresh */
-    uint32_t charge_known;        /* last successful status/USB-online readings survive transient errors */
+    uint64_t valid;               /* bit per field in the latest refresh */
+    uint64_t charge_known;        /* last successful status/USB-online readings survive transient errors */
     uint8_t cursor, in_flight, enabled, slow_due;
     uint32_t cycles_done, responses, notifications, errors, timeouts, ignored;
     uint32_t refresh_wanted;      /* a notification asked for a new cycle while one ran */
@@ -89,6 +96,12 @@ typedef struct {
     uint8_t keyboard_tries;
     uint32_t keyboard_sets;
     int32_t keyboard_result;
+    /* OP_BATTERY_SET support. No writes unless explicitly queued. */
+    int8_t thermal_wanted, thermal_acked, thermal_in_flight;
+    uint8_t thermal_tries, fcc_tries;
+    uint32_t thermal_sets, fcc_sets;
+    int32_t thermal_result, fcc_result;
+    uint32_t fcc_wanted, fcc_acked, fcc_in_flight;
     ShengBatteryStatusKey last_status;
     uint64_t last_notify_ms;
     uint8_t status_notified;
@@ -113,6 +126,10 @@ typedef struct {
 enum {BmIgnored = 0, BmAnswer = 1, BmCycleDone = 2, BmNotified = 3, BmEnabled = 4};
 
 void sheng_battmgr_init(ShengBattmgr *b);
+int sheng_battmgr_busy(const ShengBattmgr *b);
+uint32_t sheng_battmgr_thermal_level_max(const ShengBattmgr *b);
+void sheng_battmgr_set_thermal_level(ShengBattmgr *b, int level);
+void sheng_battmgr_set_fcc_ua(ShengBattmgr *b, uint32_t fcc_ua);
 /* Queue the latest cover state. Calls are serialized by the battery work loop. */
 void sheng_battmgr_keyboard(ShengBattmgr *b, int attached);
 /* Arm the periodic MTBF current keepalive (SDP only, USB voltage >= 4600 mV). */

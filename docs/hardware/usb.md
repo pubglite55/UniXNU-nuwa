@@ -25,14 +25,15 @@
 - **PM 重试与 UCSI 防抖**：
   - 针对 `kIOPMNotYetInitialized`（返回值 `8`），每次进入设备角色最多执行 1 次初始 `cable(true)` + 20 次间隔 ≥500 ms 的有界重试；离开设备角色立即取消。
   - `0006-ucsi-role-debounce.patch`：每 100 ms 采样 UCSI 角色，需连续 3 次同角色且跨度 ≥200 ms 才切换，过滤瞬态断连。
-  - `0005`（已融入后续栈）将 personality 由 `standardMuxOnly` 切换为 22G100 `PRELINK_INFO` 对应的 `standardBringup`。
+  - `0010-nuwa-ucsi-mipps.patch`：将 `QcomUcsi.h` 对齐 SharkyWoA UCSI 1.2/2.0 状态机（EnableMin → GetCapability → GetConnCap → GetInitStatus → EnableAll、分离 ACK_CC/ACK_CI、忙时 CANCEL、陈旧 CC 清理、MiPPS 的 SET_UOR data-host），并同步 `tests/ucsi_host.cpp` 的 PPM 模型；仅在宿主模型验证，未在真机 PMIC GLINK 上验证。
+  - `QcomDwc3.cpp` 固定写 `configuration-string=standardMuxOnly`（固定版 `d4e96f3` 与 N 的 `patches/qcomdwc3/` 都没有切换；保持该值，除非真机 `lockdownd` 证据要求改变）。
 
 ---
 
 ## 3. 代码入口与构建接线
 
 - **已编入 `#16` 内核（`scripts/build-nuwa-legacy-display-27.py`）**：
-  - Git 子模块 `drivers/QcomDwc3`（本地工作树未展开，CI 拉取并应用 `patches/qcomdwc3/` 8 个补丁：`0001`–`0004`、`0006`–`0009`，无 `0005`），以 `-DNUWA_USB2_ONLY=1` 编译 `QcomDwc3.cpp`（`.late.o`）。
+  - Git 子模块 `drivers/QcomDwc3`（本地工作树未展开，CI 拉取并应用 `patches/qcomdwc3/` 9 个补丁：`0001`–`0004`、`0006`–`0010`，无 `0005`），以 `-DNUWA_USB2_ONLY=1` 编译 `QcomDwc3.cpp`（`.late.o`）。
   - 板级文件：`package/UsbProbe.cpp`、`package/NuwaUsbRetimerCore.h`、`package/NuwaUsbHotplugCore.h`、`kits/Sm8550Platform/Sm8550Gcc.c`。
   - 调试串口：`feeds.toml` 锁定 `QcomXnuUsbDebug@de6d7548`，经 `build-nuwa-usb-debug.py` 与 `patches/xnu-11417/nuwa-qcom-usb-debug.patch` 编入。
   - Prelink roots 包含 `IOUSBDeviceFamily`、`AppleUSBXDCI`、`AppleUSBDeviceMux`、`IOUSBHostFamily`、`AppleUSBXHCI`、`AppleUSBHub`、`IOUSBMassStorageDriver` 等（**不含 USB Audio Class kext**）。
@@ -56,6 +57,7 @@
 | --- | --- | --- | --- | --- | --- |
 | 2026-12-22–27 / `22G100` | `212e711` / `2868920` / `2b4482b` / `f5257e3` / `db9736a` | 开机 45–65s 内 USB 设备枚举 | `pymobiledevice3 usbmux list` 成功枚举 `iPhone14,3 / 18.6.2 / 22G100`，`unixnu-shd` 可交互 | 历史实机记录（历史开发与实机归档） | `#16` 枚举、热插拔循环、大容量传输稳定性 |
 | 2026-12-22–28 / Host | `6e93e6f` 前序 | `smmu/ucsi/pm_host`、`check-usb-audio-0004`、`check-usb-hotplug-host` | 全绿 PASS | 宿主单测 | 非真实 USB 控制器或 PM 初始化验收 |
+| 2027-01-01 / Host | r4 | `0001`–`0010` 补丁栈 + `tests/ucsi_host.cpp` | 补丁全部干净应用，`ucsi_host` PASS（宿主 g++）；`check-usb-audio-0004.py` PASS（修正 712 B 断言后） | 宿主单测 | 非真实 USB 控制器或 PMIC GLINK UCSI 验收 |
 
 ---
 
@@ -65,6 +67,7 @@
 2. **USB 3.x SuperSpeed 未适配**：nuwa 固定 `NUWA_USB2_ONLY=1`。
 3. **USB-C 音频（模拟/UAC）未适配**：见 [audio.md](audio.md)。
 4. **长跑与共存**：反复热插拔、边充电边传输、与基带/高负载共存下的 USB 稳定性待实测；`usb-pm-audio-i2c-0004.md` 明确指出 PM 补丁仅为诊断与有界重试，不等于已证明无 PM 问题。
+5. **UCSI 1.2/2.0 与 MiPPS data-host 仅在宿主模型验证**：`0010` 只证明状态机在 `tests/ucsi_host.cpp` 的 PPM 模型下通过；真机 GLINK 上的 UCSI 版本、能力、SET_UOR 与充电认证链路未验证。
 
 ---
 

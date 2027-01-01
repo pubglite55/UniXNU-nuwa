@@ -7,6 +7,16 @@
 
 ---
 
+## PR #3 · r5–r6 宿主证据（2027-01-01）
+
+| 检查入口 | 通过范围 | 不覆盖 |
+| --- | --- | --- |
+| `check-d93-xnu.py`、`test_nuwa_startup.py` | 23/23 补丁，D64AP 与 D93AP 启动依赖各 14/14 | D93AP 镜像和实机启动 |
+| `check-nuwa-baseband-host.py` | MPSS 启动函数提取、线程失败释放锁后重试、8 组 WAN/IMS 配置、真实语音回调、WDS/UIM/IPA | XNU 工作线程、驻网与真实数据收发 |
+| `check-audio-dsp-host.py`、`test_nuwa_voice_call.py`、`test_nuwa_audio_profile.py` | 双功放部分上电失败回滚、EINT、通话状态与混音 30 例、音频隔离 43 例 | 听筒固件、模拟耳机与通话上下行 |
+| `check-usb-audio-0004.py` | 补丁哈希、105 个 XDCI 私有槽、音频失败路径 | USB 枚举及重插 |
+| `check-battery-host.py`、`nuwa_flash_host.c` | battmgr 8175 项、热控 226 项、闪光 145 项 | 板上热敏通道、功率曲线和拍照同步 |
+
 ## 22G100 原生页证据
 
 [五包对照及复核命令](native-pages.md)：Bitrise #30 为 4 KiB 对照，#32–35 的 16 KiB 请求均未落实到成品。每包独立内核、`boot` 与 `cust` 内核分别核对。无对应实机页值。

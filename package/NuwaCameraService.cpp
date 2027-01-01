@@ -33,6 +33,8 @@ int qcom_camera_copy_raw_new(uint32_t idx, uint8_t *dst, uint32_t dst_cap,
                          uint32_t *out_bytes, uint64_t *seq);
 uint32_t qcom_cam_sensor_dma_bytes(void);
 int nuwa_flash_torch_set(uint32_t current_ma) __attribute__((weak_import));
+int nuwa_flash_strobe(uint32_t ma, uint32_t ms) __attribute__((weak_import));
+bool nuwa_flash_strobe_available(void) __attribute__((weak_import));
 bool nuwa_flash_available(void) __attribute__((weak_import));
 }
 
@@ -50,6 +52,14 @@ uint32_t halBayer(uint32_t qcomFmt)
     case 3u: return NUWA_BAYER_GBRG;
     default: return 0xffffffffu;
     }
+}
+
+IOReturn applyFlash(uint64_t ms, uint64_t level)
+{
+    if (ms > 200u || (ms && ms < 10u) || level > 1000u || (level && level < 50u)) return kIOReturnBadArgument;
+    if (!nuwa_flash_strobe) return kIOReturnUnsupported;
+    const int rc = nuwa_flash_strobe(static_cast<uint32_t>(level / 2u), static_cast<uint32_t>(ms));
+    return !rc ? kIOReturnSuccess : rc == -16 ? kIOReturnBusy : rc == -19 ? kIOReturnNotReady : kIOReturnIOError;
 }
 
 int applyTorchLevel(uint32_t level)
@@ -344,6 +354,9 @@ public:
                         static_cast<NuwaLiveFrameDesc *>(args->structureOutput));
         case NUWA_LIVE_SEL_RELEASE_FRAME:
             return kIOReturnSuccess;
+        case NUWA_LIVE_SEL_TRIGGER_FLASH:
+            if (args->scalarInputCount != 2u || !args->scalarInput) return kIOReturnBadArgument;
+            return applyFlash(args->scalarInput[0], args->scalarInput[1]);
         case NUWA_LIVE_SEL_SET_TORCH:
             if (args->scalarInputCount < 1u) return kIOReturnBadArgument;
             return setTorch(static_cast<uint32_t>(args->scalarInput[0]));
@@ -362,6 +375,7 @@ bool AppleH16CamIn::startCamera()
     setProperty("NuwaCameraPhase", "2-qcom-camss");
     setProperty("IOUserClientClass", "AppleH16CamInUserClient");
     setProperty("NuwaCameraStreaming", kOSBooleanFalse);
+    setProperty("fuxi-flash-available", (nuwa_flash_strobe_available && nuwa_flash_strobe_available()) ? kOSBooleanTrue : kOSBooleanFalse);
     setProperty("fuxi-torch-available", kOSBooleanTrue);
     setProperty("fuxi-torch-level", 0ULL, 32);
     const int pr = qcom_camera_probe();
@@ -400,6 +414,13 @@ IOReturn AppleH16CamIn::setProperties(OSObject *properties)
 {
     OSDictionary *dict = OSDynamicCast(OSDictionary, properties);
     if (!dict) return kIOReturnBadArgument;
+    if (dict->getObject("fuxi-flash-strobe")) {
+        OSNumber *ms = OSDynamicCast(OSNumber, dict->getObject("fuxi-flash-strobe"));
+        OSNumber *level = OSDynamicCast(OSNumber, dict->getObject("fuxi-flash-level"));
+        if (!ms || !level) return kIOReturnBadArgument;
+        setProperty("fuxi-flash-available", (nuwa_flash_strobe_available && nuwa_flash_strobe_available()) ? kOSBooleanTrue : kOSBooleanFalse);
+        return applyFlash(ms->unsigned64BitValue(), level->unsigned64BitValue());
+    }
     OSNumber *lvl = OSDynamicCast(OSNumber, dict->getObject("fuxi-torch-level"));
     if (!lvl) lvl = OSDynamicCast(OSNumber, dict->getObject("nuwa-torch-level"));
     if (lvl) {

@@ -84,6 +84,10 @@ python3 -B tests/test_probe_pages.py
 python3 -B tests/test_memory_sdk.py
 ```
 
+For the [seven D64AP/D93AP XNU host checks](docs/status/d93ap.md#run-all-seven-xnu-host-checks), also supply trusted UniXNU, ArmCpu, XNU and hardware-DTB inputs to `tests/run_xnu_host.py`. This separate runner covers MPIDR, idle accounting, L2 splits, E/P registration and CPU counter selection in addition to pages and memory. It is not invoked by the generic pre-push suite or CI.
+
+The [optional SM8550 frame-floor experiment](docs/status/adaptive-frame.md) is separate from the XNU scheduler and **off by default**. It uses existing CPU, thermal and display activity hints. The host comparison checks off/observe/apply behavior; it does not establish frame rate, battery life or a working D93AP startup path. Run `python3 -B tests/test_nuwa_adaptive_frame.py --device . --cxx g++` separately on trusted sources.
+
 If no XNU checkout is found, the generic host suite can report the source checks as **NOT RUN**. That is not validation of a native-page candidate. For D64AP the build must also pass [the generated and packaged page gate](docs/status/native-pages.md) before publishing images. D93AP remains preflight-only.
 
 Full arm64e packaging requires macOS with Xcode 16.4, `UNIXNU_UNIQUE_CHIP_ID` (never committed), and the installation's preserved Data seed (`data.dbr` + `inputs.json`; do **not** use `--init-data` on an existing installation). Push commits with `[skip ci]` and trigger a single manual workflow run (`bitrise.yml` `build_nuwa` or `.github/workflows/package.yml`).

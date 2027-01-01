@@ -1,0 +1,24 @@
+nuwa: enable the native XNU 11417 AMP scheduler for D93AP preflight
+
+SPDX-License-Identifier: BSD-2-Clause-Patent
+Copyright (c) 2026, UniXNU contributors. All rights reserved.
+Copyright (c) 2026 pubglite55 (D93AP adaptation)
+See LICENSE at the repository root for the full terms and disclaimer.
+
+Adapted from the BCM2837.h hunk of patches/xnu-11417/zzyf-sheng-amp.patch
+in this repository (5dee1c99a5f31e1469edce615141c9e341faed7b). Keep XNU's
+stock Clutch/Edge selection, boot-cluster preference and edge matrix. The
+board header is common to both page sizes and the genassym build.
+
+diff --git a/pexpert/pexpert/arm64/BCM2837.h b/pexpert/pexpert/arm64/BCM2837.h
+--- a/pexpert/pexpert/arm64/BCM2837.h
++++ b/pexpert/pexpert/arm64/BCM2837.h
+@@ -17,6 +17,8 @@
+ #define __ARM_COHERENT_CACHE__    1
+ #define __ARM_DEBUG__             7
+ #define __ARM64_PMAP_SUBPAGE_L1__ 1
++/* nuwa: the ADT supplies two logical E/P clusters; Aff1 identifies individual CPUs. */
++#define __ARM_AMP__               1
+ 
+ #ifndef ASSEMBLER
+ #define PLATFORM_PANIC_LOG_DISABLED

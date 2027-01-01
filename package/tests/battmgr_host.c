@@ -19,7 +19,7 @@ static uint32_t failing_usb = 0xffffffffu;
 static int board_answers;  /* 0: the firmware refuses the board properties */
 static uint32_t failing_battery = 0xffffffffu;
 static unsigned asked_battery[24], asked_usb[8], asked_board[256];
-enum { kFullFields = BmFields - 5, kFastFields = BmFields - 9 };
+enum { kFullFields = BmFields - 5, kFastFields = BmFields - 10 };
 static uint32_t answer(const uint8_t *request, uint8_t *out)
 {
     CHECK(le32(request) == SHENG_BATTMGR_OWNER && le32(request + 4) == SHENG_BATTMGR_TYPE_REQUEST && le32(request + 12) == 0);
@@ -183,6 +183,7 @@ int main(void)
     CHECK(sheng_battmgr_next(&b, request) == 0);  /* no cycle yet */
     sheng_battmgr_refresh(&b, 0);                  /* the first cycle reads the slow fields anyway (minus 5 dual-cell fields) */
     CHECK(run_cycle(&b) == kFullFields && b.cycles_done == 1);
+    CHECK(asked_battery[11] && (b.valid & (UINT64_C(1) << BmThermalLevelMax)));
     CHECK(!asked_board[0x8a] && !asked_board[0x8b] && !asked_board[0xa6] && !asked_board[0xa7] && !asked_board[0xa5]);
     sheng_battmgr_snapshot(&b, &s);
     CHECK(s.present && !s.external && !s.charging && !s.fully_charged && !s.critical);
@@ -193,7 +194,7 @@ int main(void)
     /* A plain refresh skips full, design, cycles, authentic and the 5 single-cell skipped fields. */
     memset(asked_battery, 0, sizeof asked_battery);
     sheng_battmgr_refresh(&b, 0);
-    CHECK(run_cycle(&b) == kFastFields && !asked_battery[16] && !asked_battery[17] && !asked_battery[18]);
+    CHECK(run_cycle(&b) == kFastFields && !asked_battery[11] && !asked_battery[16] && !asked_battery[17] && !asked_battery[18]);
     CHECK(asked_battery[13] && asked_battery[15] && asked_battery[20] && asked_battery[21] && !asked_battery[19] && !asked_battery[14]);
     sheng_battmgr_refresh(&b, 1);
     CHECK(run_cycle(&b) == kFullFields);
@@ -265,9 +266,11 @@ int main(void)
     usb[0] = 0; battery[0] = 2;
     sheng_battmgr_refresh(&b, 0);
     run_cycle(&b);
-    b.valid &= ~(1u << BmCapacity);
-    b.charge_known &= ~(1u << BmCapacity);
-    b.valid |= (1u << BmGauge1Remaining) | (1u << BmGauge1Full) | (1u << BmGauge2Remaining) | (1u << BmGauge2Full);
+    b.valid |= UINT64_C(1) << BmThermalLevelMax;
+    b.valid &= ~(UINT64_C(1) << BmCapacity);
+    CHECK(b.valid & (UINT64_C(1) << BmThermalLevelMax));
+    b.charge_known &= ~(UINT64_C(1) << BmCapacity);
+    b.valid |= (UINT64_C(1) << BmGauge1Remaining) | (UINT64_C(1) << BmGauge1Full) | (UINT64_C(1) << BmGauge2Remaining) | (UINT64_C(1) << BmGauge2Full);
     b.value[BmGauge1Remaining] = 1000; b.value[BmGauge1Full] = 5000;
     b.value[BmGauge2Remaining] = 1000; b.value[BmGauge2Full] = 4800;
     sheng_battmgr_snapshot(&b, &s);
@@ -278,7 +281,7 @@ int main(void)
     b.value[BmGauge1Remaining] = 5000; b.value[BmGauge2Remaining] = 4900;  /* more than full reads 100 */
     sheng_battmgr_snapshot(&b, &s);
     CHECK(s.percent == 100);
-    b.valid &= ~((1u << BmGauge1Remaining) | (1u << BmGauge1Full) | (1u << BmGauge2Remaining) | (1u << BmGauge2Full));
+    b.valid &= ~((UINT64_C(1) << BmGauge1Remaining) | (UINT64_C(1) << BmGauge1Full) | (UINT64_C(1) << BmGauge2Remaining) | (UINT64_C(1) << BmGauge2Full));
     board_answers = 0;
     board[0x07] = 0; board[0x33] = 0; board[0x18] = 0;
     sheng_battmgr_refresh(&b, 0);
@@ -387,7 +390,7 @@ int main(void)
     failing_battery = 0; failing_usb = 0;
     sheng_battmgr_refresh(&b, 0); run_cycle(&b);
     sheng_battmgr_snapshot(&b, &s);
-    CHECK(!(b.valid & (1u << BmStatus)) && !(b.valid & (1u << BmUsbOnline)));
+    CHECK(!(b.valid & (UINT64_C(1) << BmStatus)) && !(b.valid & (UINT64_C(1) << BmUsbOnline)));
     CHECK(s.external_known && s.status_known && s.external && s.charging);
     failing_battery = failing_usb = 0xffffffffu;
     usb[0] = 0; battery[0] = 2;
@@ -505,7 +508,7 @@ int main(void)
     sheng_battmgr_keepalive(&b);
     CHECK(sheng_battmgr_next(&b, request) == 0 && b.mtbf_phase == 0 && b.mtbf_reads == 0 && b.mtbf_writes == 0);
     load_port_cycle(&b, 1, 4600000, 1500, 0x55);
-    b.value[BmUsbOnline] = 0; b.valid |= 1u << BmUsbOnline;
+    b.value[BmUsbOnline] = 0; b.valid |= UINT64_C(1) << BmUsbOnline;
     sheng_battmgr_keepalive(&b);
     CHECK(sheng_battmgr_next(&b, request) == 0 && b.mtbf_phase == 0 && b.mtbf_reads == 0);
 

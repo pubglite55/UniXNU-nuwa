@@ -19,7 +19,7 @@ and to everyone whose work this port builds on, including the BC1.2 CDP
 work in wh1stl3/UniXNU-nuwa that `package/NuwaUsbHotplugCore.h` was
 ported from (attribution retained in that file's header).
 
-## Files (251)
+## Files (280)
 
 - `.github/CODEOWNERS`
 - `.github/ISSUE_TEMPLATE/bug_report.yml`
@@ -47,6 +47,7 @@ ported from (attribution retained in that file's header).
 - `docs/architecture/build-ci-flash.md`
 - `docs/architecture/firmware-and-submodules.md`
 - `docs/architecture/memory-cpu-scheduling.md`
+- `docs/architecture/smmu-coexistence-gate.md`
 - `docs/hardware/audio.md`
 - `docs/hardware/baseband-gnss.md`
 - `docs/hardware/camera.md`
@@ -62,6 +63,7 @@ ported from (attribution retained in that file's header).
 - `docs/hardware/usb.md`
 - `docs/hardware/video-iris.md`
 - `docs/hardware/wifi-and-bluetooth.md`
+- `docs/status/adaptive-frame.md`
 - `docs/status/current-status.md`
 - `docs/status/d93ap.md`
 - `docs/status/evidence-index.md`
@@ -80,6 +82,7 @@ ported from (attribution retained in that file's header).
 - `package/GpuDcvsPolicy.h`
 - `package/GpuIfpc.h`
 - `package/GpuLlcc.h`
+- `package/NuwaAdaptiveFrame.h`
 - `package/NuwaAmpRoute.h`
 - `package/NuwaAudioDsp.h`
 - `package/NuwaAudioI2cClock.h`
@@ -137,6 +140,8 @@ ported from (attribution retained in that file's header).
 - `package/NuwaUsbHotplugCore.h`
 - `package/NuwaUserPageProbe.c`
 - `package/NuwaVcpCfgReady.h`
+- `package/NuwaVoiceCall.c`
+- `package/NuwaVoiceCall.h`
 - `package/NuwaWcd938xMic.h`
 - `package/ShengQrtr.h`
 - `package/ShengScm.c`
@@ -205,6 +210,7 @@ ported from (attribution retained in that file's header).
 - `scripts/check-board-overrides.py`
 - `scripts/check-build-pages.py`
 - `scripts/check-country-locale.py`
+- `scripts/check-d93-interfaces.py`
 - `scripts/check-d93-root.py`
 - `scripts/check-d93-xnu.py`
 - `scripts/check-geni-spi-host.py`
@@ -262,13 +268,36 @@ ported from (attribution retained in that file's header).
 - `scripts/stage-sensors-pack.py`
 - `scripts/test-bluetooth-22G100-sites.py`
 - `scripts/test-native-ios18-bt.py`
+- `scripts/test_check_d93_interfaces.py`
 - `scripts/test_check_d93_root.py`
 - `scripts/test_d93_profile.py`
 - `scripts/usb-xdci-22G100.json`
 - `scripts/usb-xhci-22G100.json`
 - `scripts/xnu_pages.py`
+- `tests/nuwa_adaptive_frame.cpp`
+- `tests/nuwa_cpufreq_lookup.cpp`
+- `tests/nuwa_dpu_slot.cpp`
+- `tests/nuwa_touch_core_c.c`
+- `tests/nuwa_touch_geometry.cpp`
+- `tests/run_xnu_host.py`
+- `tests/smmu_coexistence_probe.cpp`
 - `tests/test_build_pages.py`
 - `tests/test_kernel_pages.py`
 - `tests/test_memory_sdk.py`
+- `tests/test_nuwa_adaptive_frame.py`
+- `tests/test_nuwa_audio_profile.py`
+- `tests/test_nuwa_cpufreq_lookup.py`
+- `tests/test_nuwa_dpu_slot.py`
+- `tests/test_nuwa_startup.py`
+- `tests/test_nuwa_touch_geometry.py`
+- `tests/test_nuwa_voice_call.py`
 - `tests/test_probe_pages.py`
+- `tests/test_run_xnu_host.py`
+- `tests/test_smmu_coexistence_gate.py`
+- `tests/test_xnu_block_split.py`
+- `tests/test_xnu_clusters.py`
+- `tests/test_xnu_counters.py`
+- `tests/test_xnu_idle.py`
+- `tests/test_xnu_mpidr.py`
 - `tests/test_xnu_pages.py`
+- `tests/xnu_cluster_harness.cpp`

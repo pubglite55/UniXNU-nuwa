@@ -62,7 +62,7 @@ void qcom_apps_smmu_unroute(const struct qcom_apps_smmu_io *io,
 unsigned qcom_apps_smmu_oas_bits(uint32_t id2);
 
 /* Build the 3 AP IPA v5.5 4 KiB SMMU ranges for SID 0x4a0 only:
- *   [0] IMEM 0x14688000 (0x2000, identity)
+ *   [0] IMEM 0x146a8000 (0x2000, identity)
  *   [1] DMA arena -> IOVA 0x20000000 (36/40-bit PA validated for high DRAM 0x8c0004000+)
  *   [2] SMEM item 497 (0xb000 inside 0x81d00000..0x81f00000, identity)
  * Rejects any attempt to route uC SID 0x4a2 or PA exceeding output_bits. */
