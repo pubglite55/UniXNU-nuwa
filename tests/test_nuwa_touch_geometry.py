@@ -259,10 +259,14 @@ def gitlink_commit(device):
 
 
 def hid_source_version(src):
-    """Return (commit, how) only for a clean, tracked NativeHidInput.cpp of its own checkout.
+    """Return (commit, how) only for the clean checked-in NativeHidInput.cpp of its own checkout.
 
-    Commit equality alone is not enough: a dirty worktree file or an untracked /
-    differently named file in a pinned repository must not pass as pinned source.
+    Commit equality alone is not enough: the canonical relative path of the
+    pinned commit is NativeHidInput.cpp, so a dirty worktree (including staged
+    edits), an untracked file, a differently named file, or a same-named file in
+    a wrong directory of another repo must not pass as pinned source. Normal
+    CRLF checkouts stay valid because both git diff and git hash-object apply
+    the repository's filters.
     """
     if src.name != 'NativeHidInput.cpp':
         return None, f'file name {src.name!r} is not NativeHidInput.cpp'
@@ -271,16 +275,22 @@ def hid_source_version(src):
         return None, 'no local git metadata'
     root = Path(top).resolve()
     if os.path.normcase(str(root)) != os.path.normcase(str(src.parent.resolve())):
-        return None, f'tracked by outer repo {root.name}, not its own checkout'
+        return None, f'tracked by outer repo {root.name}, not its own checkout (wrong directory)'
     rel = src.resolve().relative_to(root).as_posix()
+    if rel != 'NativeHidInput.cpp':
+        return None, f'canonical path is NativeHidInput.cpp, found {rel}'
     rc, _ = git_status(['-C', str(root), 'ls-files', '--error-unmatch', '--', rel])
     if rc != 0:
         return None, f'{rel} is not tracked in this checkout'
     rc, _ = git_status(['-C', str(root), 'diff', '--quiet', 'HEAD', '--', rel])
     if rc != 0:
         return None, f'{rel} differs from HEAD (uncommitted or staged change)'
+    head_blob = git_out(['-C', str(root), 'rev-parse', f'HEAD:{rel}'])
+    work_blob = git_out(['-C', str(root), 'hash-object', '--', rel])
+    if not head_blob or head_blob != work_blob:
+        return None, f'{rel} content does not match HEAD blob ({head_blob} vs {work_blob})'
     sha = git_out(['-C', str(root), 'rev-parse', 'HEAD'])
-    return (sha, 'clean tracked submodule HEAD') if sha else (None, 'git HEAD unreadable')
+    return (sha, 'clean tracked NativeHidInput.cpp at its checkout root') if sha else (None, 'git HEAD unreadable')
 
 
 def verify_hid_source(src, expected, strict, quiet=False):
@@ -380,7 +390,43 @@ def self_test_strict_hid():
         require(verify_hid_source(loose, head2, strict=False, quiet=True) == 'non-pinned-version',
                 'strict-HID self-test: unversioned copy not reported as non-pinned')
         expect_reject('unversioned strict', lambda: verify_hid_source(loose, head2, strict=True, quiet=True))
-    print('  strict-HID self-test: verified/mismatch/missing/dirty/staged/wrong-file/unversioned all behave as specified (synthetic fixture)')
+
+        # Same-named file in a wrong directory of another repo (tracked in the
+        # outer repo's tree, not a checkout rooted at the file's directory).
+        other_repo = work / 'outer'
+        wrong_dir = other_repo / 'drivers' / 'ShengHidInput'
+        wrong_dir.mkdir(parents=True)
+        sp.run(['git', '-C', str(other_repo), 'init', '-q'], check=True, capture_output=True)
+        wrong = wrong_dir / 'NativeHidInput.cpp'
+        wrong.write_text(fixture, encoding='utf-8', newline='\n')
+        sp.run(['git', '-C', str(other_repo), 'add', 'drivers/ShengHidInput/NativeHidInput.cpp'],
+               check=True, capture_output=True)
+        sp.run(['git', '-C', str(other_repo), '-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid',
+                '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'outer'], check=True, capture_output=True)
+        outer_head = git_out(['-C', str(other_repo), 'rev-parse', 'HEAD'])
+        expect_reject('same name wrong dir', lambda: verify_hid_source(wrong, outer_head, strict=True, quiet=True))
+        require(verify_hid_source(wrong, outer_head, strict=False, quiet=True) == 'non-pinned-version',
+                'strict-HID self-test: wrong-dir copy not reported as non-pinned')
+
+        # A normal CRLF checkout (core.autocrlf=true) of the pinned content must
+        # still verify: git diff and git hash-object apply the repository filters.
+        crlf = work / 'crlf'
+        crlf.mkdir()
+        sp.run(['git', '-C', str(crlf), 'init', '-q'], check=True, capture_output=True)
+        sp.run(['git', '-C', str(crlf), 'config', 'core.autocrlf', 'true'], check=True, capture_output=True)
+        crlf_src = crlf / 'NativeHidInput.cpp'
+        crlf_src.write_text(fixture.replace('\n', '\r\n'), encoding='utf-8', newline='')
+        sp.run(['git', '-C', str(crlf), 'add', 'NativeHidInput.cpp'], check=True, capture_output=True)
+        sp.run(['git', '-C', str(crlf), '-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid',
+                '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'crlf'], check=True, capture_output=True)
+        crlf_head = git_out(['-C', str(crlf), 'rev-parse', 'HEAD'])
+        require(b'\r\n' in crlf_src.read_bytes(), 'strict-HID self-test: CRLF fixture is not CRLF on disk')
+        require(verify_hid_source(crlf_src, crlf_head, strict=True, quiet=True) == 'pinned-source-verified',
+                'strict-HID self-test: normal CRLF checkout rejected')
+        crlf_src.write_text(fixture.replace('\n', '\r\n') + '// dirty\r\n', encoding='utf-8', newline='')
+        expect_reject('CRLF dirty worktree', lambda: verify_hid_source(crlf_src, crlf_head, strict=True, quiet=True))
+    print('  strict-HID self-test: verified/mismatch/missing/dirty/staged/wrong-file/wrong-dir/CRLF/unversioned '
+          'all behave as specified (synthetic fixture)')
 
 
 def run(cmd, cwd):
@@ -449,7 +495,9 @@ def main():
         check_touch_sources(device)
         check_board(device)
         build_and_run(device, header.parent, args.cc, args.cxx)
-    print(f'PASS: nuwa touch/display geometry host checks (HID: {hid_status}; source + pure headers only; '
+    label = hid_status if hid_status == 'pinned-source-verified' else \
+        f'{hid_status} (model evidence only; pinned source not verified)'
+    print(f'PASS: nuwa touch/display geometry host checks (HID: {label}; source + pure headers only; '
           'no device, target link or hardware verified)')
 
 
