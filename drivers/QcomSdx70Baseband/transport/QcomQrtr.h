@@ -20,13 +20,15 @@
  * The node and port rules, from Linux net/qrtr/af_qrtr.c and ns.c and from the working Trogdor reference port:
  *
  *   - the AP's own node id is 1 (Linux qrtr_local_nid, Trogdor's WQ_NODE). It is what the modem addresses us by.
- *   - a control packet (HELLO, NEW_SERVER, DEL_SERVER, DEL_CLIENT) always carries the control port 0xfffffffe as its
- *     source port, and is 20 bytes: the command and four words.
+ *   - a control packet (HELLO, NEW_SERVER, DEL_SERVER) carries the control port 0xfffffffe as its source port, and is
+ *     20 bytes: the command and four words.
  *   - the first HELLO goes to the broadcast node 0xffffffff, because the modem's node id is not known yet; the reply
  *     HELLO is addressed to the node id the modem's own HELLO carried.
  *   - a DATA packet carries the local port the client bound (the modem routes its answer back by it) as its source
  *     port, and the service's node and port as its destination.
- *   - a DEL_CLIENT tells the peer that a local port is gone; it goes to the broadcast node.
+ *   - a DEL_CLIENT tells the peer that a local port is gone: per Linux net/qrtr/af_qrtr.c (qrtr_port_remove +
+ *     qrtr_node_enqueue), its header carries src_port = local_port, dst_port = QRTR_PORT_CTRL, and dst_node = the
+ *     peer's concrete node id once known (otherwise QRTR_NODE_BCAST).
  *
  * The HELLO race: Linux flushes the delayed say_hello work when a reply arrives before our own HELLO went out
  * (net/qrtr/af_qrtr.c, the qcom fuxi patch 0005-qrtr.patch). Without that, every reply to the first packet is dropped
@@ -47,6 +49,14 @@ extern "C" {
 
 #define QRTR_NODE_BCAST 0xffffffffu
 #define QRTR_PORT_CTRL 0xfffffffeu
+
+/* Send return codes: 0 on success, negative on error or deferral.
+ * QRTR_SEND_FLOW_BLOCKED indicates per-destination TX credit exhaustion (pending >= QRTR_TX_FLOW_HIGH);
+ * it is a normal flow-control deferral awaiting RESUME_TX, not a dropped packet.
+ * QRTR_SEND_LINK_BUSY indicates the underlying GLINK transport had no TX room or remote intent. */
+#define QRTR_SEND_ERR          (-1)
+#define QRTR_SEND_FLOW_BLOCKED (-2)
+#define QRTR_SEND_LINK_BUSY    (-3)
 
 enum {
     QRTR_TYPE_DATA = 1,
@@ -76,12 +86,10 @@ enum {
 #define QRTR_TX_FLOW_HIGH 10u
 
 /* How many destinations are tracked separately. Upstream keys the flow on the destination's node and port
-   (Linux net/qrtr/af_qrtr.c, qrtr_tx_wait: `key = dest_node << 32 | dest_port`).
-
-   The modem opens a new source port for every stream it starts, so the destinations come and go: the seven
-   RMTFS requests of 2026-11-22 came from seven ports. The table is therefore larger than the number of ports
-   the modem was seen to use, and a slot whose credit is all back is reused rather than the packet refused. */
-#define QRTR_MAX_FLOWS 48u
+   (Linux net/qrtr/af_qrtr.c, qrtr_tx_wait: `key = dest_node << 32 | dest_port`) using a dynamic radix tree
+   and frees entries on DEL_CLIENT / DEL_SERVER / BYE. SM8550 MPSS exposes 50+ QMI services plus ephemeral
+   TFTP/RMTFS/QMI client ports; 48 slots exhausted on real 5G usage when <5-pkt flows never triggered RESUME_TX. */
+#define QRTR_MAX_FLOWS 256u
 
 #define QRTR_MAX_SERVERS 128u
 /* The largest packet the layer assembles: the header plus a QMI SDU. */
@@ -168,12 +176,13 @@ struct qrtr_state {
        (qrtr_tx_wait: `key = dest_node << 32 | dest_port`) and a RESUME_TX names the destination it frees. */
     struct qrtr_flow {
         uint32_t node, port;
-        uint32_t pending;   /* the DATA packets the peer has not credited yet */
+        uint32_t pending;        /* the DATA packets the peer has not credited yet */
         uint8_t used;
+        uint8_t blocked_logged;  /* logs credit-high once per block episode until RESUME_TX */
     } flow[QRTR_MAX_FLOWS];
     uint32_t resumes_sent, resumes_received;
     /* Counters for the log. */
-    uint32_t tx, rx, dropped, malformed, hello_dropped;
+    uint32_t tx, rx, dropped, flow_blocked, malformed, hello_dropped;
     char last_error[96];
     /* The scratch the header and its payload are assembled in, so they go out as one buffer. */
     uint8_t scratch[QRTR_MAX_PACKET];
@@ -225,6 +234,8 @@ int qrtr_flush_hello_reply(struct qrtr_state *q);
    outstanding DATA packets is reached, and says so with RESUME_TX; the peer asks for the same when our packet
    carries the confirm_rx flag. */
 uint32_t qrtr_flow_pending(const struct qrtr_state *q, uint32_t node, uint32_t port);
+int qrtr_flow_blocked(const struct qrtr_state *q, uint32_t node, uint32_t port);
+void qrtr_flow_note_blocked(struct qrtr_state *q, uint32_t node, uint32_t port);
 int qrtr_resume_tx(struct qrtr_state *q, uint32_t node, uint32_t port);
 int qrtr_send_resume_tx(struct qrtr_state *q, uint32_t peer_node, uint32_t peer_port, uint32_t our_node, uint32_t our_port);
 /* Hands one received QRTR packet (header and payload) to the protocol layer. */

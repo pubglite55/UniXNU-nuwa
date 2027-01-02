@@ -147,7 +147,7 @@ static bool bb_uim_recovery_enabled()
 {
     static int selected = -1;
     if (selected >= 0) return selected != 0;
-    uint32_t flag = 0; // nuwa: explicit board opt-in; never switch slots on discovery.
+    uint32_t flag = 1; // default ON (matches upstream c5df0d3); opt-out via /chosen/xigua-uim-reprovision=0.
     OSData *value = bb_chosen("/chosen", "xigua-uim-reprovision");
     if (value && value->getLength() == sizeof flag)
         memcpy(&flag, value->getBytesNoCopy(), sizeof flag);

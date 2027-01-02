@@ -371,7 +371,7 @@ OSDefineMetaClassAndStructors(AppleH16CamInUserClient, IOUserClient)
 
 bool AppleH16CamIn::startCamera()
 {
-    setProperty("NativeSandboxGrantProcess", "cameracaptured,mediaserverd");
+    setProperty("NativeSandboxGrantProcess", "cameracaptured,mediaserverd,SpringBoard,backboardd");
     setProperty("NuwaCameraPhase", "2-qcom-camss");
     setProperty("IOUserClientClass", "AppleH16CamInUserClient");
     setProperty("NuwaCameraStreaming", kOSBooleanFalse);

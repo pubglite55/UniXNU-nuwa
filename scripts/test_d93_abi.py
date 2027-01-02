@@ -129,10 +129,51 @@ class DonorSelection(unittest.TestCase):
         fixups = board['os_overrides']['ios-18.6.2-22G100-d93ap']['payload'].get('text_fixups', [])
         self.assertIn('dyld_shared_cache_arm64e.01,491e708,28008052,08008052', fixups)
         self.assertIn('dyld_shared_cache_arm64e.01,4893094,68030037,c4000014', fixups)
-        self.assertFalse(any(f.startswith('VirtualAudio,') for f in fixups))
+        self.assertEqual(sum(1 for f in fixups if f.startswith('VirtualAudio,')), 8)
         p2 = (SCRIPTS.parent / 'patches/nativemetal/0002-nuwa-ios18-backboardd-quartzcore-and-backlight.patch').read_text(encoding='utf-8')
         self.assertIn('CAEnableMedina', p2)
         self.assertIn('0x1eb317778', p2)
+
+    def test_d93_torch_haptics_baseband_fixes(self):
+        import tomllib
+        root = SCRIPTS.parent
+        cam = (root / 'package/NuwaCameraService.cpp').read_text(encoding='utf-8')
+        self.assertIn('"cameracaptured,mediaserverd,SpringBoard,backboardd"', cam)
+
+        hap = (root / 'package/NuwaHapticsProbe.cpp').read_text(encoding='utf-8')
+        self.assertIn('#include <mach/vm_param.h>', hap)
+        self.assertIn('mmioPageSize()', hap)
+        self.assertIn('getVirtualAddress() + pageOff', hap)
+
+        audio = (root / 'package/AudioProbe.cpp').read_text(encoding='utf-8')
+        self.assertIn('#include <mach/vm_param.h>', audio)
+        self.assertIn('mmioPageSize()', audio)
+        self.assertIn('static_cast<uintptr_t>(pageOff)', audio)
+
+        reinsert = (root / 'drivers/QcomSdx70Baseband/commcenter/MarbleReinsert.inc').read_text(encoding='utf-8')
+        self.assertIn('mr_slot_eligible(', reinsert)
+        self.assertIn('mr_dms_allows_provisioning(', reinsert)
+
+        uim_rec = (root / 'drivers/QcomSdx70Baseband/commcenter/CommCenterUimRecovery.inc').read_text(encoding='utf-8')
+        self.assertIn('uint32_t flag = 1;', uim_rec)
+
+        nas = (root / 'drivers/QcomSdx70Baseband/commcenter/MarbleNasBridge.inc').read_text(encoding='utf-8')
+        self.assertIn('kNasLteSystemInfo=0x19', nas)
+        self.assertIn('mnPromoteDomain(p,bytes,kNasLteSystemInfo)', nas)
+
+        mpss = (root / 'drivers/QcomSdx70Baseband/transport/QcomSdx70Mpss.cpp').read_text(encoding='utf-8')
+        self.assertIn('#include <mach/vm_param.h>', mpss)
+        self.assertIn('mmioPageSize()', mpss)
+        self.assertIn('getVirtualAddress() + pageOff', mpss)
+
+        board = tomllib.loads((root / 'board.toml').read_text(encoding='utf-8'))
+        self.assertEqual(board['adt']['chosen']['u32'].get('xigua-uim-reprovision'), 1)
+        d93_args = board['os_overrides']['ios-18.6.2-22G100-d93ap']['payload']['kernel_args']
+        self.assertIn('audio=5', d93_args)
+        self.assertIn('log-audio=1', d93_args)
+        boot_log = (root / 'package/BootLog.c').read_text(encoding='utf-8')
+        self.assertIn('[baseband] p=%d', boot_log)
+        self.assertIn('[radio] dms=%d/%d/%d', boot_log)
 
     def test_d93_idle_freeze_guards(self):
         import tomllib

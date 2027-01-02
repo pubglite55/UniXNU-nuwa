@@ -327,7 +327,8 @@ static void test_resume_events(void)
     const uint64_t epoch = 7;
     const uint8_t signal_bit = 1, system_bit = 2, serving_bit = 4, opname_bit = 8, ims_bit = 16;
 
-    // (a) events=0 is never resumed: N must keep the bind-unavailable state.
+    // (a) events=0 still resumes binding once carrier is ready (upstream f7d03b1:
+    // answer NAS requests made before bind even without prior event subscriptions).
     {
         Fix f = reset_fixture(0);
         set_owner(f, 0, 0x101);
@@ -336,9 +337,9 @@ static void test_resume_events(void)
         bb_nas_state.hosts[f.host_slot].sub = 0;
         mnBindUnavailable[f.host_slot] = true;
         mnResumeEvents();
-        CHECK(bb_nas_state.hosts[f.host_slot].explicit_bind == false);
-        CHECK(mnBindUnavailable[f.host_slot] == true);
-        CHECK(mnInterest[f.host_slot].epoch == epoch);
+        CHECK(bb_nas_state.hosts[f.host_slot].explicit_bind == true);
+        CHECK(mnBindUnavailable[f.host_slot] == false);
+        CHECK(mnInterest[f.host_slot].epoch == 0);
         CHECK(mnInterest[f.host_slot].events == 0);
     }
 

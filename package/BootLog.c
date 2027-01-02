@@ -274,6 +274,16 @@ extern volatile int32_t native_mic_stats[16] __attribute__((weak_import));
 extern volatile int32_t native_audio_service[8] __attribute__((weak_import));
 extern volatile int32_t native_ahs_notifier_state __attribute__((weak_import));
 extern volatile int32_t native_haptics_stats[10] __attribute__((weak_import));
+extern volatile int32_t native_sdx70_boot_stats[16] __attribute__((weak_import));
+extern volatile int32_t native_sdx70_power_stats[8] __attribute__((weak_import));
+extern volatile int32_t native_nuwa_baseband_stats[8] __attribute__((weak_import));
+extern volatile int32_t native_radio_status[4][8] __attribute__((weak_import));
+extern volatile int32_t native_radio_online[3] __attribute__((weak_import));
+extern volatile int32_t native_xigua_uim[12] __attribute__((weak_import));
+extern volatile int32_t native_xigua_reinsert[20] __attribute__((weak_import));
+extern volatile int32_t native_xigua_nas[16] __attribute__((weak_import));
+extern volatile int32_t native_ipa_notify[12] __attribute__((weak_import));
+extern volatile uint32_t native_xigua_wan[32] __attribute__((weak_import));
 extern volatile int32_t native_flash_stats[16] __attribute__((weak_import));
 extern volatile int32_t native_camera_service[4] __attribute__((weak_import));
 extern unsigned nuwa_ir_row(char *row, unsigned size) __attribute__((weak_import));
@@ -2438,6 +2448,33 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
              native_flash_stats[4], native_flash_stats[5], (unsigned)native_flash_stats[6],
              native_flash_stats[7], native_flash_stats[8], native_flash_stats[9], native_flash_stats[10]);
     at = put(out, at, cap, row, sizeof row);
+  }
+  if (&native_sdx70_boot_stats && (native_sdx70_boot_stats[0] || (&native_nuwa_baseband_stats && native_nuwa_baseband_stats[0]))) {
+    char row[260];
+    const volatile int32_t *b = native_sdx70_boot_stats;
+    const int32_t pst = &native_nuwa_baseband_stats ? native_nuwa_baseband_stats[0] : -1;
+    const int32_t efs = &native_nuwa_baseband_stats ? native_nuwa_baseband_stats[2] : -1;
+    const int32_t pwr = &native_sdx70_power_stats ? native_sdx70_power_stats[1] : -1;
+    snprintf(row, sizeof row,
+             "[baseband] p=%d efs=%d st=%d rc=%d qmp=%d smp2p=%x glink=%d svc=%d ipa=%d gsi=%d cc=%d ho=%d",
+             pst, efs, b[0], b[1], b[9], (unsigned)b[10], b[11], b[12], b[13], b[14], b[15], pwr);
+    at = put(out, at, cap, row, sizeof row);
+    if (&native_radio_status && &native_xigua_uim) {
+      const volatile int32_t *dms = native_radio_status[0];
+      const volatile int32_t *u = native_xigua_uim;
+      const int32_t on_att = &native_radio_online ? native_radio_online[1] : -1;
+      const int32_t on_rc = &native_radio_online ? native_radio_online[2] : -1;
+      const int32_t r38_tx = &native_xigua_reinsert ? native_xigua_reinsert[4] : -1;
+      const int32_t r38_rc = &native_xigua_reinsert ? native_xigua_reinsert[6] : -1;
+      const int32_t ipa_ntf = &native_ipa_notify ? native_ipa_notify[7] : -1;
+      const uint32_t wan_st = &native_xigua_wan ? native_xigua_wan[1] : 0u;
+      const int32_t nas_reg = &native_xigua_nas ? native_xigua_nas[3] : -1;
+      snprintf(row, sizeof row,
+               "[radio] dms=%d/%d/%d uim=%d/%d/%d c0=%d/%d/%d p38=%d/%d on=%d/%d ntf=%d nas=%d wan=%u",
+               dms[3], dms[4], dms[5], u[2], u[3], u[4], u[5], u[6], u[7],
+               r38_tx, r38_rc, on_att, on_rc, ipa_ntf, nas_reg, wan_st);
+      at = put(out, at, cap, row, sizeof row);
+    }
   }
   if (&nuwa_ir_row) {
     char row[220];

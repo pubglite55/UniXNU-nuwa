@@ -127,9 +127,9 @@ def main():
     from d93_profile import check_overlay
     check_overlay(board)
     pro = 'ios-18.6.2-22G100-d93ap'
-    for suffix, size in {'': 692, '+confirm': 705, '/xnu-usb-debug': 708,
-                         '/xnu-ids': 703, '/xnu-daily': 712}.items():
-        require(sizes.get(pro + suffix) == size, f'{pro}{suffix} budget/entry changed')
+    for suffix, size in {'': 712, '+confirm': 725, '/xnu-usb-debug': 728,
+                         '/xnu-ids': 723, '/xnu-daily': 732}.items():
+        require(sizes.get(pro + suffix) == size, f'{pro}{suffix} budget/entry changed: got {sizes.get(pro + suffix)} != {size}')
 
     ios27 = overrides.get('ios-27.0.1-24A446', {}).get('payload', {})
     args27 = ios27.get('kernel_args', [])

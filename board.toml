@@ -296,6 +296,7 @@ trust_components = ["StaticTrustCache", "Cryptex1,SystemTrustCache"]
 
 ["adt"."chosen"."u32"]
 "kernel-ctrr-to-be-enabled" = 0
+"xigua-uim-reprovision" = 1
 
 ["adt"."buttons"]
 
@@ -435,10 +436,11 @@ QcaBluetooth = "build-nuwa-legacy-display-27.py"
 ]
 
 # D93AP (iPhone 16 Pro, 22G100) active 16 KiB donor; D64AP stays retired above.
+# Keep shared ShengAudio.driver + BTAudioHALPlugin.driver (audio_tool/audio_target/audio_system_plugins)
+# so CoreHaptics/Actuator (PM8550B HAP525_HV) and audio bring-up work on D93AP.
 [os_overrides."ios-18.6.2-22G100-d93ap"]
 remove = [
   "adt.root.string.model-number", "adt.root.string.regulatory-model-number", "adt.root.string.region-info",
-  "payload.runtime.audio_tool", "payload.runtime.audio_target", "payload.runtime.audio_system_plugins",
 ]
 
 [os_overrides."ios-18.6.2-22G100-d93ap".kernel]
@@ -479,17 +481,27 @@ text_fixups = [
   "dyld_shared_cache_arm64e.03,4a06f8,40030037,40150037",
   "dyld_shared_cache_arm64e.01,491e708,28008052,08008052",
   "dyld_shared_cache_arm64e.01,4893094,68030037,c4000014",
+  # 22G100 VirtualAudio speaker-protection & IsVirtualized() bypasses (exact 4-byte memcmp guarded by cs_text_fixup_page;
+  # no-op if D93AP VirtualAudio differs at any offset, bypasses AOP speaker-protection terminate guards if identical).
+  "VirtualAudio,271340,94120036,1f2003d5",
+  "VirtualAudio,274558,88120036,1f2003d5",
+  "VirtualAudio,27479c,000600b7,30000014",
+  "VirtualAudio,270494,c0010036,1f2003d5",
+  "VirtualAudio,312884,40120035,1f2003d5",
+  "VirtualAudio,3128c4,c8180034,1f2003d5",
+  "VirtualAudio,271700,81bf0054,1f2003d5",
+  "VirtualAudio,21e0b0,fdee0994,000080d2",
 ]
 kernel_args = [
   "debug=0x14e", "kt_fixed_zones=120", "-no_slto_panic", "use_contiguous_hint=0",
   "native-source-storage=1", "native-ufs-root=1", "aks=1", "aks-sls=3",
   "sensors=1011", "sensors-prox-on=1", "touch=4", "touch-hid=1", "buttons=1",
-  "cpufreq=4", "thermal=1", "lite=1", "log=1", "log-gpu=1", "log-sys=1", "log-power=1",
+  "cpufreq=4", "thermal=1", "lite=1", "log=1", "log-gpu=1", "log-audio=1", "log-sys=1", "log-power=1",
   "smp=1", "armcpu-spi-ipi=1", "armcpu-self-ipi=1", "armcpu-psci-idle=0", "data-persist=2", "disable-watchdogd=1",
   "gpu-power=9", "gpu-metal=1", "fb-gpu=1", "fb-bgra=1", "gpu-dcvs=1", "gpu-addon=1",
   "gpu-owned-coherent=1", "vsync=120", "vsync-fixed=1", "ca-free-wakeup=1", "no-lc=1",
   "fb-logical-w=1206", "fb-logical-h=2622", "dpu-scanout=2",
-  "adsp=2", "backlight=2", "wifi=5", "bluetooth=1",
+  "adsp=2", "backlight=2", "wifi=5", "bluetooth=1", "audio=5",
   "armcpu-edge=1", "edge-prime-cpu=7", "cpufreq-boost=1", "cpufreq-boost-ms=350",
   "cpufreq-frame-ms=180", "tu-autotune=0", "m2v-inline=0", "usb=2",
 ]

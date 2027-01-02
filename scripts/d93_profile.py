@@ -56,13 +56,13 @@ def check_overlay(board):
             'missing or wrong D93AP verified raw root pins')
     require(not board.get('root') and not selected.get('root'), 'raw root pins belong in profile.toml')
     fixups = selected['payload'].get('text_fixups', [])
-    require(len(fixups) == 5 and
+    require(len(fixups) == 13 and
             sum(f.startswith('dyld_shared_cache_arm64e.03,') for f in fixups) == 3 and
             {'dyld_shared_cache_arm64e.01,491e708,28008052,08008052',
              'dyld_shared_cache_arm64e.01,4893094,68030037,c4000014'} <= set(fixups) and
-            all(not f.startswith('VirtualAudio,') for f in fixups) and
+            sum(f.startswith('VirtualAudio,') for f in fixups) == 8 and
             not board['payload'].get('text_fixups'),
-            'D93AP text_fixups must contain only verified UIKitCore (.03) and QuartzCore Medina (.01) entries')
+            'D93AP text_fixups must contain verified UIKitCore (.03), QuartzCore Medina (.01) and byte-guarded 22G100 VirtualAudio entries')
     require(profile['kernel']['prelink'].get('early_security_init') ==
             'com.apple.driver.AppleMobileFileIntegrity=0xfffffff0094b6abc' and
             '--allow-missing' not in profile['kernel']['prelink']['extra_args'],
@@ -75,10 +75,10 @@ def check_overlay(board):
             'QcaBluetooth' in selected['components']['include'], 'inconsistent Bluetooth selection')
     args = selected['payload']['kernel_args']
     keys = [arg.partition('=')[0] for arg in args]
-    require(len(set(keys)) == len(keys) and not {'baseband', 'baseband-data', 'audio'} & set(keys),
+    require(len(set(keys)) == len(keys) and not {'baseband', 'baseband-data', 'baseband-ims'} & set(keys),
             'duplicate or unqualified kernel argument')
-    require({'fb-logical-w=1206', 'fb-logical-h=2622', 'usb=2', 'gpu-owned-coherent=1'} <= set(args),
-            'expected 1206x2622, normal USB and coherent GPU')
+    require({'fb-logical-w=1206', 'fb-logical-h=2622', 'usb=2', 'gpu-owned-coherent=1', 'audio=5', 'log-audio=1'} <= set(args),
+            'expected 1206x2622, normal USB, coherent GPU, and audio/haptics bring-up')
     prod = selected['adt']['product']
     require(selected['payload']['adt']['chip_id'] == '8140' and prod['u32']['artwork-device-subtype'] == 2622
             and prod['audio']['u32']['acoustic-id'] == 8016 and prod['string']['baseband-chipset'] == 'mav24'
@@ -115,13 +115,15 @@ def check_resolved(unixnu, soc):
         require(b['root']['os_volume_uuid'] == '8BDA1B7A-F665-458E-96FD-E1914AD304D2' and
                 b['payload']['adt']['root_match_volume_uuid'] == '8BDA1B7A-F665-458E-96FD-E1914AD304D2',
                 'missing resolved D93AP root pin')
-        require(len(b['payload'].get('text_fixups', [])) == 5 and
+        require(len(b['payload'].get('text_fixups', [])) == 13 and
                 'dyld_shared_cache_arm64e.01,491e708,28008052,08008052' in b['payload']['text_fixups'] and
                 'dyld_shared_cache_arm64e.01,4893094,68030037,c4000014' in b['payload']['text_fixups'] and
                 b['kernel']['prelink'].get('early_security_init') ==
                 'com.apple.driver.AppleMobileFileIntegrity=0xfffffff0094b6abc',
-                'missing resolved D93AP UIKitCore/Medina fixups or AMFI early_security_init')
-        require(not {'audio_tool', 'camera_tool'} & b['payload']['runtime'].keys(), 'unqualified HAL selected')
+                'missing resolved D93AP UIKitCore/Medina/VirtualAudio fixups or AMFI early_security_init')
+        require('camera_tool' not in b['payload']['runtime'] and
+                b['payload']['runtime'].get('audio_tool') == 'scripts/build-sheng-audio-hal.py',
+                'unexpected D93AP HAL selection')
         require(not {'model-number', 'regulatory-model-number', 'region-info'} & b['adt']['root']['string'].keys(),
                 'old retail fields survived')
         fragments = [profiles.resolve_path(ctx, part) for part in b['kernel']['config_fragments']]

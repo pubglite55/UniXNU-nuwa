@@ -74,7 +74,7 @@ static bool maReply(const cbq_result &r,const uint8_t *p,unsigned n) {
     if (qm_response(QmDmsMode,bb_abp_reset.transaction,p,n,&mode)!=QmOk) return true;
     bb_abp_reset.online=false;
     maOwner.wake=qm_radio_trial_allowed_prior5(&mode);
-    maOwner.lowPower=mode.operating_mode==1 && !mode.hardware_restricted && !mode.offline_reason;
+    maOwner.lowPower=qm_abp_reset_firmware_ready(&mode)!=0;
     if (!mode.offline_reason) bb_abp_reset_reply(r,p,n);
     maOwner.verifiedAt=bb_now_ms();
     return true;

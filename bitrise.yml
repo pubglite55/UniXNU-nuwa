@@ -13,6 +13,8 @@ app:
   envs:
     - OS_PROFILE: "ios-18.6.2-22G100-d93ap"
     - NUWA_BASEBAND: "true"
+    - NUWA_BASEBAND_DATA: "true"
+    - NUWA_BASEBAND_IMS: "true"
     - NUWA_REDWOOD_NACD: "true"
     - NUWA_USB_DEBUG: "false"
     - NUWA_INIT_DATA: "false"
@@ -945,9 +947,9 @@ workflows:
                 fi
 
                 if [ "${NUWA_USB_DEBUG:-false}" = "true" ] || [ "${NUWA_BASEBAND:-true}" = "true" ]; then
-                  python3 - "$OS_PROFILE" "${NUWA_USB_DEBUG:-false}" "${NUWA_BASEBAND:-true}" "${NUWA_BASEBAND_DATA:-false}" <<'PY'
+                  python3 - "$OS_PROFILE" "${NUWA_USB_DEBUG:-false}" "${NUWA_BASEBAND:-true}" "${NUWA_BASEBAND_DATA:-true}" "${NUWA_BASEBAND_IMS:-true}" <<'PY'
                 import pathlib, re, sys, tomllib
-                os_prof, usb_dbg, bb, bb_data = sys.argv[1:5]
+                os_prof, usb_dbg, bb, bb_data, bb_ims = sys.argv[1:6]
                 p = pathlib.Path('board.toml')
                 text = p.read_text(encoding='utf-8')
                 section = f'[os_overrides."{os_prof}".payload]'
@@ -964,15 +966,17 @@ workflows:
                             raise SystemExit('D93AP override already has baseband=1')
                         if '"sensors=1011",' not in body:
                             raise SystemExit('D93AP override missing sensors=1011 anchor')
-                        add = '"sensors=1011", "baseband=1",'
+                        parts = ['"sensors=1011"', '"baseband=1"']
                         if bb_data == 'true':
-                            add = '"sensors=1011", "baseband=1", "baseband-data=1",'
-                        body = body.replace('"sensors=1011",', add, 1)
+                            parts.append('"baseband-data=1"')
+                        if bb_ims == 'true':
+                            parts.append('"baseband-ims=1"')
+                        body = body.replace('"sensors=1011",', ', '.join(parts) + ',', 1)
                     updated = head + section + body + tail
                     board = tomllib.loads(updated)
                     args = board['os_overrides'][os_prof]['payload']['kernel_args']
                     cmdline = ' '.join(args)
-                    print(f'{os_prof} rewritten kernel_args={len(cmdline)}/1000 B (usb_debug={usb_dbg}, baseband={bb}, data={bb_data})')
+                    print(f'{os_prof} rewritten kernel_args={len(cmdline)}/1000 B (usb_debug={usb_dbg}, baseband={bb}, data={bb_data}, ims={bb_ims})')
                     if len(cmdline) >= 1000:
                         raise SystemExit(f'D93AP kernel_args too long: {len(cmdline)} >= 1000')
                     p.write_text(updated, encoding='utf-8')

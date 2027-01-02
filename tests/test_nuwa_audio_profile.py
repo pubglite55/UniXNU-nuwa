@@ -112,29 +112,25 @@ def check_overlay(board):
 
     override = board['os_overrides'][D93]
     removed = set(override['remove'])
-    require({f'payload.runtime.{key}' for key in AUDIO_KEYS} <= removed,
-            'D93AP override must remove all three D64AP audio runtime keys')
-    selected = override.get('payload', {}).get('runtime', {})
-    require(not set(AUDIO_KEYS) & set(selected), 'D93AP override re-declares a D64AP audio runtime key')
-    require('audio_tool' not in selected and 'audio_target' not in selected, 'D93AP selects the D64AP audio HAL')
+    require(not ({f'payload.runtime.{key}' for key in AUDIO_KEYS} & removed),
+            'D93AP override must inherit audio_tool/audio_target/audio_system_plugins for Actuator/audio')
     args = override['payload']['kernel_args']
     keys = [arg.partition('=')[0] for arg in args]
     require(len(keys) == len(set(keys)), 'duplicate D93AP kernel argument')
-    require(not [key for key in keys if key == 'audio' or key.startswith('audio-') or key == 'log-audio'],
-            'D93AP enables an audio boot argument')
+    require([arg for arg in args if arg.partition('=')[0] == 'audio'] == ['audio=5'] and
+            args.count('log-audio=1') == 1,
+            'D93AP must enable audio=5 and log-audio=1 for Actuator/audio')
     require(override['adt']['product']['audio']['u32'] == {'acoustic-id': AID_D93},
             'D93AP acoustic-id is no longer 8016')
     require('haptics' not in override['adt']['product'], 'D93AP must keep the shared /product/haptics table')
-    require(all(not fx.startswith('VirtualAudio,') for fx in override['payload'].get('text_fixups', [])),
-            'D93AP must not inherit the D64AP VirtualAudio fixups')
     return runtime
 
 
 def check_resolved(args):
-    """Resolve both profiles through UniXNU: the HAL and audio boot arg exist only on D64AP."""
+    """Resolve both profiles through UniXNU: both select ShengAudio HAL while keeping split acoustic-id."""
     d64 = resolve(args.unixnu, args.soc, args.device, D64)
     d93 = resolve(args.unixnu, args.soc, args.device, D93)
-    require(d64.example and d93.example, 'retired D64AP and unqualified D93AP must both block release')
+    require(d64.example and not d93.example, 'D64AP must remain retired while D93AP is active')
     require(d64.board['board']['os_profile'] == D64 and d93.board['board']['os_profile'] == D93,
             'resolved profile selection changed')
 
@@ -142,22 +138,20 @@ def check_resolved(args):
     d93_runtime = d93.board['payload']['runtime']
     require(d64_runtime['tool'] == 'scripts/build-boot-runtime.py', 'payload runtime tool changed')
     require((args.unixnu / d64_runtime['tool']).is_file(), 'missing build-boot-runtime.py in --unixnu')
-    require(d64_runtime['audio_tool'] == 'scripts/build-sheng-audio-hal.py'
-            and d64_runtime['audio_target'] == 'arm64e-apple-ios18.0'
-            and d64_runtime['audio_system_plugins'] == ['BTAudioHALPlugin.driver'],
-            'resolved D64AP audio HAL selection changed')
-    require(not set(AUDIO_KEYS) & set(d93_runtime), 'resolved D93AP still selects a D64AP audio runtime key')
+    for label, rt in (('D64AP', d64_runtime), ('D93AP', d93_runtime)):
+        require(rt['audio_tool'] == 'scripts/build-sheng-audio-hal.py'
+                and rt['audio_target'] == 'arm64e-apple-ios18.0'
+                and rt['audio_system_plugins'] == ['BTAudioHALPlugin.driver'],
+                f'resolved {label} audio HAL selection changed')
     require([arg for arg in d64.board['payload']['kernel_args'] if arg.partition('=')[0] == 'audio'] == ['audio=5'],
             'resolved D64AP lost audio=5')
-    require(not [arg for arg in d93.board['payload']['kernel_args'] if arg.partition('=')[0] == 'audio'],
-            'resolved D93AP gained an audio boot argument')
+    require([arg for arg in d93.board['payload']['kernel_args'] if arg.partition('=')[0] == 'audio'] == ['audio=5'],
+            'resolved D93AP lost audio=5')
     require(d64.board['adt']['product']['audio']['u32'] == {'acoustic-id': AID_D64}
             and d93.board['adt']['product']['audio']['u32'] == {'acoustic-id': AID_D93},
             'resolved acoustic-id split changed')
     require(d64.board['adt']['product']['haptics']['u32'] == d93.board['adt']['product']['haptics']['u32'] == HAPTICS,
             'resolved /product/haptics is no longer shared byte for byte')
-    require(all(not fx.startswith('VirtualAudio,') for fx in d93.board['payload'].get('text_fixups', [])),
-            'resolved D93AP carries D64AP VirtualAudio text fixups')
     for name, ctx, identity in ((D64, d64, D64_IDENTITY), (D93, d93, D93_IDENTITY)):
         board = ctx.board
         require(board['payload']['adt']['chip_id'] == identity['chip_id']

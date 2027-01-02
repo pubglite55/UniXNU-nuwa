@@ -148,6 +148,42 @@ out:
     return rc;
 }
 
+int qcom_apps_smmu_find_sid(const struct qcom_apps_smmu_io *io,
+                            uint16_t target_sid,
+                            struct qcom_apps_smmu_sid_info *out)
+{
+    if (!io || !io->read || !out || target_sid > 0x7fffu)
+        return -EINVAL;
+    out->slot = -1;
+    out->smr = 0u;
+    out->s2cr = 0u;
+    out->matches = 0u;
+    if (io->require_lock && (!io->lock || !io->unlock))
+        return -EBUSY;
+    if (io->lock && !io->lock(io->context))
+        return -EBUSY;
+    const uint32_t id0 = smmu_rd(io, 0x20u);
+    const unsigned slots = id0 & 255u;
+    if (slots && slots <= 128u) {
+        for (unsigned i = 0; i < slots; ++i) {
+            const uint32_t smr = smmu_rd(io, 0x800u + i * 4u);
+            if (!(smr & SMR_VALID)) continue;
+            const uint16_t sid = (uint16_t)(smr & 0x7fffu);
+            const uint16_t mask = (uint16_t)((smr >> 16) & 0x7fffu);
+            if (smr_overlaps(sid, mask, target_sid, 0u)) {
+                if (!out->matches) {
+                    out->slot = (int32_t)i;
+                    out->smr = smr;
+                    out->s2cr = smmu_rd(io, 0xc00u + i * 4u);
+                }
+                out->matches++;
+            }
+        }
+    }
+    if (io->unlock) io->unlock(io->context);
+    return 0;
+}
+
 static void unroute_unlocked(const struct qcom_apps_smmu_io *io, struct qcom_apps_smmu_domain *d)
 {
     for (unsigned k = 0; k < d->count; ++k) {
