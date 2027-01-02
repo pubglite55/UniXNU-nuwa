@@ -201,6 +201,110 @@ workflows:
             - deploy_path: "$BITRISE_DEPLOY_DIR"
             - is_enable_public_page: "false"
 
+  build_d93_userdata:
+    summary: Build deterministic D93AP 22G100 SHNGROOT v2 32 sparse pieces in 8 Bitrise-safe (<2 GiB) tar buckets
+    steps:
+      - git-clone@8:
+          title: Clone UniXNU-nuwa into device/
+          inputs:
+            - clone_into_dir: "$BITRISE_SOURCE_DIR/device"
+            - update_submodules: "no"
+
+      - script@1:
+          title: Build and stage D93AP SHNGROOT v2 32 sparse pieces (<2 GiB per artifact)
+          inputs:
+            - content: |-
+                #!/usr/bin/env bash
+                set -euo pipefail
+
+                export HOMEBREW_NO_AUTO_UPDATE=1
+                export HOMEBREW_NO_INSTALL_UPGRADE=1
+                export HOMEBREW_NO_INSTALL_CLEANUP=1
+                export HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1
+                export UNIXNU_IPSW_JOBS=16
+                export OS_PROFILE="${OS_PROFILE:-ios-18.6.2-22G100-d93ap}"
+
+                cd "$BITRISE_SOURCE_DIR"
+                df -h
+
+                brew tap blacktop/tap
+                brew trust blacktop/tap || true
+                brew install --formula blacktop/tap/ipsw
+                command -v ipsw
+
+                UNIXNU_REV="6a8a3639b16b2bae452034e3701b03d8d9a4b111"
+                rm -rf UniXNU
+                git init UniXNU
+                git -C UniXNU remote add origin https://github.com/UniXNU/UniXNU.git
+                git -C UniXNU fetch --depth 1 origin "$UNIXNU_REV"
+                git -C UniXNU checkout --detach FETCH_HEAD
+                for p in device/unixnu-patches/*.patch; do
+                  [ -e "$p" ] || continue
+                  echo "apply $p"
+                  git -C UniXNU apply "$PWD/$p"
+                done
+
+                cd "$BITRISE_SOURCE_DIR/device"
+                built="../UniXNU/out/nuwa/${OS_PROFILE}/nuwa_ios18"
+                echo "== userdata start $(date -u +%Y-%m-%dT%H:%M:%SZ) =="
+                python3 ../UniXNU/unixnu build userdata --os "$OS_PROFILE" -D "$PWD"
+                rm -rf ../UniXNU/out/ipsw
+                python3 scripts/build-unixnu-root-image.py \
+                  --image "$built/userdata/userdata-root.img" \
+                  --policies "scripts/policies/${OS_PROFILE}" \
+                  --board board.toml \
+                  --sparse-dir "$built/userdata/sparse" \
+                  --sparse-pieces 32 \
+                  --report "$built/userdata/unixnu-root-v2.json"
+                rm -f "$built/userdata/userdata-root.img"
+
+                mkdir -p "$BITRISE_DEPLOY_DIR"
+                cp "$built/userdata/userdata-root.json" "$BITRISE_DEPLOY_DIR/userdata-root.json"
+                cp "$built/userdata/unixnu-root-v2.json" "$BITRISE_DEPLOY_DIR/unixnu-root-v2.json"
+                cp "$built/userdata/sparse/pieces.json" "$BITRISE_DEPLOY_DIR/pieces.json"
+
+                python3 - "$built/userdata" "$BITRISE_DEPLOY_DIR" "$OS_PROFILE" <<'PY'
+                import json, pathlib, shutil, subprocess, sys
+                base = pathlib.Path(sys.argv[1])
+                deploy = pathlib.Path(sys.argv[2])
+                profile = sys.argv[3]
+                sparse = base / 'sparse'
+                entries = json.loads((sparse / 'pieces.json').read_text(encoding='utf-8'))['pieces']
+                if len(entries) != 32:
+                    raise SystemExit(f'expected 32 sparse root pieces, got {len(entries)}')
+                # Keep every tar artifact safely below Bitrise's 2 GiB single-file limit (4 pieces ~= 1.59 GB).
+                for b in range(8):
+                    name = f'sparse-{b + 1:02d}'
+                    bdir = base / name
+                    bdir.mkdir()
+                    if b == 0:
+                        shutil.copy2(sparse / 'pieces.json', bdir / 'pieces.json')
+                    for entry in entries[b * 4:(b + 1) * 4]:
+                        shutil.move(str(sparse / entry['file']), str(bdir / entry['file']))
+                    tar_path = deploy / f'unixnu-pieces-{b + 1:02d}-{profile}.tar'
+                    subprocess.run(['tar', '-C', str(base), '-cf', str(tar_path), name], check=True)
+                    size = tar_path.stat().st_size
+                    print(f'staged: {tar_path.name} ({size} bytes)')
+                    if size >= 2 * 1024 * 1024 * 1024:
+                        raise SystemExit(f'{tar_path.name} exceeds 2 GiB Bitrise artifact cap: {size}')
+                    shutil.rmtree(bdir)
+                shutil.rmtree(sparse)
+                PY
+
+                (
+                  cd "$BITRISE_DEPLOY_DIR"
+                  shasum -a 256 * > SHA256SUMS.txt
+                  cat SHA256SUMS.txt
+                )
+                echo "== userdata done  $(date -u +%Y-%m-%dT%H:%M:%SZ) =="
+
+      - deploy-to-bitrise-io@2:
+          title: Deploy D93AP 32 sparse root buckets privately
+          is_always_run: true
+          inputs:
+            - deploy_path: "$BITRISE_DEPLOY_DIR"
+            - is_enable_public_page: "false"
+
   build_nuwa:
     summary: Xiaomi 13 Pro (nuwa) packaging for D93AP (iPhone 16 Pro, 22G100) and iOS 27. D64AP is retired.
     steps:
@@ -958,12 +1062,15 @@ workflows:
                 entries = json.loads((sparse / 'pieces.json').read_text(encoding='utf-8'))['pieces']
                 if len(entries) != 32:
                     raise SystemExit(f'expected 32 sparse root pieces, got {len(entries)}')
-                for name in ('sparse-a', 'sparse-b'):
+                # 8 buckets of 4 pieces (~1.59 GB each, safely below Bitrise's 2 GiB single-artifact cap).
+                for b in range(8):
+                    name = f'sparse-{b + 1:02d}'
                     (base / name).mkdir()
-                shutil.move(str(sparse / 'pieces.json'), str(base / 'sparse-a' / 'pieces.json'))
-                for index, entry in enumerate(entries, 1):
-                    bucket = 'sparse-a' if index <= 16 else 'sparse-b'
-                    shutil.move(str(sparse / entry['file']), str(base / bucket / entry['file']))
+                    if b == 0:
+                        shutil.copy2(str(sparse / 'pieces.json'), str(base / name / 'pieces.json'))
+                    for entry in entries[b * 4:(b + 1) * 4]:
+                        shutil.move(str(sparse / entry['file']), str(base / name / entry['file']))
+                shutil.move(str(sparse / 'pieces.json'), str(base / 'pieces.json'))
                 sparse.rmdir()
                 PY
                   echo "== userdata done  $(date -u +%Y-%m-%dT%H:%M:%SZ) =="
@@ -1122,12 +1229,12 @@ workflows:
                 fi
 
                 if [ "$publish_images" = yes ] && [ "${BUILD_USERDATA:-false}" = "true" ]; then
-                  if [ -d "$BUILT/userdata/sparse-a" ]; then
-                    tar -C "$BUILT/userdata" -cf "$BITRISE_DEPLOY_DIR/unixnu-pieces-a-${OS_PROFILE}.tar" sparse-a
-                  fi
-                  if [ -d "$BUILT/userdata/sparse-b" ]; then
-                    tar -C "$BUILT/userdata" -cf "$BITRISE_DEPLOY_DIR/unixnu-pieces-b-${OS_PROFILE}.tar" sparse-b
-                  fi
+                  copy_if_exists "$BUILT/userdata/pieces.json" "$BITRISE_DEPLOY_DIR/pieces.json"
+                  for b in 01 02 03 04 05 06 07 08; do
+                    if [ -d "$BUILT/userdata/sparse-$b" ]; then
+                      tar -C "$BUILT/userdata" -cf "$BITRISE_DEPLOY_DIR/unixnu-pieces-${b}-${OS_PROFILE}.tar" "sparse-$b"
+                    fi
+                  done
                 fi
 
                 if [ "${BITRISE_BUILD_STATUS:-0}" != "0" ] || [ "$publish_images" != yes ]; then
