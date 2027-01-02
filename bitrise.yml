@@ -191,7 +191,7 @@ workflows:
                 cat extract-out/summary.json || true
 
                 tar -C extract-out -czf "$BITRISE_DEPLOY_DIR/d93ap-extract-out.tar.gz" .
-                for f in summary.json capture.json apfs-list.plist check-d93-root.json quartzcore-sites.json userspace-d93ap.json; do
+                for f in summary.json capture.json apfs-list.plist check-d93-root.json quartzcore-sites.json userspace-d93ap.json island-d93ap.json; do
                   [ -f "extract-out/$f" ] && cp "extract-out/$f" "$BITRISE_DEPLOY_DIR/$f"
                 done
                 (cd "$BITRISE_DEPLOY_DIR" && shasum -a 256 * > SHA256SUMS.txt && cat SHA256SUMS.txt)

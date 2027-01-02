@@ -1171,6 +1171,55 @@ def inspect_userspace_d93ap(mount_points: list[Path], out_dir: Path, primary_dsc
     return report
 
 
+def inspect_island_d93ap(out_dir: Path, primary_dsc: Path | None) -> dict:
+    """Locate the D93AP Dynamic Island geometry sites in the dyld shared cache."""
+    import mmap
+
+    report: dict = {'ok': False, 'patterns': {}}
+    if not primary_dsc or not primary_dsc.is_file():
+        report['error'] = 'missing dyld shared cache'
+        return report
+    dsc_dir = primary_dsc.parent
+    candidates = [primary_dsc] + sorted(p for p in dsc_dir.glob(primary_dsc.name + '.*')
+                                        if p.is_file() and p.suffix not in ('.map', '.symbols', '.atlas'))
+    patterns = {
+        # SpringBoard +[UISDisplaySingleRectShape sb_displayShapeForScreenType:] island cases:
+        # mov x8, #0x4045000000000000 (42.0) ; fmov d10, x8
+        'island_y_42': bytes.fromhex('a808e8d20a01679e'),
+        # SpringBoardUIServices -[SBUISystemApertureLayoutMetrics _minimumScreenEdgeInset]:
+        # cmp x0, #0xa3e (2622) ; mov w8, #0xb34 (2868)
+        'device_subtype_2622_2868': bytes.fromhex('1ff828f188668152'),
+    }
+    for name, pat in patterns.items():
+        hits = []
+        for path in candidates:
+            try:
+                if path.stat().st_size < len(pat):
+                    continue
+                with path.open('rb') as fh, mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ) as mm:
+                    start = 0
+                    while True:
+                        at = mm.find(pat, start)
+                        if at < 0:
+                            break
+                        lo = max(0, at - 48)
+                        hi = min(len(mm), at + len(pat) + 64)
+                        hits.append({
+                            'file': path.name,
+                            'offset': f'{at:x}',
+                            'page_offset': f'{at & 0x3fff:x}',
+                            'context_start': f'{lo:x}',
+                            'context': bytes(mm[lo:hi]).hex(),
+                        })
+                        start = at + 1
+            except OSError:
+                continue
+        report['patterns'][name] = {'pattern': pat.hex(), 'count': len(hits), 'hits': hits}
+    report['ok'] = all(v['count'] > 0 for v in report['patterns'].values())
+    (out_dir / 'island-d93ap.json').write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
+    return report
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--profile', choices=sorted(PROFILES), default=DEFAULT_PROFILE)
@@ -1328,6 +1377,11 @@ def main() -> int:
                             'bluetoothd_match': us_res.get('bluetoothd', {}).get('site_check_rc') == 0,
                             'virtualaudio_found': 'virtualaudio' in us_res,
                             'uikitcore_hits': list(us_res.get('uikitcore', {}).get('dictation_hits', {}).keys()),
+                        }
+                        isl_res = inspect_island_d93ap(out_dir, primary_dsc)
+                        summary['gates']['island_d93ap'] = {
+                            'ok': isl_res.get('ok'),
+                            'counts': {k: v.get('count') for k, v in isl_res.get('patterns', {}).items()},
                         }
                 finally:
                     for mp in mounts:
