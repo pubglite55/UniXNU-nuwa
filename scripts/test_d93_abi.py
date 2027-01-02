@@ -79,10 +79,10 @@ class DonorSelection(unittest.TestCase):
     def test_fileset_symbols(self):
         record = json.loads((SCRIPTS / 'fileset-22G100-d93ap-symbols.json').read_bytes())
         self.assertEqual(record['inputs'], {'kernelcache_sha256': abi.D93_PIN, 'entry': 'com.apple.kernel'})
-        self.assertEqual(len(record['functions']), 98)
+        self.assertEqual(len(record['functions']), 99)
         self.assertEqual(len(record['data']), 14)
         self.assertEqual(len(record['sites']), 1)
-        self.assertEqual(len({entry['original'] for entry in record['functions']}), 98)
+        self.assertEqual(len({entry['original'] for entry in record['functions']}), 99)
         self.assertEqual(len({entry['original'] for entry in record['data']}), 14)
         self.assertEqual(record['sites'][0]['native_symbol'], '_unixnu_kernel_stack_shift')
         for entry in record['functions']:

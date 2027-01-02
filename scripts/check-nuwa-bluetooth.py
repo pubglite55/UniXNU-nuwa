@@ -46,7 +46,7 @@ SERVICES = {
 }
 
 
-def verify_native_services(files):
+def verify_native_services(files, check_audio_plugin=True):
     entries = {name: (mode, body) for name, mode, body in files}
     require(len(entries) == len(files), 'duplicate addon path')
 
@@ -104,14 +104,17 @@ def verify_native_services(files):
             'missing or invalid org.unixnu.shell launchd job')
     require(plistlib.loads(member('daemons/org.unixnu.shell.plist')) == shell_job,
             'org.unixnu.shell daemon plist differs from launchd cache')
-    plugin = 'audio/BTAudioHALPlugin.driver/'
-    info = plistlib.loads(member(plugin + 'Info.plist'))
-    require(info.get('CFBundleIdentifier') == 'com.apple.audio.BTAudioHALPlugin' and
-            info.get('CFBundleExecutable') == 'BTAudioHALPlugin', 'invalid Bluetooth audio plugin')
-    member(plugin + 'BTAudioHALPlugin', 0o755)
-    member(plugin + '_CodeSignature/CodeResources')
-    print(f'PASS: {len(SERVICES)} native job definitions, 22G100 Bluetooth/AppSync/AppleID/root-shell overlays and audio bundle (packaging only)')
-    return dict(launchd_sha256=hashlib.sha256(cache).hexdigest(), checked_jobs=sorted(SERVICES))
+    if check_audio_plugin:
+        plugin = 'audio/BTAudioHALPlugin.driver/'
+        info = plistlib.loads(member(plugin + 'Info.plist'))
+        require(info.get('CFBundleIdentifier') == 'com.apple.audio.BTAudioHALPlugin' and
+                info.get('CFBundleExecutable') == 'BTAudioHALPlugin', 'invalid Bluetooth audio plugin')
+        member(plugin + 'BTAudioHALPlugin', 0o755)
+        member(plugin + '_CodeSignature/CodeResources')
+    print(f'PASS: {len(SERVICES)} native job definitions, 22G100 Bluetooth/AppSync/AppleID/root-shell overlays'
+          + (' and audio bundle' if check_audio_plugin else ' (system audio HAL unshadowed)') + ' (packaging only)')
+    return dict(launchd_sha256=hashlib.sha256(cache).hexdigest(), checked_jobs=sorted(SERVICES),
+                audio_plugin_bundled=bool(check_audio_plugin))
 
 
 def verify_firmware(unixnu, work, runtime):
@@ -155,7 +158,9 @@ def verify_firmware(unixnu, work, runtime):
                             capture_output=True, text=True)
     require(result.returncode and 'identity mismatch' in result.stderr and not (output / 'report.json').exists(),
             'corrupt firmware not rejected cleanly')
-    return verify_native_services(files) if runtime else None
+    return (verify_native_services(files, check_audio_plugin=bool(
+        request.get('audio_tool') and 'BTAudioHALPlugin.driver' in request.get('audio_system_plugins', ())))
+        if runtime else None)
 
 
 def verify_board(unixnu):

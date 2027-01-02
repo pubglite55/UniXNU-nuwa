@@ -689,6 +689,13 @@
       "original_sha256": "3c0c9391e56af002f551c96adb699346273818e02aa70a0c195e108e3f6661f4",
       "native_symbol": "_kprintf",
       "evidence": "D64AP reviewed entry 0xfffffff008678814 (404 B) uniquely matched in D93AP com.apple.kernel __TEXT_EXEC at 0xfffffff0088e21ac by masked 16-instruction window search (same function size and start); D93AP original bytes pinned."
+    },
+    {
+      "original": "0xfffffff00890f20c",
+      "original_size": 164,
+      "original_sha256": "468e71aecbac2b4ace2569d095d45efd0d481983c5b31169c620f5d60b0e7cd7",
+      "native_symbol": "_panic_with_options",
+      "evidence": "D93AP com.apple.kernel _panic_with_options (164 B): sits directly between _Assert/_panic_with_data and _panic_with_options_and_initiator (same debug.c order as native), tests DEBUGGER_OPTION_USER_WATCHDOG (bit 15) for D93AP CONFIG_EXCLAVES boot-stage check (exclaves_boot.c) before calling _panic_trap_to_debugger with (str, &va, reason, ctx, options, NULL, xpaci(lr), NULL); called by com.apple.driver.AppleARMWatchdogTimer (7 refs)."
     }
   ],
   "data": [
