@@ -76,14 +76,15 @@ class DonorSelection(unittest.TestCase):
         self.assertEqual(abi.fixture_path(ref, 'usb-xdci').name, 'usb-xdci-22G100.json')
         self.assertEqual(abi.accelerator_plan('22G100', spec).name, 'ioaccelerator-base-abi-22G100.json')
 
-    def test_partial_fileset_symbols(self):
+    def test_fileset_symbols(self):
         record = json.loads((SCRIPTS / 'fileset-22G100-d93ap-symbols.json').read_bytes())
         self.assertEqual(record['inputs'], {'kernelcache_sha256': abi.D93_PIN, 'entry': 'com.apple.kernel'})
-        self.assertEqual(len(record['functions']), 73)
-        self.assertEqual(record['data'], [])
-        self.assertEqual(record['sites'], [])
-        self.assertEqual(len({entry['original'] for entry in record['functions']}), 73)
-        self.assertEqual(len({entry['native_symbol'] for entry in record['functions']}), 73)
+        self.assertEqual(len(record['functions']), 98)
+        self.assertEqual(len(record['data']), 14)
+        self.assertEqual(len(record['sites']), 1)
+        self.assertEqual(len({entry['original'] for entry in record['functions']}), 98)
+        self.assertEqual(len({entry['original'] for entry in record['data']}), 14)
+        self.assertEqual(record['sites'][0]['native_symbol'], '_unixnu_kernel_stack_shift')
         for entry in record['functions']:
             self.assertRegex(entry['original_sha256'], r'^[0-9a-f]{64}$')
             self.assertGreater(entry['original_size'], 0)

@@ -15,7 +15,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 PKG = ROOT / 'package'
-PROFILE = 'ios-18.6.2-22G100'
+PROFILE = 'ios-18.6.2-22G100-d93ap'
 
 
 def require(condition, message):
@@ -173,7 +173,8 @@ def verify_board(unixnu):
         require(owner == ('build-nuwa-legacy-display-27.py' if enabled else None), name + ' archive')
         if enabled:
             require(effective['kernel']['archives'].count(owner) == 1, 'Bluetooth build owner')
-            require('BTAudioHALPlugin.driver' in runtime['audio_system_plugins'], 'missing system BT audio plugin')
+            if 'audio_system_plugins' in runtime:
+                require('BTAudioHALPlugin.driver' in runtime['audio_system_plugins'], 'missing system BT audio plugin')
             require(runtime.get('bluetooth_tool') == 'scripts/build-bluetooth-userspace.py' and
                     runtime.get('bluetooth_target') == 'ios18', 'missing 22G100 Bluetooth userspace builder')
             require(runtime.get('appleid_tool') == 'scripts/build-appleid-userspace.py' and

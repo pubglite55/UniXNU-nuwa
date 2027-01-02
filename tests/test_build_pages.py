@@ -310,7 +310,7 @@ class CI(unittest.TestCase):
         for name in ('bitrise.yml', '.github/workflows/package.yml'):
             text = (DEVICE / name).read_text(encoding='utf-8')
             gate_at = text.index('scripts/check-build-pages.py --built')
-            self.assertLess(text.index('D93AP: host preflight only'), text.index('D64: refuse stale output'))
+            self.assertLess(text.index('D64AP is retired'), text.index('refuse stale output'))
             self.assertLess(text.rindex('scripts/build-cust-image.py --payload'), gate_at)
             self.assertEqual(text.count('scripts/check-build-pages.py'), 1)
             if name == 'bitrise.yml':
@@ -380,10 +380,10 @@ if ! command -v shasum >/dev/null; then shasum() { shift 2; sha256sum "$@"; }; f
                         patch.object(subprocess, 'run') as run, patch('builtins.print'):
                     exec(compile(code, 'bitrise-key-derivation', 'exec'), {})
                 return {call.args[0][3]: call.args[0][5] for call in run.call_args_list}
-            first, second = keys(gate.PROFILE, 'run-a'), keys(gate.PROFILE, 'run-b')
+            first, second = keys(gate.D93, 'run-a'), keys(gate.D93, 'run-b')
             self.assertEqual(set(first), {'NUWA_FILESET_CACHE_KEY', 'NUWA_UEFI_CACHE_KEY', 'NUWA_RUNTIME_CACHE_KEY'})
             self.assertEqual(len(set(first.values()) | set(second.values())), 6)
-            self.assertTrue(all(v.startswith('nuwa-d64-cold-') for v in first.values()))
+            self.assertTrue(all(v.startswith('nuwa-ios18-cold-') for v in first.values()))
             self.assertEqual(keys(self.D94, 'a'), keys(self.D94, 'b'))
             self.assertTrue(keys(self.D94, 'a')['NUWA_FILESET_CACHE_KEY'].startswith('fileset-ref-v1-'))
 
@@ -395,11 +395,11 @@ if ! command -v shasum >/dev/null; then shasum() { shift 2; sha256sum "$@"; }; f
             with self.subTest(rel=rel), tempfile.TemporaryDirectory() as td:
                 root = Path(td)
                 (root / 'device').mkdir()
-                built = root / 'UniXNU/out/nuwa' / gate.PROFILE / 'nuwa_ios18'
+                built = root / 'UniXNU/out/nuwa' / gate.D93 / 'nuwa_ios18'
                 seed = write(built / 'runtime/data.dbr', 'fixture')
                 if rel:
                     (root / 'uefi-nuwa/Build' if rel == 'uefi' else built / rel).mkdir(parents=True)
-                code = f'OS_PROFILE={gate.PROFILE}\nDEFCONFIG_STEM=nuwa_ios18\ncd device\n' + fragment
+                code = f'OS_PROFILE={gate.D93}\nDEFCONFIG_STEM=nuwa_ios18\ncd device\n' + fragment
                 proc = self.shell(root, code)
                 self.assertEqual(proc.returncode, int(bool(rel)), proc.stderr)
                 self.assertEqual(seed.read_text(), 'fixture')
@@ -408,7 +408,7 @@ if ! command -v shasum >/dev/null; then shasum() { shift 2; sha256sum "$@"; }; f
         # The subprocess doubles only the gate's output contract; BuildPages
         # above independently exercises its implementation and failures.
         fixture = '''import json, pathlib, sys
-assert sys.argv[1] == '--built' and sys.argv[3:] == ['--expect','16384','--cc','clang']
+assert sys.argv[1] == '--built' and sys.argv[3:] == ['--profile','ios-18.6.2-22G100-d93ap','--expect','16384','--cc','clang']
 built = pathlib.Path(sys.argv[2])
 mode = pathlib.Path('mode').read_text()
 with pathlib.Path('calls').open('a') as stream: stream.write('x')
@@ -429,7 +429,7 @@ sys.exit(9 if mode == 'error' else 0)
         for mode, status, publish in cases:
             with self.subTest(mode=mode, status=status), tempfile.TemporaryDirectory() as td:
                 root = Path(td)
-                profile, stem = (self.D94, 'nuwa_ios27') if mode == 'D94' else (gate.PROFILE, 'nuwa_ios18')
+                profile, stem = (self.D94, 'nuwa_ios27') if mode == 'D94' else (gate.D93, 'nuwa_ios18')
                 built = root / 'UniXNU/out/nuwa' / profile / stem
                 write(root / 'device/scripts/check-build-pages.py', fixture)
                 write(root / 'device/mode', mode)

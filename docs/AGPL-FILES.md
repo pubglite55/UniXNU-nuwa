@@ -73,6 +73,7 @@ ported from (attribution retained in that file's header).
 - `docs/system/ios27-override-history.md`
 - `docs/system/sandbox-security-compat.md`
 - `local.toml.example`
+- `os-profiles/ios-18.6.2-22G100-d93ap/abi/original-classes.json`
 - `os-profiles/ios-18.6.2-22G100-d93ap/configs/ios.config`
 - `os-profiles/ios-18.6.2-22G100-d93ap/patches/xnu/series`
 - `os-profiles/ios-18.6.2-22G100-d93ap/profile.toml`
@@ -265,6 +266,8 @@ ported from (attribution retained in that file's header).
 - `scripts/native_ios18_bt.py`
 - `scripts/nuwa-asset-crypt.py`
 - `scripts/nuwa_abi.py`
+- `scripts/policies/ios-18.6.2-22G100-d93ap/OS/verification.json`
+- `scripts/policies/ios-18.6.2-22G100-d93ap/SystemOS/verification.json`
 - `scripts/policies/ios-18.6.2-22G100/OS/verification.json`
 - `scripts/policies/ios-18.6.2-22G100/SystemOS/verification.json`
 - `scripts/policies/ios-27.0.1-24A446/OS/verification.json`

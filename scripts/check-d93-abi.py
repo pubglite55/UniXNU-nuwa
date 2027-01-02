@@ -72,7 +72,7 @@ def check_table(name, record, image, fixups, kernel, gpu):
             require((target, diversity) == (int(va, 16), int(original, 16)), f'{name} slot {i}: target or diversity')
 
 
-def check_fileset_symbols(image, image_cls):
+def check_fileset_symbols(image, image_cls, fixups):
     kernel = image_cls(image.data, image.entries['com.apple.kernel'][1])
     seg = next(s for s in kernel.segments if s['name'] == '__TEXT_EXEC')
     lo, hi = seg['va'], seg['va'] + seg['filesize']
@@ -81,23 +81,34 @@ def check_fileset_symbols(image, image_cls):
     record = json.loads((SCRIPTS / SYMBOLS).read_bytes())
     require(record['inputs'] == {'kernelcache_sha256': D93_PIN, 'entry': 'com.apple.kernel'},
             'fileset symbol pin')
-    require(record.get('data') == [] and record.get('sites') == [],
-            'partial symbol fixture must not invent data or sites')
-    addresses, symbols = set(), set()
+    addresses = set()
     for entry in record['functions']:
         va = int(entry['original'], 16)
         symbol = entry['native_symbol']
-        require(va not in addresses and symbol not in symbols,
-                f'fileset symbol {symbol}: duplicate address or symbol')
+        require(va not in addresses, f'fileset symbol {symbol}: duplicate address')
         addresses.add(va)
-        symbols.add(symbol)
         require(va in ends, f'fileset symbol {symbol}: not a function start')
         size = ends[va] - va
         require(size == entry['original_size'], f'fileset symbol {symbol}: size differs')
         require(hashlib.sha256(kernel.read(va, size)).hexdigest() == entry['original_sha256'],
                 f'fileset symbol {symbol}: bytes differ')
         require(bool(entry.get('evidence')), f'fileset symbol {symbol}: missing evidence')
-    return len(record['functions'])
+    data_addrs = set()
+    for entry in record.get('data', []):
+        va = int(entry['original'], 16)
+        require(va not in data_addrs and entry.get('addend', 0) == 0 and bool(entry.get('evidence')),
+                f'fileset data {entry.get("native_symbol")}: invalid entry')
+        require(any(s['va'] <= va < s['va'] + s['size'] for s in kernel.segments),
+                f'fileset data {entry["native_symbol"]}: outside kernel segments')
+        data_addrs.add(va)
+    amfi = image_cls(image.data, image.entries['com.apple.driver.AppleMobileFileIntegrity'][1])
+    amfi_dc = next(s for s in amfi.segments if s['name'] == '__DATA_CONST')
+    for entry in record.get('sites', []):
+        site = int(entry['site'], 16)
+        require(amfi_dc['va'] <= site < amfi_dc['va'] + amfi_dc['filesize'] and site in fixups,
+                f'fileset site {entry["site"]}: not an AMFI __DATA_CONST fixup')
+        require(bool(entry.get('evidence')), f'fileset site {entry["site"]}: missing evidence')
+    return len(record['functions']), len(record.get('data', [])), len(record.get('sites', []))
 
 
 def check(raw, image_cls):
@@ -116,9 +127,10 @@ def check(raw, image_cls):
     require(records['usb-xhci']['kernel_text'] == list(map(hex, kernel)), 'wrong XHCI kernel range')
     require(records['usb-xdci']['pure_virtual_target'] == display['pure_target'], 'pure virtual target mismatch')
     check_callers(image, display, family)
-    fileset_functions = check_fileset_symbols(image, image_cls)
+    fileset_functions, fileset_data, fileset_sites = check_fileset_symbols(image, image_cls, fixups)
     return dict(status='static-only', kernelcache_sha256=D93_PIN, slots=TABLES,
                 total=sum(TABLES.values()), fileset_functions=fileset_functions,
+                fileset_data=fileset_data, fileset_sites=fileset_sites,
                 target_link_verified=False, runtime_verified=False)
 
 

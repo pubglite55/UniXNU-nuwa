@@ -7,7 +7,7 @@ index 1675ac2..e06c670 100644
  path = "drivers/NativeMetal"
  hardware = ["Adreno 740", "SM8550", "kernel GPU user-client ABI"]
 -os_abi = ["ipados-27.0.1-24A446", "macos-27.3-26C5035r"]
-+os_abi = ["ios-18.6.2-22G100", "ipados-27.0.1-24A446", "macos-27.3-26C5035r"]
++os_abi = ["ios-18.6.2-22G100", "ios-18.6.2-22G100-d93ap", "ipados-27.0.1-24A446", "macos-27.3-26C5035r"]
  board_dependencies = ["display integration"]
  verified_devices = ["sheng"]
  dependencies = ["Adreno740", "AdrenoPM4"]
@@ -16,7 +16,7 @@ index 1675ac2..e06c670 100644
  path = "drivers/AdrenoMetal"
  hardware = ["Turnip Darwin backend", "kernel GPU user-client ABI"]
 -os_abi = ["ipados-17.7.11-21H461", "ipados-27.0.1-24A446", "macos-27.3-26C5035r"]
-+os_abi = ["ios-18.6.2-22G100", "ipados-17.7.11-21H461", "ipados-27.0.1-24A446", "macos-27.3-26C5035r"]
++os_abi = ["ios-18.6.2-22G100", "ios-18.6.2-22G100-d93ap", "ipados-17.7.11-21H461", "ipados-27.0.1-24A446", "macos-27.3-26C5035r"]
  board_dependencies = ["display integration", "shader cache"]
  verified_devices = ["sheng"]
  dependencies = ["Adreno740", "AdrenoPM4"]

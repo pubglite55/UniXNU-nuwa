@@ -40,19 +40,29 @@ def check_overlay(board):
             'both iOS 18 builds use the same 16K defconfig')
     require(board['package']['defconfig'][D94] == 'nuwa_ios27_defconfig', 'lost iOS 27')
     selected = board['os_overrides'][D93]
-    require(selected['board']['example'] is True, 'unqualified donor must not be packaged')
+    require(not selected.get('board', {}).get('example'), 'D93AP must be packageable once root and ABI are pinned')
     require(profile['os']['name'] == D93 and profile['os']['xnu_version'] == '11417.140.69', 'wrong OS')
     spec = profile['ipsw']
     require((spec['version'], spec['build'], spec['product'], spec['device_class'], spec['chip_id'], spec['board_id'])
             == ('18.6.2', '22G100', 'iPhone17,1', 'd93ap', 0x8140, 12), 'wrong donor identity')
     require(profile['donor']['manifest_sha256'] == MANIFEST_SHA256 and len(spec['sha256']) == 4,
             'missing donor pins')
-    require(not any(layer.get('root') or layer.get('payload', {}).get('adt', {}).get('root_match_volume_uuid')
-                    for layer in (profile, board, selected)), 'raw volumes must be qualified separately')
-    require(not selected['payload'].get('text_fixups') and not board['payload'].get('text_fixups'),
-            'unqualified text fixups')
-    require('early_security_init' not in profile['kernel']['prelink'] and
-            '--allow-missing' not in profile['kernel']['prelink']['extra_args'], 'unqualified prelink settings')
+    root = profile.get('root', {})
+    require(root.get('os_volume_uuid') == '8BDA1B7A-F665-458E-96FD-E1914AD304D2' and
+            root.get('os_image_sha256') == 'd195d4bdf17db4db51cadfa62fbad05ae8039288b337ef5d3f0ed6e5e30de10b' and
+            root.get('systemos_volume_uuid') == 'F6484D3D-765B-4F68-95A6-D3EBB41FC775' and
+            root.get('systemos_image_sha256') == '158962670a8c1cb0e0b153dbb655aa7b5a42c76b5f7dc80d136534845fbb269c' and
+            profile.get('payload', {}).get('adt', {}).get('root_match_volume_uuid') == root.get('os_volume_uuid'),
+            'missing or wrong D93AP verified raw root pins')
+    require(not board.get('root') and not selected.get('root'), 'raw root pins belong in profile.toml')
+    fixups = selected['payload'].get('text_fixups', [])
+    require(len(fixups) == 3 and all(f.startswith('dyld_shared_cache_arm64e.03,') for f in fixups) and
+            not board['payload'].get('text_fixups'),
+            'D93AP text_fixups must contain only verified UIKitCore dictation entries')
+    require(profile['kernel']['prelink'].get('early_security_init') ==
+            'com.apple.driver.AppleMobileFileIntegrity=0xfffffff0094b6abc' and
+            '--allow-missing' not in profile['kernel']['prelink']['extra_args'],
+            'invalid D93AP prelink early_security_init or --allow-missing')
     kernel = selected['kernel']
     require(kernel['patch_series'] == ['os:patches/xnu/series'], 'inherited D64AP patch stack')
     require(kernel['embedded_components']['ShengUfs'] == STORAGE and
@@ -93,14 +103,18 @@ def check_resolved(unixnu, soc):
                 'explicit D64AP must be reference-only')
         require(ctx.profile_roots['os'].resolve() == PROFILE, 'another profile shadows the device donor')
         b = ctx.board
-        require(ctx.example and b['board']['os_profile'] == D93 and ctx.config_name == CONFIG, 'wrong selection')
+        require(not ctx.example and b['board']['os_profile'] == D93 and ctx.config_name == CONFIG, 'wrong selection')
         require(b['payload']['dram_size'] == b['payload']['adt']['owned_memory_size'] == '0x200000000'
                 and b['arch']['page_size'] == 16384 and b['userdata']['lba_bytes'] == 4096,
                 'resolved memory window, CPU or UFS size changed')
         require(b['payload']['extra_entries'] == ctx.raw_board['payload']['extra_entries'], 'menu not inherited')
-        require(not b.get('root') and not b['payload']['adt'].get('root_match_volume_uuid'), 'unexpected root pin')
-        require(not b['payload'].get('text_fixups') and 'early_security_init' not in b['kernel']['prelink'],
-                'unexpected private donor fixups')
+        require(b['root']['os_volume_uuid'] == '8BDA1B7A-F665-458E-96FD-E1914AD304D2' and
+                b['payload']['adt']['root_match_volume_uuid'] == '8BDA1B7A-F665-458E-96FD-E1914AD304D2',
+                'missing resolved D93AP root pin')
+        require(len(b['payload'].get('text_fixups', [])) == 3 and
+                b['kernel']['prelink'].get('early_security_init') ==
+                'com.apple.driver.AppleMobileFileIntegrity=0xfffffff0094b6abc',
+                'missing resolved D93AP UIKitCore fixups or AMFI early_security_init')
         require(not {'audio_tool', 'camera_tool'} & b['payload']['runtime'].keys(), 'unqualified HAL selected')
         require(not {'model-number', 'regulatory-model-number', 'region-info'} & b['adt']['root']['string'].keys(),
                 'old retail fields survived')
@@ -111,7 +125,7 @@ def check_resolved(unixnu, soc):
         plan = patches.plan(ctx, {})
         require(any(p.name == 'nuwa-32k-kernel-stack.patch' for p in plan) and
                 all('d64' not in p.name.lower() for p in plan), 'unexpected D93AP patch selection')
-        require(len(plan) == 23, 'unexpected preflight patch count')
+        require(len(plan) == 138, 'unexpected D93AP runtime patch count')
         return b, len(plan)
     except Error as exc:
         raise ValueError(str(exc)) from exc

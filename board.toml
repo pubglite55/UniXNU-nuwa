@@ -434,20 +434,15 @@ QcaBluetooth = "build-nuwa-legacy-display-27.py"
   "!com.apple.driver.AppleSMC",
 ]
 
-# D93AP is a separate iOS 18 donor, not a D64 identity edit. Set the upstream
-# build/release guard until both raw volumes and the D93AP ABI are pinned.
+# D93AP (iPhone 16 Pro, 22G100) active 16 KiB donor; D64AP stays retired above.
 [os_overrides."ios-18.6.2-22G100-d93ap"]
 remove = [
   "adt.root.string.model-number", "adt.root.string.regulatory-model-number", "adt.root.string.region-info",
   "payload.runtime.audio_tool", "payload.runtime.audio_target", "payload.runtime.audio_system_plugins",
-  "payload.skip_setup_tool", "payload.runtime.skip_setup",
 ]
 
-[os_overrides."ios-18.6.2-22G100-d93ap".board]
-example = true
-
 [os_overrides."ios-18.6.2-22G100-d93ap".kernel]
-# Only reviewed source/CPU changes are part of the D93AP host bring-up.
+# Full 138-patch 22G100 runtime stack excluding D64-only camera mount.
 patch_series = ["os:patches/xnu/series"]
 # Arrays replace the base table. Never read the D64AP storage policy on this path.
 archives = [
@@ -469,8 +464,16 @@ QcaBluetooth = "build-nuwa-legacy-display-27.py"
 include = ["ArmDTPlatform", "ArmCpu", "XnuPrelink", "DarwinBoot", "ShengUfs", "RamBlock", "GopFramebuffer", "AppleKeyStoreState", "Adreno740", "NativeMetal", "Ath12kWifi", "QcaBluetooth"]
 
 [os_overrides."ios-18.6.2-22G100-d93ap".payload]
-# Keep SM8550 memory, power, USB and the inherited boot menu. Do not opt into
-# unqualified camera/audio routes, radio tests or D64AP binary fixups.
+# Keep SM8550 memory, power, USB and the inherited boot menu.
+# Verified D93AP (iPhone17,1 / 22G100) UIKitCore dictation fixups (Bitrise #40 dyld_shared_cache_arm64e.03):
+# -[UIKeyboardInputModeController isDictationLanguageEnabled:] (VA 0x185718b94 -> off 0x314b94): tbnz w23,#0,+0x20 -> b +0x20
+# -[UIDictationController init] (VA 0x18572034c -> off 0x31c34c): cbz w0,+0x258 -> b +0x258
+# -[UIDictationController postNotificationName:userInfo:] (VA 0x1858a46f8 -> off 0x4a06f8): tbnz w0,#0,+0x68 -> tbnz w0,#0,+0x2a8
+text_fixups = [
+  "dyld_shared_cache_arm64e.03,314b94,17010037,08000014",
+  "dyld_shared_cache_arm64e.03,31c34c,c0120034,96000014",
+  "dyld_shared_cache_arm64e.03,4a06f8,40030037,40150037",
+]
 kernel_args = [
   "debug=0x14e", "kt_fixed_zones=120", "-no_slto_panic", "use_contiguous_hint=0",
   "native-source-storage=1", "native-ufs-root=1", "aks=1", "aks-sls=3",
@@ -488,6 +491,11 @@ kernel_args = [
 [os_overrides."ios-18.6.2-22G100-d93ap".payload.runtime]
 bluetooth_tool = "scripts/build-bluetooth-userspace.py"
 bluetooth_target = "ios18"
+appleid_tool = "scripts/build-appleid-userspace.py"
+appleid_target = "ios18"
+apple_auth_compat = false
+appsync = true
+appsync_tool = "scripts/build-appsync.py"
 firmware_tools = ["scripts/stage-video-firmware.py", "scripts/stage-sensors-pack.py"]
 
 [os_overrides."ios-18.6.2-22G100-d93ap".payload.adt]

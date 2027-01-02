@@ -21,8 +21,8 @@ class DonorTest(unittest.TestCase):
         before = deepcopy(self.board)
         pro.check_overlay(self.board)
         self.assertEqual(before, self.board)
-        self.assertNotIn('root', self.profile)
-        self.assertNotIn('root_match_volume_uuid', self.profile.get('payload', {}).get('adt', {}))
+        self.assertEqual(self.profile['root']['os_volume_uuid'], '8BDA1B7A-F665-458E-96FD-E1914AD304D2')
+        self.assertEqual(self.profile['payload']['adt']['root_match_volume_uuid'], '8BDA1B7A-F665-458E-96FD-E1914AD304D2')
         self.assertNotIn('--allow-missing', self.profile['kernel']['prelink']['extra_args'])
 
     def test_retired_profile_cannot_be_default_or_packaged(self):
@@ -46,8 +46,8 @@ class DonorTest(unittest.TestCase):
         self.assertIn("OS_PROFILE: ${{ inputs.os || '" + pro.D93 + "' }}", package)
         for source in (cloud, package):
             switch = source.split('case "$OS_PROFILE" in', 1)[1].split('esac', 1)[0]
-            for profile in (pro.D93, pro.D64):
-                self.assertIn('exit 1', switch.split(profile + ')', 1)[1].split(';;', 1)[0])
+            self.assertNotIn('exit 1', switch.split(pro.D93, 1)[1].split(';;', 1)[0])
+            self.assertIn('exit 1', switch.split(pro.D64 + ')', 1)[1].split(';;', 1)[0])
         for name in ('package.yml', 'symbolicate.yml'):
             selector = (workflows / name).read_text(encoding='utf-8').split('      os:\n', 1)[1].split('\n      runner:', 1)[0]
             self.assertIn(f'default: "{pro.D93}"', selector)
@@ -69,7 +69,7 @@ class DonorTest(unittest.TestCase):
         self.assertNotIn('com.apple.iokit.IOHIDEventDriver', roots)
 
     def test_no_cross_donor_fallback(self):
-        for field, wrong in [('board.example', False), ('payload.adt.chip_id', '8110'),
+        for field, wrong in [('payload.adt.chip_id', '8110'),
                              ('adt.product.u32.artwork-device-subtype', 2778),
                              ('adt.product.audio.u32.acoustic-id', 8004),
                              ('adt.product.string.baseband-chipset', 'mav21'),
