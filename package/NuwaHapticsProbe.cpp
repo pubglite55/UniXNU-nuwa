@@ -9,6 +9,7 @@
 #include <IOKit/IODeviceMemory.h>
 #include <kern/clock.h>
 #include <kern/thread.h>
+#include <mach/vm_param.h>
 #include <pexpert/pexpert.h>
 
 extern "C" {
@@ -61,11 +62,21 @@ Request gReq;
 uint64_t gStopDeadline;
 int gMode = 1;
 
+// 16 KiB CPU pages: every MMIO window must be mapped on PAGE_SIZE boundaries.
+inline uint64_t mmioPageSize() {
+    const uint64_t ps = static_cast<uint64_t>(PAGE_SIZE);
+    return (ps > 0x4000ULL) ? ps : 0x4000ULL;
+}
+
 bool mapWindow(Window &w, uint64_t base, uint64_t size) {
-    IODeviceMemory *mem = IODeviceMemory::withRange(base, size);
+    const uint64_t pageMask = mmioPageSize() - 1ULL;
+    const uint64_t alignedBase = base & ~pageMask;
+    const uint64_t pageOff = base & pageMask;
+    const uint64_t alignedSize = (pageOff + size + pageMask) & ~pageMask;
+    IODeviceMemory *mem = IODeviceMemory::withRange(alignedBase, alignedSize);
     w.map = mem ? mem->map(kIOMapAnywhere | kIOMapInhibitCache) : nullptr;
     if (mem) mem->release();
-    w.va = w.map ? reinterpret_cast<volatile uint32_t *>(w.map->getVirtualAddress()) : nullptr;
+    w.va = w.map ? reinterpret_cast<volatile uint32_t *>(w.map->getVirtualAddress() + pageOff) : nullptr;
     return w.va != nullptr;
 }
 
@@ -147,8 +158,8 @@ void workerThread(void *, wait_result_t) {
     if (version < BR_VERSION_V7_MIN || version >= BR_VERSION_V8_MIN || !gApids || gApids > 1024u) {
         fail(2, static_cast<int>(version)); return;
     }
-    if (!mapWindow(gObs, kObsrvr, ((uint64_t)BR_OBS_APID_STRIDE * gApids + 0xfffu) & ~0xfffu) ||
-        !mapWindow(gChn, kChnls, (uint64_t)BR_CHNL_APID_STRIDE * gApids)) {
+    if (!mapWindow(gObs, kObsrvr, static_cast<uint64_t>(BR_OBS_APID_STRIDE) * gApids) ||
+        !mapWindow(gChn, kChnls, static_cast<uint64_t>(BR_CHNL_APID_STRIDE) * gApids)) {
         fail(3, -12); return;
     }
     native_haptics_stats[0] = 1;

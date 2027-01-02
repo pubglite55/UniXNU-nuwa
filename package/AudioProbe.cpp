@@ -21,6 +21,7 @@
 #include <libkern/c++/OSSharedPtr.h>
 #include <kern/thread.h>
 #include <kern/clock.h>
+#include <mach/vm_param.h>
 #include <pexpert/pexpert.h>
 #include "AppsSmmuLock.h"
 #include <string.h>
@@ -136,12 +137,20 @@ const int16_t kSine[64] = {0, 3212, 6393, 9512, 12539, 15446, 18204, 20787, 2317
     -28898, -27245, -25329, -23170, -20787, -18204, -15446, -12539, -9512, -6393, -3212};
 
 struct Region {OSSharedPtr<IOMemoryMap> keep; uintptr_t va = 0;};
+inline uint64_t mmioPageSize() {
+    const uint64_t ps = static_cast<uint64_t>(PAGE_SIZE);
+    return (ps > 0x4000ULL) ? ps : 0x4000ULL;
+}
 bool mapRegion(uint64_t phys, uint64_t length, Region &region, IOOptionBits cache = kIOMapInhibitCache) {
-    IODeviceMemory *memory = IODeviceMemory::withRange(phys, length);
+    const uint64_t pageMask = mmioPageSize() - 1ULL;
+    const uint64_t alignedPhys = phys & ~pageMask;
+    const uint64_t pageOff = phys & pageMask;
+    const uint64_t alignedLength = (pageOff + length + pageMask) & ~pageMask;
+    IODeviceMemory *memory = IODeviceMemory::withRange(alignedPhys, alignedLength);
     if (!memory) return false;
     region.keep = OSSharedPtr<IOMemoryMap>(memory->map(kIOMapAnywhere | cache), OSNoRetain);
     memory->release();
-    region.va = region.keep ? static_cast<uintptr_t>(region.keep->getVirtualAddress()) : 0;
+    region.va = region.keep ? (static_cast<uintptr_t>(region.keep->getVirtualAddress()) + static_cast<uintptr_t>(pageOff)) : 0;
     return region.va != 0;
 }
 uint32_t rd32(uintptr_t base, uint32_t reg) {return *reinterpret_cast<volatile uint32_t *>(base + reg);}
@@ -678,16 +687,17 @@ bool dspReady() {
 
 bool setupShared() {
     const IOOptionBits shared = static_cast<IOOptionBits>(kIODirectionInOut) | static_cast<IOOptionBits>(kIOMemoryKernelUserShared);
-    gAudio.control = OSSharedPtr<IOBufferMemoryDescriptor>(IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, shared, 4096, 4096), OSNoRetain);
+    const vm_size_t pageBytes = PAGE_SIZE > 4096u ? static_cast<vm_size_t>(PAGE_SIZE) : 4096u;
+    gAudio.control = OSSharedPtr<IOBufferMemoryDescriptor>(IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, shared, pageBytes, pageBytes), OSNoRetain);
     gAudio.outRing = OSSharedPtr<IOBufferMemoryDescriptor>(IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, shared,
-        kRingFrames * SHENG_AUDIO_OUT_CHANNELS * 2, 4096), OSNoRetain);
+        kRingFrames * SHENG_AUDIO_OUT_CHANNELS * 2, pageBytes), OSNoRetain);
     gAudio.inRing = OSSharedPtr<IOBufferMemoryDescriptor>(IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, shared,
-        kRingFrames * SHENG_AUDIO_IN_CHANNELS * 2, 4096), OSNoRetain);
+        kRingFrames * SHENG_AUDIO_IN_CHANNELS * 2, pageBytes), OSNoRetain);
     if (!gAudio.control || !gAudio.outRing || !gAudio.inRing) return false;
     gAudio.ctl = static_cast<ShengAudioControl *>(gAudio.control->getBytesNoCopy());
     gAudio.out = static_cast<int16_t *>(gAudio.outRing->getBytesNoCopy());
     gAudio.in = static_cast<int16_t *>(gAudio.inRing->getBytesNoCopy());
-    memset(gAudio.ctl, 0, 4096);
+    memset(gAudio.ctl, 0, pageBytes);
     memset(gAudio.out, 0, kRingFrames * SHENG_AUDIO_OUT_CHANNELS * 2);
     memset(gAudio.inRing->getBytesNoCopy(), 0, kRingFrames * SHENG_AUDIO_IN_CHANNELS * 2);
     mach_timebase_info_data_t tb;

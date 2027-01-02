@@ -11,8 +11,10 @@ meta:
 
 app:
   envs:
-    - OS_PROFILE: "ios-18.6.2-22G100"
+    - OS_PROFILE: "ios-18.6.2-22G100-d93ap"
     - NUWA_BASEBAND: "true"
+    - NUWA_BASEBAND_DATA: "true"
+    - NUWA_BASEBAND_IMS: "true"
     - NUWA_REDWOOD_NACD: "true"
     - NUWA_USB_DEBUG: "false"
     - NUWA_INIT_DATA: "false"
@@ -138,8 +140,175 @@ workflows:
           inputs:
             - is_enable_public_page: "false"
 
+  extract_d93_root:
+    summary: Decrypt D93AP 22G100 AEA root volumes, generate VerifiedRoot policies, and inspect userspace sites
+    steps:
+      - git-clone@8:
+          title: Clone UniXNU-nuwa into device/
+          inputs:
+            - clone_into_dir: "$BITRISE_SOURCE_DIR/device"
+            - update_submodules: "no"
+
+      - script@1:
+          title: Extract D93AP AEA root volumes, VerifiedRoot policies, and userspace sites
+          inputs:
+            - content: |-
+                #!/usr/bin/env bash
+                set -euo pipefail
+
+                export HOMEBREW_NO_AUTO_UPDATE=1
+                export HOMEBREW_NO_INSTALL_UPGRADE=1
+                export HOMEBREW_NO_INSTALL_CLEANUP=1
+                export HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1
+                export UNIXNU_IPSW_JOBS=16
+
+                cd "$BITRISE_SOURCE_DIR"
+                df -h
+
+                brew tap blacktop/tap
+                brew trust blacktop/tap || true
+                brew install --formula openssl@3 blacktop/tap/ipsw
+                command -v ipsw
+                /usr/bin/aea --help >/dev/null 2>&1 || true
+
+                UNIXNU_REV="6a8a3639b16b2bae452034e3701b03d8d9a4b111"
+                rm -rf UniXNU extract-out
+                git init UniXNU
+                git -C UniXNU remote add origin https://github.com/UniXNU/UniXNU.git
+                git -C UniXNU fetch --depth 1 origin "$UNIXNU_REV"
+                git -C UniXNU checkout --detach FETCH_HEAD
+                git -C UniXNU submodule update --init --recursive -- kits/XnuPrelink kits/VerifiedRoot
+
+                mkdir -p extract-out "$BITRISE_DEPLOY_DIR"
+                python3 -B device/scripts/extract-ios18-abi.py \
+                  --profile iPhone17,1-22G100 \
+                  --unixnu "$PWD/UniXNU" \
+                  --out "$PWD/extract-out"
+
+                echo "=== D93AP check-d93-root.json ==="
+                cat extract-out/check-d93-root.json || true
+                echo "=== D93AP summary.json ==="
+                cat extract-out/summary.json || true
+
+                tar -C extract-out -czf "$BITRISE_DEPLOY_DIR/d93ap-extract-out.tar.gz" .
+                for f in summary.json capture.json apfs-list.plist check-d93-root.json quartzcore-sites.json userspace-d93ap.json island-d93ap.json; do
+                  [ -f "extract-out/$f" ] && cp "extract-out/$f" "$BITRISE_DEPLOY_DIR/$f"
+                done
+                (cd "$BITRISE_DEPLOY_DIR" && shasum -a 256 * > SHA256SUMS.txt && cat SHA256SUMS.txt)
+
+      - deploy-to-bitrise-io@2:
+          title: Deploy D93AP extraction outputs privately
+          is_always_run: true
+          inputs:
+            - deploy_path: "$BITRISE_DEPLOY_DIR"
+            - is_enable_public_page: "false"
+
+  build_d93_userdata:
+    summary: Build deterministic D93AP 22G100 SHNGROOT v2 32 sparse pieces in 8 Bitrise-safe (<2 GiB) tar buckets
+    steps:
+      - git-clone@8:
+          title: Clone UniXNU-nuwa into device/
+          inputs:
+            - clone_into_dir: "$BITRISE_SOURCE_DIR/device"
+            - update_submodules: "no"
+
+      - script@1:
+          title: Build and stage D93AP SHNGROOT v2 32 sparse pieces (<2 GiB per artifact)
+          inputs:
+            - content: |-
+                #!/usr/bin/env bash
+                set -euo pipefail
+
+                export HOMEBREW_NO_AUTO_UPDATE=1
+                export HOMEBREW_NO_INSTALL_UPGRADE=1
+                export HOMEBREW_NO_INSTALL_CLEANUP=1
+                export HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1
+                export UNIXNU_IPSW_JOBS=16
+                export OS_PROFILE="${OS_PROFILE:-ios-18.6.2-22G100-d93ap}"
+
+                cd "$BITRISE_SOURCE_DIR"
+                df -h
+
+                brew tap blacktop/tap
+                brew trust blacktop/tap || true
+                brew install --formula blacktop/tap/ipsw
+                command -v ipsw
+
+                UNIXNU_REV="6a8a3639b16b2bae452034e3701b03d8d9a4b111"
+                rm -rf UniXNU
+                git init UniXNU
+                git -C UniXNU remote add origin https://github.com/UniXNU/UniXNU.git
+                git -C UniXNU fetch --depth 1 origin "$UNIXNU_REV"
+                git -C UniXNU checkout --detach FETCH_HEAD
+                for p in device/unixnu-patches/*.patch; do
+                  [ -e "$p" ] || continue
+                  echo "apply $p"
+                  git -C UniXNU apply "$PWD/$p"
+                done
+
+                cd "$BITRISE_SOURCE_DIR/device"
+                built="../UniXNU/out/nuwa/${OS_PROFILE}/nuwa_ios18"
+                echo "== userdata start $(date -u +%Y-%m-%dT%H:%M:%SZ) =="
+                python3 ../UniXNU/unixnu build userdata --os "$OS_PROFILE" -D "$PWD"
+                rm -rf ../UniXNU/out/ipsw
+                python3 scripts/build-unixnu-root-image.py \
+                  --image "$built/userdata/userdata-root.img" \
+                  --policies "scripts/policies/${OS_PROFILE}" \
+                  --board board.toml \
+                  --sparse-dir "$built/userdata/sparse" \
+                  --sparse-pieces 32 \
+                  --report "$built/userdata/unixnu-root-v2.json"
+                rm -f "$built/userdata/userdata-root.img"
+
+                mkdir -p "$BITRISE_DEPLOY_DIR"
+                cp "$built/userdata/userdata-root.json" "$BITRISE_DEPLOY_DIR/userdata-root.json"
+                cp "$built/userdata/unixnu-root-v2.json" "$BITRISE_DEPLOY_DIR/unixnu-root-v2.json"
+                cp "$built/userdata/sparse/pieces.json" "$BITRISE_DEPLOY_DIR/pieces.json"
+
+                python3 - "$built/userdata" "$BITRISE_DEPLOY_DIR" "$OS_PROFILE" <<'PY'
+                import json, pathlib, shutil, subprocess, sys
+                base = pathlib.Path(sys.argv[1])
+                deploy = pathlib.Path(sys.argv[2])
+                profile = sys.argv[3]
+                sparse = base / 'sparse'
+                entries = json.loads((sparse / 'pieces.json').read_text(encoding='utf-8'))['pieces']
+                if len(entries) != 32:
+                    raise SystemExit(f'expected 32 sparse root pieces, got {len(entries)}')
+                # Keep every tar artifact safely below Bitrise's 2 GiB single-file limit (4 pieces ~= 1.59 GB).
+                for b in range(8):
+                    name = f'sparse-{b + 1:02d}'
+                    bdir = base / name
+                    bdir.mkdir()
+                    if b == 0:
+                        shutil.copy2(sparse / 'pieces.json', bdir / 'pieces.json')
+                    for entry in entries[b * 4:(b + 1) * 4]:
+                        shutil.move(str(sparse / entry['file']), str(bdir / entry['file']))
+                    tar_path = deploy / f'unixnu-pieces-{b + 1:02d}-{profile}.tar'
+                    subprocess.run(['tar', '-C', str(base), '-cf', str(tar_path), name], check=True)
+                    size = tar_path.stat().st_size
+                    print(f'staged: {tar_path.name} ({size} bytes)')
+                    if size >= 2 * 1024 * 1024 * 1024:
+                        raise SystemExit(f'{tar_path.name} exceeds 2 GiB Bitrise artifact cap: {size}')
+                    shutil.rmtree(bdir)
+                shutil.rmtree(sparse)
+                PY
+
+                (
+                  cd "$BITRISE_DEPLOY_DIR"
+                  shasum -a 256 * > SHA256SUMS.txt
+                  cat SHA256SUMS.txt
+                )
+                echo "== userdata done  $(date -u +%Y-%m-%dT%H:%M:%SZ) =="
+
+      - deploy-to-bitrise-io@2:
+          title: Deploy D93AP 32 sparse root buckets privately
+          is_always_run: true
+          inputs:
+            - deploy_path: "$BITRISE_DEPLOY_DIR"
+            - is_enable_public_page: "false"
+
   build_nuwa:
-    summary: Full macOS build for Xiaomi 13 Pro (nuwa) iOS 18.6.2 (22G100) with 6 GB RAM concurrency throttling
+    summary: Xiaomi 13 Pro (nuwa) packaging for D93AP (iPhone 16 Pro, 22G100) and iOS 27. D64AP is retired.
     steps:
       - activate-ssh-key@4:
           run_if: '{{getenv "SSH_RSA_PRIVATE_KEY" | ne ""}}'
@@ -157,14 +326,13 @@ workflows:
                 #!/usr/bin/env bash
                 set -euo pipefail
 
-                git -C "$BITRISE_SOURCE_DIR/device" submodule update --init --recursive
-
-                OS_PROFILE="${OS_PROFILE:-ios-18.6.2-22G100}"
+                OS_PROFILE="${OS_PROFILE:-ios-18.6.2-22G100-d93ap}"
                 case "$OS_PROFILE" in
-                  ios-18.6.2-22G100|ios-27.0.1-24A446) ;;
-                  ios-18.6.2-22G100-d93ap) echo 'D93AP: host preflight only; missing raw root and ABI pins' >&2; exit 1 ;;
+                  ios-18.6.2-22G100-d93ap|ios-27.0.1-24A446) ;;
+                  ios-18.6.2-22G100) echo 'D64AP is retired for iPhone 13 Pro Max; use ios-18.6.2-22G100-d93ap' >&2; exit 1 ;;
                   *) echo 'Unknown package OS profile' >&2; exit 1 ;;
                 esac
+                git -C "$BITRISE_SOURCE_DIR/device" submodule update --init --recursive
                 if [ "$OS_PROFILE" = "ios-27.0.1-24A446" ]; then
                   DEFCONFIG_STEM="nuwa_ios27"
                   SEED_PREFIX="nuwa-ios27-data-seed-v2"
@@ -258,7 +426,7 @@ workflows:
                 envman add --key NUWA_DATA_CACHE_KEY --value "$DATA_CACHE_KEY"
 
                 FP_URL="${FP_ENGINES_URL_OVERRIDE:-${FUXI_FP_ENGINES_URL:-}}"
-                if [ "$OS_PROFILE" = "ios-18.6.2-22G100" ] && [ -n "$FP_URL" ]; then
+                if [ "$OS_PROFILE" = "ios-18.6.2-22G100-d93ap" ] && [ -n "$FP_URL" ]; then
                   envman add --key NUWA_FP_ENGINES_ENABLED --value "true"
                   echo "secrets presence: fp_engines=yes data_seed_url=$([ -n "${DATA_SEED_URL:-}" ] && echo yes || echo no) data_seed_sha256=$([ -n "${DATA_SEED_SHA256:-}" ] && echo yes || echo no) github_token=$([ -n "${GITHUB_TOKEN:-}" ] && echo yes || echo no)"
                 else
@@ -338,7 +506,7 @@ workflows:
                   python3 scripts/check-battery-host.py --cc clang
                   python3 scripts/check-usb-hotplug-host.py --cc clang
 
-                  if [ "$OS_PROFILE" = "ios-18.6.2-22G100" ]; then
+                  if [ "$OS_PROFILE" = "ios-18.6.2-22G100-d93ap" ]; then
                     python3 scripts/check-boot-watchdog-policy.py --work-dir "$NUWA_TEMP/nuwa-ids"
                     python3 scripts/sanitize-camera-d64.py --self-test
                     for csrc in nuwa_camera_fill_host nuwa_camera_dict_merge_host nuwa_camera_formats_host nuwa_camera_pattern_host; do
@@ -444,12 +612,13 @@ workflows:
                 python3 scripts/test-rust-pac-rewrite.py
                 cp ../device/scripts/fileset-24A446-d94ap-symbols.json kits/XnuPrelink/fixtures/
                 cp ../device/scripts/fileset-22G100-d64ap-symbols.json kits/XnuPrelink/fixtures/
+                cp ../device/scripts/fileset-22G100-d93ap-symbols.json kits/XnuPrelink/fixtures/
                 for p in ../device/patches/xnuprelink/*.patch; do
                   [ -e "$p" ] || continue
                   echo "apply XnuPrelink $p"
                   git -C kits/XnuPrelink apply "$PWD/$p"
                 done
-                cp ../device/scripts/data/ioaccelerator-base-abi-22G100.json scripts/data/
+                cp ../device/scripts/data/ioaccelerator-base-abi-22G100{,-d93ap}.json scripts/data/
                 for p in ../device/patches/nativemetal/*.patch; do
                   [ -e "$p" ] || continue
                   echo "apply NativeMetal $p"
@@ -555,10 +724,10 @@ workflows:
                 # The stored Cloud graph can still invoke all three restores
                 # regardless of this file's run_if. Use a per-run namespace
                 # that is never saved. Do not change seed or Rust keys.
-                if os_prof == 'ios-18.6.2-22G100':
+                if os_prof in ('ios-18.6.2-22G100', 'ios-18.6.2-22G100-d93ap'):
                     run = os.environ.get('BITRISE_BUILD_SLUG') or os.environ['NUWA_TEMP']
                     nonce = hashlib.sha256(run.encode()).hexdigest()[:24]
-                    pairs = {key: f'nuwa-d64-cold-{nonce}-{key.split("_")[1].lower()}' for key in pairs}
+                    pairs = {key: f'nuwa-ios18-cold-{nonce}-{key.split("_")[1].lower()}' for key in pairs}
                 for k, v in pairs.items():
                     subprocess.run(["envman", "add", "--key", k, "--value", v], check=True)
                     print(f"{k}={v}")
@@ -602,21 +771,21 @@ workflows:
       - restore-cache@2:
           title: Restore unicorn-ios cache
           is_skippable: true
-          run_if: '{{eq (getenv "OS_PROFILE") "ios-18.6.2-22G100"}}'
+          run_if: '{{eq (getenv "OS_PROFILE") "ios-18.6.2-22G100-d93ap"}}'
           inputs:
             - key: "$NUWA_UNICORN_CACHE_KEY"
 
       - restore-cache@2:
           title: Restore WindySha/iOSStore cache
           is_skippable: true
-          run_if: '{{and (eq (getenv "OS_PROFILE") "ios-18.6.2-22G100") (eq (getenv "NUWA_REDWOOD_NACD") "true")}}'
+          run_if: '{{and (eq (getenv "OS_PROFILE") "ios-18.6.2-22G100-d93ap") (eq (getenv "NUWA_REDWOOD_NACD") "true")}}'
           inputs:
             - key: "$NUWA_IOSSTORE_CACHE_KEY"
 
       - restore-cache@2:
           title: Restore mbedtls-ios cache
           is_skippable: true
-          run_if: '{{eq (getenv "OS_PROFILE") "ios-18.6.2-22G100"}}'
+          run_if: '{{eq (getenv "OS_PROFILE") "ios-18.6.2-22G100-d93ap"}}'
           inputs:
             - key: "$NUWA_MBEDTLS_CACHE_KEY"
 
@@ -719,12 +888,12 @@ workflows:
                 PY
 
                 cd "$BITRISE_SOURCE_DIR/device"
-                if [ "$OS_PROFILE" = "ios-18.6.2-22G100" ]; then
+                if [ "$OS_PROFILE" = "ios-18.6.2-22G100-d93ap" ]; then
                   python3 scripts/stage-bluetooth-firmware.py "$NUWA_TEMP/nuwa-qca" --fetch
                   python3 scripts/extract-files.py --section Video
                 fi
 
-                if [ "$OS_PROFILE" = "ios-18.6.2-22G100" ] && [ "${NUWA_FP_ENGINES_ENABLED:-false}" = "true" ]; then
+                if [ "$OS_PROFILE" = "ios-18.6.2-22G100-d93ap" ] && [ "${NUWA_FP_ENGINES_ENABLED:-false}" = "true" ]; then
                   FP_URL="${FP_ENGINES_URL_OVERRIDE:-${FUXI_FP_ENGINES_URL:-}}"
                   GH_TOKEN="${FUXI_FP_ENGINES_TOKEN:-${GITHUB_TOKEN:-}}"
                   archive="$NUWA_TEMP/fp-engines-archive"
@@ -756,7 +925,7 @@ workflows:
                     --output "$NUWA_TEMP/fuxi-sapd"
                 fi
 
-                if [ "$OS_PROFILE" = "ios-18.6.2-22G100" ] && [ "${NUWA_REDWOOD_NACD:-true}" = "true" ]; then
+                if [ "$OS_PROFILE" = "ios-18.6.2-22G100-d93ap" ] && [ "${NUWA_REDWOOD_NACD:-true}" = "true" ]; then
                   python3 scripts/build-redwood-nacd.py \
                     --cache-dir .cache/unicorn-ios \
                     --iosstore-dir .cache/iosstore \
@@ -764,96 +933,53 @@ workflows:
                     --report "$NUWA_TEMP/redwood_nacd.report.json"
                 fi
 
-                if [ "$OS_PROFILE" = "ios-18.6.2-22G100" ]; then
+                if [ "$OS_PROFILE" = "ios-18.6.2-22G100-d93ap" ]; then
                   python3 scripts/build-redwood-fp.py \
                     --cache-dir .cache/mbedtls-ios \
                     --output-dir "$NUWA_TEMP/redwood-fp" \
                     --report "$NUWA_TEMP/redwood-fp.report.json"
                 fi
 
-                if [ "$OS_PROFILE" = "ios-18.6.2-22G100" ] && [ "${NUWA_BASEBAND:-true}" = "true" ]; then
+                if [ "$OS_PROFILE" = "ios-18.6.2-22G100-d93ap" ] && [ "${NUWA_BASEBAND:-true}" = "true" ]; then
                   python3 scripts/build-nuwa-cellular-userspace.py \
                     --output-dir "$NUWA_TEMP/nuwa-cellular" \
                     --report "$NUWA_TEMP/nuwa-cellular.report.json"
                 fi
 
-                if [ "${NUWA_USB_DEBUG:-false}" = "true" ]; then
-                  python3 - <<'PY'
-                import pathlib, tomllib
+                if [ "${NUWA_USB_DEBUG:-false}" = "true" ] || [ "${NUWA_BASEBAND:-true}" = "true" ]; then
+                  python3 - "$OS_PROFILE" "${NUWA_USB_DEBUG:-false}" "${NUWA_BASEBAND:-true}" "${NUWA_BASEBAND_DATA:-true}" "${NUWA_BASEBAND_IMS:-true}" <<'PY'
+                import pathlib, re, sys, tomllib
+                os_prof, usb_dbg, bb, bb_data, bb_ims = sys.argv[1:6]
                 p = pathlib.Path('board.toml')
-                text = p.read_text()
-                old = '  "usb=2",\n'
-                new = '  "qcom-usb-debug=1",\n  "qcom-usb-ctl=1",\n'
-                if text.count(old) != 1:
-                    raise SystemExit(f'Expected exactly one "usb=2" kernel_args entry, found {text.count(old)}')
-                updated = text.replace(old, new, 1)
-                board = tomllib.loads(updated)
-                args = board['payload']['kernel_args']
-                if args.count('usb=2') or 'qcom-usb-debug=1' not in args or 'qcom-usb-ctl=1' not in args:
-                    raise SystemExit(f'usb_debug rewrite missed the default kernel_args: {args}')
-                for name, override in board.get('os_overrides', {}).items():
-                    override_args = override.get('payload', {}).get('kernel_args', [])
-                    if 'qcom-usb-debug=1' in override_args or 'qcom-usb-ctl=1' in override_args:
-                        raise SystemExit(f'usb_debug rewrite leaked into os override {name}')
-                p.write_text(updated)
-                cmdline = ' '.join(args)
-                print(f'usb_debug enabled: kernel_args={len(cmdline)}/1000 B')
-                if len(cmdline) >= 1000:
-                    raise SystemExit(f'kernel_args too long with usb_debug: {len(cmdline)} >= 1000')
-                PY
-                fi
-
-                if [ "${NUWA_BASEBAND:-true}" = "true" ]; then
-                  python3 - <<'PY'
-                import pathlib, tomllib
-                p = pathlib.Path('board.toml')
-                text = p.read_text()
-                anchor = '  "sensors=1011",\n'
-                if text.count(anchor) != 1:
-                    raise SystemExit(f'Expected exactly one sensors=1011 kernel_args entry, found {text.count(anchor)}')
-                if '  "baseband=1",\n' in text:
-                    raise SystemExit('baseband=1 already present in board.toml')
-                updated = text.replace(anchor, anchor + '  "baseband=1",\n', 1)
-                board = tomllib.loads(updated)
-                args = board['payload']['kernel_args']
-                if args.count('baseband=1') != 1 or args.count('sensors=1011') != 1:
-                    raise SystemExit(f'baseband rewrite missed the default kernel_args: {args}')
-                for name, override in board.get('os_overrides', {}).items():
-                    override_args = override.get('payload', {}).get('kernel_args', [])
-                    if 'baseband=1' in override_args:
-                        raise SystemExit(f'baseband rewrite leaked into os override {name}')
-                p.write_text(updated)
-                cmdline = ' '.join(args)
-                print(f'baseband enabled: kernel_args={len(cmdline)}/1000 B')
-                if len(cmdline) >= 1000:
-                    raise SystemExit(f'kernel_args too long with baseband: {len(cmdline)} >= 1000')
-                PY
-                fi
-
-                if [ "${NUWA_BASEBAND:-true}" = "true" ] && [ "${NUWA_BASEBAND_DATA:-false}" = "true" ]; then
-                  python3 - <<'PY'
-                import pathlib, tomllib
-                p = pathlib.Path('board.toml')
-                text = p.read_text()
-                anchor = '  "baseband=1",\n'
-                if text.count(anchor) != 1:
-                    raise SystemExit(f'Expected exactly one baseband=1 kernel_args entry, found {text.count(anchor)}')
-                if '  "baseband-data=1",\n' in text:
-                    raise SystemExit('baseband-data=1 already present in board.toml')
-                updated = text.replace(anchor, anchor + '  "baseband-data=1",\n', 1)
-                board = tomllib.loads(updated)
-                args = board['payload']['kernel_args']
-                if args.count('baseband-data=1') != 1 or args.count('baseband=1') != 1:
-                    raise SystemExit(f'baseband-data rewrite missed the default kernel_args: {args}')
-                for name, override in board.get('os_overrides', {}).items():
-                    override_args = override.get('payload', {}).get('kernel_args', [])
-                    if 'baseband-data=1' in override_args:
-                        raise SystemExit(f'baseband-data rewrite leaked into os override {name}')
-                p.write_text(updated)
-                cmdline = ' '.join(args)
-                print(f'baseband-data enabled: kernel_args={len(cmdline)}/1000 B')
-                if len(cmdline) >= 1000:
-                    raise SystemExit(f'kernel_args too long with baseband-data: {len(cmdline)} >= 1000')
+                text = p.read_text(encoding='utf-8')
+                section = f'[os_overrides."{os_prof}".payload]'
+                if os_prof == 'ios-18.6.2-22G100-d93ap' and section in text:
+                    head, rest = text.split(section, 1)
+                    nxt = re.search(r'\n\[os_overrides\.', rest)
+                    body, tail = (rest[:nxt.start()], rest[nxt.start():]) if nxt else (rest, '')
+                    if usb_dbg == 'true':
+                        if '"usb=2"' not in body:
+                            raise SystemExit('D93AP override missing usb=2')
+                        body = body.replace('"usb=2"', '"qcom-usb-debug=1", "qcom-usb-ctl=1"', 1)
+                    if bb == 'true':
+                        if '"baseband=1"' in body:
+                            raise SystemExit('D93AP override already has baseband=1')
+                        if '"sensors=1011",' not in body:
+                            raise SystemExit('D93AP override missing sensors=1011 anchor')
+                        parts = ['"sensors=1011"', '"baseband=1"']
+                        if bb_data == 'true':
+                            parts.append('"baseband-data=1"')
+                        if bb_ims == 'true':
+                            parts.append('"baseband-ims=1"')
+                        body = body.replace('"sensors=1011",', ', '.join(parts) + ',', 1)
+                    updated = head + section + body + tail
+                    board = tomllib.loads(updated)
+                    args = board['os_overrides'][os_prof]['payload']['kernel_args']
+                    cmdline = ' '.join(args)
+                    print(f'{os_prof} rewritten kernel_args={len(cmdline)}/1000 B (usb_debug={usb_dbg}, baseband={bb}, data={bb_data}, ims={bb_ims})')
+                    if len(cmdline) >= 1000:
+                        raise SystemExit(f'D93AP kernel_args too long: {len(cmdline)} >= 1000')
+                    p.write_text(updated, encoding='utf-8')
                 PY
                 fi
 
@@ -875,12 +1001,12 @@ workflows:
                   export NUWA_SAPD_BIN=""
                   export NUWA_FP_ENGINES_DIR=""
                 fi
-                if [ "$OS_PROFILE" = "ios-18.6.2-22G100" ] && [ "${NUWA_REDWOOD_NACD:-true}" = "true" ]; then
+                if [ "$OS_PROFILE" = "ios-18.6.2-22G100-d93ap" ] && [ "${NUWA_REDWOOD_NACD:-true}" = "true" ]; then
                   export NUWA_NACD_BIN="$NUWA_TEMP/redwood_nacd"
                 else
                   export NUWA_NACD_BIN=""
                 fi
-                if [ "$OS_PROFILE" = "ios-18.6.2-22G100" ]; then
+                if [ "$OS_PROFILE" = "ios-18.6.2-22G100-d93ap" ]; then
                   export NUWA_FPDEC_BIN="$NUWA_TEMP/redwood-fp/bin/redwood_fpdec"
                   export NUWA_FPD_BIN="$NUWA_TEMP/redwood-fp/bin/redwood_fpd"
                   export NUWA_FP_STORE_DYLIB="$NUWA_TEMP/redwood-fp/lib/libNuwaFairPlayStore.dylib"
@@ -893,7 +1019,7 @@ workflows:
                   export NUWA_FP_INSTALL_DYLIB=""
                   export NUWA_FP_DAEMON_PLIST=""
                 fi
-                if [ "$OS_PROFILE" = "ios-18.6.2-22G100" ] && [ "${NUWA_BASEBAND:-true}" = "true" ]; then
+                if [ "$OS_PROFILE" = "ios-18.6.2-22G100-d93ap" ] && [ "${NUWA_BASEBAND:-true}" = "true" ]; then
                   export NUWA_CELLULAR_AGENT_BIN="$NUWA_TEMP/nuwa-cellular/qcom-cellular"
                 else
                   export NUWA_CELLULAR_AGENT_BIN=""
@@ -906,12 +1032,12 @@ workflows:
                 fi
                 built="../UniXNU/out/nuwa/${OS_PROFILE}/${DEFCONFIG_STEM}"
                 tree_dir="$built/tree"
-                if [ "$OS_PROFILE" = "ios-18.6.2-22G100" ]; then
+                if [ "$OS_PROFILE" = "ios-18.6.2-22G100-d93ap" ]; then
                   for rel in tree/build tree/.cache kernel payload boot logs package.manifest.json runtime/request.json; do
-                    if [ -e "$built/$rel" ]; then echo "D64: refuse stale output $rel" >&2; exit 1; fi
+                    if [ -e "$built/$rel" ]; then echo "D93AP: refuse stale output $rel" >&2; exit 1; fi
                   done
-                  if [ -e ../uefi-nuwa/Build ]; then echo 'D64: refuse stale UEFI output' >&2; exit 1; fi
-                  echo 'D64: confirmed cold XNU, runtime compiler and UEFI outputs'
+                  if [ -e ../uefi-nuwa/Build ]; then echo 'D93AP: refuse stale UEFI output' >&2; exit 1; fi
+                  echo 'D93AP: confirmed cold XNU, runtime compiler and UEFI outputs'
                 elif [ -d "$tree_dir/build/mesa-tu-${RUNTIME_TARGET}" ] && [ ! -f "$tree_dir/build/mesa-tu-${RUNTIME_TARGET}.cross" ]; then
                   echo "Removing cached mesa-tu-${RUNTIME_TARGET} missing .cross file"
                   rm -rf "$tree_dir/build/mesa-tu-${RUNTIME_TARGET}"
@@ -931,9 +1057,7 @@ workflows:
                     --board board.toml \
                     --sparse-dir "$built/userdata/sparse" \
                     --sparse-pieces 32 \
-                    --expect-image-bytes 12471762944 \
-                    --expect-manifest-sha256 6c4769d2b1180f380965658ef0db417dce133fa415e3bdd16dde5a28af4411f7 \
-                    --expect-image-sha256 54afec58feeee6ce7d2e14b6b2412e551c24791b385a9f150512a452be0c9dcf
+                    --report "$built/userdata/unixnu-root-v2.json"
                   rm -f "$built/userdata/userdata-root.img"
                   python3 - "$built/userdata" <<'PY'
                 import json, pathlib, shutil, sys
@@ -942,12 +1066,15 @@ workflows:
                 entries = json.loads((sparse / 'pieces.json').read_text(encoding='utf-8'))['pieces']
                 if len(entries) != 32:
                     raise SystemExit(f'expected 32 sparse root pieces, got {len(entries)}')
-                for name in ('sparse-a', 'sparse-b'):
+                # 8 buckets of 4 pieces (~1.59 GB each, safely below Bitrise's 2 GiB single-artifact cap).
+                for b in range(8):
+                    name = f'sparse-{b + 1:02d}'
                     (base / name).mkdir()
-                shutil.move(str(sparse / 'pieces.json'), str(base / 'sparse-a' / 'pieces.json'))
-                for index, entry in enumerate(entries, 1):
-                    bucket = 'sparse-a' if index <= 16 else 'sparse-b'
-                    shutil.move(str(sparse / entry['file']), str(base / bucket / entry['file']))
+                    if b == 0:
+                        shutil.copy2(str(sparse / 'pieces.json'), str(base / name / 'pieces.json'))
+                    for entry in entries[b * 4:(b + 1) * 4]:
+                        shutil.move(str(sparse / entry['file']), str(base / name / entry['file']))
+                shutil.move(str(sparse / 'pieces.json'), str(base / 'pieces.json'))
                 sparse.rmdir()
                 PY
                   echo "== userdata done  $(date -u +%Y-%m-%dT%H:%M:%SZ) =="
@@ -957,7 +1084,7 @@ workflows:
                   echo "== skipped userdata/sparse pieces (NUWA_BUILD_USERDATA_ROOT=false) =="
                 fi
 
-                if [ "$OS_PROFILE" = "ios-18.6.2-22G100" ]; then
+                if [ "$OS_PROFILE" = "ios-18.6.2-22G100-d93ap" ]; then
                   python3 scripts/check-nuwa-bluetooth.py --work-dir "$NUWA_TEMP/nuwa-bt" \
                     --unixnu "$built/tree" --runtime "$built/runtime"
                   python3 "$built/tree/drivers/QcaBluetooth/tools/test-geni.py"
@@ -991,7 +1118,7 @@ workflows:
                 set -euo pipefail
 
                 case "${OS_PROFILE:-}/${DEFCONFIG_STEM:-}" in
-                  ios-18.6.2-22G100/nuwa_ios18|ios-27.0.1-24A446/nuwa_ios27) ;;
+                  ios-18.6.2-22G100-d93ap/nuwa_ios18|ios-27.0.1-24A446/nuwa_ios27) ;;
                   *) echo 'No validated package profile; refusing to stage' >&2; exit 1 ;;
                 esac
                 BUILT="$BITRISE_SOURCE_DIR/UniXNU/out/nuwa/${OS_PROFILE}/${DEFCONFIG_STEM}"
@@ -1008,11 +1135,11 @@ workflows:
                   gate_log="$BUILT/logs/page-gate.log"
                   gate_rc=0
                   if [ -e "$evidence" ] || [ -e "$gate_log" ]; then
-                    echo 'D64: stale page evidence, not replacing or publishing it' >&2
+                    echo 'D93AP: stale page evidence, not replacing or publishing it' >&2
                     gate_rc=1
                   else
-                    echo 'D64: checking compiled and packaged native CPU pages'
-                    python3 -B scripts/check-build-pages.py --built "$BUILT" --expect 16384 --cc clang 2>&1 | tee "$gate_log" || gate_rc=$?
+                    echo 'D93AP: checking compiled and packaged native CPU pages'
+                    python3 -B scripts/check-build-pages.py --built "$BUILT" --profile "$OS_PROFILE" --expect 16384 --cc clang 2>&1 | tee "$gate_log" || gate_rc=$?
                     if [ "$gate_rc" = 0 ]; then
                       python3 - "$evidence" <<'PY' 2>&1 | tee -a "$gate_log" || gate_rc=$?
                 import json, pathlib, sys
@@ -1021,15 +1148,15 @@ workflows:
                 if (proof.get('ok') is not True or proof.get('errors') != [] or
                         any(proof.get(k) != 16384 for k in ('expected_cpu_page', 'requested_cpu_page',
                                                            'compiled_cpu_page', 'binary_cpu_page'))):
-                    raise SystemExit('D64: invalid page gate receipt')
+                    raise SystemExit('D93AP: invalid page gate receipt')
                 for name in ('binary.json', 'DEVELOPMENT-assym.s', 'RELEASE-assym.s',
                              'check-xnu-pages.log', 'check-16k-memory.log'):
                     if not (folder / name).is_file() or not (folder / name).stat().st_size:
-                        raise SystemExit('D64: missing page evidence ' + name)
+                        raise SystemExit('D93AP: missing page evidence ' + name)
                 PY
                     fi
                     if [ "$gate_rc" = 0 ] && [ "${BITRISE_BUILD_STATUS:-1}" = 0 ]; then publish_images=yes; fi
-                    echo "D64: gate_exit=$gate_rc publish_images=$publish_images" | tee -a "$gate_log"
+                    echo "D93AP: gate_exit=$gate_rc publish_images=$publish_images" | tee -a "$gate_log"
                   fi
                 fi
 
@@ -1106,12 +1233,12 @@ workflows:
                 fi
 
                 if [ "$publish_images" = yes ] && [ "${BUILD_USERDATA:-false}" = "true" ]; then
-                  if [ -d "$BUILT/userdata/sparse-a" ]; then
-                    tar -C "$BUILT/userdata" -cf "$BITRISE_DEPLOY_DIR/unixnu-pieces-a-${OS_PROFILE}.tar" sparse-a
-                  fi
-                  if [ -d "$BUILT/userdata/sparse-b" ]; then
-                    tar -C "$BUILT/userdata" -cf "$BITRISE_DEPLOY_DIR/unixnu-pieces-b-${OS_PROFILE}.tar" sparse-b
-                  fi
+                  copy_if_exists "$BUILT/userdata/pieces.json" "$BITRISE_DEPLOY_DIR/pieces.json"
+                  for b in 01 02 03 04 05 06 07 08; do
+                    if [ -d "$BUILT/userdata/sparse-$b" ]; then
+                      tar -C "$BUILT/userdata" -cf "$BITRISE_DEPLOY_DIR/unixnu-pieces-${b}-${OS_PROFILE}.tar" "sparse-$b"
+                    fi
+                  done
                 fi
 
                 if [ "${BITRISE_BUILD_STATUS:-0}" != "0" ] || [ "$publish_images" != yes ]; then
@@ -1205,7 +1332,7 @@ workflows:
           title: Save unicorn-ios cache
           is_always_run: true
           is_skippable: true
-          run_if: '{{eq (getenv "OS_PROFILE") "ios-18.6.2-22G100"}}'
+          run_if: '{{eq (getenv "OS_PROFILE") "ios-18.6.2-22G100-d93ap"}}'
           inputs:
             - key: "$NUWA_UNICORN_CACHE_KEY"
             - paths: |-
@@ -1215,7 +1342,7 @@ workflows:
           title: Save WindySha/iOSStore cache
           is_always_run: true
           is_skippable: true
-          run_if: '{{and (eq (getenv "OS_PROFILE") "ios-18.6.2-22G100") (eq (getenv "NUWA_REDWOOD_NACD") "true")}}'
+          run_if: '{{and (eq (getenv "OS_PROFILE") "ios-18.6.2-22G100-d93ap") (eq (getenv "NUWA_REDWOOD_NACD") "true")}}'
           inputs:
             - key: "$NUWA_IOSSTORE_CACHE_KEY"
             - paths: |-
@@ -1225,7 +1352,7 @@ workflows:
           title: Save mbedtls-ios cache
           is_always_run: true
           is_skippable: true
-          run_if: '{{eq (getenv "OS_PROFILE") "ios-18.6.2-22G100"}}'
+          run_if: '{{eq (getenv "OS_PROFILE") "ios-18.6.2-22G100-d93ap"}}'
           inputs:
             - key: "$NUWA_MBEDTLS_CACHE_KEY"
             - paths: |-

@@ -372,7 +372,8 @@ static int radioReport(bool asStatus = false, bool countSubscribers = false) {
 
 static void observeRadio(const MarbleCellConfig &c, MarbleCellReport &r, const char *selfPath) {
     static pid_t child = 0;
-    static uint32_t wake = 0, generation = 0;
+    static uint32_t wake = 0, generation = 0, rat = 0;
+    static bool sampled = false;
     static int next = 10;
     if (child) {
         int status = 0;
@@ -386,6 +387,7 @@ static void observeRadio(const MarbleCellConfig &c, MarbleCellReport &r, const c
             if (code >= 128 && code < 208) {
                 r.ct_services = code & 7; r.ct_selected = (code >> 3) & 1; r.ct_rat = (code >> 4) & 7;
                 r.ct_status = 0;
+                sampled = true;
             }
             ++r.ct_samples;
             r.ct_at_read = r.reads; r.ct_wake = int(wake); r.ct_generation = int(generation);
@@ -395,11 +397,14 @@ static void observeRadio(const MarbleCellConfig &c, MarbleCellReport &r, const c
         }
     }
     if (r.config_error || r.reads < next) return;
+    // Each sample launches a CoreTelephony client, so take one per wake, configuration and radio technology.
+    if (sampled && wake == c.wake && generation == c.generation && rat == c.rat) return;
     char path[256];
     strlcpy(path, (selfPath && selfPath[0]) ? selfPath : QCOM_CELLULAR_AGENT_PATH, sizeof path);
     char arg[] = "--radio-status";
     char *args[] = { path, arg, nullptr }, *env[] = { nullptr };
-    wake = c.wake; generation = c.generation;
+    wake = c.wake; generation = c.generation; rat = c.rat;
+    sampled = false;
     pid_t pid = 0;
     const int error = posix_spawn(&pid, path, nullptr, nullptr, args, env);
     if (!error) child = pid;

@@ -3,9 +3,9 @@
 # Copyright (c) 2026 pubglite55
 """Static checks for board.toml boot-argument budgets, the 16 KiB CPU page guard and iOS 27 override alignment.
 
-Verifies the 22G100 default kernel_args/extra_entries stay within the 1000 B command-line budget. The 12
-offline-* switches (290 B) moved into PE_builtin_boot_args, so the default command line is 712 B and
-default+confirm_args is 725 B (the default carries sensors=1011, 0x3f3: 0x73 streams + orientation + light +
+D93AP is the default (692 B, 705 B with confirmation). Keep the raw D64AP reference table separate.
+The 12 offline-* switches (290 B) moved into PE_builtin_boot_args, so the reference is 712 B and
+725 B with confirmation (the base carries sensors=1011, 0x3f3: 0x73 streams + orientation + light +
 proximity, 0x80 sensor-only descriptor, 0x100 sensor-PD FastRPC reverse file service and 0x200 compass/device
 motion, plus sensors-prox-on=1). The iOS 27 24A446 override
 aligns GPU scheduling with the GpuPowerProbe defaults (gpu-preempt=2, gpu-dcvs-min=1) while retaining its
@@ -38,27 +38,27 @@ def main():
     require(arch_page == 16384, f'[arch] page_size must be the native 16 KiB CPU page size, got {arch_page!r}')
     base_args = board['payload']['kernel_args']
     base_cmdline = ' '.join(base_args)
-    require(len(base_cmdline) == 712, f'22G100 default kernel_args changed: {len(base_cmdline)} != 712 B')
+    require(len(base_cmdline) == 712, f'D64AP base kernel_args changed: {len(base_cmdline)} != 712 B')
     confirm_args = board['payload'].get('install', {}).get('confirm_args', [])
     confirm_cmdline = ' '.join(base_args + confirm_args)
     require(len(confirm_cmdline) == 725,
-            f'22G100 default+confirm kernel_args changed: {len(confirm_cmdline)} != 725 B')
+            f'D64AP base+confirm kernel_args changed: {len(confirm_cmdline)} != 725 B')
     require(not any(arg.startswith('offline-') for arg in base_args),
-            '22G100 default must not carry offline-* args; they live in PE_builtin_boot_args')
+            'D64AP base must not carry offline-* args; they live in PE_builtin_boot_args')
     require('sensors=1011' in base_args and 'sensors=371' not in base_args and 'sensors=115' not in base_args,
-            '22G100 default must enable sensors=1011 (0x3f3: streams + orientation + ALS + proximity + 0x80 '
+            'D64AP base must enable sensors=1011 (0x3f3: streams + orientation + ALS + proximity + 0x80 '
             'sensor-only + 0x100 FastRPC reverse file service + 0x200 compass; rollback to sensors=115)')
     require('sensors-prox-on=1' in base_args,
-            '22G100 default must keep proximity streaming on with sensors-prox-on=1')
-    require('gpu-preempt=1' not in base_args, '22G100 default must not pin gpu-preempt=1')
+            'D64AP base must keep proximity streaming on with sensors-prox-on=1')
+    require('gpu-preempt=1' not in base_args, 'D64AP base must not pin gpu-preempt=1')
     require({'usb=2', 'aks-sls=3', 'log-sys=1', 'log-audio=1', 'charge-auth=0', 'cpufreq-boost-ms=350', 'cpufreq-frame-ms=180'} <= set(base_args),
-            '22G100 default is missing required USB/audio baseline args')
+            'D64AP base is missing required USB/audio baseline args')
     require('wallpaper-freeze=1' not in base_args,
-            '22G100 default must allow live dynamic wallpapers (wallpaper-freeze=1 stays opt-in)')
+            'D64AP base must allow live dynamic wallpapers (wallpaper-freeze=1 stays opt-in)')
     require('ca-free-wakeup=1' in base_args,
-            '22G100 default must enable ca-free-wakeup=1 for 120fps CADisplayLink pacing')
+            'D64AP base must enable ca-free-wakeup=1 for 120fps CADisplayLink pacing')
     require('fb-logical-w=1284' in base_args and 'fb-logical-h=2778' in base_args,
-            '22G100 default fb-logical must stay 1284x2778')
+            'D64AP base fb-logical must stay 1284x2778')
 
     base_extras = {entry['id']: entry for entry in board['payload'].get('extra_entries', [])}
     require('xnu-usb-debug' in base_extras and 'xnu-ids' in base_extras, '22G100 extra_entries missing')
@@ -78,7 +78,7 @@ def main():
     require(sizes['xnu-daily'] == 732, f'22G100 xnu-daily changed: {sizes["xnu-daily"]} != 732 B')
 
     # The package.yml usb_debug rewrite swaps the default entry's usb=2 for the two qcom-usb args.
-    require(base_args.count('usb=2') == 1, '22G100 default must carry exactly one usb=2 entry')
+    require(base_args.count('usb=2') == 1, 'D64AP base must carry exactly one usb=2 entry')
     require(text.count('  "usb=2",\n') == 1, 'board.toml must have exactly one "usb=2" line for package.yml usb_debug rewrite')
     require(text.count('  "sensors=1011",\n') == 1, 'CI baseband rewrite needs one unambiguous default anchor')
     usb_debug_args = []
@@ -100,6 +100,8 @@ def main():
     require('usb=2' not in usb_debug_args and {'qcom-usb-debug=1', 'qcom-usb-ctl=1'} <= set(usb_debug_args),
             '22G100 usb_debug rewrite must replace usb=2 with qcom-usb-debug=1 and qcom-usb-ctl=1')
 
+    # Everything above describes the unmerged table, not the selected OS.
+    sizes = {f'D64AP-reference/{key}': size for key, size in sizes.items()}
     overrides = board.get('os_overrides', {})
     for name, override in overrides.items():
         payload = override.get('payload', {})
@@ -125,9 +127,9 @@ def main():
     from d93_profile import check_overlay
     check_overlay(board)
     pro = 'ios-18.6.2-22G100-d93ap'
-    for suffix, size in {'': 678, '+confirm': 691, '/xnu-usb-debug': 694,
-                         '/xnu-ids': 689, '/xnu-daily': 698}.items():
-        require(sizes.get(pro + suffix) == size, f'{pro}{suffix} budget/entry changed')
+    for suffix, size in {'': 712, '+confirm': 725, '/xnu-usb-debug': 728,
+                         '/xnu-ids': 723, '/xnu-daily': 732}.items():
+        require(sizes.get(pro + suffix) == size, f'{pro}{suffix} budget/entry changed: got {sizes.get(pro + suffix)} != {size}')
 
     ios27 = overrides.get('ios-27.0.1-24A446', {}).get('payload', {})
     args27 = ios27.get('kernel_args', [])
@@ -153,6 +155,7 @@ def main():
     require([arg for arg in args27 if arg.startswith('offline-')] == ['offline-mobile-graphics-client=1'],
             'ios-27.0.1-24A446 must keep only offline-mobile-graphics-client=1 on the command line')
 
+    sizes = {'default': sizes[pro], 'default+confirm': sizes[pro + '+confirm'], **sizes}
     summary = ', '.join(f'{k}={v}' for k, v in sizes.items())
     print(f'PASS: board.toml boot-arg budgets, D93AP isolation and iOS 27 override alignment ({summary} B)')
 

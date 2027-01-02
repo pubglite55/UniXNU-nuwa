@@ -4,7 +4,7 @@
 
 // IPA v01 FILTER_INSTALLED_NOTIF_REQ. Only the WAN producer's committed
 // generation may be announced. The modem owns the rule identifiers.
-// rule_id_len == 0 is valid (clear rules); callers may pick a transaction id.
+// Per Qualcomm SM8550 dataipa ipa_qmi_service.c:1522, rule_id_len == 0 is valid (clear rules).
 static inline size_t marble_ipa_notify_txn(const struct MarbleFilterCache *cache,
                                            const volatile int32_t pub[12],
                                            uint16_t txn,

@@ -11,16 +11,18 @@ static inline unsigned marble_wan_header(unsigned i)
 }
 // Double-buffered 16 KiB WAN rule table banks in the AP DMA arena (128-byte aligned):
 //   bank 0: 0x0c000..0x0ffff (initial boot publication)
-//   bank 1: 0x14000..0x17fff (live atomic update ping-pong bank)
+//   bank 1: 0x14000..0x17fff (live atomic update ping-pong bank between MwTxBase+16KiB and MwRxBase)
 enum {
     MarbleWanBank0 = 0x0c000u,
     MarbleWanBank1 = 0x14000u,
     MarbleWanBankBytes = 0x4000u
 };
+
 static inline unsigned marble_wan_bank_offset(unsigned bank)
 {
     return (bank & 1u) ? MarbleWanBank1 : MarbleWanBank0;
 }
+
 static inline int marble_wan_commands_bank(uint64_t *arena, size_t bytes, unsigned bank,
                                            const unsigned used[4], struct MarbleIpaImmediate cmd[5])
 {
@@ -41,6 +43,7 @@ static inline int marble_wan_commands_bank(uint64_t *arena, size_t bytes, unsign
     }
     return 0;
 }
+
 static inline int marble_wan_commands(uint64_t *arena, size_t bytes,
                                       const unsigned used[4], struct MarbleIpaImmediate cmd[5])
 {

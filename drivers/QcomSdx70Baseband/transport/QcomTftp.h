@@ -22,6 +22,8 @@ extern "C" {
 #define QCOM_TFTP_TRANSFER_SLOTS     8u
 #define QCOM_TFTP_DEFAULT_BLKSIZE    512u
 #define QCOM_TFTP_MAX_BLKSIZE        4096u
+#define QCOM_TFTP_MAX_TIMEOUT        255u
+#define QCOM_TFTP_MAX_TIMEOUTMS      255000u
 
 enum {
     QCOM_TFTP_RRQ   = 1u,
@@ -30,6 +32,30 @@ enum {
     QCOM_TFTP_ACK   = 4u,
     QCOM_TFTP_ERROR = 5u,
     QCOM_TFTP_OACK  = 6u,
+};
+
+enum {
+    QCOM_TFTP_ERR_UNDEF    = 0u,
+    QCOM_TFTP_ERR_NOTFOUND = 1u,
+    QCOM_TFTP_ERR_ACCESS   = 2u,
+    QCOM_TFTP_ERR_NOSPC    = 3u,
+    QCOM_TFTP_ERR_BADOP    = 4u,
+    QCOM_TFTP_ERR_BADID    = 5u,
+    QCOM_TFTP_ERR_EXISTS   = 6u,
+    QCOM_TFTP_ERR_NOUSER   = 7u,
+    QCOM_TFTP_ERR_OPTNEG   = 8u,
+};
+
+enum {
+    QCOM_TFTP_OPT_BLKSIZE    = 1u << 0,
+    QCOM_TFTP_OPT_TSIZE      = 1u << 1,
+    QCOM_TFTP_OPT_TIMEOUT    = 1u << 2,
+    QCOM_TFTP_OPT_TIMEOUTMS  = 1u << 3,
+    QCOM_TFTP_OPT_RSIZE      = 1u << 4,
+    QCOM_TFTP_OPT_SEEK       = 1u << 5,
+    QCOM_TFTP_OPT_WSIZE      = 1u << 6,
+    QCOM_TFTP_OPT_WINDOWSIZE = 1u << 7,
+    QCOM_TFTP_OPT_UNLINK     = 1u << 8,
 };
 
 struct qcom_tftp_transfer {
@@ -50,7 +76,7 @@ struct qcom_tftp_state {
     void *send_ctx;
     struct qcom_tftp_transfer slots[QCOM_TFTP_TRANSFER_SLOTS];
     uint8_t pkt_buf[QCOM_TFTP_MAX_BLKSIZE + 8u];
-    uint32_t rrq_count, wrq_count, data_sent, errors;
+    uint32_t rrq_count, wrq_count, unlink_count, data_sent, errors, opt_mask;
 };
 
 void qcom_tftp_init(struct qcom_tftp_state *st, const struct qcom_sdx70_tftp_ops *ops,

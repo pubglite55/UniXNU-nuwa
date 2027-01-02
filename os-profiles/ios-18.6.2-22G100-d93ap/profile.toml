@@ -34,9 +34,12 @@ fetch = ["KernelCache", "DeviceTree", "StaticTrustCache", "Cryptex1,SystemTrustC
 [kernel.prelink]
 tool = "kits/XnuPrelink/emit_prelink.py"
 kernel = "build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/mach.development.bcm2837.unstripped.noctf"
-# arm64e MH_FILESET, 295 entries, 68419584 bytes. No D64 or D94 initializer address.
+# arm64e MH_FILESET, 295 entries, 68419584 bytes.
 kernelcache_sha256 = "f9be85ea9e2e6d802e767067037b1504e15460aa0d0b777b932559f0be7c59fa"
-# Require the actual D93AP fileset: no D64AP initializer address or missing-root fallback.
+slide = "-0x1000000"
+# Verified D93AP AMFI early security init (28 B, exact SHA-256 parity with 22G100; callee 372/372 masked insns identical).
+early_security_init = "com.apple.driver.AppleMobileFileIntegrity=0xfffffff0094b6abc"
+# Require the actual D93AP fileset with zero missing roots or stubs.
 extra_args = ["--fileset-reference", "build/xnu/fileset-reference/mach.release.bcm2837.unstripped.noctf"]
 # IOHIDFamily is present; IOHIDEventDriver is not an independent D93AP fileset entry.
 roots = [
@@ -98,9 +101,14 @@ osenvironment = "main"
 crypto-hash-method = "sha2-384"
 
 [adt.chosen.u32]
-# Manifest values; the raw DT is not a live /chosen snapshot.
+# Manifest values and iOS 18.6.2 runtime security-mode flags.
 board-id = 12
 security-domain = 1
+certificate-production-status = 0
+effective-production-status-ap = 0
+certificate-security-mode = 1
+effective-security-mode-sep = 1
+amfi-only-platform-code = 1
 
 [adt.product.string]
 product-name = "iPhone 16 Pro"
@@ -175,11 +183,19 @@ git = "https://github.com/apple-oss-distributions/libpthread.git"
 ref = "libpthread-536"
 commit = "1ebf56b3a702df53213c2996e5e128a535d2577e"
 
-# Component names only, matching BuildIdentities[0]. No disk was processed.
+# Verified by Bitrise #40 macOS read-only AEA extraction, check-d93-root.py, and VerifiedRoot C verifier.
 [userdata]
 windows = [{ name = "OS", component = "OS" }, { name = "SystemOS", component = "Cryptex1,SystemOS" }]
 
-# No [root] or root_match_volume_uuid until both raw windows are independently measured.
+[root]
+os_volume_uuid = "8BDA1B7A-F665-458E-96FD-E1914AD304D2"
+os_image_sha256 = "d195d4bdf17db4db51cadfa62fbad05ae8039288b337ef5d3f0ed6e5e30de10b"
+systemos_volume_uuid = "F6484D3D-765B-4F68-95A6-D3EBB41FC775"
+systemos_image_sha256 = "158962670a8c1cb0e0b153dbb655aa7b5a42c76b5f7dc80d136534845fbb269c"
+
+[payload.adt]
+root_match_volume_uuid = "8BDA1B7A-F665-458E-96FD-E1914AD304D2"
+
 # Archive metadata from the manifest, NOT full AEA-file checksums or raw volume pins.
 [donor]
 # Published IPSW identity: https://api.ipsw.me/v4/ipsw/iPhone17,1/22G100

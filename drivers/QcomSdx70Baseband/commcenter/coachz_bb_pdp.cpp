@@ -389,6 +389,7 @@ static IOReturn bb_pdp_block(uint32_t unit, uint32_t blocked)
    * embedded bearer withdraws its own link on loss or teardown. */
   if(unit==0&&bb_embedded_selected())return kIOReturnSuccess;
   IOLockLock(bb_pdp_lock); bb_pdp_ifaces[unit].blocked = !!blocked; IOLockUnlock(bb_pdp_lock);
+  if (!blocked) xigua_baseband_tx_kick();
   return kIOReturnSuccess;
 }
 static void bb_pdp_report(unsigned second)

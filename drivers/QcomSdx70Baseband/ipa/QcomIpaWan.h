@@ -37,9 +37,19 @@ static_assert(MwTxBase + MwTxCount * MwTxStride <= 0x14000 &&
 
 struct MwRegister { unsigned offset, value; };
 
+/* Official SM8550 dataipa (ipa_dp.c:5717-5728, ipahal_reg.c:680-697,
+ * dump/ipa5.5/ipa_hwio.h:9649-9668): APPS_WAN_PROD (ep 2) sets ENDP_STATUS_n (+0x40 = 64;
+ * RMSK=0x3ff, ATTR=0x3 RW, bits 31:10 RO=0) to STATUS_EN=1, STATUS_ENDP=22 (Q6_WAN_CONS),
+ * STATUS_PKT_SUPPRESS=1 (0x22d) — exact readback 0x22d — so exception packets route to Q6
+ * instead of unstarted ep 16 while normal filtered UL traffic suppresses status headers. */
 static const struct MwRegister mwProducer[] = {
     {8,0},{12,0},{16,0x44},{20,1},{32,0},{36,0},{52,0},{56,0},{60,4},{64,QCOM_IPA_V55_WAN_TX_STATUS}
 };
+/* Official SM8550 dataipa [IPA_5_5][IPA_CLIENT_APPS_WAN_CONS] (ipa_utils.c:5308-5314,
+ * 8310-8314, 8566-8579; ipahal_reg.c:2011-2065, 5176-5178; dump/ipa5.5/ipa_hwio.h:9820-9848)
+ * assigns ep 24 (ch 1) to IPA_v5_5_GROUP_DL = 1 (ENDP_INIT_RSRC_GRP at +0x38 = 56) and
+ * TX_SEL = IPA_TX_INSTANCE_DL = 1 (IPA_ENDP_INIT_PROD_CFG_n at +0x6c = 108; RMSK=0xfffffff7,
+ * ATTR=0x3 RW, bit 3 reserved RO=0, all other bits RW -> exact readback 0x1). */
 static const struct MwRegister mwConsumer[] = {
     {8,0},{16,0x2800c4},{20,0xb},{24,0xff000000},{36,0},{44,0},{56,1},{64,0},
     {QCOM_IPA_ENDP_INIT_PROD_CFG,QCOM_IPA_V55_TX_INSTANCE_DL}
@@ -57,7 +67,7 @@ static const struct MwRegister mwHolb[] = {
 };
 
 /* Compile-time register write counts matching mwOpen() -> mwProgram() so
- * MarbleWdsOwner.inc::marbleTransport() can never drift from the tables. */
+ * MarbleWdsOwner.inc::marbleTransport() can never drift from mwProducer/mwConsumer/mwHolb. */
 #define QCOM_IPA_WAN_BASE_REG_COUNT \
     ((unsigned)(sizeof(mwProducer) / sizeof(*mwProducer)) + \
      (unsigned)(sizeof(mwConsumer) / sizeof(*mwConsumer)))

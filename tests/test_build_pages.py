@@ -100,9 +100,9 @@ class BuildPages(unittest.TestCase):
             self.assertEqual(cmd[3:], ['--xnu', str(self.built / self.checkout), '--cc', 'clang'])
         return subprocess.CompletedProcess(cmd, int(script in self.fail))
 
-    def verify(self, success=False):
+    def verify(self, success=False, profile=gate.PROFILE):
         with patch.object(subprocess, 'run', self.fake_checker), patch.object(gate, 'host_compiler', return_value=('clang', 'synthetic')):
-            result = gate.check_build(self.built, 16384, 'clang')
+            result = gate.check_build(self.built, 16384, 'clang', profile)
         self.assertEqual(result, json.loads((self.evidence / 'summary.json').read_bytes()))
         self.assertIs(result['ok'], success, result)
         self.assertIsNone(result['runtime_cpu_page'])
@@ -182,6 +182,51 @@ class BuildPages(unittest.TestCase):
     def test_d93_is_not_a_candidate(self):
         write(self.manifest, {**gate.document(self.manifest), 'os_profile': gate.PROFILE + '-d93ap'})
         self.verify()
+
+    def d93_inputs(self):
+        import tomllib
+        write(self.manifest, {**gate.document(self.manifest), 'os_profile': gate.D93})
+        spec = gate.SCRIPTS.parent / 'os-profiles' / gate.D93 / 'profile.toml'
+        pin = tomllib.loads(spec.read_text(encoding='utf-8'))['kernel']['prelink']['kernelcache_sha256']
+        inputs = {'scripts/' + path.name: gate.sha256(path) for path in gate.SCRIPTS.glob('*-22G100-d93ap.json')}
+        gpu = gate.SCRIPTS / 'data/ioaccelerator-base-abi-22G100-d93ap.json'
+        write(self.built / 'tree/build/adreno740-accelerator/build-report.json',
+              dict(original_abi_sha256=gate.sha256(gpu)))
+        return write(self.built / 'tree/build/native-legacy-display/build-report.json',
+                     dict(os_profile=gate.D93, kernelcache_sha256=pin, source_sha256=inputs))
+
+    def test_explicit_d93(self):
+        self.d93_inputs()
+        self.assertEqual(self.verify(True, gate.D93)['os_profile'], gate.D93)
+
+    def test_relabelled_d64_archive(self):
+        path = self.d93_inputs()
+        write(path, dict(os_profile=gate.D93, kernelcache_sha256='0' * 64))
+        self.assertIn('donor: wrong display archive profile or donor', self.verify(profile=gate.D93)['errors'])
+
+    def test_d93_rejects_mixed_gpu(self):
+        self.d93_inputs()
+        write(self.built / 'tree/build/adreno740-accelerator/build-report.json', dict(original_abi_sha256='0' * 64))
+        self.assertIn('donor: wrong GPU archive donor', self.verify(profile=gate.D93)['errors'])
+
+    def test_d93_requires_both_usb_inputs(self):
+        path = self.d93_inputs()
+        report = gate.document(path)
+        del report['source_sha256']['scripts/usb-xhci-22G100-d93ap.json']
+        write(path, report)
+        self.assertIn('donor: usb-xhci: missing or mismatched D93AP archive input',
+                      self.verify(profile=gate.D93)['errors'])
+
+    def test_explicit_d93_needs_d93_manifest(self):
+        self.d93_inputs()
+        write(self.manifest, {**gate.document(self.manifest), 'os_profile': gate.PROFILE})
+        self.assertIn('package: wrong device, profile or defconfig', self.verify(profile=gate.D93)['errors'])
+
+    def test_d93_no_4k_or_unknown_profile(self):
+        for size, profile in ((4096, gate.D93), (16384, 'ios18')):
+            with self.subTest(profile=profile), self.assertRaises(gate.InvalidEvidence):
+                gate.check_build(self.built, size, 'clang', profile)
+        self.assertFalse(self.evidence.exists())
 
     def test_cust_image_changed(self):
         write(self.built / gate.IMAGES['cust'], 'corrupt')
@@ -265,7 +310,7 @@ class CI(unittest.TestCase):
         for name in ('bitrise.yml', '.github/workflows/package.yml'):
             text = (DEVICE / name).read_text(encoding='utf-8')
             gate_at = text.index('scripts/check-build-pages.py --built')
-            self.assertLess(text.index('D93AP: host preflight only'), text.index('D64: refuse stale output'))
+            self.assertLess(text.index('D64AP is retired'), text.index('refuse stale output'))
             self.assertLess(text.rindex('scripts/build-cust-image.py --payload'), gate_at)
             self.assertEqual(text.count('scripts/check-build-pages.py'), 1)
             if name == 'bitrise.yml':
@@ -335,10 +380,10 @@ if ! command -v shasum >/dev/null; then shasum() { shift 2; sha256sum "$@"; }; f
                         patch.object(subprocess, 'run') as run, patch('builtins.print'):
                     exec(compile(code, 'bitrise-key-derivation', 'exec'), {})
                 return {call.args[0][3]: call.args[0][5] for call in run.call_args_list}
-            first, second = keys(gate.PROFILE, 'run-a'), keys(gate.PROFILE, 'run-b')
+            first, second = keys(gate.D93, 'run-a'), keys(gate.D93, 'run-b')
             self.assertEqual(set(first), {'NUWA_FILESET_CACHE_KEY', 'NUWA_UEFI_CACHE_KEY', 'NUWA_RUNTIME_CACHE_KEY'})
             self.assertEqual(len(set(first.values()) | set(second.values())), 6)
-            self.assertTrue(all(v.startswith('nuwa-d64-cold-') for v in first.values()))
+            self.assertTrue(all(v.startswith('nuwa-ios18-cold-') for v in first.values()))
             self.assertEqual(keys(self.D94, 'a'), keys(self.D94, 'b'))
             self.assertTrue(keys(self.D94, 'a')['NUWA_FILESET_CACHE_KEY'].startswith('fileset-ref-v1-'))
 
@@ -350,11 +395,11 @@ if ! command -v shasum >/dev/null; then shasum() { shift 2; sha256sum "$@"; }; f
             with self.subTest(rel=rel), tempfile.TemporaryDirectory() as td:
                 root = Path(td)
                 (root / 'device').mkdir()
-                built = root / 'UniXNU/out/nuwa' / gate.PROFILE / 'nuwa_ios18'
+                built = root / 'UniXNU/out/nuwa' / gate.D93 / 'nuwa_ios18'
                 seed = write(built / 'runtime/data.dbr', 'fixture')
                 if rel:
                     (root / 'uefi-nuwa/Build' if rel == 'uefi' else built / rel).mkdir(parents=True)
-                code = f'OS_PROFILE={gate.PROFILE}\nDEFCONFIG_STEM=nuwa_ios18\ncd device\n' + fragment
+                code = f'OS_PROFILE={gate.D93}\nDEFCONFIG_STEM=nuwa_ios18\ncd device\n' + fragment
                 proc = self.shell(root, code)
                 self.assertEqual(proc.returncode, int(bool(rel)), proc.stderr)
                 self.assertEqual(seed.read_text(), 'fixture')
@@ -363,7 +408,7 @@ if ! command -v shasum >/dev/null; then shasum() { shift 2; sha256sum "$@"; }; f
         # The subprocess doubles only the gate's output contract; BuildPages
         # above independently exercises its implementation and failures.
         fixture = '''import json, pathlib, sys
-assert sys.argv[1] == '--built' and sys.argv[3:] == ['--expect','16384','--cc','clang']
+assert sys.argv[1] == '--built' and sys.argv[3:] == ['--profile','ios-18.6.2-22G100-d93ap','--expect','16384','--cc','clang']
 built = pathlib.Path(sys.argv[2])
 mode = pathlib.Path('mode').read_text()
 with pathlib.Path('calls').open('a') as stream: stream.write('x')
@@ -384,7 +429,7 @@ sys.exit(9 if mode == 'error' else 0)
         for mode, status, publish in cases:
             with self.subTest(mode=mode, status=status), tempfile.TemporaryDirectory() as td:
                 root = Path(td)
-                profile, stem = (self.D94, 'nuwa_ios27') if mode == 'D94' else (gate.PROFILE, 'nuwa_ios18')
+                profile, stem = (self.D94, 'nuwa_ios27') if mode == 'D94' else (gate.D93, 'nuwa_ios18')
                 built = root / 'UniXNU/out/nuwa' / profile / stem
                 write(root / 'device/scripts/check-build-pages.py', fixture)
                 write(root / 'device/mode', mode)

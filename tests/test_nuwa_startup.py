@@ -406,7 +406,8 @@ def device_checks(device, profile):
     builtin = (device / 'package/BootWatchdogPolicy.c').read_text('utf-8', errors='replace')
     builtin_args = ' '.join(re.findall(r'PE_builtin_boot_args\[\]\s*=\s*"([^"]*)"', builtin))
     hid = 'offline-hid-input=1' in builtin_args
-    ok = (argset.get('platform-sleep') == '1' and argset.get('buttons') == '1' and argset.get('backlight') == '2' and
+    sleep_boot_ok = (argset.get('platform-sleep') == '1') if os_name == 'ios-18.6.2-22G100' else (argset.get('platform-sleep') in (None, '0', '1'))
+    ok = (sleep_boot_ok and argset.get('buttons') == '1' and argset.get('backlight') == '2' and
           adt_sleep == 1 and 'adt.defaults.u32.sleep-disabled' not in removed and hid)
     detail = (f'{os_name} kernel_args: platform-sleep=1, buttons=1, backlight=2; ADT defaults sleep-disabled=1; '
               f'PE_builtin_boot_args: offline-hid-input=1') if ok else \

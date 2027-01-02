@@ -50,9 +50,20 @@ struct qcom_apps_smmu_domain {
 int qcom_apps_smmu_bank_denied(unsigned bank, unsigned banks,
                                const unsigned *deny, unsigned deny_count);
 
+struct qcom_apps_smmu_sid_info {
+    int32_t slot;      /* First matching SMR index, -1 if none */
+    uint32_t smr;      /* Raw SMR value of first match */
+    uint32_t s2cr;     /* Raw S2CR value of first match */
+    uint32_t matches;  /* Total valid SMR entries overlapping target_sid */
+};
+
 int qcom_apps_smmu_pick(const struct qcom_apps_smmu_io *io,
                         const uint16_t *sids, const uint16_t *masks, unsigned count,
                         struct qcom_apps_smmu_domain *d);
+/* Read-only scan of apps_smmu SMR/S2CR tables for entries matching target_sid. */
+int qcom_apps_smmu_find_sid(const struct qcom_apps_smmu_io *io,
+                            uint16_t target_sid,
+                            struct qcom_apps_smmu_sid_info *out);
 int qcom_apps_smmu_route(const struct qcom_apps_smmu_io *io,
                          struct qcom_apps_smmu_domain *d);
 void qcom_apps_smmu_unroute(const struct qcom_apps_smmu_io *io,

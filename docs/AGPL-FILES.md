@@ -19,7 +19,7 @@ and to everyone whose work this port builds on, including the BC1.2 CDP
 work in wh1stl3/UniXNU-nuwa that `package/NuwaUsbHotplugCore.h` was
 ported from (attribution retained in that file's header).
 
-## Files (280)
+## Files (290)
 
 - `.github/CODEOWNERS`
 - `.github/ISSUE_TEMPLATE/bug_report.yml`
@@ -73,6 +73,7 @@ ported from (attribution retained in that file's header).
 - `docs/system/ios27-override-history.md`
 - `docs/system/sandbox-security-compat.md`
 - `local.toml.example`
+- `os-profiles/ios-18.6.2-22G100-d93ap/abi/original-classes.json`
 - `os-profiles/ios-18.6.2-22G100-d93ap/configs/ios.config`
 - `os-profiles/ios-18.6.2-22G100-d93ap/patches/xnu/series`
 - `os-profiles/ios-18.6.2-22G100-d93ap/profile.toml`
@@ -210,6 +211,7 @@ ported from (attribution retained in that file's header).
 - `scripts/check-board-overrides.py`
 - `scripts/check-build-pages.py`
 - `scripts/check-country-locale.py`
+- `scripts/check-d93-abi.py`
 - `scripts/check-d93-interfaces.py`
 - `scripts/check-d93-root.py`
 - `scripts/check-d93-xnu.py`
@@ -242,22 +244,30 @@ ported from (attribution retained in that file's header).
 - `scripts/d93_profile.py`
 - `scripts/d93_samples.py`
 - `scripts/data/bluetooth-22G100-sites.json`
+- `scripts/data/ioaccelerator-base-abi-22G100-d93ap.json`
 - `scripts/data/ioaccelerator-base-abi-22G100.json`
 - `scripts/data/ioaccelerator-base-abi-24A446.json`
 - `scripts/extract-fp-engines.py`
 - `scripts/extract-ios18-abi.py`
 - `scripts/fileset-22G100-d64ap-symbols.json`
+- `scripts/fileset-22G100-d93ap-symbols.json`
 - `scripts/fileset-24A446-d94ap-symbols.json`
 - `scripts/hid-device-22G100-d64ap.json`
+- `scripts/hid-device-22G100-d93ap.json`
 - `scripts/hid-device-24A446-d94ap.json`
 - `scripts/hid-event-22G100-d64ap.json`
+- `scripts/hid-event-22G100-d93ap.json`
 - `scripts/jb-bootstrap-deploy.py`
 - `scripts/kernel_fat.py`
 - `scripts/kernel_pages.py`
 - `scripts/legacy-display-22G100-d64ap.json`
+- `scripts/legacy-display-22G100-d93ap.json`
 - `scripts/legacy-display-24A446-d94ap.json`
 - `scripts/native_ios18_bt.py`
 - `scripts/nuwa-asset-crypt.py`
+- `scripts/nuwa_abi.py`
+- `scripts/policies/ios-18.6.2-22G100-d93ap/OS/verification.json`
+- `scripts/policies/ios-18.6.2-22G100-d93ap/SystemOS/verification.json`
 - `scripts/policies/ios-18.6.2-22G100/OS/verification.json`
 - `scripts/policies/ios-18.6.2-22G100/SystemOS/verification.json`
 - `scripts/policies/ios-27.0.1-24A446/OS/verification.json`
@@ -270,8 +280,11 @@ ported from (attribution retained in that file's header).
 - `scripts/test-native-ios18-bt.py`
 - `scripts/test_check_d93_interfaces.py`
 - `scripts/test_check_d93_root.py`
+- `scripts/test_d93_abi.py`
 - `scripts/test_d93_profile.py`
+- `scripts/usb-xdci-22G100-d93ap.json`
 - `scripts/usb-xdci-22G100.json`
+- `scripts/usb-xhci-22G100-d93ap.json`
 - `scripts/usb-xhci-22G100.json`
 - `scripts/xnu_pages.py`
 - `tests/nuwa_adaptive_frame.cpp`

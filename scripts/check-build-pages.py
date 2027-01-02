@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 pubglite55
-"""Collect D64AP/22G100 build evidence in a NEW logs/page-evidence/ directory.
+"""Collect profile-specific 22G100 build evidence in a NEW logs/page-evidence/ directory.
 
 Run once on the macOS builder, after packaging. Only real generated files and
 Mach-O measurements qualify; there is no fallback to config, logs or cache hits.
@@ -17,7 +17,9 @@ import sys
 
 
 SCRIPTS = Path(__file__).resolve().parent
-PROFILE = 'ios-18.6.2-22G100'
+PROFILE = 'ios-18.6.2-22G100'  # Historical reports only; never infer the donor from the manifest.
+D93 = PROFILE + '-d93ap'
+PROFILES = (PROFILE, D93)
 MODE = 'CONFIG_XNU_ARM64_16K_PAGES'
 STACK = {'DEVELOPMENT': 32768, 'RELEASE': 16384}
 IMAGES = {'kernel': 'kernel/kernel.macho', 'boot': 'boot/boot.img',
@@ -123,10 +125,11 @@ def prelink(built):
     return dict(unresolved=int(counts[-1][0]), stubbed=int(counts[-1][1]))
 
 
-def package(built):
+def package(built, profile=PROFILE):
+    require(profile in PROFILES, 'unsupported profile')
     manifest = document(built / 'package.manifest.json')
     require((manifest['device'], manifest['os_profile'], manifest['configuration']) ==
-            ('nuwa', PROFILE, 'nuwa_ios18_defconfig'), 'wrong device, profile or defconfig')
+            ('nuwa', profile, 'nuwa_ios18_defconfig'), 'wrong device, profile or defconfig')
     hashes = {}
     for name, relative in IMAGES.items():
         path = built / relative
@@ -135,6 +138,25 @@ def package(built):
         hashes[name] = sha256(path)
         require(hashes[name] == record['sha256'], f'{name}: manifest digest mismatch')
     return hashes
+
+
+def check_d93_archive(built):
+    # Both donors use the same build number, defconfig and XNU revision.
+    # A renamed D64 manifest must not be enough to certify a D93 build.
+    import tomllib
+    spec = SCRIPTS.parent / 'os-profiles' / D93 / 'profile.toml'
+    pin = tomllib.loads(spec.read_text(encoding='utf-8'))['kernel']['prelink']['kernelcache_sha256']
+    report = document(built / 'tree/build/native-legacy-display/build-report.json')
+    require((report.get('os_profile'), report.get('kernelcache_sha256')) == (D93, pin),
+            'wrong display archive profile or donor')
+    inputs = report['source_sha256']
+    for stem in ('legacy-display', 'hid-device', 'hid-event', 'usb-xdci', 'usb-xhci'):
+        filename = f'{stem}-22G100-d93ap.json'
+        require(inputs.get('scripts/' + filename) == sha256(SCRIPTS / filename),
+                f'{stem}: missing or mismatched D93AP archive input')
+    gpu = document(built / 'tree/build/adreno740-accelerator/build-report.json')
+    require(gpu.get('original_abi_sha256') == sha256(SCRIPTS / 'data/ioaccelerator-base-abi-22G100-d93ap.json'),
+            'wrong GPU archive donor')
 
 
 def inspect_images(built, expected, evidence_dir, result):
@@ -201,10 +223,12 @@ def host_compiler(cc):
     return cc, Path(cc).name
 
 
-def check_build(built, expected, cc):
+def check_build(built, expected, cc, profile=PROFILE):
+    require(profile in PROFILES, 'unsupported profile')
+    require(profile != D93 or expected == 16384, 'D93AP requires 16 KiB CPU pages')
     evidence = built / 'logs/page-evidence'
     evidence.mkdir(parents=True, exist_ok=False)
-    result = dict(ok=False, expected_cpu_page=expected, requested_cpu_page=None,
+    result = dict(ok=False, os_profile=profile, expected_cpu_page=expected, requested_cpu_page=None,
                   compiled_cpu_page=None, binary_cpu_page=None, runtime_cpu_page=None,
                   runtime_user_page=None, errors=[])
 
@@ -259,7 +283,9 @@ def check_build(built, expected, cc):
             and dev_values['PGSHIFT'] == rel_values['PGSHIFT'] == dev_values['PGBYTES'].bit_length() - 1):
         result['compiled_cpu_page'] = dev_values['PGBYTES']
     result['prelink'] = collect('prelink', prelink, built)
-    result['image_sha256'] = collect('package', package, built)
+    result['image_sha256'] = collect('package', package, built, profile)
+    if profile == D93:
+        collect('donor', check_d93_archive, built)
     collect('binary', inspect_images, built, expected, evidence, result)
     source = collect('XNU checkout', source_checkout, built)
     compiler = collect('host compiler', host_compiler, cc)
@@ -285,9 +311,13 @@ def main():
     parser.add_argument('--built', required=True, type=Path, help='fresh out/nuwa/<profile>/<defconfig stem>')
     parser.add_argument('--expect', required=True, type=int, choices=(4096, 16384))
     parser.add_argument('--cc', default='clang')
+    parser.add_argument('--profile', choices=PROFILES, default=PROFILE,
+                        help='expected donor, required explicitly for D93AP; default: historical D64AP')
     args = parser.parse_args()
     try:
-        result = check_build(args.built.resolve(strict=True), args.expect, args.cc)
+        result = check_build(args.built.resolve(strict=True), args.expect, args.cc, args.profile)
+    except InvalidEvidence as exc:
+        parser.error(str(exc))
     except OSError as exc:
         parser.error(f'expected fresh output and writable logs/page-evidence: {type(exc).__name__}')
     print(json.dumps(result, indent=2))

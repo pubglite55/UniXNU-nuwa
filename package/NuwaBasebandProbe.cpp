@@ -386,6 +386,23 @@ int tftpWrite(void *, const char *relPath, uint32_t offset, const void *src, uin
     return rc;
 }
 
+int tftpUnlink(void *, const char *relPath) {
+    // RAM-only overlay delete: never touch raw UFS modem partitions.
+    if (!relPath || !relPath[0] || !gFatLock) return -EINVAL;
+    IOLockLock(gFatLock);
+    int rc = -ENOENT;
+    if (TftpOverlaySlot *ov = findTftpOverlayLocked(relPath)) {
+        if (ov->data && ov->capacity) IOFreeData(ov->data, ov->capacity);
+        ov->data = nullptr;
+        ov->size = 0;
+        ov->capacity = 0;
+        ov->name[0] = '\0';
+        rc = 0;
+    }
+    IOLockUnlock(gFatLock);
+    return rc;
+}
+
 int fwReadFile(void *, const char *name, void *dst, size_t maxBytes, size_t *outBytes) {
     if (!name || !dst || !outBytes || !gFatLock) return -EINVAL;
     *outBytes = 0;
@@ -511,6 +528,7 @@ void modemThread(void *, wait_result_t) {
     cfg.tftp.stat_file = tftpStat;
     cfg.tftp.read_file = tftpRead;
     cfg.tftp.write_file = tftpWrite;
+    cfg.tftp.unlink_file = tftpUnlink;
 
     cfg.fw.read_file = fwReadFile;
     cfg.fw.stat_file = fwStatFile;

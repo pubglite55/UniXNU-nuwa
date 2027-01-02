@@ -58,6 +58,10 @@ IOS_FIXTURES = {
         {'setDisplayDevice': 183, 'setDigitalOutMode': 185, 'setColorRemapMode': 206,
          'getColorRemapMode': 207, 'protectionBits': 254},
         '0xfffffff009d28d4c'),
+    'legacy-display-22G100-d93ap.json': (
+        {'setDisplayDevice': 183, 'setDigitalOutMode': 185, 'setColorRemapMode': 206,
+         'getColorRemapMode': 207, 'protectionBits': 254},
+        '0xfffffff00a29a50c'),
     'legacy-display-24A446.json': (
         {'setDisplayDevice': 185, 'setDigitalOutMode': 187, 'setColorRemapMode': 208,
          'getColorRemapMode': 209, 'protectionBits': 263},

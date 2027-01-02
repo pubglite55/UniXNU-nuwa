@@ -34,7 +34,7 @@
 
 ## 3. 启动参数与默认行为
 
-- 默认随 `22G100` 构建全部启用；启动菜单提供 `xnu-ids`（加 `nuwa-ids=0`）作为隔离 `com.apple.identityservicesd` 的独立排错项。
+- 仅历史 D64AP `22G100` 配置默认全部启用，不代表 D93AP 已验证；启动菜单提供 `xnu-ids`（加 `nuwa-ids=0`）作为隔离 `com.apple.identityservicesd` 的独立排错项。
 - `BootWatchdogPolicy.c` 保持 `com.apple.mobileassetd` 与 `com.apple.duetexpertd` 启用（前者保障系统 App 清单，后者避免 PosterBoard `Nil gallery`）；`com.apple.fairplayd.A2` / `H2` 与 `com.apple.passd` 在 `lite=1` 下禁用以防无限崩溃循环。
 
 ---

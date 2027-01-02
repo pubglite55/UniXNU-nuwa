@@ -214,7 +214,7 @@ def main():
     raw14 = p0014.read_bytes()
     require(b'\r\n' not in raw14, '0014-nuwa-ios18-native-metal.patch contains CRLF')
     text14 = raw14.decode('utf-8')
-    for needle in ('os_abi = ["ios-18.6.2-22G100", "ipados-27.0.1-24A446"',
+    for needle in ('os_abi = ["ios-18.6.2-22G100", "ios-18.6.2-22G100-d93ap", "ipados-27.0.1-24A446"',
                    '677cdbbbf86035ee912ffb716b95d8339c5664fe', "'ios18'", 'build-native-metal-plugin.py',
                    'resolve_gpu_backend', 'build_native_plugin', '/System/Library/Frameworks/IOKit.framework/IOKit',
                    'pack_air_mtlb', 'generate_scanout_mtlb_header', 'NUWA_HAS_SCANOUT_MTLB'):
@@ -267,6 +267,8 @@ def main():
         require(forbidden not in added_no_comments, f'0002 NuwaIos18Compat.mm must not contain {forbidden} (release audit)')
     for needle in (
         '0xe6, 0x2e, 0x07, 0x9c',
+        '0x62, 0xa1, 0xb0, 0x03',
+        '0x184772a7c',
         'strstr(name, "Poster") != nullptr',
         'operatingSystemVersion.majorVersion == 18',
         'nuwaInstallIos18PixelFormatCompat();',

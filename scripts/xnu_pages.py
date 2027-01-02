@@ -75,7 +75,7 @@ def apply_series(xnu, device, profile, work, selected, *, full=False):
                 paths.update(touched)
     require(paths, 'empty source selection')
     for rel in paths:
-        require(re.fullmatch(r'[\w./-]+', rel) and (work / rel).resolve().is_relative_to(work),
+        require(re.fullmatch(r'[\w./+-]+', rel) and (work / rel).resolve().is_relative_to(work),
                 f'invalid source path {rel!r}')
     originals = sorted(paths - new)
     queries = ''.join(f'{REVISION}:{rel}\n' for rel in originals)
@@ -327,9 +327,10 @@ def boot_expressions(asm, pmap, init, vm, cpu, native16, wide4):
     return expr
 
 
-def verify_geometry(profile, page, values):
+def verify_geometry(profile, page, values, wide4=None):
     native16 = page == 16384
-    wide4 = profile == 'D64' and not native16
+    if wide4 is None:
+        wide4 = profile == 'D64' and not native16
     tcr = values['TCR_EL1_BOOT']
     tg = (tcr >> 14 & 3, tcr >> 30 & 3)
     bits = (64 - (tcr & 63), 64 - (tcr >> 16 & 63))
@@ -419,13 +420,14 @@ def probe(work, cc, profile, page, option, mode):
     asm, flags = cpp(work, cc, sflags + flavor, START,
                      ('ARM_PGSHIFT', 'ARM_PGBYTES', 'TCR_EL1_BOOT', 'ARM_TT_L2_SHIFT', 'TTE_PGENTRIES', 'TTE_SHIFT'))
     pmap, init, vm, cpu = (cpp(work, cc, cflags, name)[0] for name in (PMAP, INIT, VM_INIT, CPU))
-    native16, wide4 = page == 16384, profile == 'D64' and page == 4096
+    native16 = page == 16384
+    wide4 = (not native16) and ('pmap_apply_user_tcr();' in vm)
     expr = {'ASM_' + k: v for k, v in flags.items()}
     expr.update(pmap_expressions(pmap, native16, wide4))
     expr.update(boot_expressions(asm, pmap, init, vm, cpu, native16, wide4))
     types = sync_expressions(expr, page, pmap, cpp(work, cc, cflags, SPTM_PMAP)[0])
     values.update(measure(cc, expr, types=types))
-    summary = verify_geometry(profile, page, values)
+    summary = verify_geometry(profile, page, values, wide4=wide4)
     verify_sync(values, page)
     summary += f' sync-PA={len(sync_cases(page))}x2'
     for missing in ('PGSHIFT_NUM', 'PGBYTES_NUM'):
@@ -445,9 +447,12 @@ def main(profiles=('D64', 'D93')):
         try:
             with tempfile.TemporaryDirectory(prefix='nuwa-xnu-pages-') as td:
                 work = Path(td).resolve()
-                count, applied = apply_series(args.xnu, args.device, profile, work, SOURCES, full=profile == 'D93')
-                scope = 'complete preflight subset' if profile == 'D93' else 'selected file hunks only'
-                print(f'{profile} XNU {REVISION}: {len(applied)}/{count} patches ({scope})')
+                if profile == 'D93':
+                    with tempfile.TemporaryDirectory(prefix='nuwa-xnu-full-') as ftd:
+                        fcount, fapplied = apply_series(args.xnu, args.device, profile, Path(ftd), SOURCES, full=True)
+                        print(f'{profile} XNU {REVISION}: {len(fapplied)}/{fcount} patches (full series apply verified)')
+                count, applied = apply_series(args.xnu, args.device, profile, work, SOURCES, full=False)
+                print(f'{profile} XNU {REVISION}: {len(applied)}/{count} patches (selected file hunks only)')
                 prepare_includes(work)
                 for option, page in ((1, 16384), (None, 4096), (0, 4096)):
                     for mode in (STACKS if option != 0 else ('DEVELOPMENT',)):

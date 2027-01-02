@@ -16,9 +16,15 @@
 #include <IOKit/IOLocks.h>
 #include <IOKit/IOMemoryDescriptor.h>
 #include <IOKit/IODeviceTreeSupport.h>
+#include <libkern/c++/OSArray.h>
 #include <libkern/c++/OSData.h>
+#include <libkern/c++/OSDictionary.h>
+#include <libkern/c++/OSNumber.h>
+#include <libkern/c++/OSString.h>
 #include <kern/thread_call.h>
 #include <kern/clock.h>
+
+#include "QcomSdx70Diag.h"
 
 #include "coachz_bb_qmux.h"
 #include "MarbleHostFrames.h"
@@ -40,6 +46,7 @@ extern "C" { volatile uint32_t native_xigua_frames[12],native_xigua_signal_deliv
 #define BB_READS 8u                      // asynchronous reads waiting for a frame, per channel
 #include "XiguaBasebandQueueBounds.h"
 #include "XiguaBasebandControlContext.h"
+#include "XiguaBasebandTx.h"
 #define BB_TX XBB_TX_LIMIT                        // QMI messages waiting for the Wi-Fi thread
 #define BB_SYNC_READ_SECONDS 30u
 
@@ -86,8 +93,20 @@ static void bb_pending_add(const bb_tx &entry){
   if(bb_tx_count>bb_tx_peak)bb_tx_peak=bb_tx_count;
   if(bb_tx_bytes>bb_tx_peak_bytes)bb_tx_peak_bytes=bb_tx_bytes;
 }
-static void (*bb_send)(uint32_t local_port, uint32_t node, uint32_t port, const void *message, uint32_t length);
-static void (*bb_del_client)(uint32_t local_port);
+static void bb_txq_remove_at(uint32_t off)
+{
+  const uint32_t idx = (bb_tx_head + off) % XBB_TX_LIMIT;
+  bb_tx_bytes -= bb_txq[idx].len;
+  if (off == 0) {
+    bb_tx_head = (bb_tx_head + 1u) % XBB_TX_LIMIT;
+  } else {
+    for (uint32_t i = off; i + 1u < bb_tx_count; i++)
+      bb_txq[(bb_tx_head + i) % XBB_TX_LIMIT] = bb_txq[(bb_tx_head + i + 1u) % XBB_TX_LIMIT];
+  }
+  bb_tx_count--;
+}
+static int (*bb_send)(uint32_t local_port, uint32_t node, uint32_t port, const void *message, uint32_t length);
+static int (*bb_del_client)(uint32_t local_port);
 static int bb_published;
 static uint32_t bb_private_seen[64], bb_private_count, bb_ctl_logged;
 using MarbleOutputFrame = uint8_t[BB_FRAME_MAX];
@@ -123,12 +142,23 @@ static uint32_t bb_now_ms(void)
 
 extern "C" {
 int coachz_baseband_enabled(void);
-void coachz_baseband_configure(void (*send)(uint32_t, uint32_t, uint32_t, const void *, uint32_t), void (*del_client)(uint32_t));
+void coachz_baseband_configure(int (*send)(uint32_t, uint32_t, uint32_t, const void *, uint32_t), int (*del_client)(uint32_t));
 void coachz_baseband_new_server(uint32_t service, uint32_t version_instance, uint32_t node, uint32_t port);
 void coachz_baseband_del_server(uint32_t service, uint32_t node, uint32_t port);
 int coachz_baseband_qrtr(uint32_t dst_port, uint32_t src_node, uint32_t src_port, const void *body, uint32_t size);
 void coachz_baseband_poll(void);
 void coachz_baseband_report(unsigned second);
+}
+
+// ------------------------------------------------------------------ device tree
+static OSData *bb_chosen(const char *path, const char *key)
+{
+  IORegistryEntry *entry = IORegistryEntry::fromPath(path, gIODTPlane);
+  if (!entry) return nullptr;
+  OSData *value = OSDynamicCast(OSData, entry->getProperty(key));
+  if (value) value->retain();
+  entry->release();
+  return value;
 }
 
 extern "C" int coachz_baseband_enabled(void)
@@ -137,8 +167,7 @@ extern "C" int coachz_baseband_enabled(void)
   if (cached < 0) {
     int bb = 0;
     const int present = PE_parse_boot_argn("baseband", &bb, sizeof(bb));
-    /* /chosen/coachz-baseband alone must not publish. nuwa has no such node.
-     * baseband absent or 0 is a no-op; nonzero is enough. */
+    /* /chosen/coachz-baseband alone must not publish. nuwa gates on baseband= boot-arg. */
     cached = nuwa_baseband_enabled_value(present, bb);
   }
   return cached;
@@ -390,15 +419,6 @@ extern "C" { volatile uint32_t native_xigua_voice_host[2][12]; }
 #include "MarbleVoiceBindings.inc"
 #include "MarblePdc.inc"
 #include "CommCenterAttachProfile.inc"
-static OSData *bb_chosen(const char *path, const char *key)
-{
-  IORegistryEntry *entry = IORegistryEntry::fromPath(path, gIODTPlane);
-  if (!entry) return nullptr;
-  OSData *value = OSDynamicCast(OSData, entry->getProperty(key));
-  if (value) value->retain();
-  entry->release();
-  return value;
-}
 #include "CommCenterUimRecovery.inc"
 static void bb_sim_request(const struct cbq_result &r, const uint8_t *sdu);
 
@@ -906,7 +926,9 @@ IOReturn AppleBasebandPCIUserClient::write(IOExternalMethodArguments *args)
   if (!copy) return kIOReturnBadArgument;
   IOLockLock(bb_lock);
   bb_host_write(fChannel, copy, len);
+  const bool needKick = (fChannel == CBH_QMUX1 || fChannel == CBH_QMUX2);
   IOLockUnlock(bb_lock);
+  if (needKick) xigua_baseband_tx_kick();
   IOFreeData(copy, len);
   if (bb_async(args)) bb_reply(args, kIOReturnSuccess, 1, len);
   return kIOReturnSuccess;
@@ -1408,7 +1430,8 @@ public:
       abp[16]=bb_control.resets;abp[17]=bb_control.calls;
       abp[18]=bb_control.unsupported;abp[19]=bb_control.last_unsupported;
     }
-    if (!result && bb_native_control.epoch && (reset || selector==CBC_POWER)) {
+    const bool needKick = (!result && bb_native_control.epoch && (reset || selector == CBC_POWER));
+    if (needKick) {
       const unsigned retire = xigua_baseband_boot_power_gate_update(
           reset ? 1u : 0u, selector==CBC_POWER ? 1u : 0u,
           bb_control.powered ? 1u : 0u, bb_native_boot_ready_seen ? 1u : 0u,
@@ -1429,6 +1452,7 @@ public:
       bb_flush(CBH_SAHARA);
     }
     IOLockUnlock(bb_lock);
+    if (needKick) xigua_baseband_tx_kick();
     if (result == CBC_UNSUPPORTED) printf("COACHZ baseband: AppleBaseband selector %u unsupported\n", selector);
     for (uint32_t i = 0; i < nout; i++) args->scalarOutput[i] = out[i];
     args->scalarOutputCount = nout;
@@ -1444,7 +1468,6 @@ public:
   {
     if (!IOService::start(provider)) return false;
     setProperty("BasebandChipID", uint64_t(cbs_effective_chip_id()), 32);
-    /* [待实机验证] D64AP chip family is not Mav25. Do not advertise that name. */
     setProperty("BasebandRadioType", "SDX70");
     setProperty("PCIDriverIsUp", kOSBooleanTrue);
     return true;
@@ -1560,7 +1583,7 @@ static Service *bb_publish(IOService *provider, uint32_t channel = ~0u)
 }
 
 // The modem's QRTR is up (GLINK started): publish the services ABM looks for. `send` and `del_client` run on the Wi-Fi thread only.
-extern "C" void coachz_baseband_configure(void (*send)(uint32_t, uint32_t, uint32_t, const void *, uint32_t), void (*del_client)(uint32_t))
+extern "C" void coachz_baseband_configure(int (*send)(uint32_t, uint32_t, uint32_t, const void *, uint32_t), int (*del_client)(uint32_t))
 {
   if (!coachz_baseband_enabled() || bb_published) return;
   bb_init();
@@ -1619,6 +1642,21 @@ extern "C" void coachz_baseband_new_server(uint32_t service, uint32_t version_in
   IOLockUnlock(bb_lock);
 }
 
+/* The QMI services the modem announced, as service:instance in hex. */
+extern "C" int coachz_baseband_services_text(char *out, size_t capacity)
+{
+  int at = 0;
+  if (!bb_lock) return 0;
+  IOLockLock(bb_lock);
+  for (unsigned i = 0; i < CBQ_MAX_SERVERS; i++) {
+    const auto &server = bb_qmux.server[i];
+    if (server.present && at < (int)capacity)
+      at += snprintf(out + at, capacity - (size_t)at, "%s%x:%x", at ? " " : "", server.service, server.instance);
+  }
+  IOLockUnlock(bb_lock);
+  return at;
+}
+
 extern "C" void coachz_baseband_del_server(uint32_t service, uint32_t node, uint32_t port)
 {
   if (!bb_lock) return;
@@ -1675,9 +1713,9 @@ extern "C" int coachz_baseband_qrtr(uint32_t dst_port, uint32_t src_node, uint32
       bb_pdp_note(dst_port, r.cid, r.channel, static_cast<const uint8_t *>(body), size);
       bb_attach_observe(r, src_port, static_cast<const uint8_t *>(body), size);
     }
-    bb_uim_recovery_observe(r,src_node,src_port,static_cast<const uint8_t *>(body),size);
     mdObserve(r,src_port,static_cast<const uint8_t *>(body),size);
     mpObserve(r,src_port,static_cast<const uint8_t *>(body),size);
+    bb_uim_recovery_observe(r,src_node,src_port,static_cast<const uint8_t *>(body),size);
     bb_voice_status_reply(r,src_node,src_port,bb_out+CBQ_HDR,size);
     // A temporary eUICC card-status indication is not the restored logical SIM.
     const uint8_t *sdu = static_cast<const uint8_t *>(body);
@@ -1709,12 +1747,11 @@ extern "C" int coachz_baseband_qrtr(uint32_t dst_port, uint32_t src_node, uint32
   return 1;
 }
 
-// On the Wi-Fi thread: QMI requests for the modem, then DEL_CLIENT for released clients.
+// On the Wi-Fi thread: control-plane state machines, guaranteed DEL_CLIENT, then non-HoL QMI TX.
 extern "C" void coachz_baseband_poll(void)
 {
   if (!bb_lock || !bb_send) return;
-  bb_tx batch[16];
-  uint32_t n = 0, released[16], r = 0, port;
+  uint32_t released[16], r = 0, port;
   IOLockLock(bb_lock);
   const unsigned reset_message=maPoll();
   if (bb_native_control.epoch) { marble_control_poll(); marbleNasPoll(); mcPoll(); mcReadPoll(); marble_data_poll(); marbleWdsPoll(); mtPoll(); }
@@ -1723,17 +1760,11 @@ extern "C" void coachz_baseband_poll(void)
   IOService *reset_service=bb_baseband_service;
   bb_esim_step();
   if (!bb_esim.freeze && !bb_esim.route_failed) bb_uim_recovery_poll();
-  // Drain the old modem lifetimes before submitting replacement client DATA.
-  while (bb_del_client && r < 16 && (port = cbq_next_release(&bb_qmux))) released[r++] = port;
-  while (!r && bb_tx_count && n < 16) {
-    const bb_tx queued = bb_txq[bb_tx_head];
-    const uint32_t slot = queued.local_port - CBQ_PORT_BASE;
-    if (slot < bb_qmux.modem_slots && bb_qmux.client[slot].used &&
-        bb_qmux.generation[slot]==queued.generation) batch[n++] = queued;
-    else IOFreeData(queued.data, queued.len);
-    bb_tx_bytes-=queued.len;
-    bb_tx_head=(bb_tx_head+1)%XBB_TX_LIMIT;
-    bb_tx_count--;
+  // Peek pending DEL_CLIENT ports without clearing release_pending until delivery succeeds.
+  unsigned next_rel = 0;
+  while (bb_del_client && r < 16 && (port = cbq_peek_release(&bb_qmux, next_rel))) {
+    released[r++] = port;
+    next_rel = (port - CBQ_PORT_BASE) + 1u;
   }
   IOLockUnlock(bb_lock);
   if ((reset_message || boot_message) && reset_service) {
@@ -1745,10 +1776,83 @@ extern "C" void coachz_baseband_poll(void)
     }
     if (reset_message) native_xigua_abp[msg==kAbpResetDetected?8:12]=unsigned(result);
   }
-  for (uint32_t i=0; i<r; i++) bb_del_client(released[i]);
-  for (uint32_t i=0; i<n; i++) {
-    bb_send(batch[i].local_port,batch[i].node,batch[i].port,batch[i].data,batch[i].len);
-    IOFreeData(batch[i].data,batch[i].len);
+  if (r) {
+    uint32_t completed[16], c = 0;
+    for (uint32_t i = 0; i < r; i++) {
+      if (bb_del_client(released[i]) == 0) completed[c++] = released[i];
+      else break;
+    }
+    if (c) {
+      IOLockLock(bb_lock);
+      for (uint32_t i = 0; i < c; i++) cbq_complete_release(&bb_qmux, completed[i]);
+      IOLockUnlock(bb_lock);
+    }
+  } else {
+    // Drain up to 16 runnable frames per poll with per-destination FIFO non-HoL discipline.
+    struct { uint32_t node, port; } blocked[16];
+    uint32_t blocked_n = 0;
+    for (uint32_t step = 0; step < 16; step++) {
+      bb_tx cand = {};
+      uint32_t cand_off = 0;
+      bool found = false;
+      IOLockLock(bb_lock);
+      for (uint32_t off = 0; off < bb_tx_count; ) {
+        const uint32_t idx = (bb_tx_head + off) % XBB_TX_LIMIT;
+        const bb_tx queued = bb_txq[idx];
+        const uint32_t slot = queued.local_port - CBQ_PORT_BASE;
+        if (!(slot < bb_qmux.modem_slots && bb_qmux.client[slot].used &&
+              bb_qmux.generation[slot] == queued.generation)) {
+          bb_txq_remove_at(off);
+          IOFreeData(queued.data, queued.len);
+          continue;
+        }
+        bool dst_blocked = false;
+        for (uint32_t b = 0; b < blocked_n; b++) {
+          if (blocked[b].node == queued.node && blocked[b].port == queued.port) {
+            dst_blocked = true;
+            break;
+          }
+        }
+        if (dst_blocked) {
+          off++;
+          continue;
+        }
+        cand = queued;
+        cand_off = off;
+        found = true;
+        break;
+      }
+      IOLockUnlock(bb_lock);
+      if (!found) break;
+
+      const int rc = bb_send(cand.local_port, cand.node, cand.port, cand.data, cand.len);
+      if (rc == 0) {
+        IOLockLock(bb_lock);
+        if (cand_off < bb_tx_count) {
+          const uint32_t idx = (bb_tx_head + cand_off) % XBB_TX_LIMIT;
+          if (bb_txq[idx].data == cand.data) bb_txq_remove_at(cand_off);
+        }
+        IOLockUnlock(bb_lock);
+        IOFreeData(cand.data, cand.len);
+      } else if (rc == -EAGAIN) {
+        if (blocked_n < 16) {
+          blocked[blocked_n].node = cand.node;
+          blocked[blocked_n].port = cand.port;
+          blocked_n++;
+        } else {
+          break;
+        }
+      } else {
+        IOLockLock(bb_lock);
+        if (cand_off < bb_tx_count) {
+          const uint32_t idx = (bb_tx_head + cand_off) % XBB_TX_LIMIT;
+          if (bb_txq[idx].data == cand.data) bb_txq_remove_at(cand_off);
+        }
+        bb_tx_dropped++;
+        IOLockUnlock(bb_lock);
+        IOFreeData(cand.data, cand.len);
+      }
+    }
   }
   xigua_baseband_tx_poll();
   MarbleLink::poll(bb_pdp_ifaces[0].ifp);
@@ -1798,6 +1902,165 @@ extern "C" void coachz_baseband_report(unsigned second)
              ch->reads_waiting);
   }
   IOLockUnlock(bb_lock);
+}
+
+static void bb_diag_set_u32(OSDictionary *dict, const char *key, uint32_t value)
+{
+  OSNumber *n = OSNumber::withNumber(uint64_t(value), 32);
+  if (n) {
+    dict->setObject(key, n);
+    n->release();
+  }
+}
+
+static void bb_diag_set_i32(OSDictionary *dict, const char *key, int32_t value)
+{
+  OSNumber *n = OSNumber::withNumber(static_cast<uint64_t>(static_cast<int64_t>(value)), 32);
+  if (n) {
+    dict->setObject(key, n);
+    n->release();
+  }
+}
+
+static void bb_diag_set_str(OSDictionary *dict, const char *key, const char *value)
+{
+  OSString *s = OSString::withCString(value ? value : "");
+  if (s) {
+    dict->setObject(key, s);
+    s->release();
+  }
+}
+
+extern "C" void coachz_baseband_publish_diag(const struct QcomSdx70Diag *d)
+{
+  if (!d || !bb_lock) return;
+  IOLockLock(bb_lock);
+  IOService *svc = bb_baseband_service;
+  if (svc) svc->retain();
+  IOLockUnlock(bb_lock);
+  if (!svc) return;
+
+  OSDictionary *dict = OSDictionary::withCapacity(40);
+  if (!dict) {
+    svc->release();
+    return;
+  }
+
+  bb_diag_set_u32(dict, "uim_valid", d->uim_valid);
+  bb_diag_set_u32(dict, "num_cards", d->num_cards);
+  bb_diag_set_u32(dict, "gw0_idx", d->gw0_idx);
+  bb_diag_set_u32(dict, "gw1_idx", d->gw1_idx);
+  bb_diag_set_u32(dict, "c1x0_idx", d->c1x0_idx);
+  bb_diag_set_u32(dict, "c1x1_idx", d->c1x1_idx);
+  bb_diag_set_i32(dict, "dms_mode", d->dms_mode);
+  bb_diag_set_i32(dict, "dms_off_reason", d->dms_off_reason);
+  bb_diag_set_i32(dict, "dms_hw_restricted", d->dms_hw_restricted);
+  bb_diag_set_i32(dict, "dms_rc", d->dms_rc);
+  bb_diag_set_i32(dict, "uim_rc", d->uim_rc);
+  bb_diag_set_str(dict, "radio_skip_reason", d->radio_skip_reason[0] ? d->radio_skip_reason : "none");
+  bb_diag_set_str(dict, "mpss_crash", d->mpss_crash[0] ? d->mpss_crash : "none");
+
+  char buf[192];
+  for (unsigned i = 0; i < 2u; ++i) {
+    const struct QcomSdx70DiagCard &c = d->card[i];
+    snprintf(buf, sizeof(buf),
+             "s=%d err=%d n=%d a0=%d/%d a1=%d/%d upin=%d pin=%d sim=%d sub=%d",
+             (int)c.card_state, (int)c.error_code, (int)c.num_apps,
+             (int)c.app0_type, (int)c.app0_state,
+             (int)c.app1_type, (int)c.app1_state,
+             (int)c.upin_state, (int)c.pin1_state,
+             (int)c.sim_state, (int)c.sim_sub);
+    bb_diag_set_str(dict, i == 0u ? "c0" : "c1", buf);
+  }
+
+  snprintf(buf, sizeof(buf), "n=%u s0=%u/%u/%u s1=%u/%u/%u r=0x%x/0x%x rc=%d",
+           d->slot_count,
+           unsigned(d->slot_presence[0]), unsigned(d->slot_active[0]), unsigned(d->slot_logical[0]),
+           unsigned(d->slot_presence[1]), unsigned(d->slot_active[1]), unsigned(d->slot_logical[1]),
+           unsigned(d->route[0]), unsigned(d->route[1]), (int)d->slot_rc);
+  bb_diag_set_str(dict, "slots", buf);
+
+  snprintf(buf, sizeof(buf), "any=%u pri=%u sec=%u sec_only=%u mask=%u",
+           unsigned(d->uim_ready_any), unsigned(d->uim_ready_pri),
+           unsigned(d->uim_ready_sec), unsigned(d->secondary_only),
+           unsigned(d->sim_ready_mask));
+  bb_diag_set_str(dict, "uim_rdy", buf);
+
+  snprintf(buf, sizeof(buf), "ok=%u bad=%u tx=%u rx=%u",
+           d->uim_ok, d->uim_bad, d->uim_tx, d->uim_rx);
+  bb_diag_set_str(dict, "uim_counts", buf);
+
+  snprintf(buf, sizeof(buf), "tx=%u rx=%u slot=%d mode=%d rc=%d",
+           d->uim_prov_tx, d->uim_prov_rx, (int)d->uim_prov_slot,
+           (int)d->uim_prov_mode, (int)d->uim_prov_rc);
+  bb_diag_set_str(dict, "uim_prov", buf);
+
+  snprintf(buf, sizeof(buf), "dms=%u/%u uim=%u/%u",
+           d->dms_tx, d->dms_rx, d->uim_tx, d->uim_rx);
+  bb_diag_set_str(dict, "radio_counts", buf);
+
+  snprintf(buf, sizeof(buf), "en=%u att=%d rc=%d ipa_ntf=%u adm=%u pwr=%u rst=%u sec=%u",
+           unsigned(d->online_enabled), (int)d->online_attempts, (int)d->online_last_rc,
+           unsigned(d->ipa_notify_ready), unsigned(d->admitted),
+           unsigned(d->powered), unsigned(d->abp_reset), d->radio_seconds);
+  bb_diag_set_str(dict, "online", buf);
+
+  qcom_sdx70_diag_format_link(d, buf, sizeof(buf));
+  bb_diag_set_str(dict, "link", buf);
+
+  qcom_sdx70_diag_format_smp2p(d, buf, sizeof(buf));
+  bb_diag_set_str(dict, "smp2p_val", buf);
+
+  qcom_sdx70_diag_format_wan(d, buf, sizeof(buf));
+  bb_diag_set_str(dict, "wan", buf);
+
+  qcom_sdx70_diag_format_smmu(d, buf, sizeof(buf));
+  bb_diag_set_str(dict, "smmu", buf);
+
+  qcom_sdx70_diag_format_ipa_hw(d, buf, sizeof(buf));
+  bb_diag_set_str(dict, "ipa_hw", buf);
+
+  snprintf(buf, sizeof(buf), "o=%u r=%u w=%u e=%u",
+           d->rmtfs_opens, d->rmtfs_reads, d->rmtfs_writes, d->rmtfs_errors);
+  bb_diag_set_str(dict, "rmtfs", buf);
+
+  snprintf(buf, sizeof(buf), "rrq=%u wrq=%u unl=%u err=%u opt=0x%x",
+           d->tftp_rrq, d->tftp_wrq, d->tftp_unlink, d->tftp_err, d->tftp_opt_mask);
+  bb_diag_set_str(dict, "tftp_ops", buf);
+
+  bb_diag_set_u32(dict, "tftp_hits", d->tftp_hits);
+  bb_diag_set_u32(dict, "tftp_misses", d->tftp_misses);
+  bb_diag_set_i32(dict, "tftp_last_miss_rc", d->tftp_last_miss_rc);
+
+  OSArray *hits = OSArray::withCapacity(d->tftp_hit_count ? d->tftp_hit_count : 1u);
+  if (hits) {
+    for (uint32_t i = 0; i < d->tftp_hit_count && i < QCOM_SDX70_DIAG_TFTP_HITS_MAX; ++i) {
+      OSString *path = OSString::withCString(d->tftp_hit_paths[i]);
+      if (path) {
+        hits->setObject(path);
+        path->release();
+      }
+    }
+    dict->setObject("tftp_hit_paths", hits);
+    hits->release();
+  }
+
+  OSArray *misses = OSArray::withCapacity(d->tftp_miss_count ? d->tftp_miss_count : 1u);
+  if (misses) {
+    for (uint32_t i = 0; i < d->tftp_miss_count && i < QCOM_SDX70_DIAG_TFTP_MISSES_MAX; ++i) {
+      OSString *path = OSString::withCString(d->tftp_miss_paths[i]);
+      if (path) {
+        misses->setObject(path);
+        path->release();
+      }
+    }
+    dict->setObject("tftp_miss_paths", misses);
+    misses->release();
+  }
+
+  svc->setProperty("Sdx70Diag", dict);
+  dict->release();
+  svc->release();
 }
 
 extern "C" void __GLOBAL__sub_I_coachz_baseband_cpp(void) __asm__("__GLOBAL__sub_I_coachz_baseband.cpp") __attribute__((weak));

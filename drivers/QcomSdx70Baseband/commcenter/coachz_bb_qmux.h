@@ -149,6 +149,22 @@ static inline void cbq_client_free(struct cbq_bridge *b, unsigned slot)
     c->release_pending = !c->private_service;
     c->used = 0;
 }
+/* Peek the next port that needs a QRTR DEL_CLIENT starting at slot `start`, or 0.
+ * Leaves release_pending set until cbq_complete_release() confirms delivery. */
+static inline uint32_t cbq_peek_release(const struct cbq_bridge *b, unsigned start)
+{
+    for (unsigned i = start; i < CBQ_MAX_CLIENTS; i++)
+        if (b->client[i].release_pending) return CBQ_PORT_BASE + i;
+    return 0;
+}
+/* Confirm DEL_CLIENT was queued/sent for `local_port`, releasing the slot for reuse. */
+static inline void cbq_complete_release(struct cbq_bridge *b, uint32_t local_port)
+{
+    if (local_port < CBQ_PORT_BASE) return;
+    const unsigned slot = local_port - CBQ_PORT_BASE;
+    if (slot < CBQ_MAX_CLIENTS && !b->client[slot].used)
+        b->client[slot].release_pending = 0;
+}
 /* the next port that needs a QRTR DEL_CLIENT, or 0; call until 0 after any CTL answer */
 static inline uint32_t cbq_next_release(struct cbq_bridge *b)
 {

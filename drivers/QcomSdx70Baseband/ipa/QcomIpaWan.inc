@@ -216,6 +216,11 @@ static int mwDrain(bool tx) {
     return 0;
 }
 
+/*
+ * The GSI interrupt, as drivers/net/ipa/gsi.c: an event ring's interrupt (IEOB) is masked and cleared when it comes, the worker reads the
+ * rings until they are empty, and then turns it on again. The descriptors follow gsi_trans.c: a received packet interrupts at once, a
+ * sent one (BEI) within the moderation time.
+ */
 static constexpr uint32_t kMwRings = (1u << 2) | (1u << 3);
 static volatile uint32_t mwIrqOn, mwIrqArmed, mwIrqEmpty;
 
@@ -226,7 +231,7 @@ static void mwIsr(void *) {
     wr(ipaGsi, QcomGsiIeobClear, events);
     native_xigua_wan_irq[events ? 0 : 1] = native_xigua_wan_irq[events ? 0 : 1] + 1;
     mwIrqEmpty = events ? 0 : mwIrqEmpty + 1;
-    if (mwIrqEmpty > 100u) {
+    if (mwIrqEmpty > 100u) {   /* a line that stays up without an event: back to polling */
         if (armcpu_spi_mask) (void)armcpu_spi_mask(QCOM_IPA_V55_GSI_INTID, true);
         __atomic_store_n(&mwIrqOn, 0u, __ATOMIC_RELEASE);
     }
@@ -237,9 +242,7 @@ static void mwIsr(void *) {
 static bool mwInterrupts() { return __atomic_load_n(&mwIrqOn, __ATOMIC_ACQUIRE) != 0u; }
 
 static void mwIrqAttach() {
-    if (mwIrqOn || !armcpu_spi_attach || !armcpu_spi_mask ||
-        !sdx70BoolFlag("sdx70-wan-irq", true))
-        return;
+    if (mwIrqOn || !armcpu_spi_attach || !armcpu_spi_mask || !sdx70BoolFlag("sdx70-wan-irq", true)) return;
     wr(ipaGsi, QcomGsiTypeIrqMsk, 0);
     wr(ipaGsi, QcomGsiIeobIrqMsk, 0);
     const int rc = armcpu_spi_attach(QCOM_IPA_V55_GSI_INTID, false, mwIsr, nullptr, nullptr, nullptr);
@@ -248,6 +251,7 @@ static void mwIrqAttach() {
     if (!rc) __atomic_store_n(&mwIrqOn, 1u, __ATOMIC_RELEASE);
 }
 
+/* Both rings are read: the next event interrupts. One that came meanwhile is latched and interrupts at once. */
 static void mwIrqArm() {
     if (!mwInterrupts() || __atomic_load_n(&mwIrqArmed, __ATOMIC_ACQUIRE)) return;
     __atomic_store_n(&mwIrqArmed, 1u, __ATOMIC_RELEASE);

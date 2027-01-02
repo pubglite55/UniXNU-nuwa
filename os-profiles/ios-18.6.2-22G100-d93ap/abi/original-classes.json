@@ -1,0 +1,70 @@
+{
+ "kernelcache_sha256": "f9be85ea9e2e6d802e767067037b1504e15460aa0d0b777b932559f0be7c59fa",
+ "addresses": "original kernelcache VAs; add the prelink collection slide for the linked kernel",
+ "classes": {
+  "IOMobileFramebufferLegacy": {
+   "bundle": "com.apple.iokit.IOMobileGraphicsFamily",
+   "size": "0x19c0",
+   "vtable": "0xfffffff007fc5fc0",
+   "slots": 368,
+   "base_slots": 168,
+   "meta_class": "0xfffffff00b046738",
+   "constructor": "0xfffffff00a28fb14",
+   "destructor": "0xfffffff00a28fb48",
+   "pure_virtual": "0xfffffff008790284",
+   "slot": {
+    "isMainDisplay": 184,
+    "getDotPitch": 188,
+    "supportedFrameInfo": 214,
+    "getDisplayDimensions": 251,
+    "startHardware": 296,
+    "kickSwapQueue": 298,
+    "completeCurrentSwap": 303,
+    "validateSwap": 304,
+    "create_default_fb_surface": 307,
+    "getRefreshAttributes": 309,
+    "collectCompletionReports": 347,
+    "cancelSwapsAfterTimeout": 355,
+    "applyStateRequest": 364
+   },
+   "pure_slots": [
+    212,
+    247,
+    248,
+    314,
+    315,
+    348
+   ],
+   "field": {
+    "current": "0x1668",
+    "head": "0x1670",
+    "tail": "0x1678",
+    "vsync_clients": "0x16e0",
+    "width": "0x17c8",
+    "height": "0x17cc"
+   }
+  },
+  "IOMFBSwapIORequest": {
+   "field": {
+    "rect0": "0x11",
+    "rect1": "0x51",
+    "masks": "0x318",
+    "options": "0x324",
+    "dims": "0x330",
+    "surfaces": "0xa48",
+    "next": "0xc00",
+    "prev": "0xc08"
+   }
+  },
+  "IOHIDDevice": {
+   "bundle": "com.apple.iokit.IOHIDFamily",
+   "size": "0xd0",
+   "vtable": "0xfffffff007fae018",
+   "slots": 207,
+   "base_slots": 168,
+   "meta_class": "0xfffffff00b03be20",
+   "constructor": "0xfffffff00a1df6a8",
+   "destructor": "0xfffffff00a1df6dc"
+  }
+ }
+}

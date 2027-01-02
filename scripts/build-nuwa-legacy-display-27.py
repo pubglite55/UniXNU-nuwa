@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the nuwa display and peripheral archive for 22G100/D64AP or 24A446/D94AP."""
+"""Build the nuwa display and peripheral archive for 22G100/D93AP, historical D64AP or 24A446/D94AP."""
 import hashlib
 import importlib.util
 import json
@@ -9,20 +9,19 @@ import shutil
 import struct
 import subprocess
 import sys
-import tomllib
 from kernel_target import ARCH, IOS_VERSION, TRIPLE
+from nuwa_abi import fixture_path, load_profile
 
 BUILD = os.environ.get('UNIXNU_IPSW_BUILD') or '24A446'
-_SUPPORTED_TARGETS = {
-    ('27', '24A446'): ('d94ap', 'ios-27.0.1-24A446'),
-    ('18', '22G100'): ('d64ap', 'ios-18.6.2-22G100'),
-}
+_SUPPORTED_TARGETS = {('27', '24A446'), ('18', '22G100')}
 _TARGET_KEY = (IOS_VERSION.split('.')[0], BUILD)
 if ARCH != 'arm64e' or _TARGET_KEY not in _SUPPORTED_TARGETS:
     raise SystemExit(f'build-nuwa-legacy-display-27.py supports arm64e iOS 27 (24A446) or iOS 18 (22G100), got {ARCH} {IOS_VERSION} {BUILD}.')
-_DEVICE_CLASS, _DEFAULT_PROFILE = _SUPPORTED_TARGETS[_TARGET_KEY]
-
 ROOT = Path(__file__).resolve().parents[1]
+profile_path = os.environ.get('UNIXNU_OS_PROFILE')
+if not profile_path and BUILD == '24A446':
+    profile_path = ROOT / 'profiles/os/ios-27.0.1-24A446/profile.toml'
+profile = load_profile(BUILD, profile_path)
 OUT = ROOT / 'build/native-legacy-display'
 OUT.mkdir(parents=True, exist_ok=True)
 sys.path.insert(0, str(ROOT / 'kits/XnuPrelink'))
@@ -33,8 +32,7 @@ _spec.loader.exec_module(prepare_storage_headers)
 
 
 def abi_fixture(stem):
-    cls = Path(__file__).resolve().with_name(f'{stem}-{BUILD}-{_DEVICE_CLASS}.json')
-    return cls if cls.is_file() else Path(__file__).resolve().with_name(f'{stem}-{BUILD}.json')
+    return fixture_path(profile, stem)
 
 
 ABI_PATH = abi_fixture('legacy-display')
@@ -401,8 +399,6 @@ run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func', '--global
 
 # Compile NativeHidInput against pinned IOHIDFamily headers without triggering ShengNovatekTouch.
 DEVICE = Path(os.environ.get('UNIXNU_DEVICE') or KITS.resolve().parents[1])
-profile_path = Path(os.environ['UNIXNU_OS_PROFILE']) if os.environ.get('UNIXNU_OS_PROFILE') else ROOT / f'profiles/os/{_DEFAULT_PROFILE}/profile.toml'
-profile = tomllib.loads(profile_path.read_text())
 pins = {e['name']: e for e in profile.get('source', [])}
 hid_src = (ROOT / 'refer/IOHIDFamily').resolve()
 storage_src = (ROOT / 'refer/IOStorageFamily').resolve()
@@ -793,11 +789,12 @@ run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func', '--global
 # USB device & host mode: native SM8550 subclasses of AppleUSBXDCI & AppleUSBXHCI (USB 2.0 high-speed on nuwa).
 compile_c(ROOT / 'kits/Sm8550Platform/Sm8550Gcc.c', OUT / 'Sm8550Gcc.o',
           extra=('-I', str(ROOT / 'kits/Sm8550Platform')))
-usb_abi = json.loads(Path(__file__).resolve().with_name(f'usb-xdci-{BUILD}.json').read_text())
-xhci_abi_early = json.loads(Path(__file__).resolve().with_name(f'usb-xhci-{BUILD}.json').read_text())
+usb_path, xhci_path = abi_fixture('usb-xdci'), abi_fixture('usb-xhci')
+usb_abi = json.loads(usb_path.read_bytes())
+xhci_abi = json.loads(xhci_path.read_bytes())
 usb_kernel_text = (
-    range(*(int(x, 16) for x in xhci_abi_early['kernel_text']))
-    if 'kernel_text' in xhci_abi_early
+    range(*(int(x, 16) for x in xhci_abi['kernel_text']))
+    if 'kernel_text' in xhci_abi
     else range(0xfffffe000b000000, 1 << 64)
 )
 usb_slide = int(usb_abi['collection_slide'], 16)
@@ -856,7 +853,6 @@ for i in range(usb_abi.get('base_slots', 168), len(usb_slots)):
 usb_header += f'}};\nstatic_assert(sizeof(AppleUSBXDCI)=={usb_abi["instance_size"]},"Original controller instance size");\n'
 (USB_OUT / 'OriginalUsbXdciABI.h').write_text(usb_header)
 
-xhci_abi = json.loads(Path(__file__).resolve().with_name(f'usb-xhci-{BUILD}.json').read_text())
 xhci_slide = int(xhci_abi['collection_slide'], 16)
 xhci_slots = [(int(t, 16), int(d, 16)) for t, d in xhci_abi['slots']]
 xhci_methods = {int(k): v for k, v in xhci_abi['methods'].items()}
@@ -888,7 +884,7 @@ public:
  bool terminate(IOOptionBits options=0) override;
  bool matchPropertyTable(OSDictionary *,SInt32 *) override;
 '''
-xhci_attach_target = next((int(t, 16) for t, d in xhci_abi_early['slots'][:xhci_abi_early.get('base_slots', 168)] if int(d, 16) == 0x9be9), None)
+xhci_attach_target = next((int(t, 16) for t, d in xhci_abi['slots'][:xhci_abi.get('base_slots', 168)] if int(d, 16) == 0x9be9), None)
 if xhci_attach_target not in usb_kernel_text:
     xhci_header += ' bool attach(IOService *) override;\n'
 xhci_header += f''' IOWorkLoop *getWorkLoop() const override;
@@ -1020,6 +1016,7 @@ sources = [
     KITS / 'KeyStoreProbe.cpp',
     ROOT / 'drivers/AppleKeyStoreState/NativeKeyStoreEvents.cpp',
     abi_fixture('hid-device'),
+    usb_path, xhci_path, ROOT / 'scripts/nuwa_abi.py',
     DEVICE / 'drivers/ShengHidInput/NativeHidInput.cpp',
     KITS / 'HidInputProbe.cpp',
     KITS / 'NuwaSensorHid.cpp',
@@ -1182,6 +1179,7 @@ def source_name(path):
 report = dict(
     source_sha256={source_name(p): sha(p) for p in sources},
     generated_abi_sha256=sha(OUT / 'OriginalLegacyFramebufferABI.h'),
+    os_profile=profile['os']['name'],
     kernelcache_sha256=abi['kernelcache_sha256'],
     compiled_object_sha256=sha(obj),
     archive_sha256=sha(archive),

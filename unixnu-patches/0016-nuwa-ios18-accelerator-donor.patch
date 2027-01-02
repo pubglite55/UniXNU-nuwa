@@ -1,0 +1,19 @@
+Subject: [nuwa] Read pinned IOAcceleratorES inputs from the resolved 22G100 donor
+
+The device scripts overlay supplies nuwa_abi and the two recorded plans.
+A shared build number is not a cache identity for the IOAcceleratorES ABI.
+
+diff --git a/scripts/build-adreno740-accelerator.py b/scripts/build-adreno740-accelerator.py
+--- a/scripts/build-adreno740-accelerator.py
++++ b/scripts/build-adreno740-accelerator.py
+@@ -43,6 +43,10 @@
+ # The audit of the original base class needs the hardware-observed parent evidence of the audited kernel; its recorded result
+ # ships with the scripts and seeds a fresh tree.
+ recorded = ROOT / (f'scripts/data/ioaccelerator-base-abi-{BUILD}.json' if FILESET else 'scripts/data/ioaccelerator-base-abi.json')
++if FILESET and BUILD == '22G100':
++    from nuwa_abi import accelerator_plan
++    plan_path = accelerator_plan(BUILD, os.environ.get('UNIXNU_OS_PROFILE'))
++    recorded = plan_path
+ if not plan_path.exists() and recorded.exists():
+     plan_path.parent.mkdir(parents=True, exist_ok=True)
+     plan_path.write_bytes(recorded.read_bytes())

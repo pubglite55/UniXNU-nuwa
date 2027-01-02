@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fast local pre-push gate for UniXNU-nuwa (iOS 18.6.2 22G100 / D64AP) to catch CI failures early.
+"""Fast local pre-push gate for UniXNU-nuwa (D93AP preflight and historical reference checks).
 
 Checks:
   1. board.toml / feeds.toml / firmware manifests / HAL plist sanity (kernel_args < 1000 B, text_fixups, ADT audio/haptics)
@@ -87,11 +87,14 @@ def check_configs():
     if ios27_runtime.get('data_gib', 100) != 100:
         raise CheckFailure('ios-27.0.1-24A446 data_gib must also be 100')
 
-    fixup_re = re.compile(r'^[A-Za-z0-9._-]+,[0-9a-fA-F]+,[0-9a-fA-F]{8},[0-9a-fA-F]{8}$')
+    fixup_re = re.compile(r'^[A-Za-z0-9._-]+,[0-9a-fA-F]+,(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{16}),(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{16})$')
     ios18_fixups = board.get('os_overrides', {}).get('ios-18.6.2-22G100', {}).get('payload', {}).get('text_fixups', [])
-    for fx in list(board['payload'].get('text_fixups', [])) + list(ios18_fixups):
+    d93_fixups = board.get('os_overrides', {}).get('ios-18.6.2-22G100-d93ap', {}).get('payload', {}).get('text_fixups', [])
+    for fx in list(board['payload'].get('text_fixups', [])) + list(ios18_fixups) + list(d93_fixups):
         if not fixup_re.fullmatch(fx):
             raise CheckFailure(f'Malformed text_fixup in board.toml: {fx!r}')
+        if len(fx.split(',')[2]) != len(fx.split(',')[3]):
+            raise CheckFailure(f'Mismatched text_fixup original/replacement lengths in board.toml: {fx!r}')
 
     for item in board['kernel'].get('archives', []):
         if item.startswith('device:'):
@@ -138,7 +141,7 @@ def check_configs():
     if 'AHSFirmwareReadyNotifier' not in audio_svc_src:
         raise CheckFailure('package/ShengAudioService.cpp must publish AHSFirmwareReadyNotifier for AudioToolbox HapticServerManager')
 
-    print(f'  OK: kernel_args={len(cmdline)}/1000 B, {len(ios18_fixups)} ios18 text_fixups, manifests & HAL plist valid')
+    print(f'  OK: D64AP reference kernel_args={len(cmdline)}/1000 B, {len(ios18_fixups)} reference text_fixups, manifests & HAL plist valid')
 
 
 def check_patches():
@@ -647,9 +650,9 @@ def check_host_tests():
         run_cmd([sys.executable, '-B', str(DEVICE / 'scripts' / script)], capture=False)
     checkdirs = run_cmd([sys.executable, str(DEVICE / 'scripts/check-union-root-checkdirs-host.py')]).strip().splitlines()[-1]
     print(f'  {checkdirs}')
-    for suite in ('test_d93_profile.py', 'test_check_d93_root.py'):
+    for suite in ('test_d93_profile.py', 'test_check_d93_root.py', 'test_d93_abi.py', 'test_check_d93_interfaces.py'):
         run_cmd([sys.executable, '-B', str(DEVICE / 'scripts' / suite)])
-    print('  PASS: D93AP profile and raw window unit tests')
+    print('  PASS: D93AP profile, raw window, ABI and interface unit tests')
     board_overrides = run_cmd([sys.executable, str(DEVICE / 'scripts/check-board-overrides.py')]).strip().splitlines()[-1]
     print(f'  {board_overrides}')
     nm_mig = run_cmd([sys.executable, str(DEVICE / 'scripts/check-nativemetal-migration.py')]).strip().splitlines()[-1]

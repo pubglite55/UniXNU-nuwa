@@ -1,124 +1,59 @@
 diff --git a/NativeDpuGeometry.h b/NativeDpuGeometry.h
-index ff9dc8a..6f34fe0 100644
+index 67fd526..ef3fceb 100644
 --- a/NativeDpuGeometry.h
 +++ b/NativeDpuGeometry.h
-@@ -1,84 +1,172 @@
--// SPDX-License-Identifier: BSD-2-Clause-Patent
+@@ -1,31 +1,93 @@
+ // SPDX-License-Identifier: BSD-2-Clause-Patent
 -// Aspect-preserving scanout geometry for the SM8550 DPU 9.0 two-pipe scaler path.
 -// Pure header (no IOKit dependencies) so host tests can cover the same arithmetic
 -// used by NativeLegacyDisplay::flipScaled().
--#pragma once
--#include <stdint.h>
--
--namespace native_dpu_geom {
--
--struct ScaleGeometry {
--    uint32_t srcX = 0, srcY = 0, srcW = 0, srcH = 0;
--    uint32_t pipeSrcX[2] = {0, 0};
--    uint32_t pipeSrcW[2] = {0, 0};
--    uint32_t dstW = 0, dstH = 0;
--};
--
--inline constexpr bool validDims(uint32_t canvasW, uint32_t canvasH,
--                                uint32_t panelW, uint32_t panelH) {
--    return canvasW >= 2u && canvasH && panelW >= 2u && panelH;
--}
--
--// Compute the source rectangle and two-pipe split used by the stock two-VIG
--// full-panel scaler. With preserveAspect=true the canvas is center-cropped to the
--// physical panel aspect ratio ("cover") so a 1284x2778 logical canvas on a
--// 1440x3200 panel no longer receives a +2.71% anisotropic stretch; 1242x2760 or
--// exact 1440x3200 canvases already match the panel aspect and crop nothing.
--// The source width is always split exactly across both pipes (odd widths map the
--// extra column into the right pipe instead of dropping the rightmost column).
--inline constexpr ScaleGeometry computeScaleGeometry(uint32_t canvasW, uint32_t canvasH,
--                                                    uint32_t panelW, uint32_t panelH,
--                                                    bool preserveAspect) {
--    ScaleGeometry g{};
--    if (!validDims(canvasW, canvasH, panelW, panelH)) return g;
--
--    uint32_t sx = 0u, sy = 0u, sw = canvasW, sh = canvasH;
--    if (preserveAspect) {
--        const uint64_t canvasCross = uint64_t(canvasW) * uint64_t(panelH);
--        const uint64_t panelCross = uint64_t(canvasH) * uint64_t(panelW);
--        if (canvasCross > panelCross) {
--            // Canvas wider than panel: keep full height, crop width symmetrically.
--            sh = canvasH;
--            uint32_t cropW = uint32_t((uint64_t(sh) * panelW + panelH / 2u) / panelH);
--            if (cropW > canvasW) cropW = canvasW;
--            if (cropW >= 2u) {
--                sw = cropW;
--                sx = (canvasW - sw) / 2u;
--            }
--        } else if (canvasCross < panelCross) {
--            // Canvas narrower/taller than panel: keep full width, crop height symmetrically.
--            sw = canvasW;
--            uint32_t cropH = uint32_t((uint64_t(sw) * panelH + panelW / 2u) / panelW);
--            if (cropH > canvasH) cropH = canvasH;
--            if (cropH) {
--                sh = cropH;
--                sy = (canvasH - sh) / 2u;
--            }
--        }
--    }
--
--    const uint32_t leftW = sw / 2u;
--    const uint32_t rightW = sw - leftW;
--    g.srcX = sx; g.srcY = sy; g.srcW = sw; g.srcH = sh;
--    g.pipeSrcX[0] = sx;
--    g.pipeSrcW[0] = leftW;
--    g.pipeSrcX[1] = sx + leftW;
--    g.pipeSrcW[1] = rightW;
--    g.dstW = panelW; g.dstH = panelH;
--    return g;
--}
--
--// True when the crop/split stays inside the source canvas and both pipes have
--// at least one source column and total source coverage exactly equals srcW.
--inline constexpr bool geometryValid(const ScaleGeometry &g, uint32_t canvasW, uint32_t canvasH) {
--    if (!g.srcW || !g.srcH || !g.dstW || !g.dstH) return false;
--    if (g.srcX > canvasW || g.srcW > canvasW - g.srcX) return false;
--    if (g.srcY > canvasH || g.srcH > canvasH - g.srcY) return false;
--    if (!g.pipeSrcW[0] || !g.pipeSrcW[1]) return false;
--    if (g.pipeSrcX[0] != g.srcX) return false;
--    if (g.pipeSrcX[1] != g.srcX + g.pipeSrcW[0]) return false;
--    if (g.pipeSrcW[0] + g.pipeSrcW[1] != g.srcW) return false;
--    return true;
--}
--
--}  // namespace native_dpu_geom
-+// SPDX-License-Identifier: BSD-2-Clause-Patent
-+// Aspect-preserving scanout geometry for the SM8550 DPU 9.0 two-pipe scaler path.
-+// Pure header (no IOKit dependencies) so host tests can cover the same arithmetic
-+// used by NativeLegacyDisplay::flipScaled().
-+#pragma once
-+#include <stdint.h>
-+
++// Scanout geometry and SM8550 DPU 9.0 QSEED4 v3.2 (0x3002) multi-LM split math
++// for the two-VIG scaler path. Pure header (no IOKit dependencies) so host tests
++// exercise the exact register arithmetic used by NativeLegacyDisplay::flipScaled().
+ #pragma once
+ #include <stdint.h>
+ 
 +// Marker for host tests compiled against a tree that includes patch 0019.
 +#define NATIVE_DPU_GEOMETRY_SEAM 1
++#define NATIVE_DPU_GEOMETRY_QSEED4_OVERFETCH 1
 +
-+namespace native_dpu_geom {
-+
+ namespace native_dpu_geom {
+ 
 +constexpr uint64_t kPhaseUnit = 1ull << 21;
 +constexpr uint32_t kMaxDim = 16384u;
 +
-+struct ScaleGeometry {
-+    uint32_t srcX = 0, srcY = 0, srcW = 0, srcH = 0;
-+    uint32_t pipeSrcX[2] = {0, 0};
-+    uint32_t pipeSrcW[2] = {0, 0};
-+    // Bounded fetch windows: at most one adjacent source column beyond the
-+    // logical split/crop edge, so bilinear taps at the two-VIG seam are in range.
+ struct ScaleGeometry {
+     uint32_t srcX = 0, srcY = 0, srcW = 0, srcH = 0;
++    // Per-pipe SSPP_SRC_XY.x and SSPP_SRC_SIZE.w (logical slice source window).
+     uint32_t pipeSrcX[2] = {0, 0};
+     uint32_t pipeSrcW[2] = {0, 0};
++    // Actual DMA fetch windows including SW_PIX_EXT horizontal overfetch:
++    // [pipeSrcX - pipeLeftFtch, pipeSrcX + pipeSrcW + pipeRightFtch).
 +    uint32_t pipeFetchX[2] = {0, 0};
 +    uint32_t pipeFetchW[2] = {0, 0};
-+    uint32_t dstW = 0, dstH = 0;
-+    // One scanout-wide phase recurrence shared by both VIG pipes.
++    // SM8550 DPU 9.0 QSEED4 v3.2 (0x3002) SW_PIX_EXT overfetch & preload
++    // (matches ShengDpu9Backend.cpp / PadDpuScanout.inc cal_init_phase_core:
++    // left_tap=5, top_tap=1, base_preload_h=12, base_preload_v=4).
++    int32_t pipeLeftFtch[2] = {0, 0};
++    int32_t pipeRightFtch[2] = {0, 0};
++    uint32_t pipeReqW[2] = {0, 0};
++    uint32_t pipePeLr[2] = {0, 0};
++    uint32_t pipePreloadX[2] = {4u, 4u};
++    uint32_t pipePreloadY[2] = {2u, 2u};
++    uint32_t pipePreloadReg[2] = {0x02040204u, 0x02040204u};
+     uint32_t dstW = 0, dstH = 0;
++    // One scanout-wide Q11.21 phase recurrence shared by both VIG pipes.
 +    uint32_t phaseStepX = 0, phaseStepY = 0;
++    int64_t pipeInitSignedX[2] = {0, 0};
++    int64_t pipeInitSignedY[2] = {0, 0};
++    // 21-bit signed two's-complement register values for QSEED3_PHASE_INIT_*.
 +    uint32_t phaseInitX[2] = {0, 0};
 +    uint32_t phaseInitY[2] = {0, 0};
-+};
-+
-+inline constexpr bool validDims(uint32_t canvasW, uint32_t canvasH,
-+                                uint32_t panelW, uint32_t panelH) {
+ };
+ 
+ inline constexpr bool validDims(uint32_t canvasW, uint32_t canvasH,
+                                 uint32_t panelW, uint32_t panelH) {
+-    return canvasW >= 2u && canvasH && panelW >= 2u && panelH;
 +    // Two equal output slices require an even panel width. kMaxDim matches the
 +    // legacy display's own 16384-pixel bound and keeps all crop products in u64.
 +    return canvasW >= 2u && canvasW <= kMaxDim &&
@@ -133,112 +68,160 @@ index ff9dc8a..6f34fe0 100644
 +    return step > 0xffffffffull ? 0xffffffffu : uint32_t(step);
 +}
 +
-+// Compute the source rectangle, two-pipe split, bounded fetch windows and
-+// continuous Q21 phase for the stock two-VIG full-panel scaler. With
-+// preserveAspect=true the canvas is center-cropped to the physical panel aspect
-+// ratio ("cover") so a 1284x2778 logical canvas on a 1440x3200 panel no longer
-+// receives a +2.71% anisotropic stretch; 1242x2760 or exact 1440x3200 canvases
-+// already match the panel aspect and crop nothing.
-+//
-+// Both pipes share phaseStepX = srcW / panelW and phaseStepY = srcH / panelH.
-+// The right pipe starts at the fractional phase of x = panelW/2 instead of 0,
-+// which removes the odd-width 0.5-source-pixel jump at the centre seam. The left
-+// pipe fetches one extra column for its last bilinear tap, and the right pipe
-+// fetches one extra column past a soft crop edge while staying inside the canvas.
-+inline constexpr ScaleGeometry computeScaleGeometry(uint32_t canvasW, uint32_t canvasH,
-+                                                    uint32_t panelW, uint32_t panelH,
-+                                                    bool preserveAspect) {
-+    ScaleGeometry g{};
-+    if (!validDims(canvasW, canvasH, panelW, panelH)) return g;
-+
-+    uint32_t sx = 0u, sy = 0u, sw = canvasW, sh = canvasH;
-+    if (preserveAspect) {
-+        const uint64_t canvasCross = uint64_t(canvasW) * uint64_t(panelH);
-+        const uint64_t panelCross = uint64_t(canvasH) * uint64_t(panelW);
-+        if (canvasCross > panelCross) {
-+            // Canvas wider than panel: keep full height, crop width symmetrically.
-+            sh = canvasH;
-+            uint32_t cropW = uint32_t((uint64_t(sh) * panelW + panelH / 2u) / panelH);
-+            if (cropW > canvasW) cropW = canvasW;
-+            if (cropW >= 2u) {
-+                sw = cropW;
-+                sx = (canvasW - sw) / 2u;
-+            }
-+        } else if (canvasCross < panelCross) {
-+            // Canvas narrower/taller than panel: keep full width, crop height symmetrically.
-+            sw = canvasW;
-+            uint32_t cropH = uint32_t((uint64_t(sw) * panelH + panelW / 2u) / panelW);
-+            if (cropH > canvasH) cropH = canvasH;
-+            if (cropH) {
-+                sh = cropH;
-+                sy = (canvasH - sh) / 2u;
-+            }
-+        }
-+    }
-+
-+    const uint32_t leftW = sw / 2u;
-+    const uint32_t rightW = sw - leftW;
-+    g.srcX = sx; g.srcY = sy; g.srcW = sw; g.srcH = sh;
-+    g.pipeSrcX[0] = sx;
-+    g.pipeSrcW[0] = leftW;
-+    g.pipeSrcX[1] = sx + leftW;
-+    g.pipeSrcW[1] = rightW;
-+    g.dstW = panelW; g.dstH = panelH;
-+
-+    g.phaseStepX = phaseStepQ21(sw, panelW);
-+    g.phaseStepY = phaseStepQ21(sh, panelH);
-+    // Right pipe origin is leftW pixels into the cropped source. The unified
-+    // recurrence reaches dstW/2 * phaseStepX at the mixer seam; only the
-+    // fractional remainder belongs in the 21-bit PHASE_INIT register.
-+    const uint64_t halfPhase = uint64_t(panelW / 2u) * uint64_t(g.phaseStepX);
-+    const uint64_t leftOrigin = uint64_t(leftW) * kPhaseUnit;
-+    g.phaseInitX[0] = 0u;
-+    const uint64_t seamDelta = halfPhase > leftOrigin ? halfPhase - leftOrigin : 0u;
-+    g.phaseInitX[1] = (leftW && rightW && seamDelta < kPhaseUnit)
-+                          ? uint32_t(seamDelta) : 0u;
-+    g.phaseInitY[0] = 0u;
-+    g.phaseInitY[1] = 0u;
-+
-+    g.pipeFetchX[0] = g.pipeSrcX[0];
-+    g.pipeFetchW[0] = leftW;
-+    g.pipeFetchX[1] = g.pipeSrcX[1];
-+    g.pipeFetchW[1] = rightW;
-+    if (leftW && rightW) {
-+        // Left bilinear tap at the last output column reads one column into the
-+        // right pipe; this is always inside srcW because rightW >= 1.
-+        g.pipeFetchW[0] = leftW + 1u;
-+        // The right pipe's final tap may read one column past a soft crop edge.
-+        // Only extend when that column is still inside the canvas.
-+        if (sx + sw < canvasW) g.pipeFetchW[1] = rightW + 1u;
-+    }
-+    return g;
++inline constexpr int32_t qseedLeftExt(int64_t initPhase, int32_t tap) {
++    const int64_t clean = initPhase & ~0x7fffLL;
++    const int64_t need = clean - (int64_t(tap) << 21);
++    if (need < 0) return static_cast<int32_t>((-need + 0x1fffffLL) >> 21);
++    return -static_cast<int32_t>(need >> 21);
+ }
+ 
+-// Compute the source rectangle and two-pipe split used by the stock two-VIG
+-// full-panel scaler. With preserveAspect=true the canvas is center-cropped to the
+-// physical panel aspect ratio ("cover") so a 1284x2778 logical canvas on a
+-// 1440x3200 panel no longer receives a +2.71% anisotropic stretch; 1242x2760 or
+-// exact 1440x3200 canvases already match the panel aspect and crop nothing.
+-// The source width is always split exactly across both pipes (odd widths map the
+-// extra column into the right pipe instead of dropping the rightmost column).
++inline constexpr int32_t qseedRightExt(int64_t initPhase, uint32_t outLen, uint32_t step,
++                                       uint32_t srcLen, int32_t tap) {
++    const int64_t endDiff = initPhase + int64_t(outLen - 1u) * int64_t(step) -
++                            (int64_t(srcLen - 1u) << 21);
++    const int64_t clean = (endDiff & ~0x7fffLL) + (int64_t(tap) << 21) +
++                          ((endDiff & 0x1f8000LL) == 0 ? (1LL << 21) : 0LL);
++    if (clean > 0) return static_cast<int32_t>((clean + 0x1fffffLL) >> 21);
++    return -static_cast<int32_t>((-clean) >> 21);
 +}
 +
-+inline constexpr uint64_t phasePositionX(const ScaleGeometry &g, unsigned pipe, uint32_t xInPipe) {
-+    return (uint64_t(g.pipeSrcX[pipe]) << 21) + uint64_t(g.phaseInitX[pipe]) +
-+           uint64_t(xInPipe) * uint64_t(g.phaseStepX);
++// Compute the source rectangle, two-pipe LM0/LM1 split, pixel-center Q21 phase,
++// SW_PIX_EXT overfetch (left_ftch/right_ftch), and QSEED4 preload for the two-VIG
++// full-panel scaler (ported from SM8550 DPU 9.0 ShengDpu9Backend.cpp / PadDpuScanout.inc).
++//
++// With preserveAspect=false (default on nuwa so 1206x2622 -> 1440x3200 keeps all
++// keyboard/UI edges and touch coordinates 100% unclipped) the full canvas is scaled.
++// With preserveAspect=true (dpu-aspect=1) the canvas is center-cropped ("cover").
++//
++// Across the LM0/LM1 centre seam (x = panelW/2), VIG0 overfetches right_ftch pixels
++// into the right half and VIG1 overfetches left_ftch pixels into the left half while
++// QSEED4 handles outer-edge repeat internally via preload_x = left_ftch - left_ext + 12
++// and QSEED3_SRC_SIZE = REQ_PIXELS = srcW + left_ftch + right_ftch.
+ inline constexpr ScaleGeometry computeScaleGeometry(uint32_t canvasW, uint32_t canvasH,
+                                                     uint32_t panelW, uint32_t panelH,
+                                                     bool preserveAspect) {
+@@ -57,27 +119,128 @@ inline constexpr ScaleGeometry computeScaleGeometry(uint32_t canvasW, uint32_t c
+         }
+     }
+ 
+-    const uint32_t leftW = sw / 2u;
+-    const uint32_t rightW = sw - leftW;
+     g.srcX = sx; g.srcY = sy; g.srcW = sw; g.srcH = sh;
+-    g.pipeSrcX[0] = sx;
+-    g.pipeSrcW[0] = leftW;
+-    g.pipeSrcX[1] = sx + leftW;
+-    g.pipeSrcW[1] = rightW;
+     g.dstW = panelW; g.dstH = panelH;
++
++    const uint32_t stepX = phaseStepQ21(sw, panelW);
++    const uint32_t stepY = phaseStepQ21(sh, panelH);
++    g.phaseStepX = stepX;
++    g.phaseStepY = stepY;
++
++    const int64_t gInitX = ((int64_t(stepX) - (1LL << 21)) >> 1) + 0x4000LL;
++    const int64_t gInitY = ((int64_t(stepY) - (1LL << 21)) >> 1) + 0x4000LL;
++    const int32_t topExt = qseedLeftExt(gInitY, 1);
++    int32_t plY = -topExt + 4;
++    if (plY < 1) plY = 1;
++    if (plY > 127) plY = 127;
++
++    const uint32_t halfDst = panelW / 2u;
++    for (unsigned k = 0; k < 2u; ++k) {
++        const uint32_t m0 = k ? halfDst : 0u;
++        const uint32_t m1 = k ? panelW : halfDst;
++        const int64_t p0 = gInitX + int64_t(m0) * int64_t(stepX);
++        int64_t relX0s = p0 >> 21;
++        if (relX0s < 0) relX0s = 0;
++        if (relX0s >= int64_t(sw)) relX0s = int64_t(sw) - 1;
++        const uint32_t relX0 = static_cast<uint32_t>(relX0s);
++
++        const int64_t pEnd = gInitX + int64_t(m1 - 1u) * int64_t(stepX);
++        int64_t relX1s = (pEnd >> 21) + 1;
++        if (relX1s <= relX0s) relX1s = relX0s + 1;
++        if (relX1s > int64_t(sw)) relX1s = int64_t(sw);
++        const uint32_t relX1 = static_cast<uint32_t>(relX1s);
++
++        const uint32_t pSrcX = sx + relX0;
++        const uint32_t pSrcW = relX1 - relX0;
++        const int64_t pipeInitX = p0 - (int64_t(relX0) << 21);
++
++        const int32_t leftExt = qseedLeftExt(pipeInitX, 5);
++        const int32_t rightExt = qseedRightExt(pipeInitX, halfDst, stepX, pSrcW, 5);
++        const int32_t availLeft = static_cast<int32_t>(relX0);
++        const int32_t availRight = static_cast<int32_t>(sw - relX1);
++        int32_t leftFtch = (leftExt > 0) ? (leftExt < availLeft ? leftExt : availLeft) : leftExt;
++        int32_t rightFtch = (rightExt > 0) ? (rightExt < availRight ? rightExt : availRight) : rightExt;
++        if (leftFtch < -int32_t(pSrcW - 1u)) leftFtch = -int32_t(pSrcW - 1u);
++        if (rightFtch < -int32_t(pSrcW - 1u)) rightFtch = -int32_t(pSrcW - 1u);
++        if (int32_t(pSrcW) + leftFtch + rightFtch < 1) { leftFtch = 0; rightFtch = 0; }
++
++        int32_t plX = leftFtch - leftExt + 12;
++        if (plX < 1) plX = 1;
++        if (plX > 127) plX = 127;
++
++        const uint32_t reqW = static_cast<uint32_t>(int32_t(pSrcW) + leftFtch + rightFtch);
++        const uint32_t peLr = ((static_cast<uint32_t>(rightFtch) & 0xffu) << 24) |
++                              ((static_cast<uint32_t>(leftFtch) & 0xffu) << 8);
++        const uint32_t preloadReg = (static_cast<uint32_t>(plY) << 24) |
++                                    (static_cast<uint32_t>(plX) << 16) |
++                                    (static_cast<uint32_t>(plY) << 8) |
++                                    static_cast<uint32_t>(plX);
++
++        g.pipeSrcX[k] = pSrcX;
++        g.pipeSrcW[k] = pSrcW;
++        g.pipeLeftFtch[k] = leftFtch;
++        g.pipeRightFtch[k] = rightFtch;
++        g.pipeReqW[k] = reqW;
++        g.pipePeLr[k] = peLr;
++        g.pipePreloadX[k] = static_cast<uint32_t>(plX);
++        g.pipePreloadY[k] = static_cast<uint32_t>(plY);
++        g.pipePreloadReg[k] = preloadReg;
++        g.pipeFetchX[k] = static_cast<uint32_t>(int64_t(pSrcX) - leftFtch);
++        g.pipeFetchW[k] = reqW;
++        g.pipeInitSignedX[k] = pipeInitX;
++        g.pipeInitSignedY[k] = gInitY;
++        g.phaseInitX[k] = static_cast<uint32_t>(pipeInitX & 0x1fffffLL);
++        g.phaseInitY[k] = static_cast<uint32_t>(gInitY & 0x1fffffLL);
++    }
+     return g;
+ }
+ 
+-// True when the crop/split stays inside the source canvas and both pipes have
+-// at least one source column and total source coverage exactly equals srcW.
++inline constexpr int64_t phasePositionX(const ScaleGeometry &g, unsigned pipe, uint32_t xInPipe) {
++    return (int64_t(g.pipeSrcX[pipe]) << 21) + g.pipeInitSignedX[pipe] +
++           int64_t(xInPipe) * int64_t(g.phaseStepX);
 +}
 +
 +inline constexpr uint64_t seamPhaseErrorX(const ScaleGeometry &g) {
 +    if (g.dstW < 2u || g.phaseStepX == 0u) return UINT64_MAX;
-+    const uint64_t leftNext = phasePositionX(g, 0, g.dstW / 2u - 1u) + uint64_t(g.phaseStepX);
-+    const uint64_t rightFirst = phasePositionX(g, 1, 0u);
-+    return rightFirst > leftNext ? rightFirst - leftNext : leftNext - rightFirst;
++    const int64_t leftNext = phasePositionX(g, 0, g.dstW / 2u - 1u) + int64_t(g.phaseStepX);
++    const int64_t rightFirst = phasePositionX(g, 1, 0u);
++    const int64_t diff = rightFirst - leftNext;
++    return static_cast<uint64_t>(diff < 0 ? -diff : diff);
 +}
 +
-+// True when the crop/split/fetch stays inside the source canvas, both pipes have
-+// at least one source column, total logical coverage exactly equals srcW, each
-+// fetch window adds at most one bounded adjacent column, and the seam recurrence
-+// is continuous to within one Q21 LSB per output tap.
-+inline constexpr bool geometryValid(const ScaleGeometry &g, uint32_t canvasW, uint32_t canvasH) {
-+    if (!g.srcW || !g.srcH || !g.dstW || !g.dstH) return false;
++// True when the crop/split/overfetch stays strictly inside the active source crop
++// and canvas, both pipes have valid QSEED4 step/preload/phase encodings, and the
++// LM0/LM1 centre seam recurrence is continuous to 0 Q21 LSB.
+ inline constexpr bool geometryValid(const ScaleGeometry &g, uint32_t canvasW, uint32_t canvasH) {
+     if (!g.srcW || !g.srcH || !g.dstW || !g.dstH) return false;
 +    if (g.dstW & 1u) return false;
-+    if (g.srcX > canvasW || g.srcW > canvasW - g.srcX) return false;
-+    if (g.srcY > canvasH || g.srcH > canvasH - g.srcY) return false;
-+    if (!g.pipeSrcW[0] || !g.pipeSrcW[1]) return false;
-+    if (g.pipeSrcX[0] != g.srcX) return false;
-+    if (g.pipeSrcX[1] != g.srcX + g.pipeSrcW[0]) return false;
-+    if (g.pipeSrcW[0] + g.pipeSrcW[1] != g.srcW) return false;
+     if (g.srcX > canvasW || g.srcW > canvasW - g.srcX) return false;
+     if (g.srcY > canvasH || g.srcH > canvasH - g.srcY) return false;
+     if (!g.pipeSrcW[0] || !g.pipeSrcW[1]) return false;
+     if (g.pipeSrcX[0] != g.srcX) return false;
+-    if (g.pipeSrcX[1] != g.srcX + g.pipeSrcW[0]) return false;
+-    if (g.pipeSrcW[0] + g.pipeSrcW[1] != g.srcW) return false;
++    if (g.pipeSrcX[1] < g.srcX || g.pipeSrcX[1] + g.pipeSrcW[1] != g.srcX + g.srcW) return false;
++    if (g.pipeSrcX[0] + g.pipeSrcW[0] < g.pipeSrcX[1]) return false;
 +    if (!g.phaseStepX || g.phaseStepX >= (1u << 24)) return false;
 +    if (!g.phaseStepY || g.phaseStepY >= (1u << 24)) return false;
 +    // QSEED4 v3.2 supports at most 4x upscale/downscale per axis; keep the
@@ -246,29 +229,55 @@ index ff9dc8a..6f34fe0 100644
 +    if (g.phaseStepX < (kPhaseUnit / 4u) || g.phaseStepX > (kPhaseUnit * 4u)) return false;
 +    if (g.phaseStepY < (kPhaseUnit / 4u) || g.phaseStepY > (kPhaseUnit * 4u)) return false;
 +    for (unsigned k = 0; k < 2u; ++k) {
-+        if (g.pipeFetchX[k] != g.pipeSrcX[k]) return false;
-+        if (g.pipeFetchW[k] < g.pipeSrcW[k]) return false;
-+        if (g.pipeFetchW[k] > g.pipeSrcW[k] + 1u) return false;
++        if (!g.pipeReqW[k] || g.pipeFetchW[k] != g.pipeReqW[k]) return false;
++        if (g.pipeLeftFtch[k] < -128 || g.pipeLeftFtch[k] > 127) return false;
++        if (g.pipeRightFtch[k] < -128 || g.pipeRightFtch[k] > 127) return false;
++        const int64_t expectedFetchX = int64_t(g.pipeSrcX[k]) - int64_t(g.pipeLeftFtch[k]);
++        const int64_t expectedReqW = int64_t(g.pipeSrcW[k]) + int64_t(g.pipeLeftFtch[k]) + int64_t(g.pipeRightFtch[k]);
++        if (expectedFetchX < int64_t(g.srcX) || expectedReqW != int64_t(g.pipeReqW[k])) return false;
++        if (uint64_t(expectedFetchX) != uint64_t(g.pipeFetchX[k])) return false;
 +        if (g.pipeFetchX[k] > canvasW || g.pipeFetchW[k] > canvasW - g.pipeFetchX[k]) return false;
++        if (g.pipeFetchX[k] + g.pipeFetchW[k] > g.srcX + g.srcW) return false;
++        if (g.pipePreloadX[k] < 1u || g.pipePreloadX[k] > 127u) return false;
++        if (g.pipePreloadY[k] < 1u || g.pipePreloadY[k] > 127u) return false;
 +        if (g.phaseInitX[k] >= kPhaseUnit || g.phaseInitY[k] >= kPhaseUnit) return false;
 +    }
-+    // Flooring phaseStep leaves at most dstW/2 Q21 LSB (~0.0004 px) of drift at
-+    // the middle seam; anything larger is a real discontinuity.
-+    if (seamPhaseErrorX(g) > uint64_t(g.dstW / 2u)) return false;
-+    return true;
-+}
-+
-+}  // namespace native_dpu_geom
++    if (seamPhaseErrorX(g) != 0u) return false;
+     return true;
+ }
+ 
 diff --git a/NativeLegacyDisplay.cpp b/NativeLegacyDisplay.cpp
-index 9bb68de..4871490 100644
+index e80123d..19a8311 100644
 --- a/NativeLegacyDisplay.cpp
 +++ b/NativeLegacyDisplay.cpp
-@@ -810,8 +810,10 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
+@@ -86,7 +86,7 @@ extern "C" {volatile uint32_t native_legacy_direct[32];}
+ extern "C" volatile uint64_t native_legacy_last_display_wait;
+ // The words the scaler path writes, and therefore restores on the way back to the boot loader's picture. Namespace scope so the
+ // array has one definition whatever standard the kext is built with.
+-static constexpr uint32_t kScaleWords[]={0x00,0x08,0x38,0x100,0x104,0x108,0x110,0x114,0x118,0x120,0x124,0x128,
++static constexpr uint32_t kScaleWords[]={0x00,0x04,0x08,0x38,0x100,0x104,0x108,0x110,0x114,0x118,0x120,0x124,0x128,
+     0xa10,0xa14,0xa18,0xa1c,0xa20,0xa40,0xa44,0xa48,0xa90,0xa94,0xa98,0xa9c,0xa04};
+ // Direct scanout v3 (40 u64, backward-compatible prefix [0..34] with v2):
+ // [0]=3; [19..25] active confirmed intervals in units of period; [26..30] 5 paths;
+@@ -791,7 +791,7 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
+     // display pipe instead of by the GPU (dpu-scale=1). The panel is scanned by two half-width pipes, so each takes half of the
+     // canvas and scales it to half of the panel.
+     bool dpuScale=false,programmedScale=false,pendingScaled=false,shownScaled=false;
+-    bool dpuAspectFit=true;
++    bool dpuAspectFit=false;
+     bool bootFlushPending=false,recoveringBoot=false,directFault=false;
+     uint32_t directConsecTimeouts=0;
+     uint32_t dpuPanelW=0,dpuPanelH=0,scaledW=0,scaledH=0;
+@@ -809,10 +809,12 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
+                !(op&((1u<<22)|(1u<<14)|(1u<<13)|1u)) && !decimation;
+     }
      bool scaledSurface(uint32_t w,uint32_t h,uint64_t stride,uint32_t dstW,uint32_t dstH) const {
-         // The two VIG pipes split the source canvas exactly; odd widths place the extra column in the right
-         // pipe. Aspect-ratio cropping (dpu-aspect=1 default) happens in flipScaled via NativeDpuGeometry.h.
+-        // The two VIG pipes split the source canvas exactly; odd widths place the extra column in the right
+-        // pipe. Aspect-ratio cropping (dpu-aspect=1 default) happens in flipScaled via NativeDpuGeometry.h.
 -        return dpuScale && w>=2u && h && h<=dpuPanelH && dstW==dpuPanelW && dstH==dpuPanelH &&
 -               stride>=uint64_t(w)*4 && stride<=0xffffu && !(stride&3u);
++        // Full-canvas scaling (dpu-aspect=0 default; opt-in cover crop with dpu-aspect=1) happens in
++        // flipScaled via NativeDpuGeometry.h using SM8550 QSEED4 v3.2 dual-LM overfetch + preload.
 +        if(!dpuScale || w<2u || !h || h>dpuPanelH || dstW!=dpuPanelW || dstH!=dpuPanelH ||
 +           stride<uint64_t(w)*4 || stride>0xffffu || (stride&3u)) return false;
 +        return native_dpu_geom::geometryValid(
@@ -276,48 +285,82 @@ index 9bb68de..4871490 100644
      }
      static constexpr uint32_t kVig[2]={0x4000,0x6000},kCtlFlush=0x15018;
      void releaseDirectSetup(IOWorkLoop *loop,bool fenceAdded,bool latchAdded) {
-@@ -1099,8 +1101,11 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
+@@ -933,7 +935,7 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
+         native_legacy_direct[22]=mdp[(0x44000+0x04)/4];native_legacy_direct[23]=mdp[(0x45000+0x04)/4];
+         // The scaler is the default now; dpu-scale=0 keeps the GPU path for comparison.
+         unsigned scale=1;PE_parse_boot_argn("dpu-scale",&scale,sizeof scale);
+-        unsigned aspect=1;PE_parse_boot_argn("dpu-aspect",&aspect,sizeof aspect);
++        unsigned aspect=0;PE_parse_boot_argn("dpu-aspect",&aspect,sizeof aspect);
+         dpuAspectFit=(aspect!=0);
+         const uint32_t outX0=mdp[(kVig[0]+0x10)/4],outX1=mdp[(kVig[1]+0x10)/4];
+         native_legacy_direct[28]=outX0;native_legacy_direct[29]=outX1;
+@@ -1102,38 +1104,53 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
          flushPipes();
      }
      // Geometry changes only on entry to scaled mode, never on every frame.
 -    void scalePipe(uint32_t vig,uint32_t bootOpVal,uint32_t srcX,uint32_t srcY,uint32_t srcW,uint32_t srcH,uint32_t dstW,uint32_t dstH) {
 -        const uint32_t size=pipeSize(srcW,srcH),out=pipeSize(dstW,dstH);
-+    // Both VIG pipes receive the same scanout-wide phase step; the right pipe gets the fractional
-+    // seam phase and only a bounded one-column fetch extension for bilinear taps.
-+    void scalePipe(uint32_t vig,uint32_t bootOpVal,uint32_t srcX,uint32_t srcY,uint32_t fetchW,uint32_t srcH,
-+                   uint32_t dstW,uint32_t dstH,uint32_t stepX,uint32_t stepY,uint32_t phaseInitX,uint32_t phaseInitY) {
-+        const uint32_t size=pipeSize(fetchW,srcH),out=pipeSize(dstW,dstH);
++    // Both VIG pipes use SM8550 DPU 9.0 QSEED4 v3.2 multi-LM split math (ShengDpu9Backend / PadDpuScanout):
++    // pixel-center signed Q21 InitPhase, SW_PIX_EXT horizontal overfetch across x=panelW/2,
++    // QSEED4 preload_x = left_ftch - left_ext + 12, and QSEED3_SRC_SIZE = REQ_PIXELS.
++    void scalePipe(uint32_t vig,uint32_t bootOpVal,uint32_t srcX,uint32_t srcY,uint32_t srcW,uint32_t srcH,
++                   uint32_t imgW,uint32_t imgH,uint32_t dstW,uint32_t dstH,uint32_t stepX,uint32_t stepY,
++                   uint32_t phaseInitX,uint32_t phaseInitY,uint32_t peLr,uint32_t reqW,uint32_t preloadReg) {
++        const uint32_t srcSize=pipeSize(srcW,srcH),reqSize=pipeSize(reqW,srcH),out=pipeSize(dstW,dstH);
++        mdp[(vig+0x00)/4]=srcSize;
++        mdp[(vig+0x04)/4]=pipeSize(imgW,imgH);
          mdp[(vig+0x08)/4]=(srcY<<16)|(srcX&0xffffu);
-         mdp[(vig+0x00)/4]=size;
+-        mdp[(vig+0x00)/4]=size;
          // Enable SW pixel extension override (MDSS_MDP_OP_PE_OVERRIDE) so SW_PIX_EXT registers take effect.
-@@ -1110,12 +1115,12 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
-             mdp[(vig+pe)/4]=0;mdp[(vig+pe+4)/4]=0;mdp[(vig+pe+8)/4]=size;
+         mdp[(vig+0x38)/4]=bootOpVal|(1u<<31);
+         // OUT_XY / OUT_SIZE are the firmware's destination and remain untouched.
+         for(uint32_t pe=0x100;pe<=0x120;pe+=0x10) {
+-            mdp[(vig+pe)/4]=0;mdp[(vig+pe+4)/4]=0;mdp[(vig+pe+8)/4]=size;
++            mdp[(vig+pe)/4]=peLr;mdp[(vig+pe+4)/4]=0u;mdp[(vig+pe+8)/4]=reqSize;
          }
          const uint32_t sc=vig+0xa00;
 -        const uint32_t stepX=phaseStep(srcW,dstW),stepY=phaseStep(srcH,dstH);
-         mdp[(sc+0x10)/4]=stepX;mdp[(sc+0x14)/4]=stepY;
-         mdp[(sc+0x18)/4]=stepX;mdp[(sc+0x1c)/4]=stepY;
-         mdp[(sc+0x20)/4]=0x02040204; // QSEED >= 3: X0=4, Y0=2, X1=4, Y1=2.
-         mdp[(sc+0x40)/4]=size;mdp[(sc+0x44)/4]=size;mdp[(sc+0x48)/4]=out;
+-        mdp[(sc+0x10)/4]=stepX;mdp[(sc+0x14)/4]=stepY;
+-        mdp[(sc+0x18)/4]=stepX;mdp[(sc+0x1c)/4]=stepY;
+-        mdp[(sc+0x20)/4]=0x02040204; // QSEED >= 3: X0=4, Y0=2, X1=4, Y1=2.
+-        mdp[(sc+0x40)/4]=size;mdp[(sc+0x44)/4]=size;mdp[(sc+0x48)/4]=out;
 -        for(uint32_t phase=0x90;phase<=0x9c;phase+=4)mdp[(sc+phase)/4]=0;
-+        mdp[(sc+0x90)/4]=phaseInitX;mdp[(sc+0x94)/4]=phaseInitY;
-+        mdp[(sc+0x98)/4]=phaseInitX;mdp[(sc+0x9c)/4]=phaseInitY;
-         // Linux scaler3: 8-bit RGB, bilinear RGB (3), blend (1), enabled.
-         const bool alpha=(mdp[(vig+0x30)/4]&(1u<<8))!=0;
-         mdp[(sc+0x04)/4]=(1u<<31)|(3u<<16)|(1u<<14)|1u|(alpha?((1u<<29)|(1u<<10)):0);
-@@ -1126,11 +1131,14 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
+-        // Linux scaler3: 8-bit RGB, bilinear RGB (3), blend (1), enabled.
+-        const bool alpha=(mdp[(vig+0x30)/4]&(1u<<8))!=0;
+-        mdp[(sc+0x04)/4]=(1u<<31)|(3u<<16)|(1u<<14)|1u|(alpha?((1u<<29)|(1u<<10)):0);
++        const uint32_t sxStep=stepX&0xffffffu,syStep=stepY&0xffffffu;
++        const uint32_t sxInit=phaseInitX&0x1fffffu,syInit=phaseInitY&0x1fffffu;
++        mdp[(sc+0x10)/4]=sxStep;mdp[(sc+0x14)/4]=syStep;
++        mdp[(sc+0x18)/4]=sxStep;mdp[(sc+0x1c)/4]=syStep;
++        mdp[(sc+0x20)/4]=preloadReg;
++        mdp[(sc+0x40)/4]=reqSize;mdp[(sc+0x44)/4]=reqSize;mdp[(sc+0x48)/4]=out;
++        mdp[(sc+0x90)/4]=sxInit;mdp[(sc+0x94)/4]=syInit;
++        mdp[(sc+0x98)/4]=sxInit;mdp[(sc+0x9c)/4]=syInit;
++        // SM8550 QSEED4 v3.2: EN | BIL(3)<<16 | NON_DX(BIT14) | RGB ALPHA_EN(BIT10) + ALPHA_BIL(1)<<29.
++        const uint32_t fmt=mdp[(vig+0x30)/4];
++        const bool nonDx=(fmt&(1u<<14))==0;
++        const bool alpha=(fmt&(1u<<8))!=0;
++        mdp[(sc+0x04)/4]=1u|(3u<<16)|(nonDx?(1u<<14):0u)|(alpha?((1u<<29)|(1u<<10)):0u);
+     }
+     void flipScaled(uint32_t iova,uint32_t stride,uint32_t canvasW,uint32_t canvasH) {
+-        // Geometry is rewritten when the canvas size changes, never per frame. Aspect-preserving cover crop
+-        // removes the 1284x2778->1440x3200 anisotropic stretch; dpu-aspect=0 restores the full-canvas split.
++        // Geometry is rewritten when the canvas size changes, never per frame. Default dpu-aspect=0
++        // maps the full logical canvas across both VIG pipes; dpu-aspect=1 opts into cover crop.
          const bool reprogram=!programmedScale || canvasW!=scaledW || canvasH!=scaledH;
          const native_dpu_geom::ScaleGeometry geom=
              native_dpu_geom::computeScaleGeometry(canvasW,canvasH,dpuPanelW,dpuPanelH,dpuAspectFit);
 +        if(!native_dpu_geom::geometryValid(geom,canvasW,canvasH))return;
++        const uint32_t imgW=geom.srcX+geom.srcW,imgH=geom.srcY+geom.srcH;
          shownStride=stride;scaledW=canvasW;scaledH=canvasH;
          for(unsigned k=0;k<2;++k) {
              const uint32_t vig=kVig[k];
              mdp[(vig+0x14)/4]=iova;mdp[(vig+0x24)/4]=(bootStride[k]&0xffff0000u)|stride;
 -            if(reprogram)scalePipe(vig,bootOp[k],geom.pipeSrcX[k],geom.srcY,geom.pipeSrcW[k],geom.srcH,dpuPanelW/2,dpuPanelH);
-+            if(reprogram)scalePipe(vig,bootOp[k],geom.pipeFetchX[k],geom.srcY,geom.pipeFetchW[k],geom.srcH,
-+                                   dpuPanelW/2,dpuPanelH,geom.phaseStepX,geom.phaseStepY,
-+                                   geom.phaseInitX[k],geom.phaseInitY[k]);
++            if(reprogram)scalePipe(vig,bootOp[k],geom.pipeSrcX[k],geom.srcY,geom.pipeSrcW[k],geom.srcH,
++                                   imgW,imgH,dpuPanelW/2,dpuPanelH,geom.phaseStepX,geom.phaseStepY,
++                                   geom.phaseInitX[k],geom.phaseInitY[k],geom.pipePeLr[k],
++                                   geom.pipeReqW[k],geom.pipePreloadReg[k]);
          }
          programmedScale=true;flushPipes();
      }

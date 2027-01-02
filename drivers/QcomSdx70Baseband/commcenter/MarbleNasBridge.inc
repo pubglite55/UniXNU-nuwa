@@ -32,6 +32,16 @@ struct MnPresented {
     unsigned sub;
 };
 #include "MarbleNasState.inc"
+// The service domain and the domains the cell offers, at the start of a system information TLV: 2 is data only, 3 voice and data.
+constexpr unsigned kNasLteSystemInfo=0x19;
+static void mnPromoteDomain(uint8_t *p,unsigned bytes,unsigned tlv) {
+    unsigned len=0;
+    const auto *info=cbd_find(p,bytes,tlv,&len);
+    if (!info || len<4) return;
+    auto *domain=p+(info-p);
+    if (domain[0]==1 && domain[1]==2) domain[1]=3;
+    if (domain[2]==1 && domain[3]==2) domain[3]=3;
+}
 // Adapt xigua CommCenterNasState::bb_nas_promote_nr_domain on the owned
 // host copy only. CommCenter suppresses bars on a data-only line even
 // when the modem is carrying voice over IMS. Keep MPSS state unmodified.
@@ -40,23 +50,22 @@ static void mnVoiceDomain(unsigned sub,uint8_t *p,unsigned bytes) {
     const unsigned now=bb_now_ms();
     if (!mnCurrent(sub,o) || !o.registered || o.epoch!=bb_native_control.epoch ||
         !bb_nas_control_ready(now) || !mtCellularVoice(sub,now)) return;
-    const unsigned status=p[0]==2?XIGUA_NAS_TLV_NR_STATUS_RESP:XIGUA_NAS_TLV_NR_STATUS_IND;
-    unsigned len=0;
-    const auto *nr=cbd_find(p,bytes,status,&len);
-    // SM7475 reports 2/0 on both NR SA lines even during registered IMS
-    // service. Match xigua's service-status check, not the second byte.
-    if (!nr || len!=3 || nr[0]!=2) return;
     // A partial 0x4e can omit VoPS. Use only this owner's latest observation.
     auto pref=o.ims_pref;
     if (p[0]==2) pref={};
     xigua_nas_ims_pref_observe_sysinfo(&pref,p,bytes);
+    unsigned len=0;
+    // LTE: a network that carries voice over IMS attaches the phone for data only.
+    const auto *lte=cbd_find(p,bytes,XIGUA_NAS_TLV_LTE_STATUS,&len);
+    if (lte && len==3 && lte[0]==2 && pref.lte_service && pref.lte_vops) mnPromoteDomain(p,bytes,kNasLteSystemInfo);
+    const unsigned status=p[0]==2?XIGUA_NAS_TLV_NR_STATUS_RESP:XIGUA_NAS_TLV_NR_STATUS_IND;
+    const auto *nr=cbd_find(p,bytes,status,&len);
+    // SM7475 reports 2/0 on both NR SA lines even during registered IMS
+    // service. Match xigua's service-status check, not the second byte.
+    if (!nr || len!=3 || nr[0]!=2) return;
     if (!pref.nr_service || !pref.nr_vops) return;
     xigua_nas_ims_pref_promote_nr_vops(p,bytes);
-    const auto *info=cbd_find(p,bytes,status+1,&len);
-    if (!info || len<4) return;
-    auto *domain=p+(info-p);
-    if (domain[0]==1 && domain[1]==2) domain[1]=3;
-    if (domain[2]==1 && domain[3]==2) domain[3]=3;
+    mnPromoteDomain(p,bytes,status+1);
 }
 // Both subscriptions can use QMUX1. Resolve the actual NAS client at
 // enqueue time, before a CID is reused. Do not retain names or PLMNs.
@@ -231,7 +240,7 @@ static void mnResumeEvents() {
         auto &h=bb_nas_state.hosts[slot];
         if (!mnHostCurrent(slot) || q.epoch!=bb_native_control.epoch ||
             !mnBindUnavailable[slot] || h.sub!=q.sub) {q={};continue;}
-        if (!q.events || bb_nas_state.waiting[slot].txn || !(native_xigua_carrier[3]&(1u<<q.sub))) continue;
+        if (bb_nas_state.waiting[slot].txn || !(native_xigua_carrier[3]&(1u<<q.sub))) continue;
         const auto cookie=mnCookie(q.sub);
         auto &o=bb_nas_state.owners[q.sub];
         if (!(cookie>>32) || uint32_t(cookie)!=0x101u*(q.sub+1) ||

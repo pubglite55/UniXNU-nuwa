@@ -5,8 +5,11 @@
 // Convert one v01 filter_spec_ex/ex2 to an IPA v5.1/v5.5 rule. Caller supplies
 // priority in the original per-family order, before hash table splitting.
 // Only emit the equation types verified on marble/SM8550. Never drop an equation.
-// is_mux_id_valid (r[163]) and mux_id (r[164..167], <=255) are informational metadata
-// that rmnet_ipa does not pass to IPA hardware; QMAP mux matching uses metadata_meq32.
+// Per SM8550 dataipa (rmnet_ipa.c:748-750, 1012-1043; ipahal_fltrt.c:826-942;
+// ipahal_fltrt_i.h:423-441), struct ipa5_5_flt_rule_hw_hdr has no mux_id field:
+// Q6 UL rules carry any QMAP mux matching inside eq_attrib.metadata_meq32 (r[143]),
+// while is_mux_id_valid (r[163]) / mux_id (r[164..167], <=255 per ipa_qmi_service_v01.h)
+// is informational metadata that rmnet_ipa does not pass to ipa3_add_flt_rule().
 static inline size_t marble_ipa_rule(const uint8_t r[MarbleRuleSize],
                                      unsigned priority, uint8_t *out, size_t room)
 {
