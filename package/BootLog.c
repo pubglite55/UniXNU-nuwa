@@ -445,6 +445,7 @@ static void clean_reboot(void *arg, wait_result_t result) {
   reboot_kernel(0 /* RB_AUTOBOOT */, (char *)"autoreset");
 }
 extern int boot_reset_watchdog(uint32_t, char *, unsigned) __attribute__((weak_import));
+extern volatile int32_t boot_reset_wdt_stats[4] __attribute__((weak_import));
 extern volatile uint64_t native_adreno_import_diag[10] __attribute__((weak_import));
 extern volatile uint32_t native_adreno_import_stage __attribute__((weak_import));
 extern volatile uint64_t native_adreno_import_live[3 + 8 * 4] __attribute__((weak_import));
@@ -2731,6 +2732,12 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
     at = put(out, at, cap, boot_log_reset_probe_text, sizeof boot_log_reset_probe_text);
     if (boot_log_reset_mark[0]) at = put(out, at, cap, boot_log_reset_mark, sizeof boot_log_reset_mark);
     if (boot_log_reset_watchdog[0]) at = put(out, at, cap, boot_log_reset_watchdog, sizeof boot_log_reset_watchdog);
+    if (&boot_reset_wdt_stats) {
+      char wrow[96];
+      snprintf(wrow, sizeof wrow, "watchdog stats: st=%d prep=%d en=%d pings=%d",
+               boot_reset_wdt_stats[0], boot_reset_wdt_stats[1], boot_reset_wdt_stats[2], boot_reset_wdt_stats[3]);
+      at = put(out, at, cap, wrow, sizeof wrow);
+    }
     if (boot_log_reset_result[0]) at = put(out, at, cap, boot_log_reset_result, sizeof boot_log_reset_result);
   }
   // Ring switches the CP never finished (the first two): the CP's stall words as in [gpu stall] (the last two: CP_CONTEXT_SWITCH_CNTL

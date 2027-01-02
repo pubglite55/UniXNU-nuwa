@@ -3,7 +3,7 @@
 # Copyright (c) 2026 pubglite55
 """Static checks for board.toml boot-argument budgets, the 16 KiB CPU page guard and iOS 27 override alignment.
 
-D93AP is the default (678 B, 691 B with confirmation). Keep the raw D64AP reference table separate.
+D93AP is the default (692 B, 705 B with confirmation). Keep the raw D64AP reference table separate.
 The 12 offline-* switches (290 B) moved into PE_builtin_boot_args, so the reference is 712 B and
 725 B with confirmation (the base carries sensors=1011, 0x3f3: 0x73 streams + orientation + light +
 proximity, 0x80 sensor-only descriptor, 0x100 sensor-PD FastRPC reverse file service and 0x200 compass/device
@@ -127,8 +127,8 @@ def main():
     from d93_profile import check_overlay
     check_overlay(board)
     pro = 'ios-18.6.2-22G100-d93ap'
-    for suffix, size in {'': 678, '+confirm': 691, '/xnu-usb-debug': 694,
-                         '/xnu-ids': 689, '/xnu-daily': 698}.items():
+    for suffix, size in {'': 692, '+confirm': 705, '/xnu-usb-debug': 708,
+                         '/xnu-ids': 703, '/xnu-daily': 712}.items():
         require(sizes.get(pro + suffix) == size, f'{pro}{suffix} budget/entry changed')
 
     ios27 = overrides.get('ios-27.0.1-24A446', {}).get('payload', {})

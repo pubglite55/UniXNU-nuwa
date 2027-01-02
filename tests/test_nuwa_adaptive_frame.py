@@ -73,7 +73,9 @@ def inputs(device, previous):
     for profile in ('ios-18.6.2-22G100', 'ios-18.6.2-22G100-d93ap'):
         args = board['os_overrides'][profile]['payload'].get('kernel_args', board['payload']['kernel_args'])
         options = sorted(x for x in args if x.startswith(('cpufreq', 'edge-gold-lmh-shed=')))
-        check('cpufreq=4' in options and 'thermal=1' in args and 'platform-sleep=1' in args and
+        want_sleep = (profile == 'ios-18.6.2-22G100')
+        check('cpufreq=4' in options and 'thermal=1' in args and
+              (not want_sleep or 'platform-sleep=1' in args) and
               not any(x.startswith('cpufreq-adaptive') for x in options), f'{profile}: wrong opt-in defaults')
         settings.append(options)
     check(settings[0] == settings[1], 'D64 and D93 have different frame policy inputs')

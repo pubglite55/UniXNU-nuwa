@@ -134,6 +134,28 @@ class DonorSelection(unittest.TestCase):
         self.assertIn('CAEnableMedina', p2)
         self.assertIn('0x1eb317778', p2)
 
+    def test_d93_idle_freeze_guards(self):
+        import tomllib
+        armcpu_patch = SCRIPTS.parent / 'patches/armcpu/0001-enforce-runaway-irq-storm-protection.patch'
+        raw = armcpu_patch.read_bytes()
+        self.assertNotIn(b'\r\n', raw, 'ArmCpu patch must stay LF-only')
+        txt = raw.decode('utf-8')
+        for needle in (
+            'kSpiStormLimit = 16384',
+            'kIrqDrainPanicLimit = 200000',
+            'armcpu_spi_storm_count',
+            'armcpu_spi_storm_id',
+            'spi_storm=%llu(id=%u)',
+        ):
+            self.assertIn(needle, txt)
+        board = tomllib.loads((SCRIPTS.parent / 'board.toml').read_text(encoding='utf-8'))
+        args = board['os_overrides']['ios-18.6.2-22G100-d93ap']['payload']['kernel_args']
+        self.assertIn('armcpu-psci-idle=0', args)
+        self.assertIn('log-power=1', args)
+        self.assertNotIn('platform-sleep=1', args)
+        boot_log = (SCRIPTS.parent / 'package/BootLog.c').read_text(encoding='utf-8')
+        self.assertIn('boot_reset_wdt_stats[3]', boot_log)
+
 
 if __name__ == '__main__':
     unittest.main()
