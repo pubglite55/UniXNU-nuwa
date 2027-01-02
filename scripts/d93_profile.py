@@ -56,13 +56,15 @@ def check_overlay(board):
             'missing or wrong D93AP verified raw root pins')
     require(not board.get('root') and not selected.get('root'), 'raw root pins belong in profile.toml')
     fixups = selected['payload'].get('text_fixups', [])
-    require(len(fixups) == 13 and
+    require(len(fixups) == 15 and
             sum(f.startswith('dyld_shared_cache_arm64e.03,') for f in fixups) == 3 and
             {'dyld_shared_cache_arm64e.01,491e708,28008052,08008052',
-             'dyld_shared_cache_arm64e.01,4893094,68030037,c4000014'} <= set(fixups) and
+             'dyld_shared_cache_arm64e.01,4893094,68030037,c4000014',
+             'dyld_shared_cache_arm64e.29,644a18,a808e8d20a01679e,0ad0651e1f2003d5',
+             'dyld_shared_cache_arm64e.13,1d2b9b4,01c545fd,0190621e'} <= set(fixups) and
             sum(f.startswith('VirtualAudio,') for f in fixups) == 8 and
             not board['payload'].get('text_fixups'),
-            'D93AP text_fixups must contain verified UIKitCore (.03), QuartzCore Medina (.01) and byte-guarded 22G100 VirtualAudio entries')
+            'D93AP text_fixups must contain verified UIKitCore (.03), QuartzCore Medina (.01), Dynamic Island (.29/.13) and byte-guarded 22G100 VirtualAudio entries')
     require(profile['kernel']['prelink'].get('early_security_init') ==
             'com.apple.driver.AppleMobileFileIntegrity=0xfffffff0094b6abc' and
             '--allow-missing' not in profile['kernel']['prelink']['extra_args'],
@@ -115,12 +117,14 @@ def check_resolved(unixnu, soc):
         require(b['root']['os_volume_uuid'] == '8BDA1B7A-F665-458E-96FD-E1914AD304D2' and
                 b['payload']['adt']['root_match_volume_uuid'] == '8BDA1B7A-F665-458E-96FD-E1914AD304D2',
                 'missing resolved D93AP root pin')
-        require(len(b['payload'].get('text_fixups', [])) == 13 and
+        require(len(b['payload'].get('text_fixups', [])) == 15 and
                 'dyld_shared_cache_arm64e.01,491e708,28008052,08008052' in b['payload']['text_fixups'] and
                 'dyld_shared_cache_arm64e.01,4893094,68030037,c4000014' in b['payload']['text_fixups'] and
+                'dyld_shared_cache_arm64e.29,644a18,a808e8d20a01679e,0ad0651e1f2003d5' in b['payload']['text_fixups'] and
+                'dyld_shared_cache_arm64e.13,1d2b9b4,01c545fd,0190621e' in b['payload']['text_fixups'] and
                 b['kernel']['prelink'].get('early_security_init') ==
                 'com.apple.driver.AppleMobileFileIntegrity=0xfffffff0094b6abc',
-                'missing resolved D93AP UIKitCore/Medina/VirtualAudio fixups or AMFI early_security_init')
+                'missing resolved D93AP UIKitCore/Medina/DynamicIsland/VirtualAudio fixups or AMFI early_security_init')
         require('camera_tool' not in b['payload']['runtime'] and
                 b['payload']['runtime'].get('audio_tool') == 'scripts/build-sheng-audio-hal.py',
                 'unexpected D93AP HAL selection')

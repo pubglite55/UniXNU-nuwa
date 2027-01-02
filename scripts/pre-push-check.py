@@ -87,12 +87,14 @@ def check_configs():
     if ios27_runtime.get('data_gib', 100) != 100:
         raise CheckFailure('ios-27.0.1-24A446 data_gib must also be 100')
 
-    fixup_re = re.compile(r'^[A-Za-z0-9._-]+,[0-9a-fA-F]+,[0-9a-fA-F]{8},[0-9a-fA-F]{8}$')
+    fixup_re = re.compile(r'^[A-Za-z0-9._-]+,[0-9a-fA-F]+,(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{16}),(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{16})$')
     ios18_fixups = board.get('os_overrides', {}).get('ios-18.6.2-22G100', {}).get('payload', {}).get('text_fixups', [])
     d93_fixups = board.get('os_overrides', {}).get('ios-18.6.2-22G100-d93ap', {}).get('payload', {}).get('text_fixups', [])
     for fx in list(board['payload'].get('text_fixups', [])) + list(ios18_fixups) + list(d93_fixups):
         if not fixup_re.fullmatch(fx):
             raise CheckFailure(f'Malformed text_fixup in board.toml: {fx!r}')
+        if len(fx.split(',')[2]) != len(fx.split(',')[3]):
+            raise CheckFailure(f'Mismatched text_fixup original/replacement lengths in board.toml: {fx!r}')
 
     for item in board['kernel'].get('archives', []):
         if item.startswith('device:'):

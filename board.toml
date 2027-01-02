@@ -491,6 +491,13 @@ text_fixups = [
   "VirtualAudio,3128c4,c8180034,1f2003d5",
   "VirtualAudio,271700,81bf0054,1f2003d5",
   "VirtualAudio,21e0b0,fdee0994,000080d2",
+  # Dynamic Island vs nuwa punch hole: 22G100 SpringBoard (dyld_shared_cache_arm64e.29) screen type 25/26
+  # (1206x2622) draws the sensor rect y=42 px (14 pt); the nuwa panel punch hole (1440x3200 cutout circle
+  # center (0,64) r=42) maps to center (603,52.4) r=34.4 px on the 1206x2622 canvas, top y=18 px, so it
+  # protrudes above the pill. Move the pill top to y=15 px (5 pt) and _minimumScreenEdgeInset (SpringBoardUIServices,
+  # dyld_shared_cache_arm64e.13) 14 pt -> 5 pt, matching the fuxi V57AP fix.
+  "dyld_shared_cache_arm64e.29,644a18,a808e8d20a01679e,0ad0651e1f2003d5",
+  "dyld_shared_cache_arm64e.13,1d2b9b4,01c545fd,0190621e",
 ]
 kernel_args = [
   "debug=0x14e", "kt_fixed_zones=120", "-no_slto_panic", "use_contiguous_hint=0",
