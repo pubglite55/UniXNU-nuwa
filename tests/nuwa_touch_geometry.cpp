@@ -289,22 +289,36 @@ void test_geometry() {
     CHECK(d93.srcX == 13u && d93.srcY == 0u && d93.srcW == 1180u && d93.srcH == 2622u);
     CHECK(d93.dstW == kPanelW && d93.dstH == kPanelH);
     CHECK(d93.pipeSrcX[0] == 13u && d93.pipeSrcW[0] == 590u);
+#ifdef NATIVE_DPU_GEOMETRY_QSEED4_OVERFETCH
+    CHECK(d93.pipeSrcX[1] == 602u && d93.pipeSrcW[1] == 591u);
+    CHECK(d93.pipeFetchX[0] == 13u && d93.pipeFetchW[0] == 596u);
+    CHECK(d93.pipeFetchX[1] == 597u && d93.pipeFetchW[1] == 596u);
+    CHECK(native_dpu_geom::seamPhaseErrorX(d93) == 0u);
+#elif defined(NATIVE_DPU_GEOMETRY_SEAM)
     CHECK(d93.pipeSrcX[1] == 603u && d93.pipeSrcW[1] == 590u);
-#ifdef NATIVE_DPU_GEOMETRY_SEAM
     CHECK(d93.pipeFetchX[0] == 13u && d93.pipeFetchW[0] == 591u);
     CHECK(d93.pipeFetchX[1] == 603u && d93.pipeFetchW[1] == 591u);
     CHECK(native_dpu_geom::seamPhaseErrorX(d93) <= d93.dstW / 2u);
+#else
+    CHECK(d93.pipeSrcX[1] == 603u && d93.pipeSrcW[1] == 590u);
 #endif
     // D64AP: 1284x2778 logical canvas -> 1250x2778 cover crop at x=17.
     const ScaleGeometry d64 = cover_geom(kD64);
     CHECK(native_dpu_geom::geometryValid(d64, kD64.w, kD64.h));
     CHECK(d64.srcX == 17u && d64.srcY == 0u && d64.srcW == 1250u && d64.srcH == 2778u);
     CHECK(d64.pipeSrcX[0] == 17u && d64.pipeSrcW[0] == 625u);
+#ifdef NATIVE_DPU_GEOMETRY_QSEED4_OVERFETCH
+    CHECK(d64.pipeSrcX[1] == 641u && d64.pipeSrcW[1] == 626u);
+    CHECK(d64.pipeFetchX[0] == 17u && d64.pipeFetchW[0] == 631u);
+    CHECK(d64.pipeFetchX[1] == 636u && d64.pipeFetchW[1] == 631u);
+    CHECK(native_dpu_geom::seamPhaseErrorX(d64) == 0u);
+#elif defined(NATIVE_DPU_GEOMETRY_SEAM)
     CHECK(d64.pipeSrcX[1] == 642u && d64.pipeSrcW[1] == 625u);
-#ifdef NATIVE_DPU_GEOMETRY_SEAM
     CHECK(d64.pipeFetchX[0] == 17u && d64.pipeFetchW[0] == 626u);
     CHECK(d64.pipeFetchX[1] == 642u && d64.pipeFetchW[1] == 626u);
     CHECK(native_dpu_geom::seamPhaseErrorX(d64) <= d64.dstW / 2u);
+#else
+    CHECK(d64.pipeSrcX[1] == 642u && d64.pipeSrcW[1] == 625u);
 #endif
     // Cover crop keeps the aspect ratio within 200 ppm on both canvases.
     auto cross_ok = [](const ScaleGeometry &g) {

@@ -746,6 +746,24 @@ void native_legacy_display_late_probe(void) {
                 const uint32_t dotsPerInch=294;
                 if(OSData *pitch=OSData::withBytes(&dotsPerInch,sizeof(dotsPerInch))){nub->setProperty("dot-pitch",pitch);pitch->release();}
             }
+#else
+            // iOS (nuwa): Samsung E6 6.73" 1440x3200 AMOLED active width is 70.15 mm (1440 -> 521 ppi,
+            // 1206 D93AP canvas -> 437 ppi, 1284 D64AP -> 465 ppi, 1320 D94AP -> 478 ppi). NativeLegacyDisplay::getDotPitch()
+            // reads 4-byte LE "dot-pitch" from its provider nub so IOMFB, MobileGestalt main-screen-pitch,
+            // and UIScreen._nativePointsPerMillimeter (UIKeyboardDockView globe placement) match hardware
+            // instead of returning NotFound (0) and pushing the globe icon half off the left screen edge.
+            {
+                uint32_t logicalW=static_cast<uint32_t>(video.v_width);
+                uint32_t argW=0,argH=0;
+                PE_parse_boot_argn("fb-logical-w",&argW,sizeof(argW));
+                PE_parse_boot_argn("fb-logical-h",&argH,sizeof(argH));
+                if(argW>0 && argW<=16384 && argH>0 && argH<=16384)logicalW=argW;
+                const uint32_t dotsPerInch=(logicalW*2540u+3507u)/7015u;
+                if(OSData *pitch=OSData::withBytes(&dotsPerInch,sizeof(dotsPerInch))){
+                    nub->setProperty("dot-pitch",pitch);pitch->release();
+                    printf("NativeLegacyDisplay: dot-pitch=%u ppi (logicalW=%u)\n",dotsPerInch,logicalW);
+                }
+            }
 #endif
             nubAttached=nub->attach(parent);if(nubAttached)nubStarted=nub->start(parent);
             if(nubStarted) {
