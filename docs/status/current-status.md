@@ -5,7 +5,10 @@
 
 ## 默认供体 · iPhone 16 Pro（2027-01-02）
 
-默认选择 `ios-18.6.2-22G100-d93ap`（`iPhone17,1`，原生 16 KiB CPU 页，4 KiB 外设页与 UFS 块）。硬件仍为 Xiaomi 13 Pro / SM8550。D64AP 已停用打包；Bitrise #39 是旧供体，不是 D93AP 镜像。Bitrise #40 已完成 D93AP AEA 裸卷解密、`check-d93-root.py` 校验与 C 验证 `VerifiedRoot` 策略生成，同时补齐 1,544 槽静态驱动/加速器 ABI、98/14/1 内核符号与 AMFI GOT 锚点、QuartzCore/UIKitCore/bluetoothd 实测位点、138 条运行时 XNU 补丁栈并解锁 D93AP 打包（待完整目标编译、prelink 0/0 与实机验证）。
+默认选择 `ios-18.6.2-22G100-d93ap`（`iPhone17,1`，原生 16 KiB CPU 页，4 KiB 外设页与 UFS 块）。硬件仍为 Xiaomi 13 Pro / SM8550。D64AP 已停用打包；Bitrise #39 是旧供体，不是 D93AP 镜像。
+
+- **Bitrise #40**：完成 D93AP AEA 裸卷解密、`check-d93-root.py` 校验、C 验证 `VerifiedRoot` 策略生成与 QuartzCore/UIKitCore/bluetoothd 用户态位点核实。
+- **Bitrise #43（`c92af96`）与 #44（`7f4953e`，`build_d93_userdata`）**：完成 D93AP 原生 16 KiB 目标编译、零未解析/零桩预链接（`reviewed anchors: 99`；`unresolved closure references: 0; stubbed functions: 0`）、双变体 `DEVELOPMENT`/`RELEASE` 与 `kernel`/`boot`/`cust` 的 `check-build-pages.py --profile ios-18.6.2-22G100-d93ap --expect 16384` 全项门禁（`binary_cpu_page=16384`、`split_16k=true`、`boot_tcr=0x800326519a511`），并产出确定性 32 片 `SHNGROOT v2` sparse root（8×1.59 GB tar 分桶以适配 Bitrise 2 GiB 单产物上限，`image_sha256=28939ee2...` 与 #43 一致）。本地已完成 APFS 时间比较 1 字节离线补丁（`0x39ba1e4`，`0x54000483 -> 0x5400048b`，FIPS HMAC `8fa407f3...` 未变）与 32 片重组哈希核验（`verified_offline=true`，**`hardware_verified=false`**，待实机启动与功能验收；D93AP 音频 HAL 与 D93 相机挂载当前未启用）。
 
 ## 16k 分支 · PR #3 集成（2027-01-01，r5–r6）
 
