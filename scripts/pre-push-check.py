@@ -89,7 +89,8 @@ def check_configs():
 
     fixup_re = re.compile(r'^[A-Za-z0-9._-]+,[0-9a-fA-F]+,[0-9a-fA-F]{8},[0-9a-fA-F]{8}$')
     ios18_fixups = board.get('os_overrides', {}).get('ios-18.6.2-22G100', {}).get('payload', {}).get('text_fixups', [])
-    for fx in list(board['payload'].get('text_fixups', [])) + list(ios18_fixups):
+    d93_fixups = board.get('os_overrides', {}).get('ios-18.6.2-22G100-d93ap', {}).get('payload', {}).get('text_fixups', [])
+    for fx in list(board['payload'].get('text_fixups', [])) + list(ios18_fixups) + list(d93_fixups):
         if not fixup_re.fullmatch(fx):
             raise CheckFailure(f'Malformed text_fixup in board.toml: {fx!r}')
 

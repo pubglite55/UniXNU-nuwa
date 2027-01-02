@@ -56,9 +56,13 @@ def check_overlay(board):
             'missing or wrong D93AP verified raw root pins')
     require(not board.get('root') and not selected.get('root'), 'raw root pins belong in profile.toml')
     fixups = selected['payload'].get('text_fixups', [])
-    require(len(fixups) == 3 and all(f.startswith('dyld_shared_cache_arm64e.03,') for f in fixups) and
+    require(len(fixups) == 5 and
+            sum(f.startswith('dyld_shared_cache_arm64e.03,') for f in fixups) == 3 and
+            {'dyld_shared_cache_arm64e.01,491e708,28008052,08008052',
+             'dyld_shared_cache_arm64e.01,4893094,68030037,c4000014'} <= set(fixups) and
+            all(not f.startswith('VirtualAudio,') for f in fixups) and
             not board['payload'].get('text_fixups'),
-            'D93AP text_fixups must contain only verified UIKitCore dictation entries')
+            'D93AP text_fixups must contain only verified UIKitCore (.03) and QuartzCore Medina (.01) entries')
     require(profile['kernel']['prelink'].get('early_security_init') ==
             'com.apple.driver.AppleMobileFileIntegrity=0xfffffff0094b6abc' and
             '--allow-missing' not in profile['kernel']['prelink']['extra_args'],
@@ -111,10 +115,12 @@ def check_resolved(unixnu, soc):
         require(b['root']['os_volume_uuid'] == '8BDA1B7A-F665-458E-96FD-E1914AD304D2' and
                 b['payload']['adt']['root_match_volume_uuid'] == '8BDA1B7A-F665-458E-96FD-E1914AD304D2',
                 'missing resolved D93AP root pin')
-        require(len(b['payload'].get('text_fixups', [])) == 3 and
+        require(len(b['payload'].get('text_fixups', [])) == 5 and
+                'dyld_shared_cache_arm64e.01,491e708,28008052,08008052' in b['payload']['text_fixups'] and
+                'dyld_shared_cache_arm64e.01,4893094,68030037,c4000014' in b['payload']['text_fixups'] and
                 b['kernel']['prelink'].get('early_security_init') ==
                 'com.apple.driver.AppleMobileFileIntegrity=0xfffffff0094b6abc',
-                'missing resolved D93AP UIKitCore fixups or AMFI early_security_init')
+                'missing resolved D93AP UIKitCore/Medina fixups or AMFI early_security_init')
         require(not {'audio_tool', 'camera_tool'} & b['payload']['runtime'].keys(), 'unqualified HAL selected')
         require(not {'model-number', 'regulatory-model-number', 'region-info'} & b['adt']['root']['string'].keys(),
                 'old retail fields survived')

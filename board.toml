@@ -465,14 +465,20 @@ include = ["ArmDTPlatform", "ArmCpu", "XnuPrelink", "DarwinBoot", "ShengUfs", "R
 
 [os_overrides."ios-18.6.2-22G100-d93ap".payload]
 # Keep SM8550 memory, power, USB and the inherited boot menu.
-# Verified D93AP (iPhone17,1 / 22G100) UIKitCore dictation fixups (Bitrise #40 dyld_shared_cache_arm64e.03):
+# Verified D93AP (iPhone17,1 / 22G100) UIKitCore dictation fixups (Bitrise #40 dyld_shared_cache_arm64e.03)
+# and QuartzCore Medina/Exclave SILManager disable fixups (Bitrise #43 dyld_shared_cache_arm64e.01,
+# UUID 27ffc636-7cd8-3421-8a7e-00c39b55851b, map[0].va = 0x180088000):
 # -[UIKeyboardInputModeController isDictationLanguageEnabled:] (VA 0x185718b94 -> off 0x314b94): tbnz w23,#0,+0x20 -> b +0x20
 # -[UIDictationController init] (VA 0x18572034c -> off 0x31c34c): cbz w0,+0x258 -> b +0x258
 # -[UIDictationController postNotificationName:userInfo:] (VA 0x1858a46f8 -> off 0x4a06f8): tbnz w0,#0,+0x68 -> tbnz w0,#0,+0x2a8
+# QuartzCore Medina init_medina (VA 0x1849a6708 -> off 0x491e708): mov w8,#1 -> mov w8,#0 (keep g_enable_medina_sil=0 across all 9 readers)
+# QuartzCore SILManager creator (VA 0x18491b094 -> off 0x4893094): tbnz w8,#0,+0x6c -> b +0x310 (clean NULL return, prevent SILManager abort)
 text_fixups = [
   "dyld_shared_cache_arm64e.03,314b94,17010037,08000014",
   "dyld_shared_cache_arm64e.03,31c34c,c0120034,96000014",
   "dyld_shared_cache_arm64e.03,4a06f8,40030037,40150037",
+  "dyld_shared_cache_arm64e.01,491e708,28008052,08008052",
+  "dyld_shared_cache_arm64e.01,4893094,68030037,c4000014",
 ]
 kernel_args = [
   "debug=0x14e", "kt_fixed_zones=120", "-no_slto_panic", "use_contiguous_hint=0",

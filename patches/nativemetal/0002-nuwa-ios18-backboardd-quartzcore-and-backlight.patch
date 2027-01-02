@@ -44,7 +44,7 @@ new file mode 100644
 index 0000000..2bc4fe6
 --- /dev/null
 +++ b/objc/NativeAdrenoMetalV2/NuwaIos18Compat.mm
-@@ -0,0 +1,1533 @@
+@@ -0,0 +1,1542 @@
 +// SPDX-License-Identifier: BSD-2-Clause-Patent
 +// Xiaomi 13 Pro (nuwa, SM8550) iOS 18.6.2 (22G100) / iOS 27 (24A446) backboardd
 +// display compatibility: QuartzCore BGRA/EDR/compression suppression (fb-bgra=1)
@@ -176,21 +176,22 @@ index 0000000..2bc4fe6
 +    uintptr_t debugOptions;
 +    size_t debugOptionsForceOffset;
 +    size_t debugOptionsMirroringOffset;
++    uintptr_t medinaFlag;
 +};
 +
 +static const NuwaQuartzCoreSites kNuwaQuartzCoreSites[] = {
 +    // iPadOS 27.0.1 24A446 (iPad17,1-4) CE33B2BA-2EBB-3B58-A04E-1953E12112AE
 +    {{0xce, 0x33, 0xb2, 0xba, 0x2e, 0xbb, 0x3b, 0x58, 0xa0, 0x4e, 0x19, 0x53, 0xe1, 0x21, 0x12, 0xae},
-+     0x1846dce88, 0x184461928, 0x1e7020fc0, 0x1e702116c, 128, 156},
++     0x1846dce88, 0x184461928, 0x1e7020fc0, 0x1e702116c, 128, 156, 0},
 +    // iOS 27.0.1 24A446 (iPhone17,2) 1892D244-891C-3C95-A09A-2810410FDCF8
 +    {{0x18, 0x92, 0xd2, 0x44, 0x89, 0x1c, 0x3c, 0x95, 0xa0, 0x9a, 0x28, 0x10, 0x41, 0x0f, 0xdc, 0xf8},
-+     0x1846dce88, 0x184461928, 0x1e7024fc0, 0x1e702516c, 128, 156},
++     0x1846dce88, 0x184461928, 0x1e7024fc0, 0x1e702516c, 128, 156, 0},
 +    // iOS 18.6.2 22G100 (iPhone14,3 / D64AP) E62E079C-8C25-35B0-96F8-05DDBFEE7E0E
 +    {{0xe6, 0x2e, 0x07, 0x9c, 0x8c, 0x25, 0x35, 0xb0, 0x96, 0xf8, 0x05, 0xdd, 0xbf, 0xee, 0x7e, 0x0e},
-+     0x184965f74, 0x18476ea7c, 0, 0x1ed7c5a18, 121, 146},
++     0x184965f74, 0x18476ea7c, 0, 0x1ed7c5a18, 121, 146, 0},
 +    // iOS 18.6.2 22G100 (iPhone17,1 / D93AP) 62A1B003-B9C4-3550-A2BA-6F731B533441
 +    {{0x62, 0xa1, 0xb0, 0x03, 0xb9, 0xc4, 0x35, 0x50, 0xa2, 0xba, 0x6f, 0x73, 0x1b, 0x53, 0x34, 0x41},
-+     0x184969f74, 0x184772a7c, 0, 0x1ed7c9ed8, 121, 146},
++     0x184969f74, 0x184772a7c, 0, 0x1ed7c9ed8, 121, 146, 0x1eb317778},
 +};
 +
 +static const NuwaQuartzCoreSites *nuwaQuartzCoreSites(uintptr_t *slide) {
@@ -254,6 +255,10 @@ index 0000000..2bc4fe6
 +        setenv("CA_DISPLAY_EDR_HEADROOM", "1", 1);
 +        setenv("CA_FP16_MIN_HEADROOM", "1e30", 1);
 +        setenv("CA_ALLOW_EDR_MIRRORING", "0", 1);
++        // D93AP (iPhone17,1) enables QuartzCore Medina/Exclave SILManager by default; disable it
++        // in both preferences and the static flag (paired with kernel text_fixups on .01) so
++        // backboardd does not abort on non-Apple hardware without an Exclave SIL enclave.
++        CFPreferencesSetAppValue(CFSTR("CAEnableMedina"), kCFBooleanFalse, CFSTR("com.apple.coreanimation"));
 +#if defined(__arm64e__)
 +        uintptr_t slide = 0;
 +        const NuwaQuartzCoreSites *sites = nuwaQuartzCoreSites(&slide);
@@ -270,6 +275,10 @@ index 0000000..2bc4fe6
 +            if (sites->debugOptions) {
 +                const uint8_t off = 0;
 +                wroteMirror = nuwaWriteTask(sites->debugOptions + sites->debugOptionsMirroringOffset + slide, &off, sizeof(off));
++            }
++            if (sites->medinaFlag) {
++                const uint8_t off = 0;
++                (void)nuwaWriteTask(sites->medinaFlag + slide, &off, sizeof(off));
 +            }
 +            if (wantBgra && sites->framebufferBranch) {
 +                branchCode = nuwaPatchFramebufferBranch(sites->framebufferBranch + slide);

@@ -125,7 +125,8 @@ def check_overlay(board):
     require(override['adt']['product']['audio']['u32'] == {'acoustic-id': AID_D93},
             'D93AP acoustic-id is no longer 8016')
     require('haptics' not in override['adt']['product'], 'D93AP must keep the shared /product/haptics table')
-    require('text_fixups' not in override['payload'], 'D93AP must not inherit the D64AP VirtualAudio fixups')
+    require(all(not fx.startswith('VirtualAudio,') for fx in override['payload'].get('text_fixups', [])),
+            'D93AP must not inherit the D64AP VirtualAudio fixups')
     return runtime
 
 
@@ -155,7 +156,8 @@ def check_resolved(args):
             'resolved acoustic-id split changed')
     require(d64.board['adt']['product']['haptics']['u32'] == d93.board['adt']['product']['haptics']['u32'] == HAPTICS,
             'resolved /product/haptics is no longer shared byte for byte')
-    require(not d93.board['payload'].get('text_fixups'), 'resolved D93AP carries D64AP text fixups')
+    require(all(not fx.startswith('VirtualAudio,') for fx in d93.board['payload'].get('text_fixups', [])),
+            'resolved D93AP carries D64AP VirtualAudio text fixups')
     for name, ctx, identity in ((D64, d64, D64_IDENTITY), (D93, d93, D93_IDENTITY)):
         board = ctx.board
         require(board['payload']['adt']['chip_id'] == identity['chip_id']

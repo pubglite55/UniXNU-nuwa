@@ -123,6 +123,17 @@ class DonorSelection(unittest.TestCase):
             txt = src.read_text(encoding='utf-8', errors='replace')
             self.assertNotRegex(txt, r'ml_io_unmap\s*\([^;\n]*(?:0x1000|0x2000|0x3000|4096)', src.name)
 
+    def test_d93_quartzcore_medina_sil_fixups(self):
+        import tomllib
+        board = tomllib.loads((SCRIPTS.parent / 'board.toml').read_text(encoding='utf-8'))
+        fixups = board['os_overrides']['ios-18.6.2-22G100-d93ap']['payload'].get('text_fixups', [])
+        self.assertIn('dyld_shared_cache_arm64e.01,491e708,28008052,08008052', fixups)
+        self.assertIn('dyld_shared_cache_arm64e.01,4893094,68030037,c4000014', fixups)
+        self.assertFalse(any(f.startswith('VirtualAudio,') for f in fixups))
+        p2 = (SCRIPTS.parent / 'patches/nativemetal/0002-nuwa-ios18-backboardd-quartzcore-and-backlight.patch').read_text(encoding='utf-8')
+        self.assertIn('CAEnableMedina', p2)
+        self.assertIn('0x1eb317778', p2)
+
 
 if __name__ == '__main__':
     unittest.main()
