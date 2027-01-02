@@ -225,7 +225,9 @@ def inspect_apfs_image(dmg_path: Path, work: Path, window_name: str, ud_mod) -> 
         subprocess.run(['hdiutil', 'detach', dev], capture_output=True)
 
     if is_raw_apfs:
-        raw_path = dmg_path
+        raw_path = work / f'{window_name}.raw.dmg'
+        if dmg_path.resolve() != raw_path.resolve():
+            shutil.move(str(dmg_path), str(raw_path))
     else:
         raw_path = work / f'{window_name}.raw.dmg'
         total = ud_mod.image_size(dmg_path)
@@ -235,11 +237,81 @@ def inspect_apfs_image(dmg_path: Path, work: Path, window_name: str, ud_mod) -> 
                 out_f.write(chunk)
         info['raw_sha256'] = sha256_file(raw_path)
         info['raw_size'] = raw_path.stat().st_size
+        dmg_path.unlink(missing_ok=True)
     info['raw_path'] = str(raw_path)
     if 'raw_sha256' not in info:
         info['raw_sha256'] = info['dmg_sha256']
         info['raw_size'] = info['dmg_size']
     return info
+
+
+def capture_d93_root(raw_dir: Path, out_dir: Path, os_info: dict, sysos_info: dict, ud_mod) -> dict:
+    """Attach both raw APFS images read-only together, emit capture.json + apfs-list.plist, and run check-d93-root.py."""
+    os_raw = Path(os_info['raw_path'])
+    sysos_raw = Path(sysos_info['raw_path'])
+    members = {'OS': '043-19259-102.dmg.aea', 'SystemOS': '043-19349-102.dmg.aea'}
+    manifest_sha256 = 'f757c62b79b1440bdbccfbe2f2af616638b3b9e9483320da1baf2cc4324994f8'
+
+    def nxsb_uuid(path: Path) -> str:
+        hdr = path.open('rb').read(4096)
+        if len(hdr) < 88 or hdr[32:36] != b'NXSB':
+            raise RuntimeError(f'{path.name}: expected NXSB at offset 32')
+        return str(uuid.UUID(bytes=hdr[72:88])).upper()
+
+    want_cuuid = {'OS': nxsb_uuid(os_raw), 'SystemOS': nxsb_uuid(sysos_raw)}
+    attached = []
+    try:
+        for path in (os_raw, sysos_raw):
+            attached.append(ud_mod.attach(path))
+        apfs_plist_bytes = subprocess.run(
+            ['diskutil', 'apfs', 'list', '-plist'],
+            capture_output=True, check=True,
+        ).stdout
+    finally:
+        for dev in reversed(attached):
+            subprocess.run(['hdiutil', 'detach', dev], capture_output=True)
+
+    plist_path = raw_dir / 'apfs-list.plist'
+    plist_path.write_bytes(apfs_plist_bytes)
+    (out_dir / 'apfs-list.plist').write_bytes(apfs_plist_bytes)
+    parsed = plistlib.loads(apfs_plist_bytes)
+    containers = parsed.get('Containers', [])
+
+    windows_cap = {}
+    for name, info in (('OS', os_info), ('SystemOS', sysos_info)):
+        cuuid = want_cuuid[name]
+        matches = [c for c in containers if str(c.get('APFSContainerUUID', '')).upper() == cuuid]
+        if len(matches) != 1:
+            raise RuntimeError(f'{name}: expected 1 APFS container for {cuuid}, found {len(matches)}')
+        c = matches[0]
+        stores = c.get('PhysicalStores', [])
+        if len(stores) != 1:
+            raise RuntimeError(f'{name}: expected 1 physical store, found {len(stores)}')
+        vols = [v for v in c.get('Volumes', []) if v.get('Roles', []) in ([], ['System'])]
+        if not vols:
+            raise RuntimeError(f'{name}: no System or role-less volume in container {cuuid}: {c.get("Volumes")}')
+        chosen = next((v for v in vols if v.get('Roles') == ['System']), vols[0])
+        windows_cap[name] = {
+            'member': members[name],
+            'store': stores[0]['DeviceIdentifier'],
+            'volume': chosen['DeviceIdentifier'],
+            'image_sha256': info['raw_sha256'],
+        }
+
+    capture_doc = {
+        'manifest_sha256': manifest_sha256,
+        'read_only': True,
+        'apfs_list_sha256': hashlib.sha256(apfs_plist_bytes).hexdigest(),
+        'windows': windows_cap,
+    }
+    cap_text = json.dumps(capture_doc, indent=2) + '\n'
+    (raw_dir / 'capture.json').write_text(cap_text, encoding='utf-8')
+    (out_dir / 'capture.json').write_text(cap_text, encoding='utf-8')
+
+    checker = Path(__file__).resolve().with_name('check-d93-root.py')
+    proc = run_cmd([sys.executable, '-B', str(checker), str(raw_dir)], check=True)
+    (out_dir / 'check-d93-root.json').write_text(proc.stdout, encoding='utf-8')
+    return json.loads(proc.stdout)
 
 
 def read_ascii_at(img, va: int, maxlen: int = 160) -> str | None:
@@ -911,7 +983,7 @@ def inspect_quartzcore(mount_points: list[Path], out_dir: Path) -> dict:
                     dis_proc = run_cmd([ipsw_bin, 'dyld', 'disass', '--cache', str(qtmp_p / 'dsc.a2s'),
                                         str(dsc), '--vaddr', fb_va, '--count', '120'], check=False)
                     outputs['disass_fb_pixel_format'] = {'rc': dis_proc.returncode, 'stdout': dis_proc.stdout[:16000], 'stderr': dis_proc.stderr[:2000]}
-                ot_proc = run_cmd(['otool', '-tV', str(qc_bin)], check=False)
+                ot_proc = run_cmd(['otool', '-tVj', str(qc_bin)], check=False)
                 if ot_proc.returncode == 0:
                     ot_lines = ot_proc.stdout.splitlines()
                     slices = []
@@ -942,6 +1014,161 @@ def inspect_quartzcore(mount_points: list[Path], out_dir: Path) -> dict:
         )
     (out_dir / 'quartzcore-sites.json').write_text(json.dumps(result, indent=2) + '\n')
     return result
+
+
+def read_macho_uuid(path: Path) -> str | None:
+    data = path.open('rb').read(65536)
+    if len(data) < 32 or struct.unpack_from('<I', data, 0)[0] != 0xfeedfacf:
+        return None
+    ncmds = struct.unpack_from('<I', data, 16)[0]
+    at = 32
+    for _ in range(ncmds):
+        if at + 8 > len(data):
+            break
+        cmd, cmdsize = struct.unpack_from('<II', data, at)
+        if cmd == 0x1b and cmdsize >= 24 and at + 24 <= len(data):
+            return str(uuid.UUID(bytes=data[at + 8:at + 24])).upper()
+        if cmdsize < 8:
+            break
+        at += cmdsize
+    return None
+
+
+def map_dsc_va_to_subcache(dsc_main: Path, va: int) -> dict | None:
+    """Resolve a dyld_shared_cache VA to its subcache filename, file offset, and 32-bit word."""
+    candidates = [dsc_main] + sorted(dsc_main.parent.glob(dsc_main.name + '.*'))
+    for path in candidates:
+        if path.suffix in ('.map', '.symbols'):
+            continue
+        try:
+            with path.open('rb') as f:
+                hdr = f.read(0x30)
+                if len(hdr) < 0x30 or not hdr[:16].startswith(b'dyld_v1'):
+                    continue
+                map_off, map_cnt = struct.unpack_from('<II', hdr, 0x10)
+                f.seek(map_off)
+                for _ in range(map_cnt):
+                    addr, size, file_off, _maxp, _initp = struct.unpack('<QQQII', f.read(32))
+                    if addr <= va < addr + size:
+                        rel_off = file_off + (va - addr)
+                        f.seek(rel_off)
+                        word = struct.unpack('<I', f.read(4))[0]
+                        return {'file': path.name, 'file_offset': f'{rel_off:x}', 'word': f'{word:08x}'}
+        except OSError:
+            continue
+    return None
+
+
+def inspect_userspace_d93ap(mount_points: list[Path], out_dir: Path, primary_dsc: Path | None) -> dict:
+    """Collect read-only D93AP userspace truths (bluetoothd, VirtualAudio, CMCapture, UIKitCore)."""
+    report: dict = {}
+
+    # 1. bluetoothd
+    bt_paths = [mp / 'usr/sbin/bluetoothd' for mp in mount_points if (mp / 'usr/sbin/bluetoothd').is_file()]
+    if bt_paths:
+        bt = bt_paths[0]
+        bt_info = {'path': str(bt), 'size': bt.stat().st_size, 'sha256': sha256_file(bt), 'uuid': read_macho_uuid(bt)}
+        checker = Path(__file__).resolve().with_name('check-bluetooth-22G100-sites.py')
+        if checker.is_file():
+            proc = run_cmd([sys.executable, '-B', str(checker), str(bt)], check=False)
+            bt_info['site_check_rc'] = proc.returncode
+            bt_info['site_check_stdout'] = proc.stdout[:4000]
+            bt_info['site_check_stderr'] = proc.stderr[:2000]
+        report['bluetoothd'] = bt_info
+
+    # 2. VirtualAudio
+    va_hits = []
+    for mp in mount_points:
+        for rel in (
+            'System/Library/Audio/Plug-Ins/HAL/VirtualAudio.driver/VirtualAudio',
+            'System/Library/Audio/Plug-Ins/RemoteInput/VirtualAudio.driver/VirtualAudio',
+        ):
+            p = mp / rel
+            if p.is_file():
+                va_hits.append(p)
+        if not va_hits:
+            audio_dir = mp / 'System/Library/Audio'
+            if audio_dir.is_dir():
+                for p in audio_dir.rglob('VirtualAudio'):
+                    if p.is_file():
+                        va_hits.append(p)
+    if va_hits:
+        va_bin = va_hits[0]
+        va_data = va_bin.read_bytes()
+        d64_va_offsets = {
+            '271340': '94120036', '274558': '88120036', '27479c': '000600b7',
+            '270494': 'c0010036', '312884': '40120035', '3128c4': 'c8180034',
+            '271700': '81bf0054', '21e0b0': 'fdee0994',
+        }
+        offset_words = {}
+        for off_hex, d64_hex in d64_va_offsets.items():
+            off = int(off_hex, 16)
+            actual = va_data[off:off + 4].hex() if off + 4 <= len(va_data) else None
+            offset_words[off_hex] = {'actual': actual, 'd64_expected': d64_hex, 'match': actual == d64_hex}
+        report['virtualaudio'] = {
+            'path': str(va_bin),
+            'size': len(va_data),
+            'sha256': hashlib.sha256(va_data).hexdigest(),
+            'uuid': read_macho_uuid(va_bin),
+            'd64_offset_probe': offset_words,
+        }
+
+    # 3. CMCapture & MediaCapture
+    cm_dirs = {}
+    for mp in mount_points:
+        cm = mp / 'System/Library/PrivateFrameworks/CMCapture.framework'
+        if cm.is_dir():
+            cm_dirs[str(cm)] = sorted(p.name for p in cm.iterdir())[:80]
+        mc = mp / 'System/Library/MediaCapture'
+        if mc.is_dir():
+            cm_dirs[str(mc)] = sorted(p.name for p in mc.iterdir())[:80]
+    report['camera_dirs'] = cm_dirs
+
+    # 4. UIKitCore dictation sites in dyld_shared_cache_arm64e
+    ipsw_bin = shutil.which('ipsw')
+    if primary_dsc and primary_dsc.is_file() and ipsw_bin:
+        uikit_info: dict = {}
+        with tempfile.TemporaryDirectory(prefix='uikit-ext-') as utmp:
+            utmp_p = Path(utmp)
+            ext = run_cmd([ipsw_bin, 'dyld', 'extract', str(primary_dsc), 'UIKitCore', '-o', str(utmp_p)], check=False)
+            uikit_info['extract_rc'] = ext.returncode
+            ui_files = [p for p in utmp_p.rglob('*') if p.is_file() and 'UIKitCore' in p.name]
+            if ui_files:
+                ui_bin = ui_files[0]
+                uikit_info['uuid'] = read_macho_uuid(ui_bin)
+                ot = run_cmd(['otool', '-tVj', str(ui_bin)], check=False)
+                if ot.returncode == 0:
+                    targets = (
+                        'isDictationLanguageEnabled:',
+                        '-[UIDictationController init]',
+                        '-[UIDictationController postNotificationName:userInfo:]',
+                    )
+                    lines = ot.stdout.splitlines()
+                    slices = []
+                    hits = {}
+                    for i, ln in enumerate(lines):
+                        if any(t in ln for t in targets) and ln.endswith(':'):
+                            end = next((j for j in range(i + 1, min(len(lines), i + 180))
+                                        if lines[j].endswith(':') and not lines[j].startswith((' ', '\t', '0'))),
+                                       min(len(lines), i + 120))
+                            block = lines[i:end]
+                            slices.append('\n'.join(block))
+                            first_va = None
+                            for bl in block[1:4]:
+                                m = re.match(r'^([0-9a-fA-F]{9,16})\s+', bl.strip())
+                                if m:
+                                    first_va = int(m.group(1), 16)
+                                    break
+                            hits[ln[:-1]] = {
+                                'va': hex(first_va) if first_va else None,
+                                'subcache': map_dsc_va_to_subcache(primary_dsc, first_va) if first_va else None,
+                            }
+                    uikit_info['dictation_hits'] = hits
+                    (out_dir / 'uikit-dictation-disass.txt').write_text('\n\n'.join(slices) + '\n', encoding='utf-8')
+        report['uikitcore'] = uikit_info
+
+    (out_dir / 'userspace-d93ap.json').write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
+    return report
 
 
 def main() -> int:
@@ -1043,6 +1270,10 @@ def main() -> int:
             if not os_uuid or not sysos_uuid:
                 raise RuntimeError(f'Missing APFS Volume UUID: OS={os_info["volumes"]} SystemOS={sysos_info["volumes"]}')
 
+            root_check = None
+            if args.profile == DEFAULT_PROFILE:
+                root_check = capture_d93_root(raw_dir, out_dir, os_info, sysos_info, ud_mod)
+
             pol_dir = out_dir / 'policies' / os_profile
             run_cmd([
                 sys.executable, str(unixnu / 'scripts/make-root-policies.py'),
@@ -1059,26 +1290,45 @@ def main() -> int:
                 'systemos_volume_uuid': sysos_uuid,
                 'systemos_image_sha256': sysos_info['raw_sha256'],
                 'systemos_info': sysos_info,
+                'check_d93_root': root_check,
             }
         else:
             summary['gates']['aea_and_policies'] = {'skipped': 'fast-abi'}
 
-        # Gate D: Mount SystemOS (and OS if present) read-only to locate dyld_shared_cache_arm64e and inspect QuartzCore (non-fatal)
+        # Gate D: Mount SystemOS (and OS if present) read-only to locate dyld_shared_cache_arm64e and inspect QuartzCore/userspace (non-fatal)
         try:
             with tempfile.TemporaryDirectory(prefix='ios18-mnt-') as tmp:
                 tmp_p = Path(tmp)
                 mounts = []
                 try:
-                    dmg_pairs = [('sysos', sysos_dmg)] + ([('os', os_dmg)] if os_dmg else [])
+                    if not args.fast_abi:
+                        dmg_pairs = [('sysos', Path(sysos_info['raw_path'])), ('os', Path(os_info['raw_path']))]
+                    else:
+                        dmg_pairs = [('sysos', sysos_dmg)] + ([('os', os_dmg)] if os_dmg else [])
                     for tag, dmg in dmg_pairs:
                         mp = tmp_p / tag
                         mp.mkdir()
                         res = subprocess.run(['hdiutil', 'attach', '-readonly', '-nobrowse', '-noverify', '-mountpoint', str(mp), str(dmg)],
                                              capture_output=True, text=True)
+                        if res.returncode != 0:
+                            res = subprocess.run(['hdiutil', 'attach', '-readonly', '-nobrowse', '-noverify',
+                                                  '-imagekey', 'diskimage-class=CRawDiskImage', '-mountpoint', str(mp), str(dmg)],
+                                                 capture_output=True, text=True)
                         if res.returncode == 0:
                             mounts.append(mp)
+                        else:
+                            log(f'WARNING: mount failed for {tag} ({dmg}): {res.stderr.strip()[:200]}')
                     qc_res = inspect_quartzcore(mounts, out_dir)
                     summary['gates']['quartzcore'] = {'ok': bool(qc_res.get('primary_dsc')), 'uuid': qc_res.get('uuid_str')}
+                    if args.profile == DEFAULT_PROFILE and mounts:
+                        primary_dsc = Path(qc_res['primary_dsc']) if qc_res.get('primary_dsc') else None
+                        us_res = inspect_userspace_d93ap(mounts, out_dir, primary_dsc)
+                        summary['gates']['userspace_d93ap'] = {
+                            'ok': True,
+                            'bluetoothd_match': us_res.get('bluetoothd', {}).get('site_check_rc') == 0,
+                            'virtualaudio_found': 'virtualaudio' in us_res,
+                            'uikitcore_hits': list(us_res.get('uikitcore', {}).get('dictation_hits', {}).keys()),
+                        }
                 finally:
                     for mp in mounts:
                         subprocess.run(['hdiutil', 'detach', str(mp)], capture_output=True)

@@ -138,6 +138,69 @@ workflows:
           inputs:
             - is_enable_public_page: "false"
 
+  extract_d93_root:
+    summary: Decrypt D93AP 22G100 AEA root volumes, generate VerifiedRoot policies, and inspect userspace sites
+    steps:
+      - git-clone@8:
+          title: Clone UniXNU-nuwa into device/
+          inputs:
+            - clone_into_dir: "$BITRISE_SOURCE_DIR/device"
+            - update_submodules: "no"
+
+      - script@1:
+          title: Extract D93AP AEA root volumes, VerifiedRoot policies, and userspace sites
+          inputs:
+            - content: |-
+                #!/usr/bin/env bash
+                set -euo pipefail
+
+                export HOMEBREW_NO_AUTO_UPDATE=1
+                export HOMEBREW_NO_INSTALL_UPGRADE=1
+                export HOMEBREW_NO_INSTALL_CLEANUP=1
+                export HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1
+                export UNIXNU_IPSW_JOBS=16
+
+                cd "$BITRISE_SOURCE_DIR"
+                df -h
+
+                brew tap blacktop/tap
+                brew trust blacktop/tap || true
+                brew install --formula openssl@3 blacktop/tap/ipsw
+                command -v ipsw
+                /usr/bin/aea --help >/dev/null 2>&1 || true
+
+                UNIXNU_REV="6a8a3639b16b2bae452034e3701b03d8d9a4b111"
+                rm -rf UniXNU extract-out
+                git init UniXNU
+                git -C UniXNU remote add origin https://github.com/UniXNU/UniXNU.git
+                git -C UniXNU fetch --depth 1 origin "$UNIXNU_REV"
+                git -C UniXNU checkout --detach FETCH_HEAD
+                git -C UniXNU submodule update --init --recursive -- kits/XnuPrelink kits/VerifiedRoot
+
+                mkdir -p extract-out "$BITRISE_DEPLOY_DIR"
+                python3 -B device/scripts/extract-ios18-abi.py \
+                  --profile iPhone17,1-22G100 \
+                  --unixnu "$PWD/UniXNU" \
+                  --out "$PWD/extract-out"
+
+                echo "=== D93AP check-d93-root.json ==="
+                cat extract-out/check-d93-root.json || true
+                echo "=== D93AP summary.json ==="
+                cat extract-out/summary.json || true
+
+                tar -C extract-out -czf "$BITRISE_DEPLOY_DIR/d93ap-extract-out.tar.gz" .
+                for f in summary.json capture.json apfs-list.plist check-d93-root.json quartzcore-sites.json userspace-d93ap.json; do
+                  [ -f "extract-out/$f" ] && cp "extract-out/$f" "$BITRISE_DEPLOY_DIR/$f"
+                done
+                (cd "$BITRISE_DEPLOY_DIR" && shasum -a 256 * > SHA256SUMS.txt && cat SHA256SUMS.txt)
+
+      - deploy-to-bitrise-io@2:
+          title: Deploy D93AP extraction outputs privately
+          is_always_run: true
+          inputs:
+            - deploy_path: "$BITRISE_DEPLOY_DIR"
+            - is_enable_public_page: "false"
+
   build_nuwa:
     summary: Xiaomi 13 Pro (nuwa) packaging. D93AP is preflight-only and D64AP is retired.
     steps:
