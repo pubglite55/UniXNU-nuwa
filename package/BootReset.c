@@ -3,6 +3,7 @@
 // uses the platform callback; BootLog arguments control diagnostic reset paths.
 #include <kern/thread.h>
 #include <machine/machine_routines.h>
+#include <mach/vm_param.h>
 #include <string.h>
 #include <IOKit/IOLib.h>
 #include <IOKit/IOPlatformExpert.h>
@@ -69,6 +70,16 @@ void boot_reset_install_platform(void) {
 // map lock held (int-105 hung launchd that way). Mappings that are unmapped again must be unmappable ones (flags 7 = VM_WIMG_IO).
 extern vm_offset_t ml_io_map_unmappable(vm_offset_t phys_addr, vm_size_t size, uint32_t flags);
 static volatile uint32_t *map(uint64_t phys, uint64_t size) {return (volatile uint32_t *)ml_io_map_unmappable((vm_offset_t)phys, (vm_size_t)size, 7);}
+// io_map truncates phys down and rounds (phys & PAGE_MASK) + size up to PAGE_SIZE, returning va_base + (phys & PAGE_MASK).
+// ml_io_unmap forwards (addr, addr + size) straight to pmap_remove and kmem_free without rounding, so both endpoints must be
+// CPU-page-aligned (on 16 KiB kernels, SpmiCoreSize=0x3000 and SpmiCnfg=0xc42d000 are not 16 KiB aligned).
+static void unmap(volatile uint32_t *ptr, uint64_t size) {
+  if (!ptr || !size) return;
+  const vm_offset_t va = (vm_offset_t)ptr;
+  const vm_offset_t base = trunc_page(va);
+  const vm_size_t span = round_page((vm_size_t)(va - base) + (vm_size_t)size);
+  ml_io_unmap(base, span);
+}
 
 struct reset_maps {
   struct br_arbiter a;
@@ -78,10 +89,10 @@ struct reset_maps {
   int find;   // br_find's result, -1 before it ran
 };
 static void unmap_all(struct reset_maps *m) {
-  if (m->a.core) ml_io_unmap((vm_offset_t)m->a.core, SpmiCoreSize);
-  if (m->a.cnfg) ml_io_unmap((vm_offset_t)m->a.cnfg, SpmiCnfgSize);
-  if (m->obs) ml_io_unmap((vm_offset_t)m->obs, (vm_size_t)m->obs_size);
-  if (m->chn) ml_io_unmap((vm_offset_t)m->chn, (vm_size_t)m->chn_size);
+  if (m->a.core) unmap(m->a.core, SpmiCoreSize);
+  if (m->a.cnfg) unmap(m->a.cnfg, SpmiCnfgSize);
+  if (m->obs) unmap(m->obs, m->obs_size);
+  if (m->chn) unmap(m->chn, m->chn_size);
   memset(m, 0, sizeof *m);
 }
 // Maps the arbiter, finds the SDAM's APID and maps its observer (and, when asked, read/write) channels. 0 = ready.
@@ -94,11 +105,11 @@ static int open_maps(struct reset_maps *m, int want_write) {
   if (!m->a.core || !m->a.cnfg) return 1;
   m->find = br_find(&m->a, &m->f);
   if (m->find) return 2;
-  m->obs_size = ((uint64_t)BR_OBS_APID_STRIDE * ((uint64_t)m->f.apid + 1) + 0xfff) & ~0xfffull;
+  m->obs_size = round_page((vm_size_t)((uint64_t)BR_OBS_APID_STRIDE * ((uint64_t)m->f.apid + 1)));
   m->obs = map(SpmiObsrvr, m->obs_size);
   if (!m->obs) return 3;
   if (want_write) {
-    m->chn_size = (uint64_t)BR_CHNL_APID_STRIDE * ((uint64_t)m->f.apid + 1);
+    m->chn_size = round_page((vm_size_t)((uint64_t)BR_CHNL_APID_STRIDE * ((uint64_t)m->f.apid + 1)));
     m->chn = map(SpmiChnls, m->chn_size);
     if (!m->chn) return 4;
   }

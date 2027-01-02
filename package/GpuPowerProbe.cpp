@@ -67,6 +67,7 @@
 #include <libkern/c++/OSSharedPtr.h>
 #include <kern/thread.h>
 #include <kern/clock.h>
+#include <mach/vm_param.h>
 #include <pexpert/pexpert.h>
 #include <string.h>
 extern "C" {
@@ -614,10 +615,12 @@ void gpuSetActlr() {
 extern "C" vm_offset_t ml_io_map_unmappable(vm_offset_t phys_addr, vm_size_t size, unsigned int flags);
 extern "C" void ml_io_unmap(vm_offset_t addr, vm_size_t size);
 bool physRead64(uint64_t pa, uint64_t *out) {
-    const vm_offset_t va = ml_io_map_unmappable(vm_offset_t(pa & ~uint64_t(0xfff)), 0x1000, 0x7 /* VM_WIMG_IO */);
+    const uint64_t pageMask = uint64_t(PAGE_SIZE) - 1u;
+    const uint64_t base = pa & ~pageMask;
+    const vm_offset_t va = ml_io_map_unmappable(vm_offset_t(base), PAGE_SIZE, 0x7 /* VM_WIMG_IO */);
     if (!va) return false;
-    *out = *reinterpret_cast<volatile uint64_t *>(va + (pa & 0xff8));
-    ml_io_unmap(va, 0x1000);
+    *out = *reinterpret_cast<volatile uint64_t *>(va + vm_offset_t((pa - base) & ~uint64_t(7)));
+    ml_io_unmap(va, PAGE_SIZE);
     return true;
 }
 // NativeAdrenoVm::sampleWord's cached reader: one aligned word through the kernel's cacheable physical aperture, so a line a client's
@@ -643,10 +646,12 @@ extern "C" {volatile uint64_t native_adreno_audit_ticks; volatile uint32_t nativ
 int lineAudit(uint64_t pa, size_t bytes, uint32_t *dirty, uint32_t *stale) {
     if (!bytes || ((pa | bytes) & 63) || (pa & 0xfff) + bytes > 0x1000 || !pmap_valid_address(pa)) return 1;
     const uint64_t began = mach_absolute_time();
-    const vm_offset_t page = ml_io_map_unmappable(vm_offset_t(pa & ~uint64_t(0xfff)), 0x1000, 0x7 /* VM_WIMG_IO */);
+    const uint64_t pageMask = uint64_t(PAGE_SIZE) - 1u;
+    const uint64_t base = pa & ~pageMask;
+    const vm_offset_t page = ml_io_map_unmappable(vm_offset_t(base), PAGE_SIZE, 0x7 /* VM_WIMG_IO */);
     const vm_offset_t cached = phystokv(pa);
-    if (!page || !cached) {if (page) ml_io_unmap(page, 0x1000); return 1;}
-    const vm_offset_t dram = page + vm_offset_t(pa & 0xfff);
+    if (!page || !cached) {if (page) ml_io_unmap(page, PAGE_SIZE); return 1;}
+    const vm_offset_t dram = page + vm_offset_t(pa - base);
     for (size_t at = 0; at < bytes; at += 64) {
         const volatile uint64_t *c = reinterpret_cast<const volatile uint64_t *>(cached + at);
         const volatile uint64_t *d = reinterpret_cast<const volatile uint64_t *>(dram + at);
@@ -658,13 +663,13 @@ int lineAudit(uint64_t pa, size_t bytes, uint32_t *dirty, uint32_t *stale) {
         bool written = true;
         for (unsigned i = 0; i < 8; ++i) if (d[i] != copy[i]) written = false;
         if (written) {
-            if (!*dirty && !native_adreno_audit_attr) native_adreno_audit_attr = 0x100 | (pmap_cache_attributes(unsigned(pa >> 12)) & 0xff);
+            if (!*dirty && !native_adreno_audit_attr) native_adreno_audit_attr = 0x100 | (pmap_cache_attributes(unsigned(pa >> PAGE_SHIFT)) & 0xff);
             ++*dirty;
         } else {
             ++*stale;
         }
     }
-    ml_io_unmap(page, 0x1000);
+    ml_io_unmap(page, PAGE_SIZE);
     native_adreno_audit_ticks += mach_absolute_time() - began;
     return 0;
 }
@@ -1341,10 +1346,15 @@ int wrapperRound(IOService *svc, int &ok, int &n, IOReturn &err, int &errAt, uin
 extern "C" volatile uint32_t native_adreno_io_coherent __attribute__((weak));
 extern "C" {char native_gpu_coherence_row[120]; uint32_t native_gpu_coherence[8];}
 bool dramPage(uint64_t pa, uint32_t *out) {
-    const vm_offset_t page = ml_io_map_unmappable(vm_offset_t(pa), 0x1000, 0x7 /* VM_WIMG_IO */);
+    const uint64_t pageMask = uint64_t(PAGE_SIZE) - 1u;
+    const uint64_t base = pa & ~pageMask;
+    const uint64_t off = pa - base;
+    const vm_size_t span = vm_size_t((off + 0x1000u + pageMask) & ~pageMask);
+    const vm_offset_t page = ml_io_map_unmappable(vm_offset_t(base), span, 0x7 /* VM_WIMG_IO */);
     if (!page) return false;
-    for (unsigned i = 0; i < 1024; ++i) out[i] = reinterpret_cast<const volatile uint32_t *>(page)[i];
-    ml_io_unmap(page, 0x1000);
+    const volatile uint32_t *src = reinterpret_cast<const volatile uint32_t *>(page + vm_offset_t(off));
+    for (unsigned i = 0; i < 1024; ++i) out[i] = src[i];
+    ml_io_unmap(page, span);
     return true;
 }
 bool gpuCopyPage(uint64_t src, uint64_t dst) {

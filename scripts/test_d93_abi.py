@@ -103,6 +103,26 @@ class DonorSelection(unittest.TestCase):
             symbol = f'_ZN12AppleUSBXDCI{len(name)}{name}E{suffix}'
             self.assertEqual(display['discriminator'](symbol), int(usb['slots'][i][1], 16), i)
 
+    def test_16k_ml_io_unmap_alignment(self):
+        pkg = SCRIPTS.parent / 'package'
+        boot_reset = (pkg / 'BootReset.c').read_text(encoding='utf-8')
+        self.assertIn('#include <mach/vm_param.h>', boot_reset)
+        self.assertIn('trunc_page(va)', boot_reset)
+        self.assertIn('round_page((vm_size_t)(va - base) + (vm_size_t)size)', boot_reset)
+        self.assertNotIn('ml_io_unmap((vm_offset_t)m->a.core, SpmiCoreSize)', boot_reset)
+        self.assertNotIn('ml_io_unmap((vm_offset_t)m->a.cnfg, SpmiCnfgSize)', boot_reset)
+        self.assertNotRegex(boot_reset, r'obs_size\s*=.*0xfff')
+
+        gpu_probe = (pkg / 'GpuPowerProbe.cpp').read_text(encoding='utf-8')
+        self.assertIn('#include <mach/vm_param.h>', gpu_probe)
+        self.assertNotRegex(gpu_probe, r'ml_io_unmap\s*\([^)]*0x1000')
+        self.assertNotIn('pmap_cache_attributes(unsigned(pa >> 12))', gpu_probe)
+        self.assertIn('pmap_cache_attributes(unsigned(pa >> PAGE_SHIFT))', gpu_probe)
+
+        for src in sorted(pkg.glob('*.[ch]*')):
+            txt = src.read_text(encoding='utf-8', errors='replace')
+            self.assertNotRegex(txt, r'ml_io_unmap\s*\([^;\n]*(?:0x1000|0x2000|0x3000|4096)', src.name)
+
 
 if __name__ == '__main__':
     unittest.main()
